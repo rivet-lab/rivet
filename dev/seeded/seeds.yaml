@@ -1917,6 +1917,7 @@ seeds:
           - a_text_override_of_every_spatial_type_delivers_the_servers_wkb_hex_in_parquet_and_csv
           - a_json_override_of_every_spatial_type_is_refused_by_code_before_any_write
           - a_cdc_run_over_a_spatial_column_declared_text_delivers_wkb_hex_and_json_is_refused
+          - a_spatial_column_loads_into_clickhouse_as_the_servers_wkb_hex
           - "lib:mysql_reads_a_spatial_column_as_text_or_bytes_only"
       mssql:
         na: "a SQL Server spatial type is its CLR bytes as hex_bytes under text; the MySQL spatial override rule does not run"

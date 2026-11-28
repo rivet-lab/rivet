@@ -1069,3 +1069,75 @@ fn a_cdc_stream_a_previous_release_ran_over_a_spatial_column_declared_text_conti
         "a row streamed after the upgrade is the standard hex"
     );
 }
+
+/// The warehouse's own expression for the lowercase hex of a binary column `col`.
+fn warehouse_hex_of(kind: WarehouseKind, col: &str) -> String {
+    match kind {
+        WarehouseKind::ClickHouse => format!("lower(hex({col}))"),
+        WarehouseKind::BigQuery => format!("LOWER(TO_HEX({col}))"),
+        WarehouseKind::Snowflake => format!("LOWER(HEX_ENCODE({col}))"),
+        WarehouseKind::DuckDb => panic!("the local destination has no second client"),
+    }
+}
+
+/// The 8 spatial types, undeclared, declared `text` and declared `binary`, loaded into `kind`: a second client reads back the server's WKB hex, or its internal bytes under `binary`.
+fn spatial_loads_into(kind: WarehouseKind) {
+    require_alive(LiveService::Mysql);
+    let Some(mut w) = Warehouse::of(kind, "mysqlspatial") else {
+        return;
+    };
+    for declared in [None, Some("text"), Some("binary")] {
+        let table = unique_name("mysql_spatial_wh");
+        let _guard = seed_ascii_spatial(&table);
+        w.adopt(&table);
+        let mut rig = rig(&table);
+        if let Some(form) = declared {
+            let cols = ALL_SPATIAL
+                .iter()
+                .map(|(c, _)| format!("{c}: {form}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            rig = rig.export_line(&format!("columns: {{{cols}}}"));
+        }
+        if declared == Some("binary") {
+            rig = rig.no_oracle("spatial: a binary override delivers the internal bytes the test reads back as the warehouse's hex");
+        }
+        let rig = w.shape(rig, "id");
+        rig.run_ok();
+        w.load(&rig);
+        for (col, _) in ALL_SPATIAL {
+            let (want, value): (Vec<Option<String>>, String) = if declared == Some("binary") {
+                let held = mysql_connect()
+                    .query(format!("SELECT LOWER(HEX({col})) FROM {table} ORDER BY id"))
+                    .unwrap();
+                (held, warehouse_hex_of(kind, col))
+            } else {
+                (wkb_hex_of(&table, col), col.to_string())
+            };
+            let got: Vec<Option<String>> = w
+                .texts(&table, "id", &value)
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect();
+            assert_eq!(got, want, "{col} declared {declared:?} into {kind:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql + clickhouse + fake-gcs"]
+fn a_spatial_column_loads_into_clickhouse_as_the_servers_wkb_hex() {
+    spatial_loads_into(WarehouseKind::ClickHouse);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql + BigQuery creds"]
+fn a_spatial_column_loads_into_bigquery_as_the_servers_wkb_hex() {
+    spatial_loads_into(WarehouseKind::BigQuery);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql + Snowflake creds"]
+fn a_spatial_column_loads_into_snowflake_as_the_servers_wkb_hex() {
+    spatial_loads_into(WarehouseKind::Snowflake);
+}
