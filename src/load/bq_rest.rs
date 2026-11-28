@@ -137,21 +137,46 @@ impl BigQueryApi {
             .clone()
     }
 
-    /// `dataset`'s resource from `datasets.get`, `None` when the project holds no such dataset.
-    pub(crate) fn dataset_metadata(&self, dataset: &str) -> Result<Option<Value>> {
+    /// What `datasets.get` says of `dataset`: its resource, no such dataset, or `accessDenied` for this credential.
+    pub(crate) fn dataset_state(&self, dataset: &str) -> Result<Dataset> {
         let url = format!(
             "{}/bigquery/v2/projects/{}/datasets/{dataset}",
             self.endpoint, self.project
         );
-        self.get_json_if_found(&url, "datasets.get")
+        let resp = self.get_response(&url, "datasets.get")?;
+        match resp.status().as_u16() {
+            404 => Ok(Dataset::Missing),
+            403 => {
+                let body = resp.text().unwrap_or_default();
+                match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
+                    true => Ok(seeded!(
+                        "check-reads-denied-as-missing",
+                        Dataset::Missing,
+                        Dataset::Denied(api_error_detail(403, &body))
+                    )),
+                    false => Err(crate::load::warehouse_http_error(
+                        403,
+                        format!(
+                            "BigQuery datasets.get failed: {}",
+                            api_error_detail(403, &body)
+                        ),
+                    )),
+                }
+            }
+            _ => self.read_json(resp, "datasets.get").map(Dataset::Found),
+        }
     }
 
     /// `location` of `dataset` from `datasets.get`.
     fn read_dataset_location(&self, dataset: &str) -> Result<Option<String>> {
-        Ok(self
-            .dataset_metadata(dataset)?
-            .as_ref()
-            .and_then(parse_dataset_location))
+        match self.dataset_state(dataset)? {
+            Dataset::Found(resource) => Ok(parse_dataset_location(&resource)),
+            Dataset::Missing => Ok(None),
+            Dataset::Denied(detail) => Err(crate::load::warehouse_http_error(
+                403,
+                format!("BigQuery datasets.get failed: {detail}"),
+            )),
+        }
     }
 
     /// Run a query job to completion, tagged with `labels`.
@@ -887,6 +912,25 @@ pub(super) fn no_attempt_made() -> anyhow::Error {
         crate::error::codes::INTERNAL_LOAD_INVARIANT,
         "no attempt made",
     )
+}
+
+/// What `datasets.get` answered for one dataset.
+pub(crate) enum Dataset {
+    Found(Value),
+    Missing,
+    Denied(String),
+}
+
+/// The `reason` of every entry of a JSON-API error body's `error.errors`.
+fn api_error_reasons(body: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/errors").cloned())
+        .and_then(|e| e.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.get("reason").and_then(Value::as_str).map(str::to_string))
+        .collect()
 }
 
 /// The reason behind a non-2xx JSON-API reply.
@@ -2319,9 +2363,12 @@ pub(crate) mod stand {
                         nth
                     };
                     let (status, body) = script(&request, nth);
+                    let exception = exception_code(&body)
+                        .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
+                        .unwrap_or_default();
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                 }
@@ -2360,6 +2407,11 @@ pub(crate) mod stand {
                 .filter(|r| r.path.contains(fragment))
                 .count()
         }
+    }
+
+    /// The exception code a ClickHouse error body (`Code: 81. DB::Exception: ...`) opens with.
+    fn exception_code(body: &str) -> Option<u32> {
+        body.strip_prefix("Code: ")?.split('.').next()?.parse().ok()
     }
 
     fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {

@@ -447,33 +447,37 @@ pub(crate) fn refused(code: crate::error::Code, reason: String) -> anyhow::Error
     anyhow::Error::new(Refused(crate::error::coded(code, reason)))
 }
 
-/// A warehouse's non-2xx HTTP answer, coded by what its status says went wrong.
-pub(crate) fn warehouse_http_error(status: u16, message: String) -> anyhow::Error {
+/// The code a warehouse's non-2xx HTTP status stops a load with.
+pub(crate) fn warehouse_http_code(status: u16) -> crate::error::Code {
     use crate::error::codes;
-    let code = match status {
+    match status {
         401 => codes::LOAD_WAREHOUSE_AUTH_FAILED,
         403 => codes::LOAD_WAREHOUSE_ACCESS_DENIED,
         404 => codes::LOAD_WAREHOUSE_OBJECT_NOT_FOUND,
         _ => codes::LOAD_WAREHOUSE_REJECTED,
-    };
-    crate::error::coded(code, message)
+    }
 }
 
-/// How long `rivet check` waits for a warehouse to say whether the place a load writes to exists.
+/// A warehouse's non-2xx HTTP answer, coded by what its status says went wrong.
+pub(crate) fn warehouse_http_error(status: u16, message: String) -> anyhow::Error {
+    crate::error::coded(warehouse_http_code(status), message)
+}
+
+/// How long `rivet check` waits in all for the warehouse to say whether the place a load writes to exists.
 const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The place a `load:` block names, found missing, and the code and sentence `rivet load` would stop with.
+/// The place a `load:` block names, found missing or refused, and the code and sentence `rivet load` would stop with.
 struct Missing {
     code: crate::error::Code,
     text: String,
 }
 
-/// What one warehouse answers: the place is missing, held (`None`), or the question could not be answered.
+/// What one warehouse answers: the place is missing or refused, held (`None`), or the question could not be answered.
 type Ask = dyn Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> Result<Option<Missing>>
     + Send
     + Sync;
 
-/// `rivet check`'s read of the warehouse a `load:` block names: a BigQuery dataset, ClickHouse database, or Snowflake database or schema the warehouse does not show is refused as the load's first statement refuses it.
+/// `rivet check`'s read of the warehouse a `load:` block names: a BigQuery dataset, ClickHouse database, or Snowflake database or schema the warehouse does not show, or shows and refuses the load's login, is refused as the load's first statement refuses it.
 pub fn probe_load_target(
     config: &crate::config::Config,
     exports: &[crate::config::ExportConfig],
@@ -481,7 +485,7 @@ pub fn probe_load_target(
     probe_with(config, exports, PROBE_BUDGET, Arc::new(ask_warehouse))
 }
 
-/// [`probe_load_target`] over `ask`, each question given `budget` to answer.
+/// [`probe_load_target`] over `ask`, every question together given `budget` to answer.
 fn probe_with(
     config: &crate::config::Config,
     exports: &[crate::config::ExportConfig],
@@ -494,6 +498,7 @@ fn probe_with(
     if seeded!("check-leaves-warehouse-target-unprobed", true, false) {
         return Ok(());
     }
+    let deadline = std::time::Instant::now() + budget;
     let mut asked: Vec<crate::config::DestinationCredential> = Vec::new();
     for export in exports {
         if !section
@@ -512,7 +517,18 @@ fn probe_with(
         if asked.contains(&credential) {
             continue;
         }
-        match ask_within(budget, &ask, &section.target, &credential) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            log::warn!(
+                "check: did not ask {} with the credential of export '{}': the {} s `rivet \
+                 check` gives the warehouse were spent",
+                section.target.place(),
+                export.name,
+                budget.as_secs()
+            );
+            continue;
+        }
+        match ask_within(left, budget, &ask, &section.target, &credential) {
             Ok(Some(Missing { code, text })) => return Err(crate::error::coded(code, text)),
             Ok(None) => {}
             Err(e) => log::warn!(
@@ -526,8 +542,9 @@ fn probe_with(
     Ok(())
 }
 
-/// One question to the warehouse on its own thread, so a blackholed endpoint costs `budget` and not the retries of its client.
+/// One question to the warehouse on its own thread, so a blackholed endpoint costs `left` and not the retries of its client.
 fn ask_within(
+    left: std::time::Duration,
     budget: std::time::Duration,
     ask: &Arc<Ask>,
     target: &plan::LoadTarget,
@@ -538,10 +555,13 @@ fn ask_within(
     std::thread::spawn(move || {
         let _ = tx.send(ask(&target, &credential));
     });
-    rx.recv_timeout(budget).map_err(|_| {
+    rx.recv_timeout(left).map_err(|_| {
         crate::error::coded(
             crate::error::codes::LOAD_WAREHOUSE_UNAVAILABLE,
-            format!("no answer within {} s", budget.as_secs()),
+            format!(
+                "no answer within the {} s budget of the check",
+                budget.as_secs()
+            ),
         )
     })?
 }
@@ -569,8 +589,8 @@ fn ask_warehouse(
     match target {
         plan::LoadTarget::Bigquery { project, dataset } => {
             let api = bq_rest::BigQueryApi::for_dataset(project, dataset, credential)?;
-            Ok(missing_bigquery_dataset(
-                api.dataset_metadata(dataset)?,
+            Ok(refused_bigquery_dataset(
+                api.dataset_state(dataset)?,
                 project,
                 dataset,
             ))
@@ -593,8 +613,8 @@ fn ask_warehouse(
                 *allow_plaintext,
                 Default::default(),
             );
-            Ok(missing_clickhouse_database(
-                loader.database_held()?,
+            Ok(refused_clickhouse_database(
+                loader.database_state()?,
                 database,
                 user,
             ))
@@ -624,34 +644,66 @@ fn ask_warehouse(
     }
 }
 
-/// The refusal of a `dataset` the project does not hold.
-fn missing_bigquery_dataset(
-    found: Option<serde_json::Value>,
+/// The refusal of a `dataset` the project does not hold, or holds and refuses the credential.
+fn refused_bigquery_dataset(
+    found: bq_rest::Dataset,
     project: &str,
     dataset: &str,
 ) -> Option<Missing> {
-    found.is_none().then(|| Missing {
-        code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
-        text: format!(
-            "BigQuery dataset `{project}:{dataset}` does not exist, so `rivet load` would \
-             fail its first job with `Not found: Dataset`; rivet does not create datasets. \
-             Create it in the location of the staging bucket (`bq mk -d {project}:{dataset}`), \
-             then re-run `rivet check`"
-        ),
-    })
+    match found {
+        bq_rest::Dataset::Found(_) => None,
+        bq_rest::Dataset::Missing => Some(Missing {
+            code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+            text: format!(
+                "BigQuery dataset `{project}:{dataset}` does not exist, so `rivet load` would \
+                 fail its first job with `Not found: Dataset`; rivet does not create datasets. \
+                 Create it in the location of the staging bucket (`bq mk -d {project}:{dataset}`), \
+                 then re-run `rivet check`"
+            ),
+        }),
+        bq_rest::Dataset::Denied(_) => Some(Missing {
+            code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+            text: format!(
+                "BigQuery dataset `{project}:{dataset}` refuses this credential (`datasets.get` \
+                 answered `accessDenied`), so `rivet load` would fail its first job with `Access \
+                 Denied`; the dataset is not missing and `bq mk` is not the remedy. Grant the \
+                 credential's principal `roles/bigquery.dataEditor` on the dataset (it holds \
+                 `bigquery.datasets.get` and `bigquery.tables.create`) and `roles/bigquery.jobUser` \
+                 on the project, then re-run `rivet check`"
+            ),
+        }),
+    }
 }
 
-/// The refusal of a ClickHouse `database` the user cannot see.
-fn missing_clickhouse_database(held: bool, database: &str, user: &str) -> Option<Missing> {
-    (!held).then(|| Missing {
-        code: crate::error::codes::LOAD_WAREHOUSE_OBJECT_NOT_FOUND,
-        text: format!(
-            "ClickHouse database `{database}` is not visible to user `{user}`: it does not \
-             exist or the user holds no grant on it, so `rivet load` would fail its first \
-             statement with `UNKNOWN_DATABASE`; rivet does not create databases. Create it \
-             (`CREATE DATABASE {database}`) and grant the user access, then re-run `rivet check`"
-        ),
-    })
+/// The refusal of a ClickHouse `database` the server does not hold, or holds and hides from the user.
+fn refused_clickhouse_database(
+    state: clickhouse::DatabaseState,
+    database: &str,
+    user: &str,
+) -> Option<Missing> {
+    match state {
+        clickhouse::DatabaseState::Held => None,
+        clickhouse::DatabaseState::Missing(code) => Some(Missing {
+            code,
+            text: format!(
+                "ClickHouse database `{database}` does not exist, so `rivet load` would fail its \
+                 first statement with `UNKNOWN_DATABASE`; rivet does not create databases. Create \
+                 it (`CREATE DATABASE {database}`) and grant user `{user}` the privileges the load \
+                 needs, then re-run `rivet check`"
+            ),
+        }),
+        clickhouse::DatabaseState::Denied(code) => Some(Missing {
+            code,
+            text: format!(
+                "ClickHouse database `{database}` exists but user `{user}` holds no grant on it \
+                 (the server answers `ACCESS_DENIED`), so `rivet load` would fail its first \
+                 statement with the same refusal; the database is not missing and `CREATE \
+                 DATABASE` is not the remedy. Grant the user the privileges the load needs \
+                 (`GRANT SELECT, INSERT, ALTER ADD COLUMN, CREATE TABLE, DROP TABLE, CREATE VIEW, \
+                 DROP VIEW ON {database}.* TO {user}`), then re-run `rivet check`"
+            ),
+        }),
+    }
 }
 
 /// The refusal of a Snowflake database or schema the login cannot see.
@@ -676,8 +728,8 @@ fn missing_snowflake_place(
         text: format!(
             "Snowflake {what} is not visible to this login: it does not exist or the role \
              holds no privilege on it, so `rivet load` would fail its first statement; rivet \
-             does not create databases or schemas. Create it (`{create}`) and grant the role \
-             usage, then re-run `rivet check`"
+             does not create databases or schemas. If it does not exist, create it (`{create}`); \
+             if it exists, grant the role usage on it; then re-run `rivet check`"
         ),
     })
 }
@@ -3530,15 +3582,26 @@ pub(crate) mod tests {
                            storage_integration: si\n";
     const TEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
+    const DATASET_BODY: &str = "{\"location\":\"US\"}";
+    const ACCESS_DENIED_BODY: &str = "{\"error\":{\"code\":403,\"message\":\"Access Denied: Dataset p:d: \
+         Permission bigquery.datasets.get denied\",\"errors\":[{\"reason\":\"accessDenied\"}]}}";
+    const RATE_LIMITED_BODY: &str = "{\"error\":{\"code\":403,\"message\":\"slow down\",\"errors\":[{\"reason\":\"rateLimitExceeded\"}]}}";
+
     fn probed(cfg: &crate::config::Config, status: u16) -> (Result<()>, usize) {
+        probed_with(cfg, status, DATASET_BODY)
+    }
+
+    fn probed_with(
+        cfg: &crate::config::Config,
+        status: u16,
+        body: &'static str,
+    ) -> (Result<()>, usize) {
         use bq_rest::stand::{Stand, json};
-        let stand = Arc::new(Stand::start(move |_, _| {
-            json(status, "{\"location\":\"US\"}")
-        }));
+        let stand = Arc::new(Stand::start(move |_, _| json(status, body)));
         let api = Arc::clone(&stand);
         let ask: Arc<Ask> = Arc::new(move |_, _| {
-            Ok(missing_bigquery_dataset(
-                api.api().dataset_metadata("d")?,
+            Ok(refused_bigquery_dataset(
+                api.api().dataset_state("d")?,
                 "p",
                 "d",
             ))
@@ -3580,14 +3643,41 @@ pub(crate) mod tests {
         assert_eq!(asked, 1);
     }
 
-    /// An existing dataset passes; an answer that cannot say (401, 403) is a warning, never a refusal.
+    /// An existing dataset passes; an answer that cannot say (401, a 403 that is not `accessDenied`) is a warning, never a refusal.
     #[test]
     fn a_held_dataset_passes_and_an_answer_that_cannot_say_is_not_a_refusal() {
-        for status in [200, 403, 401] {
-            let (out, asked) = probed(&probe_config(BQ_LOAD, None), status);
+        for (status, body) in [
+            (200, DATASET_BODY),
+            (403, DATASET_BODY),
+            (403, RATE_LIMITED_BODY),
+            (401, DATASET_BODY),
+        ] {
+            let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), status, body);
             assert!(out.is_ok(), "{status}: {out:?}");
             assert_eq!(asked, 1, "{status}");
         }
+    }
+
+    /// A dataset that exists and refuses the credential is refused with the code a load's `accessDenied` job gets, and its remedy is a grant.
+    #[test]
+    fn a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy() {
+        let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), 403, ACCESS_DENIED_BODY);
+        let e = out.unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&e),
+            Some("RIVET_LOAD_WAREHOUSE_REJECTED")
+        );
+        assert_eq!(crate::error::classify_exit(&e), 1);
+        assert_eq!(
+            e.to_string(),
+            "BigQuery dataset `p:d` refuses this credential (`datasets.get` answered \
+             `accessDenied`), so `rivet load` would fail its first job with `Access Denied`; the \
+             dataset is not missing and `bq mk` is not the remedy. Grant the credential's \
+             principal `roles/bigquery.dataEditor` on the dataset (it holds \
+             `bigquery.datasets.get` and `bigquery.tables.create`) and `roles/bigquery.jobUser` \
+             on the project, then re-run `rivet check`"
+        );
+        assert_eq!(asked, 1);
     }
 
     /// One question per distinct credential, not per export.
@@ -3636,15 +3726,15 @@ pub(crate) mod tests {
                 snowflake::Place::NoDatabase,
                 "Snowflake database `d` is not visible to this login: it does not exist or the role \
                  holds no privilege on it, so `rivet load` would fail its first statement; rivet \
-                 does not create databases or schemas. Create it (`CREATE DATABASE d`) and grant \
-                 the role usage, then re-run `rivet check`",
+                 does not create databases or schemas. If it does not exist, create it (`CREATE \
+                 DATABASE d`); if it exists, grant the role usage on it; then re-run `rivet check`",
             ),
             (
                 snowflake::Place::NoSchema,
                 "Snowflake schema `d.s` is not visible to this login: it does not exist or the role \
                  holds no privilege on it, so `rivet load` would fail its first statement; rivet \
-                 does not create databases or schemas. Create it (`CREATE SCHEMA d.s`) and grant \
-                 the role usage, then re-run `rivet check`",
+                 does not create databases or schemas. If it does not exist, create it (`CREATE \
+                 SCHEMA d.s`); if it exists, grant the role usage on it; then re-run `rivet check`",
             ),
         ] {
             let (out, asked) = counted(&cfg, move || Ok(missing_snowflake_place(found, "d", "s")));
@@ -3678,10 +3768,43 @@ pub(crate) mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
-    /// A ClickHouse database the user cannot see is refused with the code the load's `UNKNOWN_DATABASE` answer gets.
+    /// One budget covers every question of a check: a first question that spends it leaves the second unasked.
+    #[test]
+    fn the_budget_is_shared_by_every_question_of_the_check() {
+        let cfg = probe_config(BQ_LOAD, Some("/k.json"));
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        let ask: Arc<Ask> = Arc::new(move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            Ok(None)
+        });
+        let started = std::time::Instant::now();
+        let out = probe_with(
+            &cfg,
+            &cfg.exports,
+            std::time::Duration::from_millis(200),
+            ask,
+        );
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    const COUNT: &str = "SELECT count() FROM system.databases WHERE name = 'd'";
+    const SHOW: &str = "SHOW TABLES FROM `d`";
+    const EXISTS: &str = "EXISTS DATABASE `d`";
+    const UNKNOWN_DB: &str =
+        "Code: 81. DB::Exception: Database d does not exist. (UNKNOWN_DATABASE)";
+    const NO_GRANT: &str = "Code: 497. DB::Exception: u: Not enough privileges. (ACCESS_DENIED)";
+
+    /// A ClickHouse database that is not there is refused with the code the load's `UNKNOWN_DATABASE` answer gets.
     #[test]
     fn a_missing_clickhouse_database_is_refused_by_check_with_the_loads_code() {
-        let (out, seen) = clickhouse_probed("0\n", 200);
+        let (out, seen) = clickhouse_probed(|sql| match sql {
+            COUNT => (200, "0\n".into()),
+            _ => (404, UNKNOWN_DB.into()),
+        });
         let e = out.unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
@@ -3689,32 +3812,81 @@ pub(crate) mod tests {
         );
         assert_eq!(
             e.to_string(),
-            "ClickHouse database `d` is not visible to user `u`: it does not exist or the user \
-             holds no grant on it, so `rivet load` would fail its first statement with \
-             `UNKNOWN_DATABASE`; rivet does not create databases. Create it (`CREATE DATABASE d`) \
-             and grant the user access, then re-run `rivet check`"
+            "ClickHouse database `d` does not exist, so `rivet load` would fail its first \
+             statement with `UNKNOWN_DATABASE`; rivet does not create databases. Create it \
+             (`CREATE DATABASE d`) and grant user `u` the privileges the load needs, then re-run \
+             `rivet check`"
         );
-        assert_eq!(
-            seen,
-            vec!["SELECT count() FROM system.databases WHERE name = 'd'"]
-        );
+        assert_eq!(seen, vec![COUNT, SHOW]);
     }
 
-    /// A ClickHouse database the user sees passes, and an answer that cannot say is a warning.
+    /// A database the server holds and the user has no grant on is refused with the load's code for that answer, and its remedy is a grant.
     #[test]
-    fn a_held_clickhouse_database_passes_and_an_answer_that_cannot_say_is_not_a_refusal() {
-        for (body, status) in [("1\n", 200), ("Code: 516", 403), ("Code: 516", 401)] {
-            let (out, seen) = clickhouse_probed(body, status);
-            assert!(out.is_ok(), "{status}: {out:?}");
-            assert_eq!(seen.len(), 1, "{status}");
+    fn a_clickhouse_database_without_a_grant_is_refused_with_a_grant_remedy() {
+        for (status, code) in [
+            (500, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+            (403, "RIVET_LOAD_WAREHOUSE_ACCESS_DENIED"),
+        ] {
+            let (out, seen) = clickhouse_probed(move |sql| match sql {
+                COUNT => (200, "0\n".into()),
+                SHOW => (200, String::new()),
+                _ => (status, NO_GRANT.into()),
+            });
+            let e = out.unwrap_err();
+            assert_eq!(crate::error::error_code(&e), Some(code), "{status}");
+            let load = warehouse_http_error(status, String::new());
+            assert_eq!(crate::error::error_code(&load), Some(code), "{status}");
+            assert_eq!(
+                crate::error::classify_exit(&e),
+                crate::error::classify_exit(&load),
+                "{status}"
+            );
+            assert_eq!(crate::error::classify_exit(&e), 1, "{status}");
+            assert_eq!(
+                e.to_string(),
+                "ClickHouse database `d` exists but user `u` holds no grant on it (the server \
+                 answers `ACCESS_DENIED`), so `rivet load` would fail its first statement with \
+                 the same refusal; the database is not missing and `CREATE DATABASE` is not the \
+                 remedy. Grant the user the privileges the load needs (`GRANT SELECT, INSERT, \
+                 ALTER ADD COLUMN, CREATE TABLE, DROP TABLE, CREATE VIEW, DROP VIEW ON d.* TO \
+                 u`), then re-run `rivet check`"
+            );
+            assert_eq!(seen, vec![COUNT, SHOW, EXISTS], "{status}");
         }
     }
 
-    /// `rivet check`'s probe of a ClickHouse at a loopback stand that answers `body` with `status`, and the statements it was sent.
-    fn clickhouse_probed(body: &'static str, status: u16) -> (Result<()>, Vec<String>) {
-        use bq_rest::stand::{Stand, json};
+    /// A database the user sees passes, and an answer that cannot say is a warning.
+    #[test]
+    fn a_held_clickhouse_database_passes_and_an_answer_that_cannot_say_is_not_a_refusal() {
+        let (out, seen) = clickhouse_probed(|_| (200, "1\n".into()));
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(seen, vec![COUNT]);
+        let (out, seen) = clickhouse_probed(|sql| match sql {
+            COUNT => (200, "0\n".into()),
+            _ => (200, "1\n".into()),
+        });
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(seen, vec![COUNT, SHOW, EXISTS]);
+        for status in [401, 403] {
+            let (out, seen) = clickhouse_probed(move |_| (status, "Code: 516".into()));
+            assert!(out.is_ok(), "{status}: {out:?}");
+            assert_eq!(seen, vec![COUNT], "{status}");
+        }
+        let (out, seen) = clickhouse_probed(|sql| match sql {
+            COUNT => (200, "0\n".into()),
+            _ => (500, "Code: 999. DB::Exception: Keeper".into()),
+        });
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(seen, vec![COUNT, SHOW]);
+    }
+
+    /// `rivet check`'s probe of a ClickHouse at a loopback stand that answers each statement by `answer`, and the statements it was sent.
+    fn clickhouse_probed(
+        answer: impl Fn(&str) -> (u16, String) + Send + 'static,
+    ) -> (Result<()>, Vec<String>) {
+        use bq_rest::stand::Stand;
         unsafe { std::env::set_var("RIVET_CH_PROBE_TEST_PASSWORD", "x") };
-        let stand = Stand::start(move |_, _| json(status, body));
+        let stand = Stand::start(move |r, _| answer(&r.text));
         let load = format!(
             "load:\n  target: clickhouse\n  url: \"{}\"\n  database: d\n  user: u\n  \
              password_env: RIVET_CH_PROBE_TEST_PASSWORD\n",

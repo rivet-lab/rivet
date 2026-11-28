@@ -4294,6 +4294,22 @@ seeds:
           - "lib:a_missing_clickhouse_database_is_refused_by_check_with_the_loads_code"
           - check_refuses_a_clickhouse_database_the_server_does_not_hold
 
+  - name: check-reads-denied-as-missing
+    class: "`rivet check` reads a BigQuery dataset or ClickHouse database that exists and refuses the load's credential (`accessDenied`, `ACCESS_DENIED`) as a missing one, so its refusal carries the missing-place code and advises creating what exists, where `rivet load` stops with the refusal code"
+    history: "2026-11-28 - verifier of the warehouse-target probe: a ClickHouse database the user holds no grant on printed RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND and advised CREATE DATABASE while `rivet load` stopped RIVET_LOAD_WAREHOUSE_REJECTED (ACCESS_DENIED)"
+    scope: target
+    switch: check-reads-denied-as-missing
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy"
+      clickhouse:
+        cells:
+          - "lib:a_clickhouse_database_without_a_grant_is_refused_with_a_grant_remedy"
+          - check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_does
+      snowflake:
+        na: "Snowflake's SHOW lists only what the role may see, so a missing and a refused place answer alike and the probe has no refused state to misread"
+
   - name: token-endpoint-transient-final
     class: "an HTTP 5xx, 429 or 408 from Google's OAuth token endpoint is coded RIVET_DEST_CREDENTIALS_INVALID, exit 1, with no retry, so a scheduler fails the task for good on a blip of the endpoint"
     history: "2026-11-06 - observed live on 0.32.2: a BigQuery load stopped 'ADC token request failed (HTTP 500 Internal Server Error)', exit 1; the next load with the same credential succeeded"

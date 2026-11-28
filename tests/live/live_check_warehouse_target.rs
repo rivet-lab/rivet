@@ -128,9 +128,13 @@ fn check_without_a_load_block_never_asks_the_warehouse() {
 const CH_PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 fn clickhouse_load(database: &str) -> String {
+    clickhouse_load_as(database, CLICKHOUSE_USER)
+}
+
+fn clickhouse_load_as(database: &str, user: &str) -> String {
     format!(
         "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {database}, \
-         user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [id] }}"
+         user: {user}, password_env: {CH_PASSWORD_ENV}, pk: [id] }}"
     )
 }
 
@@ -162,6 +166,27 @@ impl Drop for ChDb {
         let _ = std::panic::catch_unwind(|| ch(&format!("DROP DATABASE IF EXISTS {}", self.0)));
     }
 }
+
+/// A ClickHouse user holding no grant, dropped when the cell ends.
+struct ChUser(String);
+
+impl ChUser {
+    fn created(prefix: &str) -> Self {
+        let name = unique_name(prefix);
+        ch(&format!(
+            "CREATE USER {name} IDENTIFIED BY '{NO_GRANT_PASSWORD}'"
+        ));
+        ChUser(name)
+    }
+}
+
+impl Drop for ChUser {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(|| ch(&format!("DROP USER IF EXISTS {}", self.0)));
+    }
+}
+
+const NO_GRANT_PASSWORD: &str = "nogrant";
 
 /// A PostgreSQL export to fake-gcs loading as `load` says, and the table it reads, dropped with the guard.
 fn staged_rig(load: &str) -> (Rig, PgTable) {
@@ -196,7 +221,8 @@ fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
     assert_eq!(check.status.code(), Some(1), "{check_err}");
     assert!(
         check_err.contains(&format!(
-            "ClickHouse database `{missing}` is not visible to user `{CLICKHOUSE_USER}`"
+            "ClickHouse database `{missing}` does not exist, so `rivet load` would fail its first \
+             statement with `UNKNOWN_DATABASE`"
         )),
         "{check_err}"
     );
@@ -205,6 +231,56 @@ fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
         "RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND",
         "{check_err}"
     );
+    rig.run_ok();
+}
+
+/// The HTTP status and `X-ClickHouse-Exception-Code` the server answers `sql` with for `user`.
+fn ch_answer_as(user: &str, password: &str, sql: &str) -> (u16, Option<u32>) {
+    let resp = reqwest::blocking::Client::new()
+        .post(CLICKHOUSE_HTTP_URL)
+        .basic_auth(user, Some(password))
+        .body(sql.to_string())
+        .send()
+        .expect("post to clickhouse");
+    let code = resp
+        .headers()
+        .get("X-ClickHouse-Exception-Code")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    (resp.status().as_u16(), code)
+}
+
+/// A ClickHouse database that exists and on which the user holds no grant stops `check` with the code the server's own answer to a load statement gets, and its remedy is a grant, never `CREATE DATABASE`.
+#[test]
+#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_does() {
+    require_alive(LiveService::ClickHouse);
+    let db = ChDb::created("rivet_chcheck_nogrant");
+    let user = ChUser::created("rivet_chcheck_user");
+    let (rig, _table) = staged_rig(&clickhouse_load_as(&db.0, &user.0));
+    let create = format!("CREATE TABLE {}.t (x Int8) ENGINE = Memory", db.0);
+    let (status, exception) = ch_answer_as(&user.0, NO_GRANT_PASSWORD, &create);
+    assert_eq!(
+        (status, exception),
+        (500, Some(497)),
+        "the load's statement"
+    );
+    let check = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)]);
+    let check_err = stderr_of(&check);
+    assert_eq!(check.status.code(), Some(1), "{check_err}");
+    assert_eq!(
+        code_of(&check_err),
+        "RIVET_LOAD_WAREHOUSE_REJECTED",
+        "{check_err}"
+    );
+    assert!(
+        check_err.contains(&format!(
+            "ClickHouse database `{}` exists but user `{}` holds no grant on it",
+            db.0, user.0
+        )),
+        "{check_err}"
+    );
+    assert!(!check_err.contains("Create it"), "{check_err}");
     rig.run_ok();
 }
 
