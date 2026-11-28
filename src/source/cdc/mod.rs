@@ -1320,10 +1320,17 @@ pub(crate) fn retype_for_stream(
         m.source_native_type.clone(),
         m.nullable,
     );
-    plan_cdc_delivery(
-        crate::types::TypeMapping::from_source(&source, target.clone()),
-        true,
-    )
+    let declared = crate::types::TypeMapping::from_source(&source, target.clone());
+    let declared = match (&m.delivery, target) {
+        (
+            crate::types::Delivery::Text(crate::types::TextForm::HexWkb),
+            crate::types::RivetType::Text | crate::types::RivetType::String,
+        ) if seeded!("mysql-spatial-override-raw-bytes", false, true) => {
+            declared.with_text(crate::types::TextForm::HexWkb)
+        }
+        _ => declared,
+    };
+    plan_cdc_delivery(declared, true)
 }
 
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
@@ -1341,7 +1348,7 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// An integer override over a numeric, float or text column, or a json override over a type whose text is never JSON, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1361,7 +1368,9 @@ pub(crate) fn refuse_by_override_table(
                 )
             ) || matches!(target, T::Json)
                 && crate::types::override_table::is_never_json_mapping(m)
-                && seeded!("json-override-skips-cdc-routing", false, true))
+                && seeded!("json-override-skips-cdc-routing", false, true)
+                || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
+                    && seeded!("mysql-spatial-override-raw-bytes", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
         })
         .collect();
@@ -1608,6 +1617,35 @@ mod mod_decisions {
             Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH")
         );
         assert!(format!("{err:#}").contains("column 'c'"), "{err:#}");
+    }
+
+    /// A spatial column declared text keeps its WKB hex delivery on the stream; declared binary does not.
+    #[test]
+    fn a_spatial_column_declared_text_keeps_the_wkb_hex_delivery_and_binary_does_not() {
+        use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TypeMapping};
+        let geometry = || {
+            TypeMapping::from_source(
+                &SourceColumn::simple("g", "geometry", true),
+                RivetType::Unsupported {
+                    native_type: "geometry".into(),
+                    reason: "no mapping".into(),
+                },
+            )
+            .with_text(TextForm::HexWkb)
+        };
+        let declared = |t: RivetType| [("g".to_string(), t)].into_iter().collect();
+        for target in [RivetType::Text, RivetType::String] {
+            let kept = retype_for_stream(geometry(), &declared(target.clone())).unwrap();
+            assert_eq!(
+                kept.delivery,
+                Delivery::Text(TextForm::HexWkb),
+                "{target:?}"
+            );
+            assert_eq!(kept.arrow_type, Some(arrow::datatypes::DataType::Utf8));
+        }
+        let raw = retype_for_stream(geometry(), &declared(RivetType::Binary)).unwrap();
+        assert_ne!(raw.delivery, Delivery::Text(TextForm::HexWkb));
+        assert_eq!(raw.arrow_type, Some(arrow::datatypes::DataType::Binary));
     }
 
     /// A stream override is graded by the CDC cell builder, so a pair only the stream reads is delivered.

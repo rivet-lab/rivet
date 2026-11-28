@@ -215,6 +215,14 @@ the declared type cannot read at all is a different case and is never `NULL`:
   under `int8`, a `TIME` under `text`, an integer under `date`) stops with
   `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1); the remedy is removing the
   override or a `CAST` in the export's `query:`. A source `NULL` stays `NULL`.
+- **MySQL spatial column** (`GEOMETRY`, `POINT`, `LINESTRING`, `POLYGON`,
+  `MULTIPOINT`, `MULTILINESTRING`, `MULTIPOLYGON`, `GEOMETRYCOLLECTION`) reads
+  `text` or `string` as the standard WKB in lowercase hex, the form an undeclared
+  column has (`rivet.text_form: hex_wkb`), and `binary` as MySQL's internal bytes.
+  Any other declaration (`json`, a number, a date) is refused at plan time with
+  `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any write, on a batch
+  export and on a CDC export alike; the remedy is `text`, `binary` or removing the
+  override.
 - **PostgreSQL** refuses the same mismatch at `check` with
   `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`; **SQL Server** and **Oracle** stop
   on the run (the table of outcomes per engine is pinned by

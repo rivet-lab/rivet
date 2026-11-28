@@ -313,16 +313,13 @@ def server_geometry(lit: str) -> Spatial:
 
 
 def spatial_verdict(exp: Spatial, target: str, got, csv: bool = False) -> str:
-    """OK or WRONG for a delivered spatial cell: the lowercase hex of the WKB under no override, the server's own bytes under `binary` and `text`, JSON text under `json`."""
+    """OK or WRONG for a delivered spatial cell: the lowercase hex of the WKB under no override and under `text`, the server's own bytes under `binary`, JSON text under `json`."""
     if target == "json":
         try:
             json.loads(got.decode("utf-8") if isinstance(got, (bytes, bytearray, memoryview)) else got)
         except (TypeError, ValueError):
             return WRONG
         return "OK"
-    if target == "text":
-        raw = got.encode("utf-8", "surrogateescape") if isinstance(got, str) else bytes(got) if isinstance(got, (bytes, bytearray, memoryview)) else None
-        return "OK" if raw == bytes(exp) else WRONG
     if target == "binary":
         raw = got if isinstance(got, (bytes, bytearray, memoryview)) else bytes.fromhex(got) if csv and isinstance(got, str) and _HEX_PAIRS.fullmatch(got) else None
         return "OK" if raw is not None and bytes(raw) == bytes(exp) else WRONG
@@ -1313,7 +1310,7 @@ def spatial_self_test() -> None:
         assert compare("mysql", lit, "other", "binary", POINT_ORIGIN.hex(), False, "POINT") == WRONG, "a typed binary column holds bytes, not their hex text"
         assert excused_by_fidelity("mysql", [lit], "logical_string") is False and excused_by_fidelity("mysql", ["1"], "logical_string") is True and excused_by_fidelity("mysql", ["1"], "exact") is False
         internal = bytes(POINT_ORIGIN).decode("latin-1")
-        assert all(compare("mysql", lit, "other", t, internal, c, "POINT") == "OK" and compare("mysql", lit, "other", t, internal[:-1] + "\x01", c, "POINT") == WRONG and compare("mysql", lit, "other", t, "garbage", c, "POINT") == WRONG for t in ("text",) for c in (False, True)), "a text override holds the server's bytes"
+        assert all(compare("mysql", lit, "other", "text", wkb, c, "POINT") == "OK" and compare("mysql", lit, "other", "text", internal, c, "POINT") == WRONG and compare("mysql", lit, "other", "text", wkb[:-2] + "01", c, "POINT") == WRONG and compare("mysql", lit, "other", "text", "garbage", c, "POINT") == WRONG for c in (False, True)), "a text override holds the WKB hex an undeclared column holds, never the server's raw bytes"
         assert compare("mysql", lit, "other", "binary", b"garbage", False, "POINT") == WRONG and compare("mysql", lit, "other", "binary", "garbage", True, "POINT") == WRONG
         gc = Spatial(bytes(SRID_BYTES) + bytes.fromhex("010700000001000000" + "0101000000" + "00" * 16))
         assert spatial_verdict(gc, "json", bytes(gc)) == WRONG, "a json override takes JSON text, never the raw SRID and WKB bytes"
