@@ -210,7 +210,7 @@ fn table() -> Vec<Case> {
         case(
             "ssvariant (sql_variant)",
             of(ColumnType::SSVariant, None),
-            "string | Utf8 | native | exact | reads string,json,uuid",
+            "string | Utf8 | text:server_text | logical_string | reads string,json,uuid",
         ),
         case(
             "udt",
