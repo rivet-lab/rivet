@@ -80,18 +80,20 @@ fn a_batch_export_delivers_sql_variant_and_udt_columns_as_the_source_renders_the
     }
     let want = source_rendering("rivet-mssql-1", &table);
     assert_eq!(want.len(), 6, "oracle rows: {want:?}");
-    let rig = Rig::mssql_batch(&table)
-        .no_oracle("sql_variant / CLR UDT: the DuckDB mssql scanner renders ToString()/WKB where rivet delivers the wire bytes; no shared rendering to compare");
+    let rig = variant_rig(&table);
     rig.run_ok();
-    assert_eq!(delivered(&rig.out_dir()), want);
+    let dir = rig.out_dir();
+    assert_eq!(delivered(&dir), want);
+    assert_variant_text_form(&dir, "v");
+    for col in ["h", "g", "gg"] {
+        assert_hex_bytes_labelled(&dir, col);
+    }
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
 fn a_cdc_capture_delivers_sql_variant_and_udt_columns_as_the_source_renders_them() {
-    let mut sc = CdcScenario::mssql_with("mssql_cdc_variant", COLS, |r, _| {
-        r.no_oracle("sql_variant / CLR UDT: the DuckDB mssql scanner renders ToString()/WKB where rivet delivers the wire bytes; no shared rendering to compare")
-    });
+    let mut sc = CdcScenario::mssql_with("mssql_cdc_variant", COLS, |r, _| variant_oracle_off(r));
     sc.rig.run_ok(); // pin
     let table = sc.table.clone();
     for sql in inserts(&table) {
@@ -101,7 +103,12 @@ fn a_cdc_capture_delivers_sql_variant_and_udt_columns_as_the_source_renders_them
     sc.rig.run_ok();
     let want = source_rendering("rivet-mssql-cdc-1", &table);
     assert_eq!(want.len(), 6, "oracle rows: {want:?}");
-    assert_eq!(delivered(&sc.rig.out_dir()), want);
+    let dir = sc.rig.out_dir();
+    assert_eq!(delivered(&dir), want);
+    assert_variant_text_form(&dir, "v");
+    for col in ["h", "g", "gg"] {
+        assert_hex_bytes_labelled(&dir, col);
+    }
 }
 
 const GEO_COLS: &str = "id INT PRIMARY KEY, g geometry, gg geography";
@@ -600,12 +607,15 @@ fn a_read_blocked_longer_than_thirty_seconds_still_completes() {
 
 const VARIANT_COLS: &str = "id INT PRIMARY KEY, v sql_variant, x xml, s nvarchar(20)";
 
-/// A batch rig over a variant table; the scanner's text of a sql_variant is the server's default conversion, so the cell grades the delivered text against a server read-back itself.
+/// A batch rig over a variant table, with the DuckDB source comparison off.
 fn variant_rig(table: &str) -> Rig {
-    Rig::mssql_batch(table).no_oracle(VARIANT_NO_ORACLE)
+    variant_oracle_off(Rig::mssql_batch(table))
 }
 
-const VARIANT_NO_ORACLE: &str = "sql_variant: the DuckDB mssql scanner renders a money as 2 decimals, a float as 1.79769e+308 and a varbinary as mojibake; the cell grades the delivered text against the server's own read-back of it";
+/// `rig` without the DuckDB source comparison: the one opt-out of every sql_variant cell.
+fn variant_oracle_off(rig: Rig) -> Rig {
+    rig.no_oracle("sql_variant / CLR UDT: the DuckDB mssql scanner renders ToString()/WKB where rivet delivers the wire bytes, a money as 2 decimals, a float as 1.79769e+308 and a varbinary as mojibake; the cells grade the delivered text against the server's own read-back of it")
+}
 
 /// A `sql_variant` literal, the type the delivered text is read back as in the server, and the text rivet delivers for it.
 fn variant_cases() -> Vec<(&'static str, &'static str, String)> {
@@ -777,22 +787,6 @@ fn variant_delivered(dir: &std::path::Path, col: &str) -> Vec<(i64, Option<Strin
         .collect()
 }
 
-/// The `rivet.text_form` of `col` in every part under `dir` that holds the column.
-fn variant_text_forms(dir: &std::path::Path, col: &str) -> Vec<Option<String>> {
-    files_under(dir)
-        .into_iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
-        .filter_map(|p| {
-            let b = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
-                std::fs::File::open(p).expect("open part"),
-            )
-            .expect("parquet part");
-            let f = b.schema().field_with_name(col).ok()?.clone();
-            Some(f.metadata().get("rivet.text_form").cloned())
-        })
-        .collect()
-}
-
 /// Every delivered value equals the pinned text, the server reads each back as the stored value, and the NULL stays NULL.
 fn assert_variant_values(container: &str, table: &str, dir: &std::path::Path) {
     let got = variant_delivered(dir, "v");
@@ -814,20 +808,34 @@ fn assert_variant_values(container: &str, table: &str, dir: &std::path::Path) {
     );
 }
 
-/// The variant column says `server_text` in every part; the columns beside it carry no label.
-fn assert_variant_labelled(dir: &std::path::Path) {
-    let forms = variant_text_forms(dir, "v");
+/// Every part holding `col` labels it `server_text`, and at least one does.
+fn assert_variant_text_form(dir: &std::path::Path, col: &str) {
+    let forms = text_forms(dir, col);
     assert!(
         !forms.is_empty() && forms.iter().all(|f| f.as_deref() == Some("server_text")),
-        "v: rivet.text_form per part: {forms:?}"
+        "{col}: rivet.text_form per part: {forms:?}"
     );
+}
+
+/// The variant column says `server_text` in every part; the columns beside it carry no label.
+fn assert_variant_labelled(dir: &std::path::Path) {
+    assert_variant_text_form(dir, "v");
     for col in ["id", "x", "s"] {
-        let beside = variant_text_forms(dir, col);
+        let beside = text_forms(dir, col);
         assert!(
             !beside.is_empty() && beside.iter().all(Option::is_none),
             "{col}: rivet.text_form per part: {beside:?}"
         );
     }
+}
+
+/// A further run of `rig` exits 0 and reports no schema drift and no label migration.
+fn assert_rerun_is_silent(rig: &Rig) {
+    let out = rig.run_with_env("RUST_LOG", "info");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("schema drift"), "{err}");
+    assert!(!err.contains("is now delivered as"), "{err}");
 }
 
 #[test]
@@ -845,13 +853,14 @@ fn a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_bas
     let dir = rig.out_dir();
     assert_variant_values("rivet-mssql-1", &table, &dir);
     assert_variant_labelled(&dir);
+    assert_rerun_is_silent(&rig);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
 fn a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type() {
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant_lbl", VARIANT_COLS, |r, _| {
-        r.no_oracle(VARIANT_NO_ORACLE)
+        variant_oracle_off(r)
     });
     sc.rig.run_ok();
     let table = sc.table.clone();
@@ -863,6 +872,39 @@ fn a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base
     let dir = sc.rig.out_dir();
     assert_variant_values("rivet-mssql-cdc-1", &table, &dir);
     assert_variant_labelled(&dir);
+    assert_rerun_is_silent(&sc.rig);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn a_cdc_snapshot_of_rows_present_before_the_first_run_labels_sql_variant_on_both_legs() {
+    let mut sc = CdcScenario::mssql_with("mssql_cdc_variant_snap", VARIANT_COLS, |r, _| {
+        variant_oracle_off(r)
+    });
+    let table = sc.table.clone();
+    let inserts = variant_inserts(&table);
+    let (before, after) = inserts.split_at(inserts.len() / 2);
+    for sql in before {
+        sc.sql(sql);
+    }
+    sc.settle();
+    sc.rig.run_ok();
+    let dir = sc.rig.out_dir();
+    let snapshot_parts = text_forms(&dir, "v");
+    assert!(!snapshot_parts.is_empty(), "the snapshot leg wrote no part");
+    assert_variant_text_form(&dir, "v");
+    for sql in after {
+        sc.sql(sql);
+    }
+    sc.settle();
+    sc.rig.run_ok();
+    assert!(
+        text_forms(&dir, "v").len() > snapshot_parts.len(),
+        "the stream leg wrote no part beside the snapshot's"
+    );
+    assert_variant_values("rivet-mssql-cdc-1", &table, &dir);
+    assert_variant_labelled(&dir);
+    assert_rerun_is_silent(&sc.rig);
 }
 
 #[test]
@@ -879,7 +921,7 @@ fn a_columns_text_declaration_on_a_sql_variant_column_still_delivers_the_text_un
     rig.run_ok();
     let dir = rig.out_dir();
     assert_variant_values("rivet-mssql-1", &table, &dir);
-    assert_eq!(variant_text_forms(&dir, "v"), vec![None]);
+    assert_eq!(text_forms(&dir, "v"), vec![None]);
 }
 
 #[test]
@@ -905,7 +947,7 @@ fn a_sql_variant_column_a_previous_release_wrote_is_not_drift_under_fail_and_kee
     );
     let dir = rig.out_dir();
     assert_variant_values("rivet-mssql-1", &table, &dir);
-    assert_eq!(variant_text_forms(&dir, "v"), vec![None]);
+    assert_eq!(text_forms(&dir, "v"), vec![None]);
     for part in files_under(&dir) {
         std::fs::remove_file(part).expect("clear the previous release's parts");
     }
@@ -915,11 +957,7 @@ fn a_sql_variant_column_a_previous_release_wrote_is_not_drift_under_fail_and_kee
     assert!(!err.contains("type changed"), "{err}");
     assert!(!err.contains("schema changed"), "{err}");
     assert_variant_values("rivet-mssql-1", &table, &dir);
-    let forms = variant_text_forms(&dir, "v");
-    assert!(
-        !forms.is_empty() && forms.iter().all(|f| f.as_deref() == Some("server_text")),
-        "v: rivet.text_form per part: {forms:?}"
-    );
+    assert_variant_text_form(&dir, "v");
 }
 
 const VARIANT_WAREHOUSE_BUCKET: &str = "rivet-qa-clickhouse-load";
@@ -935,14 +973,14 @@ fn variant_table() -> (String, MssqlTable) {
     (table, guard)
 }
 
-/// The text rivet delivers for every row as `id|text`, with `NULL` for the NULL variant.
-fn variant_expected() -> Vec<String> {
-    let mut rows: Vec<String> = variant_cases()
+/// The text rivet delivers for every row as `(id, text)`, with `None` for the NULL variant.
+fn variant_expected() -> Vec<(String, Option<String>)> {
+    let mut rows: Vec<(String, Option<String>)> = variant_cases()
         .iter()
         .enumerate()
-        .map(|(i, (_, _, text))| format!("{}|{text}", i + 1))
+        .map(|(i, (_, _, text))| ((i + 1).to_string(), Some(text.clone())))
         .collect();
-    rows.push("100|NULL".to_string());
+    rows.push(("100".to_string(), None));
     rows
 }
 
@@ -970,18 +1008,12 @@ fn a_labelled_sql_variant_column_loads_into_clickhouse_with_the_delivered_text_o
     rig.run_ok();
     rig.load_ok(&[], &[(VARIANT_CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
     let rows = clickhouse_rows_json(&format!(
-        "SELECT id, ifNull(v, 'NULL') FROM {}.{table} ORDER BY id FORMAT JSONCompact",
+        "SELECT id, v FROM {}.{table} ORDER BY id FORMAT JSONCompact",
         db.0
     ));
-    let got: Vec<String> = rows
+    let got: Vec<(String, Option<String>)> = rows
         .iter()
-        .map(|r| {
-            format!(
-                "{}|{}",
-                r[0].clone().unwrap_or_default(),
-                r[1].clone().unwrap_or_default()
-            )
-        })
+        .map(|r| (r[0].clone().unwrap_or_default(), r[1].clone()))
         .collect();
     assert_eq!(got, variant_expected(), "clickhouse: the text as delivered");
 }
@@ -1001,18 +1033,12 @@ fn a_labelled_sql_variant_column_loads_into_bigquery_with_the_delivered_text_of_
     rig.run_ok();
     rig.load_ok(&[], &[]);
     let rows = bq.read_bq_rows(&format!(
-        "SELECT id, IFNULL(v, 'NULL') AS v FROM `{}.{}.{table}` ORDER BY id",
+        "SELECT id, v FROM `{}.{}.{table}` ORDER BY id",
         bq.project, bq.dataset
     ));
-    let got: Vec<String> = rows
+    let got: Vec<(String, Option<String>)> = rows
         .iter()
-        .map(|r| {
-            format!(
-                "{}|{}",
-                json_text(&r["id"]).unwrap_or_default(),
-                json_text(&r["v"]).unwrap_or_default()
-            )
-        })
+        .map(|r| (json_text(&r["id"]).unwrap_or_default(), json_text(&r["v"])))
         .collect();
     assert_eq!(got, variant_expected(), "bigquery: the text as delivered");
 }

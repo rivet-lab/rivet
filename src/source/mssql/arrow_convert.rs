@@ -60,7 +60,7 @@ fn utf8_is_rendered(ct: ColumnType) -> bool {
         )
 }
 
-/// A cell rendered as text (ISO temporals, exact decimals, lowercase hex bytes); `None` for SQL NULL.
+/// A cell rendered as text (date and time with a space, exact decimals, lowercase hex bytes); `None` for SQL NULL.
 pub(crate) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
     const DAYS_TO_1900: i64 = 693_595;
     const NANOS_PER_DAY: i128 = 86_400_000_000_000;
@@ -1642,7 +1642,7 @@ mod tests {
         assert_eq!(cell_text(&ColumnData::Xml(None)), None);
     }
 
-    /// Every base type a `sql_variant` or UDT can carry renders as SQL Server's own ISO text.
+    /// Every base type a `sql_variant` can carry renders as the text pinned here.
     #[test]
     fn a_variant_cell_renders_each_base_type_as_text() {
         use tiberius::numeric::Numeric;
