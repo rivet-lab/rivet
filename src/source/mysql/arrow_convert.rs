@@ -193,7 +193,7 @@ pub(super) fn mysql_type_to_rivet(col: &mysql::Column) -> RivetType {
     }
 }
 
-/// The mapping of a MySQL column; a date or time stamp column that can hold a zero or partial date is `compatible`, never `exact`, and an undeclared spatial column is delivered as the hex of its standard WKB.
+/// The mapping of a MySQL column; a date or time stamp column that can hold a zero or partial date is `compatible`, never `exact`, and a spatial column, undeclared or declared text, is delivered as the hex of its standard WKB.
 pub(crate) fn mysql_mapping(source: &SourceColumn, rivet: RivetType) -> TypeMapping {
     let temporal = matches!(rivet, RivetType::Date | RivetType::Timestamp { .. })
         && matches!(
@@ -211,7 +211,9 @@ pub(crate) fn mysql_mapping(source: &SourceColumn, rivet: RivetType) -> TypeMapp
         mapping = mapping.with_text(crate::types::TextForm::TimeBeyondDay);
     }
     if source.native_type == MYSQL_GEOMETRY_NATIVE
-        && matches!(mapping.rivet_type, RivetType::Unsupported { .. })
+        && (matches!(mapping.rivet_type, RivetType::Unsupported { .. })
+            || matches!(mapping.rivet_type, RivetType::Text | RivetType::String)
+                && seeded!("mysql-spatial-override-raw-bytes", false, true))
     {
         mapping = mapping.with_text(crate::types::TextForm::HexWkb);
     }
