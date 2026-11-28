@@ -394,6 +394,7 @@ pub fn refusal_message(
             "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
         )
         }
+        RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
@@ -928,6 +929,27 @@ mod tests {
         assert!(named(Engine::Postgres, "interval", &RivetType::Interval));
         assert!(named(Engine::Mysql, "datetime", &us_stamp()));
         assert!(named(Engine::Oracle, "TIMESTAMP", &us_stamp()));
+    }
+
+    #[test]
+    fn a_json_refusal_over_a_never_json_type_without_the_text_remedy_says_remove_the_override() {
+        for (engine, native, src) in [
+            (Engine::Postgres, "uuid", RivetType::Uuid),
+            (Engine::Postgres, "date", RivetType::Date),
+            (Engine::Mssql, "datetime2", us_stamp()),
+            (
+                Engine::Mssql,
+                "datetimeoffset",
+                ts(TimeUnit::Microsecond, true),
+            ),
+        ] {
+            let said = refusal_message(engine, "v", native, &src, &RivetType::Json);
+            assert!(
+                said.ends_with("and its text is never JSON. Instead: remove the override."),
+                "{engine:?} {native}: {said}"
+            );
+            assert!(!said.contains("CAST"), "{engine:?} {native}: {said}");
+        }
     }
 
     #[test]
