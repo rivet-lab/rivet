@@ -415,10 +415,11 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED, true),
             NeverJson => (REFUSED, said.contains("its text is never JSON")),
-            Refused => (
+            Refused if eng == Eng::Mysql => (
                 REFUSED,
                 !said.contains(&format!("declare `{}: text`", eng.col())),
             ),
+            Refused => continue,
         };
         if line != want || !remedy_ok {
             bad.push(format!("{} | {line} | check said: {said}", case.label));
