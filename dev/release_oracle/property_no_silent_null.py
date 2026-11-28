@@ -162,7 +162,7 @@ def family(native: str, delivery: str, engine: str = "") -> str:
     return "other"
 
 
-TEMPORAL = re.compile(r"(DATE|TIMESTAMPTZ|TIMESTAMP|DATETIME2|DATETIME|SMALLDATETIME|DATETIMEOFFSET)(\(\d\))?( WITH (LOCAL )?TIME ZONE)?( NULL)?")
+TEMPORAL = re.compile(r"(DATE|TIMESTAMPTZ|TIMESTAMP|DATETIME2|DATETIME|SMALLDATETIME|DATETIMEOFFSET|TIMETZ|TIME)(\(\d\))?( WITH(OUT)? (LOCAL )?TIME ZONE)?( NULL)?")
 
 
 ZERO_DATE_LIT = re.compile(r"'(0000-00-00|\d{4}-00-\d\d|\d{4}-\d\d-00)( [0-9:.]+)?'")
@@ -339,11 +339,13 @@ def _cut_fraction(exp: str, digits: int) -> str:
     return _FRACTION.sub(lambda m: m[1] + (f".{m[2][:digits]}" if digits else ""), exp, count=1)
 
 
-def honest_narrowing(engine: str, native: str, target: str, lit: str, got) -> bool:
-    """Whether a changed temporal value is its source value cut to the target's precision; a source that is not temporal has no bound."""
+def honest_narrowing(engine: str, native: str, target: str, lit: str, got) -> bool | None:
+    """Whether a changed temporal value is its source value cut to the target precision; None when the native is no temporal type this rule can judge."""
+    if not TEMPORAL.fullmatch(native.upper()):
+        return None
     exp = parse_lit(engine, lit)
-    if not (TEMPORAL.fullmatch(native.upper()) and isinstance(exp, str)):
-        return True
+    if not isinstance(exp, str):
+        return False
     digits = NARROWED_DIGITS.get(target)
     cuts = [_cut_fraction(exp, k) for k in ([digits] if digits is not None else range(10))]
     if digits is None:
@@ -352,9 +354,10 @@ def honest_narrowing(engine: str, native: str, target: str, lit: str, got) -> bo
 
 
 def excused_by_fidelity(engine: str, wrong: list[tuple[str, object]], fidelity: str, native: str = "", target: str = "none") -> bool:
-    """A changed value is declared lossy by the column's fidelity, when it is an honest narrowing of its source value and the source literal is not server truth (a spatial value)."""
-    return fidelity in ("lossy", "logical_string", "unsupported") and not any(isinstance(parse_lit(engine, l), Spatial) for l, _ in wrong) \
-        and all(honest_narrowing(engine, native, target, l, g) for l, g in wrong)
+    """A changed value is declared by the column's fidelity: under lossy only as the source cut to the target precision, so a native this rule cannot judge is never excused; logical_string and unsupported keep the excuse for a native with no bound."""
+    if fidelity not in ("lossy", "logical_string", "unsupported") or any(isinstance(parse_lit(engine, l), Spatial) for l, _ in wrong):
+        return False
+    return all(v if (v := honest_narrowing(engine, native, target, l, g)) is not None else fidelity != "lossy" for l, g in wrong)
 
 
 def parse_lit(engine: str, lit: str):
@@ -1356,7 +1359,14 @@ def narrowing_self_test() -> None:
         assert not excused_by_fidelity("oracle", [(ns9, bad)], "lossy", "TIMESTAMP(9)", "timestamp"), f"a lossy column does not excuse {bad!r}"
         assert not excused_by_fidelity("oracle", [(ns9, bad)], "lossy", "TIMESTAMP(9)", "none"), f"a lossy column with no override does not excuse {bad!r}"
     assert not excused_by_fidelity("oracle", [(ns9, cut)], "exact", "TIMESTAMP(9)", "timestamp")
-    assert excused_by_fidelity("mysql", [("'abc'", 3)], "lossy", "VARCHAR(3)", "int4"), "a source with no temporal bound keeps the fidelity excuse"
+    t7 = "'12:34:56.1234567'"
+    for got in (dtime(12, 34, 56, 123456), timedelta(hours=12, minutes=34, seconds=56, microseconds=123456)):
+        assert excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), got
+    for got in (dtime(17, 34, 56, 123456), dtime(12, 34, 56, 123457), dtime(0, 0), "garbage", 7):
+        assert not excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), f"a lossy TIME does not excuse {got!r}"
+    for native in ("INTERVAL", "INTERVAL DAY TO SECOND", "TIMESTAMP[]", "_TIMESTAMP", "VARCHAR(3)", "NUMBER(10,2)"):
+        assert not excused_by_fidelity("postgres", [("'1'", "x")], "lossy", native, "none"), f"a lossy {native} has no bound and is not excused"
+    assert excused_by_fidelity("postgres", [("'1'", "x")], "logical_string", "INTERVAL", "none"), "logical_string keeps the excuse for a native with no bound"
 
 
 def self_test() -> None:
