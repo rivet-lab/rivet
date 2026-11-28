@@ -508,6 +508,19 @@ fn first_timestamp_scale(idx: usize, rows: &[Row]) -> Option<u8> {
     })
 }
 
+/// The cell's nanoseconds, or the refusal worded for its type: a `datetimeoffset` loses its offset on a CDC stream, any other date-time does not.
+fn cell_nanos_or_refuse(row: &Row, idx: usize, dt: NaiveDateTime, column: &str) -> Result<i64> {
+    let source = match cell(row, idx) {
+        Some(ColumnData::DateTimeOffset(_)) => seeded!(
+            "mssql-offset-nanos-refusal-advises-text",
+            NanosSource::Mssql,
+            NanosSource::MssqlOffset
+        ),
+        _ => NanosSource::Mssql,
+    };
+    timestamp_nanos_or_refuse(dt, source, column)
+}
+
 /// The UTC instant of a `datetime2` / `datetimeoffset` cell, or a coded mismatch when the cell is neither.
 fn utc_instant(
     row: &Row,
@@ -845,7 +858,7 @@ fn build_array(
                     Some(dt) => match seeded!(
                         "mssql-ns-override-out-of-range-null",
                         dt.and_utc().timestamp_nanos_opt(),
-                        Some(timestamp_nanos_or_refuse(dt, NanosSource::Mssql, column)?)
+                        Some(cell_nanos_or_refuse(row, idx, dt, column)?)
                     ) {
                         Some(ns) => b.append_value(ns),
                         None => b.append_null(),
@@ -2345,6 +2358,43 @@ mod error_code_tests {
                 }
             }
         }
+    }
+
+    /// A nanosecond refusal over a `datetimeoffset` says what `text` and `timestamp_tz` keep on a stream-only CDC export; over a `datetime2` it does not.
+    #[test]
+    fn the_nanosecond_refusal_says_what_a_stream_only_export_keeps_only_over_a_datetimeoffset() {
+        use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
+        let dt2 = DateTime2::new(Date::new(839_692), Time::new(1, 7));
+        let ts = |tz: Option<&str>| DataType::Timestamp(TimeUnit::Nanosecond, tz.map(Into::into));
+        let refusal = |ty: ColumnType, data: ColumnData<'static>, tz: Option<&str>| {
+            let schema = Arc::new(Schema::new(vec![Field::new("v", ts(tz), true)]));
+            let rows = [Row::builder().column("v", ty, data).build()];
+            let err = mssql_rows_to_record_batch(&schema, &rows, None, &ColumnOverrides::new())
+                .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+            format!("{err:#}")
+        };
+        let plain = refusal(
+            ColumnType::Datetime2,
+            ColumnData::DateTime2(Some(dt2)),
+            None,
+        );
+        assert!(
+            plain.contains("`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline)"),
+            "{plain}"
+        );
+        let offset = refusal(
+            ColumnType::DatetimeOffsetn,
+            ColumnData::DateTimeOffset(Some(DateTimeOffset::new(dt2, 120))),
+            Some("UTC"),
+        );
+        assert!(
+            offset.ends_with(
+                "`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
+            ),
+            "{offset}"
+        );
+        assert!(!plain.contains("without its offset"), "{plain}");
     }
 
     /// A native column (no `columns:` override) whose cell the builder cannot read is an internal stop, never a blame on the operator.
