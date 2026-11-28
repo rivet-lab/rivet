@@ -252,6 +252,14 @@ type SpatialCells = std::collections::BTreeMap<i64, Vec<Vec<Option<String>>>>;
 
 /// Every spatial cell the parts under `dir` hold by id, with the `rivet.text_form` of each spatial column of each part.
 fn parquet_cdc_cells(dir: &std::path::Path) -> (SpatialCells, Vec<Option<String>>) {
+    parquet_cdc_cells_of(dir, &SPATIAL)
+}
+
+/// The cells of the columns `cols` the parts under `dir` hold by id, with the `rivet.text_form` of each.
+fn parquet_cdc_cells_of(
+    dir: &std::path::Path,
+    cols: &[&str],
+) -> (SpatialCells, Vec<Option<String>>) {
     use arrow::array::{Array, AsArray};
     let mut cells = SpatialCells::default();
     let mut forms = Vec::new();
@@ -264,11 +272,11 @@ fn parquet_cdc_cells(dir: &std::path::Path) -> (SpatialCells, Vec<Option<String>
     dirs.dedup();
     for d in dirs {
         for b in read_all_parts(&d) {
-            if b.column_by_name("g").is_none() {
+            if b.column_by_name(cols[0]).is_none() {
                 continue;
             }
             let schema = b.schema();
-            forms = SPATIAL
+            forms = cols
                 .iter()
                 .map(|s| {
                     schema
@@ -286,7 +294,7 @@ fn parquet_cdc_cells(dir: &std::path::Path) -> (SpatialCells, Vec<Option<String>
             .unwrap();
             let ids = ids.as_primitive::<arrow::datatypes::Int64Type>().clone();
             for i in 0..b.num_rows() {
-                let row = SPATIAL
+                let row = cols
                     .iter()
                     .map(|s| {
                         let c = b.column_by_name(s).unwrap().as_string::<i32>();
@@ -770,22 +778,294 @@ fn a_spatial_value_is_held_to_the_value_ceiling_on_its_bytes_like_a_binary_colum
     assert!(err.contains("column 'g' has a single value of"), "{err}");
 }
 
-/// A json override of a GEOMETRYCOLLECTION column is refused by exit 5 with its coded error, naming the column.
+const ALL_SPATIAL: [(&str, &str); 8] = [
+    ("g", "GEOMETRY"),
+    ("p", "POINT"),
+    ("l", "LINESTRING"),
+    ("pg", "POLYGON"),
+    ("mp", "MULTIPOINT"),
+    ("ml", "MULTILINESTRING"),
+    ("mpg", "MULTIPOLYGON"),
+    ("gc", "GEOMETRYCOLLECTION"),
+];
+
+const ASCII_VALUES: [&str; 8] = [
+    "POINT(0 0)",
+    "POINT(2 2)",
+    "LINESTRING(0 0,2 2)",
+    "POLYGON((0 0,2 0,2 2,0 2,0 0))",
+    "MULTIPOINT((0 0),(2 2))",
+    "MULTILINESTRING((0 0,2 2),(2 2,0 0))",
+    "MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)))",
+    "GEOMETRYCOLLECTION(POINT(0 0),LINESTRING(0 0,2 2))",
+];
+
+/// A table of the 8 spatial types whose internal bytes are all ASCII (coordinates 0 and 2), so no value is refused as invalid UTF-8.
+fn seed_ascii_spatial(table: &str) -> MysqlTable {
+    let mut c = mysql_connect();
+    let cols = ALL_SPATIAL
+        .iter()
+        .map(|(n, t)| format!("{n} {t}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    c.query_drop(format!("CREATE TABLE {table} (id INT PRIMARY KEY, {cols})"))
+        .unwrap();
+    let guard = MysqlTable::adopt(table.to_string());
+    let values = ASCII_VALUES
+        .iter()
+        .map(|w| format!("ST_GeomFromText('{w}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    c.query_drop(format!("INSERT INTO {table} VALUES (1, {values})"))
+        .unwrap();
+    c.query_drop(format!(
+        "INSERT INTO {table} VALUES (2, {})",
+        ["NULL"; 8].join(", ")
+    ))
+    .unwrap();
+    guard
+}
+
+fn wkb_hex_of(table: &str, col: &str) -> Vec<Option<String>> {
+    shapes_from_the_server(table, col)
+}
+
+fn text_form_of(dir: &std::path::Path, col: &str) -> Option<String> {
+    read_all_parts(dir)
+        .first()
+        .unwrap()
+        .schema()
+        .field_with_name(col)
+        .unwrap()
+        .metadata()
+        .get("rivet.text_form")
+        .cloned()
+}
+
+/// A column of any of the 8 spatial types declared `text` is delivered as the standard-WKB hex of an undeclared column, labelled hex_wkb, in parquet and csv.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn a_json_override_of_a_geometrycollection_is_refused_by_code_with_exit_5() {
+fn a_text_override_of_every_spatial_type_delivers_the_servers_wkb_hex_in_parquet_and_csv() {
     require_alive(LiveService::Mysql);
-    let table = unique_name("mysql_spatial_json_gc");
-    let _guard = create_and_seed(&table);
-    let rig = rig(&table).export_line("columns: {gc: json}");
-    let out = rig.run();
-    assert_refused(
-        &out,
-        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let table = unique_name("mysql_spatial_text");
+    let _guard = seed_ascii_spatial(&table);
+    for (col, _) in ALL_SPATIAL {
+        let want = wkb_hex_of(&table, col);
+        assert_eq!(want.len(), 2, "{col}: {want:?}");
+        for format in ["parquet", "csv"] {
+            let rig = rig(&table)
+                .query(&format!("SELECT id, {col} FROM {table}"))
+                .export_line(&format!("columns: {{{col}: text}}"))
+                .with_format(format);
+            rig.run_ok();
+            if format == "parquet" {
+                assert_eq!(dir_parquet_display(&rig.out_dir(), col), want, "{col}");
+                assert_eq!(
+                    text_form_of(&rig.out_dir(), col).as_deref(),
+                    Some("hex_wkb"),
+                    "{col}"
+                );
+            } else {
+                let got: Vec<Option<String>> = read_csv(&rig.out_dir())
+                    .into_iter()
+                    .map(|r| r[1].clone())
+                    .collect();
+                assert_eq!(got, want, "{col} csv");
+            }
+        }
+    }
+}
+
+/// A column of any of the 8 spatial types declared `json` is refused by its coded wire mismatch by `check` and by the run alike, and nothing is written.
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_json_override_of_every_spatial_type_is_refused_by_code_before_any_write() {
+    require_alive(LiveService::Mysql);
+    let table = unique_name("mysql_spatial_json");
+    let _guard = seed_ascii_spatial(&table);
+    for (col, _) in ALL_SPATIAL {
+        let name = unique_name("mysql_spatial_json_export");
+        let rig = Rig::mysql_batch(&name)
+            .query(&format!("SELECT id, {col} FROM {table}"))
+            .export_line(&format!("columns: {{{col}: json}}"));
+        let out = rig.out_dir();
+        let said = crate::check_override_wire::check_and_run_refuse_alike_by(
+            rig,
+            &name,
+            Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
+        );
+        assert!(
+            said.contains(&format!("column `{col}` is geometry")),
+            "{said}"
+        );
+        assert!(
+            said.contains("Instead: declare `text` (the standard WKB as lowercase hex, the form an undeclared column has) or `binary` (MySQL's internal bytes), or remove the override."),
+            "{said}"
+        );
+        assert_eq!(parquet_parts(&out), 0, "{col}: a refused run wrote a part");
+    }
+}
+
+/// `binary` over a spatial column keeps delivering the internal bytes the server holds.
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_binary_override_of_every_spatial_type_delivers_the_internal_bytes() {
+    require_alive(LiveService::Mysql);
+    let table = unique_name("mysql_spatial_binary");
+    let _guard = seed_ascii_spatial(&table);
+    for (col, _) in ALL_SPATIAL {
+        let held: Vec<Option<String>> = mysql_connect()
+            .query(format!("SELECT HEX({col}) FROM {table} ORDER BY id"))
+            .unwrap();
+        let rig = rig(&table)
+            .no_oracle(
+                "spatial: a binary override delivers the internal bytes the test reads as HEX(col)",
+            )
+            .query(&format!("SELECT id, {col} FROM {table}"))
+            .export_line(&format!("columns: {{{col}: binary}}"));
+        rig.run_ok();
+        let got: Vec<_> = dir_parquet_display(&rig.out_dir(), col)
+            .into_iter()
+            .map(|v| v.map(|v| v.to_ascii_uppercase()))
+            .collect();
+        assert_eq!(got, held, "{col}");
+    }
+}
+
+/// A stream whose spatial column is declared `text` delivers the batch's hex_wkb from the snapshot and from the binlog, and one declared `json` is refused by code.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_cdc_run_over_a_spatial_column_declared_text_delivers_wkb_hex_and_json_is_refused() {
+    let table = unique_name("mysql_spatial_cdc_decl");
+    let _guard = MysqlCdcTable(table.clone());
+    let mut c = cdc_conn();
+    let cols = ALL_SPATIAL
+        .iter()
+        .map(|(n, t)| format!("{n} {t}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    c.query_drop(format!("CREATE TABLE {table} (id INT PRIMARY KEY, {cols})"))
+        .unwrap();
+    let values = |id: i32| {
+        let v = ASCII_VALUES
+            .iter()
+            .map(|w| format!("ST_GeomFromText('{w}')"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("INSERT INTO {table} VALUES ({id}, {v})")
+    };
+    c.query_drop(values(1)).unwrap();
+    let declared = ALL_SPATIAL
+        .iter()
+        .map(|(n, _)| format!("{n}: text"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rig = Rig::mysql_cdc(&table)
+        .cdc("initial: snapshot")
+        .export_line(&format!("columns: {{{declared}}}"));
+    rig.run_ok();
+    c.query_drop(values(2)).unwrap();
+    rig.run_ok();
+    let cols: Vec<&str> = ALL_SPATIAL.iter().map(|(n, _)| *n).collect();
+    let want: Vec<String> = cols
+        .iter()
+        .map(|n| {
+            c.query_first::<String, _>(format!(
+                "SELECT LOWER(HEX(ST_AsBinary({n}))) FROM {table} WHERE id = 1"
+            ))
+            .unwrap()
+            .unwrap()
+        })
+        .collect();
+    let (got, _) = parquet_cdc_cells_of(&rig.out_dir(), &cols);
+    assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
+    for (id, rows) in &got {
+        for row in rows {
+            let row: Vec<_> = row.iter().map(|v| v.clone().unwrap()).collect();
+            assert_eq!(row, want, "id {id}");
+        }
+    }
+    let refused_table = unique_name("mysql_spatial_cdc_json");
+    let _g2 = MysqlCdcTable(refused_table.clone());
+    c.query_drop(format!(
+        "CREATE TABLE {refused_table} (id INT PRIMARY KEY, gc GEOMETRYCOLLECTION)"
+    ))
+    .unwrap();
+    c.query_drop(format!(
+        "INSERT INTO {refused_table} VALUES (1, ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'))"
+    ))
+    .unwrap();
+    let json = Rig::mysql_cdc(&refused_table)
+        .cdc("initial: snapshot")
+        .export_line("columns: {gc: json}");
+    let said = json.run_expect_fail();
     assert!(
-        stderr.contains("`gc`"),
-        "the refusal names the column: {stderr}"
+        said.contains("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"),
+        "{said}"
+    );
+    assert!(said.contains("`gc`"), "{said}");
+    assert!(
+        files_under(&json.out_dir())
+            .iter()
+            .all(|f| f.extension().is_none_or(|x| x != "parquet")),
+        "a refused run wrote a part"
+    );
+}
+
+/// A stream the previous release ran with a spatial column declared `text` keeps its rows, reads no drift under `fail`, and delivers the standard hex from the upgrade on.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_PREV_RELEASE_BIN"]
+fn a_cdc_stream_a_previous_release_ran_over_a_spatial_column_declared_text_continues_in_wkb_hex() {
+    let table = unique_name("mysql_spatial_cdc_up");
+    let _guard = MysqlCdcTable(table.clone());
+    let mut c = cdc_conn();
+    c.query_drop(format!(
+        "CREATE TABLE {table} (id INT PRIMARY KEY, g GEOMETRY)"
+    ))
+    .unwrap();
+    c.query_drop(format!(
+        "INSERT INTO {table} VALUES (1, ST_GeomFromText('POINT(2 2)'))"
+    ))
+    .unwrap();
+    let rig = Rig::mysql_cdc(&table)
+        .no_oracle(
+            "spatial: the previous release delivered a declared text as the server's raw SRID and WKB bytes, which the oracle reads as a disagreement with the source",
+        )
+        .cdc("initial: snapshot")
+        .export_line(CDC_DRIFT_FAIL)
+        .export_line("columns: {g: text}");
+    let Some(old) = rig.as_previous_release() else {
+        return;
+    };
+    let first = old.run();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let (before, _) = parquet_cdc_cells_of(&rig.out_dir(), &["g"]);
+    c.query_drop(format!(
+        "INSERT INTO {table} VALUES (2, ST_GeomFromText('POINT(2 2)'))"
+    ))
+    .unwrap();
+    let mine = rig.run();
+    let err = String::from_utf8_lossy(&mine.stderr);
+    assert_eq!(mine.status.code(), Some(0), "{err}");
+    assert!(!err.contains("schema changed"), "{err}");
+    let want = c
+        .query_first::<String, _>(format!(
+            "SELECT LOWER(HEX(ST_AsBinary(g))) FROM {table} WHERE id = 2"
+        ))
+        .unwrap()
+        .unwrap();
+    let (after, _) = parquet_cdc_cells_of(&rig.out_dir(), &["g"]);
+    assert_eq!(
+        after[&1], before[&1],
+        "a row written before the upgrade is not rewritten"
+    );
+    assert_eq!(
+        after[&2],
+        vec![vec![Some(want)]],
+        "a row streamed after the upgrade is the standard hex"
     );
 }

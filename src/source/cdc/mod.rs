@@ -1320,10 +1320,17 @@ pub(crate) fn retype_for_stream(
         m.source_native_type.clone(),
         m.nullable,
     );
-    plan_cdc_delivery(
-        crate::types::TypeMapping::from_source(&source, target.clone()),
-        true,
-    )
+    let declared = crate::types::TypeMapping::from_source(&source, target.clone());
+    let declared = match (&m.delivery, target) {
+        (
+            crate::types::Delivery::Text(crate::types::TextForm::HexWkb),
+            crate::types::RivetType::Text | crate::types::RivetType::String,
+        ) if seeded!("mysql-spatial-override-raw-bytes", false, true) => {
+            declared.with_text(crate::types::TextForm::HexWkb)
+        }
+        _ => declared,
+    };
+    plan_cdc_delivery(declared, true)
 }
 
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
@@ -1341,7 +1348,7 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// An integer override over a numeric, float or text column is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1353,13 +1360,14 @@ pub(crate) fn refuse_by_override_table(
         .iter()
         .filter_map(|m| {
             let target = overrides.get(&m.column_name)?;
-            matches!(
+            (matches!(
                 (&m.rivet_type, target),
                 (
                     T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
-            )
+            ) || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
+                && seeded!("mysql-spatial-override-raw-bytes", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
         })
         .collect();
