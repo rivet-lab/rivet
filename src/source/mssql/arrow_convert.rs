@@ -2282,9 +2282,9 @@ mod error_code_tests {
         }
     }
 
-    /// A nanosecond refusal over a `datetimeoffset` does not advise `text` for a stream-only CDC export; over a `datetime2` it keeps that advice.
+    /// A nanosecond refusal over a `datetimeoffset` says what `text` and `timestamp_tz` keep on a stream-only CDC export; over a `datetime2` it does not.
     #[test]
-    fn the_nanosecond_refusal_advises_text_for_a_stream_only_export_only_over_a_datetime2() {
+    fn the_nanosecond_refusal_says_what_a_stream_only_export_keeps_only_over_a_datetimeoffset() {
         use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
         let dt2 = DateTime2::new(Date::new(839_692), Time::new(1, 7));
         let ts = |tz: Option<&str>| DataType::Timestamp(TimeUnit::Nanosecond, tz.map(Into::into));
@@ -2312,10 +2312,11 @@ mod error_code_tests {
         );
         assert!(
             offset.ends_with(
-                "`text` is for a batch export only: a CDC baseline refuses it, and a stream-only CDC export delivers a datetimeoffset as UTC text without its offset; a `mode: cdc` export declares `timestamp_tz`."
-            ) && !offset.contains("batch export and a stream-only CDC export"),
+                "`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
+            ),
             "{offset}"
         );
+        assert!(!plain.contains("without its offset"), "{plain}");
     }
 
     /// A native column (no `columns:` override) whose cell the builder cannot read is an internal stop, never a blame on the operator.
