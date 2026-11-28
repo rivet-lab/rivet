@@ -139,7 +139,7 @@ fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
         Text => &[
             I16, I32, I64, F32, F64, Dec, Date, Naive, Utc, Uuid, Text, Json,
         ],
-        Unsupported if native == Native::Spatial => &[Binary, Text],
+        Unsupported => &[Binary, Text],
         Enum | Json => &[Binary, Text, Json],
         Binary => &[Bool, Uuid, Binary, Text, Json],
         Date => &[Date, Naive, Utc, Text, Json],
@@ -819,6 +819,34 @@ mod tests {
                 !override_is_read(Engine::Mysql, "geometry", &geometry, &tgt),
                 "mysql geometry -> {}",
                 tgt.label()
+            );
+        }
+    }
+
+    #[test]
+    fn a_spatial_refusal_names_the_wkb_hex_remedy_and_no_other_refusal_does() {
+        let geometry = unsupported("geometry");
+        let spatial = refusal_message(Engine::Mysql, "g", "GEOMETRY", &geometry, &RivetType::Json);
+        assert!(
+            spatial.contains(
+                "Instead: declare `text` (the standard WKB as lowercase hex, the form an \
+                 undeclared column has) or `binary` (MySQL's internal bytes), or remove the override."
+            ),
+            "{spatial}"
+        );
+        for (engine, native, detected) in [
+            (Engine::Mysql, "bigint", RivetType::Int64),
+            (Engine::Mssql, "geometry", unsupported("geometry")),
+            (Engine::Postgres, "geometry", unsupported("geometry")),
+        ] {
+            let other = refusal_message(engine, "c", native, &detected, &RivetType::Json);
+            assert!(
+                other.contains("CAST the column"),
+                "{engine:?} {native}: {other}"
+            );
+            assert!(
+                !other.contains("lowercase hex"),
+                "{engine:?} {native}: {other}"
             );
         }
     }

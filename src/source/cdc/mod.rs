@@ -1618,6 +1618,34 @@ mod mod_decisions {
 
     /// A stream override is graded by the CDC cell builder, so a pair only the stream reads is delivered.
     #[test]
+    fn a_spatial_column_declared_text_keeps_the_wkb_hex_delivery_and_binary_does_not() {
+        use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TypeMapping};
+        let geometry = || {
+            TypeMapping::from_source(
+                &SourceColumn::simple("g", "geometry", true),
+                RivetType::Unsupported {
+                    native_type: "geometry".into(),
+                    reason: "no mapping".into(),
+                },
+            )
+            .with_text(TextForm::HexWkb)
+        };
+        let declared = |t: RivetType| [("g".to_string(), t)].into_iter().collect();
+        for target in [RivetType::Text, RivetType::String] {
+            let kept = retype_for_stream(geometry(), &declared(target.clone())).unwrap();
+            assert_eq!(
+                kept.delivery,
+                Delivery::Text(TextForm::HexWkb),
+                "{target:?}"
+            );
+            assert_eq!(kept.arrow_type, Some(arrow::datatypes::DataType::Utf8));
+        }
+        let raw = retype_for_stream(geometry(), &declared(RivetType::Binary)).unwrap();
+        assert_ne!(raw.delivery, Delivery::Text(TextForm::HexWkb));
+        assert_eq!(raw.arrow_type, Some(arrow::datatypes::DataType::Binary));
+    }
+
+    #[test]
     fn a_stream_override_is_graded_by_the_cell_builder_not_the_batch_table() {
         use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
         let time = || {
