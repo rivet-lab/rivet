@@ -59,7 +59,7 @@ stays per engine, in the engine's own decoder
 
 Types an engine carries alone stay in its own table: PostgreSQL `oid`, `timetz`, enums,
 arrays and the types it does not map; MySQL `bigint unsigned`, `bit`, `year`, `enum`,
-`set`; SQL Server `money`, `smallmoney`, `sql_variant`, CLR types. Within a shared
+`set`; SQL Server `money`, `smallmoney`, `sql_variant`, `xml`, CLR types. Within a shared
 kind the engine keeps its own reading: MySQL `time` beyond 24 hours and negative,
 SQL Server `time(7)` precision, Oracle interval units, PostgreSQL `interval` months,
 days and microseconds. MongoDB has no native-type
@@ -213,6 +213,14 @@ the declared type cannot read at all is a different case and is never `NULL`:
   under `int8`, a `TIME` under `text`, an integer under `date`) stops with
   `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1); the remedy is removing the
   override or a `CAST` in the export's `query:`. A source `NULL` stays `NULL`.
+- **MySQL spatial column** (`GEOMETRY`, `POINT`, `LINESTRING`, `POLYGON`,
+  `MULTIPOINT`, `MULTILINESTRING`, `MULTIPOLYGON`, `GEOMETRYCOLLECTION`) reads
+  `text` or `string` as the standard WKB in lowercase hex, the form an undeclared
+  column has (`rivet.text_form: hex_wkb`), and `binary` as MySQL's internal bytes.
+  Any other declaration (`json`, a number, a date) is refused at plan time with
+  `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any write, on a batch
+  export and on a CDC export alike; the remedy is `text`, `binary` or removing the
+  override.
 - **PostgreSQL** refuses the same mismatch at `check` with
   `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`; **SQL Server** and **Oracle** stop
   on the run (the table of outcomes per engine is pinned by
@@ -393,7 +401,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `varchar` / `text` | `string` / `text` | `Utf8` | escaped UTF-8 | | live matrix |
 | `json` | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | | live matrix |
 | `binary` / `varbinary` / `blob` | `binary` | `Binary` | hex in CSV | charset 63 / binary payload; under `columns: {c: string}` a value that is valid UTF-8 is delivered as that text and any other byte stops the run with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (declare `binary`, or select `HEX(c)` / `ST_AsText(c)`), never U+FFFD | type_roundtrip, live matrix |
-| `geometry` / `point` / `linestring` / `polygon` / `multipoint` / `multilinestring` / `multipolygon` / `geometrycollection` | `string` | `Utf8` | lowercase hex (`rivet.text_form: hex_wkb`) | the standard WKB of the value as lowercase hex, equal to `LOWER(HEX(ST_AsBinary(col)))`, batch and CDC; the SRID is not carried, so a value whose SRID is not 0 stops the run with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column: declare the column `binary` in `columns:` to carry MySQL's internal bytes (4-byte little-endian SRID, then WKB), or in a batch export select `ST_AsBinary(col)` and `ST_SRID(col)` in the query. A warehouse recovers the geometry from the text: BigQuery `ST_GEOGFROMWKB(x)`, Snowflake `TO_GEOMETRY(x)`, ClickHouse `readWKB*(unhex(x))` (25.8 or later; 24.8 has no `readWKB*`) | live (batch + CDC) |
+| `geometry` / `point` / `linestring` / `polygon` / `multipoint` / `multilinestring` / `multipolygon` / `geometrycollection` | `string` | `Utf8` | lowercase hex (`rivet.text_form: hex_wkb`) | the standard WKB of the value as lowercase hex, equal to `LOWER(HEX(ST_AsBinary(col)))`, batch and CDC; the SRID is not carried, so a value whose SRID is not 0 stops the run with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column: declare the column `binary` in `columns:` to carry MySQL's internal bytes (4-byte little-endian SRID, then WKB), or in a batch export select `ST_AsBinary(col)` and `ST_SRID(col)` in the query. A warehouse recovers the geometry from the text: BigQuery `ST_GEOGFROMWKB(x)`, Snowflake `TO_GEOMETRY(x)`, ClickHouse `readWKB*(unhex(x))` (`readWKBPoint` and its siblings exist on 26.8 and do not exist on 24.8, where the WKT readers `readWKT*` are the only ones; versions between were not measured) | live (batch + CDC) |
 | `bit(1)` | `bool` | `Boolean` | | | golden |
 | `bit(n)`, 1 < n <= 63 | `int64` | `Int64` | | avoids silent truncation | type_roundtrip |
 | `bit(64)` | `u_int64` → `UInt64` | `UInt64` | integer text | every value, including those with bit 63 set; `Int64` holds half of them | type_roundtrip |
@@ -433,7 +441,9 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `varbinary` / `binary` / `image` | `binary` | `Binary` | hex in CSV | | live matrix |
 | `uniqueidentifier` | `uuid` | `FixedSizeBinary(16)` + Parquet `LogicalType::Uuid` | canonical UUID text | native UUID downstream | live matrix |
 | `sql_variant` | `string` | `Utf8` | the value as text | the base value rendered as text: integers and exact decimals as digits, temporals as ISO (`CONVERT(…, 121)`), uuid upper-case, bytes lowercase hex, floats as the shortest round-trip form | live (batch + CDC) |
-| `hierarchyid` / `geometry` / `geography` (CLR UDTs) | `string` | `Utf8` | lowercase hex | the serialized UDT bytes as lowercase hex, equal to `CAST(col AS varbinary(max))` | live (batch + CDC) |
+| `hierarchyid` (CLR UDT) | `string` | `Utf8` | lowercase hex (`rivet.text_form: hex_bytes`) | the serialized bytes as lowercase hex, equal to `CAST(col AS varbinary(max))`, batch and CDC. The hex is not the `/1/2/` path text: select `c.ToString()` in the export's `query:` for that. It is delivered as text, so a hierarchyid column is refused as a `chunk_by_key` keyset key with `RIVET_PLAN_CHUNK_KEY_UNUSABLE` before the first write (an earlier release admitted it: it worked on a table smaller than `chunk_size` and failed once the table reached `chunk_size`); range-chunk an integer column or use `mode: full`. BigQuery recovers the bytes with `FROM_HEX(x)`, ClickHouse with `unhex(x)` | live (batch + CDC) |
+| `geometry` / `geography` (CLR UDTs) | `string` | `Utf8` | lowercase hex (`rivet.text_form: hex_bytes`) | the serialized UDT bytes as lowercase hex, equal to `CAST(col AS varbinary(max))`, batch and CDC; the SRID is inside the bytes. This is Microsoft's CLR serialization, not WKB, so a warehouse cannot read it as a geometry; a warehouse recovers the bytes: BigQuery `FROM_HEX(x)`, Snowflake `TO_BINARY(x, 'HEX')`, ClickHouse `unhex(x)`. For WKB, select it in the export's `query:`: `c.STAsBinary()` and `c.STSrid` (`STAsBinary()` drops Z and M, `c.AsBinaryZM()` keeps them; a curve type comes out with the ISO curve code, `c.STCurveToLine().STAsBinary()` gives plain WKB). A `columns: {c: text}` declaration delivers the same hex and carries no label | live (batch + CDC) |
+| `xml` | `string` | `Utf8` | the document as text | the server's own text, byte for byte equal to `CAST(col AS nvarchar(max))`: an XML declaration is dropped as the server drops it, CDATA arrives as escaped text, an attribute quote as `&quot;`, comments, processing instructions and `xml:space="preserve"` text as stored, an `xml` fragment as is, no byte-order mark; batch, the CDC baseline and the CDC stream deliver the same text; before 2026-11-25 the type was refused with `RIVET_TYPE_UNSAFE_MAPPING` (batch) or `SOURCE_CDC_CELL_UNSUPPORTED` (CDC) | live `live_mssql_xml` |
 | nullable / all-null | — | preserved | empty cells | | live matrix |
 
 Unmapped SQL Server types resolve to `Unsupported` and fail loudly at schema
@@ -494,8 +504,10 @@ CDC (change streams) emits the same two-column shape prefixed with the
 1. **Multi-dimensional arrays**: not in the type matrix; they fail at the read
    (`RIVET_SOURCE_VALUE_UNREPRESENTABLE`, exit 5) unless a `columns:` override maps
    them; declaring the column `text` delivers the server's own array text. A PostgreSQL type with no Arrow
-   mapping (ranges, `inet`, geometric types, PostGIS and the rest of the
-   PostgreSQL row above) is delivered as the server's text.
+   mapping (ranges, `inet`, geometric types and the rest of the PostgreSQL row above) is
+   delivered as the server's text, graded live. An extension type such as PostGIS `geometry`
+   takes the same path (an offline test pins it); no live cell reads one, because the stand
+   has no PostGIS.
 2. **Nullability**: every exported column is `OPTIONAL`; a source `NOT NULL`
    constraint is not propagated into the Parquet schema (ADR-0016, deferred to
    v0.8 Phase A).
@@ -523,7 +535,7 @@ CDC (change streams) emits the same two-column shape prefixed with the
 
    `timestamp_ns` / `timestamp_tz_ns` stay accepted and mean the same as the default.
    **Caveats (verified live 2026-06-07; the default now takes this path):**
-   - A value outside 1677-09-21 .. 2262-04-11 (Arrow's nanosecond range) is **refused**: the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, before any part is written. Declare the column `timestamp` / `timestamp_tz` (microseconds, full range). Before 0.33.0 such a value was written as NULL with exit 0; before this release a `datetime2(7)` landed at microseconds over the full range with no override.
+   - A value outside 1677-09-21 .. 2262-04-11 (Arrow's nanosecond range) is **refused**: the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, before any part is written. Declare `<column>: text` under `columns:` of a batch export to receive the server's own text of every value (`0001-01-01 00:00:00.1234567`, `9999-12-31 23:59:59.9999999 +00:00`); a stream-only CDC export receives the change stream's rendering of the value instead (a `datetime2(7)` with nine fraction digits, a `datetime` as `.996667`, a `datetimeoffset` shifted to UTC with its offset dropped: `2300-01-01 00:00:00.0000001 +02:00` arrives as `2299-12-31 22:00:00.000000100`). Or declare the column `timestamp` / `timestamp_tz` (microseconds, full range). Before 0.33.0 such a value was written as NULL with exit 0; before this release a `datetime2(7)` landed at microseconds over the full range with no override. A `mode: cdc` export whose pending baseline leg declares `text` over a SQL Server date-time is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any row, because the change stream renders the same cell in its own form. `text` is for a batch export and for a stream-only CDC export. Over a `datetimeoffset` a stream-only export delivers UTC text without the offset (`2300-01-01 00:00:00.0000001 +02:00` arrives as `2299-12-31 22:00:00.000000100`), and `text` is the only declaration there that keeps the instant to 100 ns: `timestamp_tz` keeps microseconds and drops a finer part silently (`2299-12-31T22:00:00Z`). A `mode: cdc` export that takes a baseline declares `timestamp_tz`, because `text` is refused on the baseline. For a `mode: cdc` export with a baseline, declare the column `timestamp` / `timestamp_tz` (microseconds, full range, on the baseline and the stream), or remove the declaration when no value is outside the nanosecond range, and the column's own type is delivered on both.
    - **DuckDB** — native `TIMESTAMP_NS`, fully lossless.
    - **Snowflake** — autoloads as `NUMBER(38,0)` (raw nanos); `TO_TIMESTAMP_NTZ(col, 9)`
      recovers a **lossless** `TIMESTAMP_NTZ` (it holds 9 digits — the 7th survives).
