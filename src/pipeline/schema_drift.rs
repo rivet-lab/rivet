@@ -130,7 +130,7 @@ pub(super) fn is_upgrade_label_migration(
     use crate::types::{Delivery, TextForm, build_arrow_field, rivet_type_to_arrow};
     let labelled = build_arrow_field(new).map(|f| format!("{:?}", f.data_type()));
     let already_labelled = old.is_some_and(|c| Some(&c.data_type) == labelled.as_ref());
-    if already_labelled && seeded!("schema-drift-label-migration-repeats", true, false) {
+    if already_labelled && seeded!("schema-drift-label-migration-repeats", false, true) {
         return false;
     }
     match new.delivery {
