@@ -1873,7 +1873,7 @@ seeds:
     switch: mysql-spatial-srid-dropped
     engines:
       postgres:
-        na: "a PostgreSQL geometry is the server's text and PostGIS has its own mapping; the MySQL spatial mapping does not run"
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
       mysql:
         cells:
           - a_spatial_value_with_an_srid_is_refused_by_code_with_its_remedies
@@ -1893,7 +1893,7 @@ seeds:
     switch: mysql-spatial-ceiling-on-hex
     engines:
       postgres:
-        na: "a PostgreSQL geometry is the server's text and PostGIS has its own mapping; the MySQL spatial mapping does not run"
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
       mysql:
         cells:
           - a_spatial_value_is_held_to_the_value_ceiling_on_its_bytes_like_a_binary_column
@@ -1904,6 +1904,27 @@ seeds:
         na: "a MongoDB document has no MySQL spatial column; the MySQL spatial mapping does not run"
       oracle:
         na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial mapping does not run"
+  - name: mysql-spatial-override-raw-bytes
+    class: "a MySQL spatial column declared `text` is delivered as the server's raw SRID-and-WKB bytes (NUL and control bytes in a text column) where an undeclared one is its WKB hex, and a column declared `json` is accepted and delivered as the same raw bytes, exit 0 on batch and on CDC"
+    history: "2026-11-28 - known_red audit of PR #1266: property_no_silent_null WRONG_VALUE and INTEGRITY_BLIND on the 8 spatial types; the override table let any override over an unsupported-detected column pass on MySQL, and a declared text kept no hex_wkb form"
+    scope: source
+    switch: mysql-spatial-override-raw-bytes
+    engines:
+      postgres:
+        na: "a PostgreSQL geometric type is the server's text and no PostGIS is installed; the MySQL spatial override rule does not run"
+      mysql:
+        cells:
+          - a_text_override_of_every_spatial_type_delivers_the_servers_wkb_hex_in_parquet_and_csv
+          - a_json_override_of_every_spatial_type_is_refused_by_code_before_any_write
+          - a_cdc_run_over_a_spatial_column_declared_text_delivers_wkb_hex_and_json_is_refused
+          - a_spatial_column_loads_into_clickhouse_as_the_servers_wkb_hex
+          - "lib:mysql_reads_a_spatial_column_as_text_or_bytes_only"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex_bytes under text; the MySQL spatial override rule does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial override rule does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial override rule does not run"
   - name: cdc-spatial-new-column-adopted
     class: "a spatial column added to a CDC stream is adopted into the schema baseline as an upgrade-label migration, so on_schema_drift fail and warn report no drift for a new column and the baseline gains it, exit 0"
     history: "2026-11-24 - verifier finding on the MySQL spatial change: the HexWkb arm of is_upgrade_label_migration migrated an absent column and the CDC path adopts absent columns; a pre-upgrade CDC baseline already holds the spatial column as Utf8 (measured with v0.32.2 and v0.33.0), so only a recorded unknown migrates"
@@ -1930,7 +1951,7 @@ seeds:
     switch: mysql-spatial-srid-prefix-kept
     engines:
       postgres:
-        na: "a PostgreSQL geometry is the server's text and PostGIS has its own mapping; the MySQL spatial mapping does not run"
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
       mysql:
         cells:
           - a_batch_parquet_export_delivers_every_spatial_type_as_the_servers_wkb_hex
@@ -1951,7 +1972,7 @@ seeds:
     switch: cdc-mysql-spatial-cell-unconverted
     engines:
       postgres:
-        na: "a PostgreSQL geometry is the server's text and PostGIS has its own mapping; the MySQL spatial mapping does not run"
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
       mysql:
         cells:
           - a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_and_binlog
@@ -5856,6 +5877,38 @@ seeds:
         na: "MySQL has no nanosecond builder: a timestamp_ns override is refused at the schema stage with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH before any value is read (seed override-without-builder-internal-stop), so no value reaches a nanosecond builder"
       mongo:
         na: "a document source has no declared column wire type and no builder takes a nanosecond override"
+  - name: mssql-offset-nanos-refusal-advises-text
+    class: "the SQL Server nanosecond refusal over a `datetimeoffset` is worded as the `datetime2` one, which does not say that a stream-only CDC export drops the offset and that `timestamp_tz` drops the sub-microsecond part silently"
+    history: "2026-11-28: the refusal text of the `datetime2` column was reused for `datetimeoffset`; on a stream-only export 2300-01-01 00:00:00.0000001 +02:00 arrives as 2299-12-31 22:00:00.000000100 under text and 2299-12-31T22:00:00Z under timestamp_tz"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-offset-nanos-refusal-advises-text
+        cells: [a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording]
+      postgres:
+        na: "PostgreSQL refuses a nanosecond override with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so no value reaches the nanosecond refusal"
+      mysql:
+        na: "MySQL has no nanosecond builder and no offset-carrying date-time type"
+      mongo:
+        na: "a document source has no declared column wire type and no builder takes a nanosecond override"
+      oracle:
+        na: "the Oracle nanosecond refusal is worded by NanosSource::Oracle, which names no CDC baseline and no stream-only advice"
+  - name: oracle-object-refusal-names-no-remedy
+    class: "the Oracle refusal of an object or collection column names a remedy rivet does not run, or none, so the operator cannot follow it"
+    history: "2026-11-28: the text said `select their attributes in a query:` and named nothing for a collection or an SDO_GEOMETRY; it now names the forms a live cell runs and the functions Oracle documents"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-object-refusal-names-no-remedy
+        cells: [an_object_or_collection_column_refusal_names_remedies_that_deliver]
+      postgres:
+        na: "a PostgreSQL composite or extension type is delivered as the server's text, not refused with this text"
+      mysql:
+        na: "MySQL has no object or collection column type"
+      mssql:
+        na: "a SQL Server CLR type is delivered as hex, not refused with this text"
+      mongo:
+        na: "a document source has no declared object column type"
   - name: mssql-text-over-datetime-refused
     class: "a SQL Server `datetime2`, `datetimeoffset`, `datetime` or `smalldatetime` column declared `text` under `columns:` is refused with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so a value past 1677..2262 that the refusal says to deliver as text has no remedy"
     history: "ADR-0038 CP1, owner rule 2026-11-24: a value the native type cannot hold is delivered as its server text; the SQL Server override table read no text for a temporal"
@@ -7885,3 +7938,22 @@ seeds:
         na: "Oracle has no uuid column type and the type ledger holds no uuid row for it; the shared column_type is graded by the postgres and mssql cells"
       mongo:
         na: "a MongoDB field is read into its one `document` column; no uuid column reaches the ClickHouse typed loader"
+  - name: mssql-clr-udt-unlabelled
+    class: "a SQL Server geometry, geography or hierarchyid column is delivered as the hex of its CLR serialization with no `rivet.text_form` label, so the form the warehouse holds is not named and the recovery of the bytes is not discoverable"
+    history: "owner decision 2026-11-27 (geometry/geography keep today's hex, gain the label and the documented remedy); RED on main 2026-11-27 (the cells below)"
+    scope: source
+    switch: mssql-clr-udt-unlabelled
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value
+          - a_cdc_capture_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value
+          - "lib:a_clr_udt_column_carries_the_hex_bytes_label_on_both_mapping_paths"
+      postgres:
+        na: "PostgreSQL has no CLR UDT; a PostGIS geometry is delivered by the PostgreSQL text projection, not a serialization this label names"
+      mysql:
+        na: "MySQL spatial columns are delivered as hex_wkb, already labelled (mysql_spatial cells in live_mysql_spatial.rs)"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no CLR UDT exists"
+      oracle:
+        na: "Oracle SDO_GEOMETRY is refused by code, not delivered as bytes"
