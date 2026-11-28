@@ -146,7 +146,7 @@ const CASES: &[Case] = &[
     Case {
         label: "geometry point",
         src: Src::Geometry,
-        hex: "",
+        hex: "0101000000000000000000F83F0000000000000440",
     },
 ];
 
@@ -206,7 +206,7 @@ const EXPECTED: [[&str; 4]; 5] = [
     [BYTES, W, W, HEX],
     [U, NA, NA, HEX],
     [BYTES, NA, NA, HEX],
-    [U, NA, NA, NA],
+    [HEX, NA, NA, NA],
 ];
 
 fn matrix(eng: Eng) {
@@ -235,14 +235,14 @@ fn matrix(eng: Eng) {
     );
 }
 
-/// MySQL VARBINARY, BLOB and GEOMETRY under `string`: valid UTF-8 is delivered, any other byte is refused by code and nothing is written.
+/// MySQL VARBINARY and BLOB under `string`: valid UTF-8 is delivered, any other byte is refused by code and nothing is written; GEOMETRY under `string` is delivered as its WKB hex.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_binary_column_declared_string_never_loses_a_byte_mysql() {
     matrix(Eng::Mysql);
 }
 
-/// The refusal's remedy delivers: the same VARBINARY and GEOMETRY columns declared `binary` are written as the bytes the source holds, and the refusal names that remedy.
+/// The refusal's remedy delivers: the VARBINARY column declared `binary` is written as the bytes the source holds and the refusal names that remedy; GEOMETRY declared `binary` is written as its internal bytes.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn the_remedy_of_the_refusal_delivers_the_bytes_mysql() {
@@ -252,14 +252,16 @@ fn the_remedy_of_the_refusal_delivers_the_bytes_mysql() {
         let eng = Eng::Mysql;
         let ty = eng.ty(src).unwrap();
         let (table, _guard) = eng.table(ty, &eng.literal(src, hex));
-        let said = {
-            let rig = readback_only(eng.rig(&table)).export_line("columns: {v: string}");
-            String::from_utf8_lossy(&rig.run().stderr).into_owned()
-        };
-        assert!(
-            said.contains("Declare `v: binary` in `columns:`") && said.contains("`HEX(v)`"),
-            "{ty}: the refusal names its remedy: {said}"
-        );
+        if matches!(src, Src::Varbinary) {
+            let said = {
+                let rig = readback_only(eng.rig(&table)).export_line("columns: {v: string}");
+                String::from_utf8_lossy(&rig.run().stderr).into_owned()
+            };
+            assert!(
+                said.contains("Declare `v: binary` in `columns:`") && said.contains("`HEX(v)`"),
+                "{ty}: the refusal names its remedy: {said}"
+            );
+        }
         let rig = readback_only(eng.rig(&table)).export_line("columns: {v: binary}");
         rig.run_ok();
         let held: Option<String> = mysql_connect()
