@@ -7885,3 +7885,22 @@ seeds:
         na: "Oracle has no uuid column type and the type ledger holds no uuid row for it; the shared column_type is graded by the postgres and mssql cells"
       mongo:
         na: "a MongoDB field is read into its one `document` column; no uuid column reaches the ClickHouse typed loader"
+  - name: mssql-sql-variant-unlabelled
+    class: "a SQL Server sql_variant column is delivered as the text of its value with no `rivet.text_form` label, so the form the warehouse holds is not named and a reader cannot tell the text from a native string"
+    history: "found 2026-11-28 beside the CLR UDT label (mssql-clr-udt-unlabelled); RED on main 2026-11-28 (the cells below)"
+    scope: source
+    switch: mssql-sql-variant-unlabelled
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - "lib:a_sql_variant_column_carries_the_server_text_label_on_both_mapping_paths"
+      postgres:
+        na: "PostgreSQL has no sql_variant type; its server_text columns are labelled by the PostgreSQL text projection"
+      mysql:
+        na: "MySQL has no sql_variant type; every MySQL text column is delivered as a native string, so no variant text exists to label"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no sql_variant exists"
+      oracle:
+        na: "Oracle has no sql_variant type, so no variant text exists to label; its own column types are labelled by the Oracle text projection"

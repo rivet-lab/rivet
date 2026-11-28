@@ -276,7 +276,7 @@ pub(super) fn mssql_columns_to_schema(
         );
         let native = format!("{:?}", col.column_type()).to_lowercase();
         let source = SourceColumn::simple(col.name(), native, true);
-        let mapping = TypeMapping::from_source(&source, rivet);
+        let mapping = label_sql_variant(TypeMapping::from_source(&source, rivet), col, overrides);
         match build_arrow_field(&mapping) {
             Some(field) => {
                 if let Some(dt) = mapping
@@ -325,6 +325,21 @@ pub(super) fn mssql_columns_to_schema(
 /// The warning on a `time` column whose scale could not be read: delivered at microseconds.
 const TIME_SCALE_UNREAD_WARNING: &str = "time → Time64(microsecond): the column's declared scale could not be read from the catalog (a query that is not a single-table SELECT), so a scale-7 column (the bare `time` default) is read from its first value's scale; time(0..6) is exact.";
 
+/// A `sql_variant` column with no `columns:` override is delivered as the text of its value, and says so.
+fn label_sql_variant(
+    mapping: TypeMapping,
+    col: &Column,
+    overrides: &ColumnOverrides,
+) -> TypeMapping {
+    let labelled =
+        col.column_type() == ColumnType::SSVariant && !overrides.contains_key(col.name());
+    if seeded!("mssql-sql-variant-unlabelled", false, labelled) {
+        mapping.with_text(crate::types::TextForm::ServerText)
+    } else {
+        mapping
+    }
+}
+
 /// A `time` column still at microseconds with no override keeps the scale-unread warning.
 fn warn_time_scale_unread(mapping: TypeMapping, overridden: bool) -> TypeMapping {
     if overridden
@@ -358,7 +373,8 @@ pub(super) fn mssql_type_mappings(
             );
             let native = format!("{:?}", col.column_type()).to_lowercase();
             let source = SourceColumn::simple(col.name(), native.clone(), true);
-            let mapping = TypeMapping::from_source(&source, rivet);
+            let mapping =
+                label_sql_variant(TypeMapping::from_source(&source, rivet), col, overrides);
             let mapping = if native == "timen" {
                 warn_time_scale_unread(mapping, overrides.contains_key(col.name()))
             } else {
@@ -1463,6 +1479,66 @@ mod tests {
         assert!(renders_as_text(T::Xml));
         assert!(!renders_as_text(T::NVarchar));
         assert!(!renders_as_text(T::Int4));
+    }
+
+    /// One `sql_variant` column beside a CLR UDT, an `xml`, an nvarchar and a varbinary.
+    fn variant_row() -> Row {
+        Row::builder()
+            .column("v", ColumnType::SSVariant, ColumnData::I32(Some(1)))
+            .column(
+                "g",
+                ColumnType::Udt,
+                ColumnData::Binary(Some(vec![0u8, 1].into())),
+            )
+            .column("x", ColumnType::Xml, ColumnData::Xml(None))
+            .column("s", ColumnType::NVarchar, ColumnData::String(None))
+            .column("b", ColumnType::BigVarBin, ColumnData::Binary(None))
+            .build()
+    }
+
+    /// A `sql_variant` column is labelled `server_text` by the batch schema and by the type report; nothing beside it is.
+    #[test]
+    fn a_sql_variant_column_carries_the_server_text_label_on_both_mapping_paths() {
+        let rows = [variant_row()];
+        let none = ColumnOverrides::new();
+        let (schema, _) = mssql_columns_to_schema(rows[0].columns(), &none, &rows, None).unwrap();
+        let mappings = mssql_type_mappings(rows[0].columns(), &none, None).unwrap();
+        let label = |i: usize| {
+            schema
+                .field(i)
+                .metadata()
+                .get(crate::types::META_TEXT_FORM)
+                .cloned()
+        };
+        assert_eq!(label(0).as_deref(), Some("server_text"));
+        assert_eq!(
+            mappings[0].delivery,
+            crate::types::Delivery::Text(crate::types::TextForm::ServerText)
+        );
+        assert_eq!(mappings[0].arrow_type, Some(DataType::Utf8));
+        for (i, mapping) in mappings.iter().enumerate().skip(1) {
+            assert_eq!(label(i), None, "{}", schema.field(i).name());
+            assert_eq!(mapping.delivery, crate::types::Delivery::Native);
+        }
+    }
+
+    /// A `sql_variant` column under a `columns:` override keeps the mapping the override gives it, unlabelled.
+    #[test]
+    fn a_declared_sql_variant_column_keeps_its_override_mapping() {
+        let rows = [variant_row()];
+        let declared = ColumnOverrides::from([("v".to_string(), RivetType::Text)]);
+        let (schema, _) =
+            mssql_columns_to_schema(rows[0].columns(), &declared, &rows, None).unwrap();
+        let mappings = mssql_type_mappings(rows[0].columns(), &declared, None).unwrap();
+        assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
+        assert!(
+            !schema
+                .field(0)
+                .metadata()
+                .contains_key(crate::types::META_TEXT_FORM)
+        );
+        assert_eq!(mappings[0].delivery, crate::types::Delivery::Native);
+        assert_eq!(mappings[0].rivet_type, RivetType::Text);
     }
 
     /// An `xml` cell renders as its own text byte for byte: entities, quotes, non-ASCII and astral characters survive, SQL NULL is `None`.
