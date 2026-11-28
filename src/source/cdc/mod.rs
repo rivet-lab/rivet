@@ -1616,7 +1616,7 @@ mod mod_decisions {
         assert!(format!("{err:#}").contains("column 'c'"), "{err:#}");
     }
 
-    /// A stream override is graded by the CDC cell builder, so a pair only the stream reads is delivered.
+    /// A spatial column declared text keeps its WKB hex delivery on the stream; declared binary does not.
     #[test]
     fn a_spatial_column_declared_text_keeps_the_wkb_hex_delivery_and_binary_does_not() {
         use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TypeMapping};
@@ -1645,6 +1645,7 @@ mod mod_decisions {
         assert_eq!(raw.arrow_type, Some(arrow::datatypes::DataType::Binary));
     }
 
+    /// A stream override is graded by the CDC cell builder, so a pair only the stream reads is delivered.
     #[test]
     fn a_stream_override_is_graded_by_the_cell_builder_not_the_batch_table() {
         use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};

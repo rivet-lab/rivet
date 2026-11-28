@@ -318,8 +318,9 @@ pub fn refusal_message(
     detected: &RivetType,
     target: &RivetType,
 ) -> String {
+    let spatial = engine == Engine::Mysql && native_class(native) == Native::Spatial;
     let remedy = match target {
-        _ if engine == Engine::Mysql && native_class(native) == Native::Spatial => {
+        _ if spatial => {
             "Instead: declare `text` (the standard WKB as lowercase hex, the form an undeclared \
              column has) or `binary` (MySQL's internal bytes), or remove the override."
                 .to_string()
@@ -344,9 +345,14 @@ pub fn refusal_message(
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
     };
+    let consequence = if spatial {
+        "and would deliver MySQL's internal SRID and WKB bytes, not that type"
+    } else {
+        "and writing it as NULL would lose every value"
+    };
     format!(
         "column `{column}` is {native} (read as {}) and `columns:` declares it {} — {engine:?} does \
-         not convert that pair, and writing it as NULL would lose every value. {remedy}",
+         not convert that pair, {consequence}. {remedy}",
         detected.label(),
         target.label(),
     )
@@ -834,6 +840,7 @@ mod tests {
             ),
             "{spatial}"
         );
+        assert!(!spatial.contains("NULL"), "{spatial}");
         for (engine, native, detected) in [
             (Engine::Mysql, "bigint", RivetType::Int64),
             (Engine::Mssql, "geometry", unsupported("geometry")),
@@ -847,6 +854,10 @@ mod tests {
             assert!(
                 !other.contains("lowercase hex"),
                 "{engine:?} {native}: {other}"
+            );
+            assert!(
+                other.contains("writing it as NULL would lose every value"),
+                "{other}"
             );
         }
     }
