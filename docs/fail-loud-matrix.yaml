@@ -57,7 +57,7 @@ scenarios:
     oracle:   { test: a_declared_override_delivers_the_source_or_refuses_by_code_oracle }
 
   - id: json_override_over_never_json_text_refused
-    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, naming the `text` remedy, on batch and on the CDC stream leg (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}); a type that can hold JSON is delivered as before"
+    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, naming the `text` remedy, on batch and on the CDC stream leg (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{mssql,oracle}); a type that can hold JSON is delivered as before"
     postgres: { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres }
     mysql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql }
     mssql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql }

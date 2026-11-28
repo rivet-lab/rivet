@@ -498,3 +498,84 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
         str::to_string,
     );
 }
+
+/// A json override over a column whose text is never JSON gets the one answer of the override table on the baseline leg and on a stream-only export: `check` and the run refuse it at plan time and name the `text` remedy.
+fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
+    make: impl Fn(&str, bool) -> CdcScenario,
+    column: &str,
+    literal: &str,
+    qualified: impl Fn(&str) -> String,
+) {
+    for (mut scn, anchored) in [(make("snap", true), false), (make("strm", false), true)] {
+        if anchored {
+            scn.rig.run_ok();
+        }
+        let t = qualified(&scn.table);
+        scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, {literal})"));
+        scn.settle();
+        if anchored {
+            scn.rig
+                .amend_export_lines(&["columns:", &format!("  {column}: \"json\"")]);
+        }
+        let name = scn.rig.export_name().to_string();
+        let rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(scn.rig);
+        let said = check_and_run_refuse_alike_by(rig, &name, WIRE);
+        assert!(said.contains("its text is never JSON"), "{said}");
+        assert!(
+            said.contains(&format!(
+                "declare `{column}: text` to deliver the server's own text"
+            )),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
+        |tag, snap| {
+            CdcScenario::mssql_with(
+                &format!("cdcj_{tag}_ms"),
+                "id BIGINT PRIMARY KEY, v DATETIME2",
+                move |r, t| {
+                    let r = r.repoint(&format!("dbo.{t}"));
+                    if snap {
+                        declare(r.cdc_line("initial: snapshot"), "v", "json")
+                    } else {
+                        r
+                    }
+                },
+            )
+        },
+        "v",
+        "'1999-01-02 03:04:05'",
+        |t| format!("dbo.{t}"),
+    );
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle (LogMiner)"]
+fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
+    a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
+        |tag, snap| {
+            CdcScenario::oracle_cols_with(
+                &format!("cdcj_{tag}_or"),
+                "id NUMBER(18) PRIMARY KEY, v DATE",
+                move |r, _| {
+                    if snap {
+                        declare(r.cdc_line("initial: snapshot"), "V", "json")
+                    } else {
+                        r
+                    }
+                },
+            )
+        },
+        "V",
+        "DATE '1999-01-02'",
+        str::to_string,
+    );
+}
