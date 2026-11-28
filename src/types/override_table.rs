@@ -226,6 +226,12 @@ pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t))
 }
 
+/// Whether a column mapping delivers text that is never JSON: a never-JSON type, or a MySQL `TIME` delivered as duration text.
+pub(crate) fn is_never_json_mapping(m: &super::TypeMapping) -> bool {
+    is_never_json_type(&m.rivet_type)
+        || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
+}
+
 /// Whether `engine` converts a column it autodetects as `src` (native type `native`) to the overridden `tgt`.
 pub(crate) fn override_is_read(
     engine: Engine,
@@ -237,10 +243,14 @@ pub(crate) fn override_is_read(
     if src == tgt || s == Unsupported && engine != Engine::Postgres || s == t && !matches!(s, Dec) {
         return true;
     }
-    if t == Json && is_never_json(s) && seeded!("json-override-over-never-json-read", true, false) {
+    if seeded!(
+        "json-override-over-never-json-read",
+        t == Json && is_never_json(s),
+        false
+    ) {
         return true;
     }
-    if t == Json && is_never_json(s) || !decimal_fits(engine, tgt) || narrows(src, t) {
+    if !decimal_fits(engine, tgt) || narrows(src, t) {
         return false;
     }
     let native = native_class(native);

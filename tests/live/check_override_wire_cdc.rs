@@ -500,34 +500,36 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
     );
 }
 
-/// A json override over a column whose text is never JSON gets the one answer of the override table on the baseline leg and on a stream-only export: `check` and the run refuse it at plan time and name the `text` remedy.
+/// A json override over a column whose text is never JSON gets the one answer of the override table on the baseline leg and on a stream-only export: `check` and the run refuse it at plan time, and name the `text` remedy where the table reads the column as text.
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
-    make: impl Fn(&str, bool) -> CdcScenario,
+    make: impl Fn(&str, &str, bool) -> CdcScenario,
     column: &str,
-    literal: &str,
+    types: &[(&str, &str, bool)],
     qualified: impl Fn(&str) -> String,
 ) {
-    for (mut scn, anchored) in [(make("snap", true), false), (make("strm", false), true)] {
-        if anchored {
-            scn.rig.run_ok();
+    for (i, (ty, literal, remedy)) in types.iter().enumerate() {
+        for (mut scn, anchored) in [
+            (make(&format!("snap{i}"), ty, true), false),
+            (make(&format!("strm{i}"), ty, false), true),
+        ] {
+            if anchored {
+                scn.rig.run_ok();
+            }
+            let t = qualified(&scn.table);
+            scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, {literal})"));
+            scn.settle();
+            if anchored {
+                scn.rig
+                    .amend_export_lines(&["columns:", &format!("  {column}: \"json\"")]);
+            }
+            let name = scn.rig.export_name().to_string();
+            let rig =
+                a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(scn.rig));
+            let said = check_and_run_refuse_alike_by(rig, &name, WIRE);
+            let text = format!("declare `{column}: text` to deliver the server's own text");
+            assert_eq!(said.contains(&text), *remedy, "{ty}: {said}");
+            assert!(said.contains("its text is never JSON"), "{ty}: {said}");
         }
-        let t = qualified(&scn.table);
-        scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, {literal})"));
-        scn.settle();
-        if anchored {
-            scn.rig
-                .amend_export_lines(&["columns:", &format!("  {column}: \"json\"")]);
-        }
-        let name = scn.rig.export_name().to_string();
-        let rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(scn.rig));
-        let said = check_and_run_refuse_alike_by(rig, &name, WIRE);
-        assert!(said.contains("its text is never JSON"), "{said}");
-        assert!(
-            said.contains(&format!(
-                "declare `{column}: text` to deliver the server's own text"
-            )),
-            "{said}"
-        );
     }
 }
 
@@ -536,10 +538,10 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
-        |tag, snap| {
+        |tag, ty, snap| {
             CdcScenario::mssql_with(
                 &format!("cdcj_{tag}_ms"),
-                "id BIGINT PRIMARY KEY, v DATETIME2",
+                &format!("id BIGINT PRIMARY KEY, v {ty}"),
                 move |r, t| {
                     let r = r.repoint(&format!("dbo.{t}"));
                     if snap {
@@ -551,7 +553,16 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
             )
         },
         "v",
-        "'1999-01-02 03:04:05'",
+        &[
+            ("DATETIME2", "'1999-01-02 03:04:05'", true),
+            ("DATETIMEOFFSET", "'1999-01-02 03:04:05 +00:00'", true),
+            ("DATE", "'1999-01-02'", false),
+            (
+                "UNIQUEIDENTIFIER",
+                "'550e8400-e29b-41d4-a716-446655440000'",
+                false,
+            ),
+        ],
         |t| format!("dbo.{t}"),
     );
 }
@@ -562,10 +573,10 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle() {
     let _serial = cross_process_serial("oracle_cdc");
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
-        |tag, snap| {
+        |tag, ty, snap| {
             CdcScenario::oracle_cols_with(
                 &format!("cdcj_{tag}_or"),
-                "id NUMBER(18) PRIMARY KEY, v DATE",
+                &format!("id NUMBER(18) PRIMARY KEY, v {ty}"),
                 move |r, _| {
                     if snap {
                         declare(r.cdc_line("initial: snapshot"), "V", "json")
@@ -576,7 +587,14 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
             )
         },
         "V",
-        "DATE '1999-01-02'",
+        &[
+            ("DATE", "DATE '1999-01-02'", true),
+            (
+                "TIMESTAMP WITH LOCAL TIME ZONE",
+                "TIMESTAMP '1999-01-02 03:04:05 +00:00'",
+                true,
+            ),
+        ],
         str::to_string,
     );
 }

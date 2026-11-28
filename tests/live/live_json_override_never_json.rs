@@ -137,6 +137,13 @@ pub(crate) const CASES: &[Case] = &[
     ),
     c(
         Oracle,
+        "timestampltz",
+        "TIMESTAMP WITH LOCAL TIME ZONE",
+        "TIMESTAMP '1999-01-02 03:04:05 +00:00'",
+        NeverJson,
+    ),
+    c(
+        Oracle,
         "interval",
         "INTERVAL DAY TO SECOND",
         "INTERVAL '1 02:03:04' DAY TO SECOND",
@@ -408,7 +415,10 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED, true),
             NeverJson => (REFUSED, said.contains("its text is never JSON")),
-            Refused => continue,
+            Refused => (
+                REFUSED,
+                !said.contains(&format!("declare `{}: text`", eng.col())),
+            ),
         };
         if line != want || !remedy_ok {
             bad.push(format!("{} | {line} | check said: {said}", case.label));
