@@ -305,8 +305,7 @@ impl ClickhouseLoader {
         match self.ask_once(&format!("SHOW TABLES FROM {db}"))? {
             Err(r) => refused(r),
             Ok(_) => match self.ask_once(&format!("EXISTS DATABASE {db}"))? {
-                Err(r) if r.exception == Some(ACCESS_DENIED) => refused(r),
-                Err(r) => Err(r.error),
+                Err(r) => refused(r),
                 Ok(_) => Ok(DatabaseState::Held),
             },
         }

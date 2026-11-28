@@ -3878,6 +3878,18 @@ pub(crate) mod tests {
         });
         assert!(out.is_ok(), "{out:?}");
         assert_eq!(seen, vec![COUNT, SHOW]);
+        let (out, seen) = clickhouse_probed(|sql| match sql {
+            COUNT => (200, "0\n".into()),
+            SHOW => (200, String::new()),
+            _ => (500, UNKNOWN_DB.into()),
+        });
+        let e = out.unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&e),
+            Some("RIVET_LOAD_WAREHOUSE_REJECTED")
+        );
+        assert!(e.to_string().contains("does not exist"), "{e:#}");
+        assert_eq!(seen, vec![COUNT, SHOW, EXISTS]);
     }
 
     /// `rivet check`'s probe of a ClickHouse at a loopback stand that answers each statement by `answer`, and the statements it was sent.
@@ -3894,7 +3906,12 @@ pub(crate) mod tests {
         );
         let cfg = probe_config(&load, None);
         let out = probe_load_target(&cfg, &cfg.exports);
-        let sent = stand.seen().into_iter().map(|r| r.text).collect();
+        let seen = stand.seen();
+        assert!(
+            seen.iter().all(|r| r.authorization == "Basic dTp4"),
+            "every statement is sent as `u` with the password the env names: {seen:?}"
+        );
+        let sent = seen.into_iter().map(|r| r.text).collect();
         (out, sent)
     }
 
