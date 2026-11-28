@@ -39,9 +39,25 @@ pub(super) fn is_null_cell(c: &ColumnData<'_>) -> bool {
     )
 }
 
-/// A column whose values have no lossless Arrow type and ride as text: `sql_variant` and CLR UDTs.
+/// A column whose values have no lossless Arrow type and ride as text: `sql_variant`, CLR UDTs and `xml`.
 pub(crate) fn renders_as_text(ct: ColumnType) -> bool {
-    matches!(ct, ColumnType::SSVariant | ColumnType::Udt)
+    matches!(
+        ct,
+        ColumnType::SSVariant | ColumnType::Udt | ColumnType::Xml
+    )
+}
+
+/// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
+fn utf8_is_rendered(ct: ColumnType) -> bool {
+    renders_as_text(ct)
+        || matches!(
+            ct,
+            ColumnType::Datetime
+                | ColumnType::Datetime4
+                | ColumnType::Datetimen
+                | ColumnType::Datetime2
+                | ColumnType::DatetimeOffsetn
+        )
 }
 
 /// A cell rendered as text (ISO temporals, exact decimals, lowercase hex bytes); `None` for SQL NULL.
@@ -150,8 +166,8 @@ fn cell_type_name(c: &ColumnData<'_>) -> String {
 use crate::error::Result;
 use crate::types::kind::CommonKind;
 use crate::types::{
-    ColumnOverrides, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
-    build_arrow_field, resolve_column,
+    ColumnOverrides, NanosSource, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
+    build_arrow_field, resolve_column, timestamp_nanos_or_refuse,
 };
 
 /// Days from the Arrow/Unix epoch (1970-01-01) used to anchor `Date32`.
@@ -208,10 +224,20 @@ fn mssql_engine_type(ct: ColumnType) -> RivetType {
             scale: 4,
         },
         ColumnType::SSVariant | ColumnType::Udt => RivetType::String,
-        other => RivetType::Unsupported {
-            native_type: format!("{other:?}").to_lowercase(),
-            reason: format!("SQL Server column type {other:?} has no Rivet mapping yet"),
-        },
+        ColumnType::Xml => seeded!(
+            "mssql-xml-refused",
+            no_mapping(ColumnType::Xml),
+            RivetType::String
+        ),
+        other => no_mapping(other),
+    }
+}
+
+/// The `Unsupported` type of a wire type this engine does not map.
+fn no_mapping(ct: ColumnType) -> RivetType {
+    RivetType::Unsupported {
+        native_type: format!("{ct:?}").to_lowercase(),
+        reason: format!("SQL Server column type {ct:?} has no Rivet mapping yet"),
     }
 }
 
@@ -250,7 +276,7 @@ pub(super) fn mssql_columns_to_schema(
         );
         let native = format!("{:?}", col.column_type()).to_lowercase();
         let source = SourceColumn::simple(col.name(), native, true);
-        let mapping = TypeMapping::from_source(&source, rivet);
+        let mapping = label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides);
         match build_arrow_field(&mapping) {
             Some(field) => {
                 if let Some(dt) = mapping
@@ -299,6 +325,16 @@ pub(super) fn mssql_columns_to_schema(
 /// The warning on a `time` column whose scale could not be read: delivered at microseconds.
 const TIME_SCALE_UNREAD_WARNING: &str = "time → Time64(microsecond): the column's declared scale could not be read from the catalog (a query that is not a single-table SELECT), so a scale-7 column (the bare `time` default) is read from its first value's scale; time(0..6) is exact.";
 
+/// A CLR UDT column (`geometry`, `geography`, `hierarchyid`) with no `columns:` override is delivered as the hex of its serialized bytes, and says so.
+fn label_clr_udt(mapping: TypeMapping, col: &Column, overrides: &ColumnOverrides) -> TypeMapping {
+    let labelled = col.column_type() == ColumnType::Udt && !overrides.contains_key(col.name());
+    if seeded!("mssql-clr-udt-unlabelled", false, labelled) {
+        mapping.with_text(crate::types::TextForm::HexBytes)
+    } else {
+        mapping
+    }
+}
+
 /// A `time` column still at microseconds with no override keeps the scale-unread warning.
 fn warn_time_scale_unread(mapping: TypeMapping, overridden: bool) -> TypeMapping {
     if overridden
@@ -332,7 +368,7 @@ pub(super) fn mssql_type_mappings(
             );
             let native = format!("{:?}", col.column_type()).to_lowercase();
             let source = SourceColumn::simple(col.name(), native.clone(), true);
-            let mapping = TypeMapping::from_source(&source, rivet);
+            let mapping = label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides);
             let mapping = if native == "timen" {
                 warn_time_scale_unread(mapping, overrides.contains_key(col.name()))
             } else {
@@ -447,6 +483,19 @@ fn first_timestamp_scale(idx: usize, rows: &[Row]) -> Option<u8> {
         }
         None
     })
+}
+
+/// The cell's nanoseconds, or the refusal worded for its type: a `datetimeoffset` loses its offset on a CDC stream, any other date-time does not.
+fn cell_nanos_or_refuse(row: &Row, idx: usize, dt: NaiveDateTime, column: &str) -> Result<i64> {
+    let source = match cell(row, idx) {
+        Some(ColumnData::DateTimeOffset(_)) => seeded!(
+            "mssql-offset-nanos-refusal-advises-text",
+            NanosSource::Mssql,
+            NanosSource::MssqlOffset
+        ),
+        _ => NanosSource::Mssql,
+    };
+    timestamp_nanos_or_refuse(dt, source, column)
 }
 
 /// The UTC instant of a `datetime2` / `datetimeoffset` cell, or a coded mismatch when the cell is neither.
@@ -650,7 +699,7 @@ fn build_array(
         DataType::Utf8
             if rows
                 .first()
-                .is_some_and(|r| renders_as_text(r.columns()[idx].column_type())) =>
+                .is_some_and(|r| utf8_is_rendered(r.columns()[idx].column_type())) =>
         {
             let mut b = StringBuilder::new();
             for row in rows {
@@ -786,9 +835,7 @@ fn build_array(
                     Some(dt) => match seeded!(
                         "mssql-ns-override-out-of-range-null",
                         dt.and_utc().timestamp_nanos_opt(),
-                        Some(crate::types::timestamp_nanos_or_refuse(
-                            dt, "mssql", column
-                        )?)
+                        Some(cell_nanos_or_refuse(row, idx, dt, column)?)
                     ) {
                         Some(ns) => b.append_value(ns),
                         None => b.append_null(),
@@ -1111,7 +1158,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
         let r = &self.rows[row];
-        if renders_as_text(r.columns()[col].column_type()) {
+        if utf8_is_rendered(r.columns()[col].column_type()) {
             return cell(r, col)
                 .and_then(cell_text)
                 .map(|s| Cow::Owned(s.into_bytes()));
@@ -1225,7 +1272,7 @@ mod type_map_tests {
             (ColumnType::Guid, Some(Uuid), RivetType::Uuid),
             (ColumnType::SSVariant, None, RivetType::String),
             (ColumnType::Udt, None, RivetType::String),
-            (ColumnType::Xml, None, unsupported("xml", ColumnType::Xml)),
+            (ColumnType::Xml, None, RivetType::String),
         ]
     }
 
@@ -1338,6 +1385,50 @@ mod tests {
         assert!(v.is_null(1));
     }
 
+    /// A date-time cell of any year, declared `text`, builds as the server's own text and passes the value checksum.
+    #[test]
+    fn a_date_time_declared_text_builds_the_servers_text_in_any_year() {
+        use arrow::array::{Array, AsArray};
+        use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
+        let dt2 = |days, inc, scale| DateTime2::new(Date::new(days), Time::new(inc, scale));
+        let row = |a: ColumnData<'static>, b: ColumnData<'static>| {
+            Row::builder()
+                .column("a", ColumnType::Datetime2, a)
+                .column("b", ColumnType::DatetimeOffsetn, b)
+                .build()
+        };
+        let rows = vec![
+            row(
+                ColumnData::DateTime2(Some(dt2(0, 1_234_567, 7))),
+                ColumnData::DateTimeOffset(Some(DateTimeOffset::new(dt2(0, 1_234_567, 7), 330))),
+            ),
+            row(
+                ColumnData::DateTime2(Some(dt2(3_652_058, 863_999_999_999, 7))),
+                ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
+                    dt2(3_652_058, 863_999_999_999, 7),
+                    0,
+                ))),
+            ),
+            row(
+                ColumnData::DateTime2(None),
+                ColumnData::DateTimeOffset(None),
+            ),
+        ];
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Utf8, true),
+            Field::new("b", DataType::Utf8, true),
+        ]));
+        let batch =
+            mssql_rows_to_record_batch(&schema, &rows, None, &ColumnOverrides::new()).unwrap();
+        let a = batch.column(0).as_string::<i32>();
+        let b = batch.column(1).as_string::<i32>();
+        assert_eq!(a.value(0), "0001-01-01 00:00:00.1234567");
+        assert_eq!(a.value(1), "9999-12-31 23:59:59.9999999");
+        assert_eq!(b.value(0), "0001-01-01 05:30:00.1234567 +05:30");
+        assert_eq!(b.value(1), "9999-12-31 23:59:59.9999999 +00:00");
+        assert!(a.is_null(2) && b.is_null(2));
+    }
+
     /// Side A of a text column MISMATCHES an Arrow column whose cell was corrupted.
     #[test]
     fn a_corrupted_text_cell_fails_the_value_checksum() {
@@ -1386,14 +1477,91 @@ mod tests {
         );
     }
 
-    /// Only sql_variant and CLR UDT columns ride as text; a native text or int column does not.
+    /// Only sql_variant, CLR UDT and xml columns ride as text; a native text or int column does not.
     #[test]
-    fn only_variant_and_udt_columns_render_as_text() {
+    fn only_variant_udt_and_xml_columns_render_as_text() {
         use tiberius::ColumnType as T;
         assert!(renders_as_text(T::SSVariant));
         assert!(renders_as_text(T::Udt));
+        assert!(renders_as_text(T::Xml));
         assert!(!renders_as_text(T::NVarchar));
         assert!(!renders_as_text(T::Int4));
+    }
+
+    /// Mappings of one CLR UDT (`geometry`, `geography`, `hierarchyid`) beside its neighbours, by the batch schema and by the type report.
+    fn udt_row() -> Row {
+        Row::builder()
+            .column(
+                "g",
+                ColumnType::Udt,
+                ColumnData::Binary(Some(vec![0u8, 1].into())),
+            )
+            .column("v", ColumnType::SSVariant, ColumnData::I32(Some(1)))
+            .column("s", ColumnType::NVarchar, ColumnData::String(None))
+            .column("b", ColumnType::BigVarBin, ColumnData::Binary(None))
+            .build()
+    }
+
+    /// A CLR UDT column is labelled `hex_bytes` by the batch schema and by the type report; nothing beside it is.
+    #[test]
+    fn a_clr_udt_column_carries_the_hex_bytes_label_on_both_mapping_paths() {
+        let rows = [udt_row()];
+        let none = ColumnOverrides::new();
+        let (schema, _) = mssql_columns_to_schema(rows[0].columns(), &none, &rows, None).unwrap();
+        let mappings = mssql_type_mappings(rows[0].columns(), &none, None).unwrap();
+        let label = |i: usize| {
+            schema
+                .field(i)
+                .metadata()
+                .get(crate::types::META_TEXT_FORM)
+                .cloned()
+        };
+        assert_eq!(label(0).as_deref(), Some("hex_bytes"));
+        assert_eq!(
+            mappings[0].delivery,
+            crate::types::Delivery::Text(crate::types::TextForm::HexBytes)
+        );
+        assert_eq!(mappings[0].arrow_type, Some(DataType::Utf8));
+        for (i, mapping) in mappings.iter().enumerate().skip(1).take(3) {
+            assert_eq!(label(i), None, "{}", schema.field(i).name());
+            assert_eq!(mapping.delivery, crate::types::Delivery::Native);
+        }
+    }
+
+    /// A UDT column under a `columns:` override keeps the mapping the override gives it, unlabelled.
+    #[test]
+    fn a_declared_udt_column_keeps_its_override_mapping() {
+        let rows = [udt_row()];
+        let declared = ColumnOverrides::from([("g".to_string(), RivetType::Text)]);
+        let (schema, _) =
+            mssql_columns_to_schema(rows[0].columns(), &declared, &rows, None).unwrap();
+        let mappings = mssql_type_mappings(rows[0].columns(), &declared, None).unwrap();
+        assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
+        assert!(
+            !schema
+                .field(0)
+                .metadata()
+                .contains_key(crate::types::META_TEXT_FORM)
+        );
+        assert_eq!(mappings[0].delivery, crate::types::Delivery::Native);
+        assert_eq!(mappings[0].rivet_type, RivetType::Text);
+    }
+
+    /// An `xml` cell renders as its own text byte for byte: entities, quotes, non-ASCII and astral characters survive, SQL NULL is `None`.
+    #[test]
+    fn an_xml_cell_renders_as_its_own_text() {
+        for text in [
+            "<a/>",
+            "<r a=\"1\" b='x\"y'><c>h\u{e9}llo \u{2713} \u{1F600}</c></r>",
+            "<t>&lt;&amp;&gt;&quot;</t>",
+            "<a/><b>two</b>",
+        ] {
+            let cell = ColumnData::Xml(Some(std::borrow::Cow::Owned(tiberius::xml::XmlData::new(
+                text,
+            ))));
+            assert_eq!(cell_text(&cell).as_deref(), Some(text));
+        }
+        assert_eq!(cell_text(&ColumnData::Xml(None)), None);
     }
 
     /// Every base type a `sql_variant` or UDT can carry renders as SQL Server's own ISO text.
@@ -2112,6 +2280,43 @@ mod error_code_tests {
                 }
             }
         }
+    }
+
+    /// A nanosecond refusal over a `datetimeoffset` says what `text` and `timestamp_tz` keep on a stream-only CDC export; over a `datetime2` it does not.
+    #[test]
+    fn the_nanosecond_refusal_says_what_a_stream_only_export_keeps_only_over_a_datetimeoffset() {
+        use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
+        let dt2 = DateTime2::new(Date::new(839_692), Time::new(1, 7));
+        let ts = |tz: Option<&str>| DataType::Timestamp(TimeUnit::Nanosecond, tz.map(Into::into));
+        let refusal = |ty: ColumnType, data: ColumnData<'static>, tz: Option<&str>| {
+            let schema = Arc::new(Schema::new(vec![Field::new("v", ts(tz), true)]));
+            let rows = [Row::builder().column("v", ty, data).build()];
+            let err = mssql_rows_to_record_batch(&schema, &rows, None, &ColumnOverrides::new())
+                .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+            format!("{err:#}")
+        };
+        let plain = refusal(
+            ColumnType::Datetime2,
+            ColumnData::DateTime2(Some(dt2)),
+            None,
+        );
+        assert!(
+            plain.contains("`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline)"),
+            "{plain}"
+        );
+        let offset = refusal(
+            ColumnType::DatetimeOffsetn,
+            ColumnData::DateTimeOffset(Some(DateTimeOffset::new(dt2, 120))),
+            Some("UTC"),
+        );
+        assert!(
+            offset.ends_with(
+                "`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
+            ),
+            "{offset}"
+        );
+        assert!(!plain.contains("without its offset"), "{plain}");
     }
 
     /// A native column (no `columns:` override) whose cell the builder cannot read is an internal stop, never a blame on the operator.
