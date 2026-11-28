@@ -19,7 +19,7 @@ class Excuse:
     expires: str  # YYYY-MM-DD
 
 
-_EXPIRES = "2026-11-29"
+_EXPIRES = "2026-12-15"
 _REVIEWED = "2026-11-22"
 _MAIN = "14cd46ab"
 
