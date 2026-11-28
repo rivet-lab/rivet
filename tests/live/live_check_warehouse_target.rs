@@ -257,7 +257,7 @@ fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_do
     require_alive(LiveService::ClickHouse);
     let db = ChDb::created("rivet_chcheck_nogrant");
     let user = ChUser::created("rivet_chcheck_user");
-    let (rig, _table) = staged_rig(&clickhouse_load_as(&db.0, &user.0));
+    let (rig, table) = staged_rig(&clickhouse_load_as(&db.0, &user.0));
     let create = format!("CREATE TABLE {}.t (x Int8) ENGINE = Memory", db.0);
     let (status, exception) = ch_answer_as(&user.0, NO_GRANT_PASSWORD, &create);
     assert_eq!(
@@ -282,6 +282,43 @@ fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_do
     );
     assert!(!check_err.contains("Create it"), "{check_err}");
     rig.run_ok();
+    let grant = printed_grant(&check_err);
+    ch(&grant);
+    let again = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)]);
+    assert_eq!(again.status.code(), Some(0), "{}", stderr_of(&again));
+    rig.load_ok(&[], &[(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)]);
+    let held = ch_read(&format!(
+        "SELECT count(), toFloat64(sum(amount)) FROM {}.{} FORMAT TSV",
+        db.0,
+        table.name()
+    ));
+    assert_eq!(held, "5\t15", "the delivery the printed grant unlocked");
+}
+
+/// The statement a ClickHouse refusal prints between backticks and starts with `GRANT`.
+fn printed_grant(stderr: &str) -> String {
+    let at = stderr.find("`GRANT ").expect("a printed GRANT") + 1;
+    let end = stderr[at..]
+        .find('`')
+        .expect("the GRANT's closing backtick");
+    stderr[at..at + end].to_string()
+}
+
+/// What the stand's administrator reads back for `sql`.
+fn ch_read(sql: &str) -> String {
+    let resp = reqwest::blocking::Client::new()
+        .post(CLICKHOUSE_HTTP_URL)
+        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .body(sql.to_string())
+        .send()
+        .expect("post to clickhouse");
+    let status = resp.status();
+    let body = resp.text().unwrap_or_default();
+    assert!(
+        status.is_success(),
+        "clickhouse {status}: {body}\nSQL: {sql}"
+    );
+    body.trim().to_string()
 }
 
 /// A ClickHouse database the server shows passes `check`.

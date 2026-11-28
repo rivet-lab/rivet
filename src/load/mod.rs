@@ -662,11 +662,11 @@ fn refused_bigquery_dataset(
             ),
         }),
         bq_rest::Dataset::Denied(_) => Some(Missing {
-            code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+            code: warehouse_http_code(403),
             text: format!(
                 "BigQuery dataset `{project}:{dataset}` refuses this credential (`datasets.get` \
-                 answered `accessDenied`), so `rivet load` would fail its first job with `Access \
-                 Denied`; the dataset is not missing and `bq mk` is not the remedy. Grant the \
+                 answered `accessDenied`), so `rivet load` would be refused on its first request \
+                 with `Access Denied`; the dataset is not missing and `bq mk` is not the remedy. Grant the \
                  credential's principal `roles/bigquery.dataEditor` on the dataset (it holds \
                  `bigquery.datasets.get` and `bigquery.tables.create`) and `roles/bigquery.jobUser` \
                  on the project, then re-run `rivet check`"
@@ -3663,16 +3663,26 @@ pub(crate) mod tests {
     fn a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy() {
         let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), 403, ACCESS_DENIED_BODY);
         let e = out.unwrap_err();
+        let loaded =
+            bq_rest::stand::Stand::start(|_, _| bq_rest::stand::json(403, ACCESS_DENIED_BODY))
+                .api()
+                .table_metadata("d", "t")
+                .unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
-            Some("RIVET_LOAD_WAREHOUSE_REJECTED")
+            crate::error::error_code(&loaded),
+            "check and the load's first request carry one code"
         );
-        assert_eq!(crate::error::classify_exit(&e), 1);
+        assert_eq!(
+            crate::error::classify_exit(&e),
+            crate::error::classify_exit(&loaded),
+            "check and the load's first request exit in one class"
+        );
         assert_eq!(
             e.to_string(),
             "BigQuery dataset `p:d` refuses this credential (`datasets.get` answered \
-             `accessDenied`), so `rivet load` would fail its first job with `Access Denied`; the \
-             dataset is not missing and `bq mk` is not the remedy. Grant the credential's \
+             `accessDenied`), so `rivet load` would be refused on its first request with `Access \
+             Denied`; the dataset is not missing and `bq mk` is not the remedy. Grant the credential's \
              principal `roles/bigquery.dataEditor` on the dataset (it holds \
              `bigquery.datasets.get` and `bigquery.tables.create`) and `roles/bigquery.jobUser` \
              on the project, then re-run `rivet check`"
