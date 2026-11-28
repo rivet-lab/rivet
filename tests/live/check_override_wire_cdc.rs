@@ -5,6 +5,7 @@
 
 use crate::check_override_wire::check_and_run_refuse_alike_by;
 use crate::common::*;
+use crate::live_int_to_float_override::readback_only;
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
 
@@ -518,7 +519,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
                 .amend_export_lines(&["columns:", &format!("  {column}: \"json\"")]);
         }
         let name = scn.rig.export_name().to_string();
-        let rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(scn.rig);
+        let rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(scn.rig));
         let said = check_and_run_refuse_alike_by(rig, &name, WIRE);
         assert!(said.contains("its text is never JSON"), "{said}");
         assert!(
