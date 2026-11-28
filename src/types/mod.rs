@@ -115,9 +115,11 @@ impl NanosSource {
                  or `timestamp_tz`."
             }
             Self::MssqlOffset => {
-                " `text` is for a batch export only: a CDC baseline refuses it, and a stream-only \
-                 CDC export delivers a datetimeoffset as UTC text without its offset; a `mode: cdc` \
-                 export declares `timestamp_tz`."
+                " `text` is for a batch export and a stream-only CDC export (SQL Server refuses it \
+                 on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text \
+                 without its offset, and `text` is the only declaration there that keeps the \
+                 instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part \
+                 silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
             }
             Self::Oracle => "",
         }
@@ -371,9 +373,10 @@ mod tests {
         );
     }
 
-    /// A `datetimeoffset` refusal advises `text` for a batch export only and `timestamp_tz` for a CDC export; its head is the SQL Server one.
+    /// A `datetimeoffset` refusal advises `text` for a batch and a stream-only export and says what each declaration keeps; its head is the SQL Server one.
     #[test]
-    fn the_datetimeoffset_nanosecond_refusal_does_not_advise_text_for_a_stream_only_export() {
+    fn the_datetimeoffset_nanosecond_refusal_says_what_text_and_timestamp_tz_keep_on_a_stream_only_export()
+     {
         let when = at(2300, 1, 1, 0, 0, 0, 0);
         let plain = timestamp_nanos_or_refuse(when, NanosSource::Mssql, "event_ts").unwrap_err();
         let offset =
@@ -384,7 +387,7 @@ mod tests {
         assert_eq!(head(&plain), head(&offset));
         assert!(
             offset.ends_with(
-                " `text` is for a batch export only: a CDC baseline refuses it, and a stream-only CDC export delivers a datetimeoffset as UTC text without its offset; a `mode: cdc` export declares `timestamp_tz`."
+                " `text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
             ),
             "{offset}"
         );

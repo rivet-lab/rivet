@@ -5857,13 +5857,13 @@ seeds:
       mongo:
         na: "a document source has no declared column wire type and no builder takes a nanosecond override"
   - name: mssql-offset-nanos-refusal-advises-text
-    class: "the SQL Server nanosecond refusal over a `datetimeoffset` advises `text` for a stream-only CDC export, which delivers the value shifted to UTC with its offset dropped and the fraction widened"
-    history: "2026-11-28: the refusal text of the `datetime2` column was reused for `datetimeoffset`; the change stream drops the offset (2300-01-01 00:00:00.0000001 +02:00 arrives as 2299-12-31 22:00:00.000000100)"
+    class: "the SQL Server nanosecond refusal over a `datetimeoffset` is worded as the `datetime2` one, which does not say that a stream-only CDC export drops the offset and that `timestamp_tz` drops the sub-microsecond part silently"
+    history: "2026-11-28: the refusal text of the `datetime2` column was reused for `datetimeoffset`; on a stream-only export 2300-01-01 00:00:00.0000001 +02:00 arrives as 2299-12-31 22:00:00.000000100 under text and 2299-12-31T22:00:00Z under timestamp_tz"
     scope: source
     engines:
       mssql:
         switch: mssql-offset-nanos-refusal-advises-text
-        cells: [a_datetimeoffset_past_the_nanosecond_range_is_not_advised_text_for_a_stream_only_export]
+        cells: [a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording]
       postgres:
         na: "PostgreSQL refuses a nanosecond override with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so no value reaches the nanosecond refusal"
       mysql:

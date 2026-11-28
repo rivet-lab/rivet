@@ -122,10 +122,10 @@ fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null() {
     }
 }
 
-/// A `datetimeoffset` past the nanosecond range is refused without advising `text` for a stream-only CDC export, and the batch remedies the text names deliver.
+/// A `datetimeoffset` past the nanosecond range is refused with the datetimeoffset wording, and the batch remedies the text names deliver.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn a_datetimeoffset_past_the_nanosecond_range_is_not_advised_text_for_a_stream_only_export() {
+fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording() {
     require_alive(LiveService::Mssql);
     let (table, _guard) = table_of(
         "DATETIMEOFFSET(7)",
@@ -151,7 +151,7 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_not_advised_text_for_a_stream_o
                 },
             ),
             Remedy::new(
-                "`text` is for a batch export only",
+                "`text` is for a batch export and a stream-only CDC export",
                 Then::DeliversTheSource,
                 |r| r.rebuilt(|rig| rig.restage("full", &["columns: {v: text}"])),
             ),
@@ -168,8 +168,7 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_not_advised_text_for_a_stream_o
         ],
     );
     assert!(
-        said.contains("a CDC baseline refuses it, and a stream-only CDC export delivers a datetimeoffset as UTC text without its offset; a `mode: cdc` export declares `timestamp_tz`.")
-            && !said.contains("batch export and a stream-only CDC export"),
+        said.contains("a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."),
         "{said}"
     );
 }
@@ -505,6 +504,65 @@ fn a_stream_only_export_declared_text_over_a_date_time_keeps_the_streams_text() 
             dir_parquet_display(&scn.rig.out_dir(), "v"),
             vec![Some(want.to_string())],
             "{ty}"
+        );
+    }
+}
+
+/// What a batch export delivers for a `datetimeoffset(7)` with a 100 ns digit: `text` keeps the server's text, `timestamp_tz` drops the digit.
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_batch_datetimeoffset_keeps_its_100_ns_digit_only_as_text() {
+    require_alive(LiveService::Mssql);
+    let (table, _guard) = table_of(
+        "DATETIMEOFFSET(7)",
+        &["'2300-01-01 00:00:00.0000001 +02:00'"],
+    );
+    for (declared, want) in [
+        ("text", "2300-01-01 00:00:00.0000001 +02:00"),
+        ("timestamp_tz", "2299-12-31T22:00:00Z"),
+    ] {
+        let mut rig = Rig::mssql_batch(&table).export_line(&format!("columns: {{v: {declared}}}"));
+        if declared == "timestamp_tz" {
+            rig = rig.no_oracle("a declared microsecond timestamp drops the 100 ns digit by design; the oracle flags it and this cell asserts the delivered value");
+        }
+        rig.run_ok();
+        assert_eq!(
+            dir_parquet_display(&rig.out_dir(), "v"),
+            vec![Some(want.to_string()), None],
+            "{declared}"
+        );
+    }
+}
+
+/// What a stream-only export delivers for a `datetimeoffset(7)` with a 100 ns digit, per declaration: the refusal's advice rests on it.
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_stream_only_datetimeoffset_keeps_its_instant_to_100_ns_only_as_text() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let literal = "'2300-01-01 00:00:00.0000001 +02:00'";
+    let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| r);
+    assert_refused(
+        &scn.rig.run(),
+        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+    );
+    for (declared, want) in [
+        ("text", "2299-12-31 22:00:00.000000100"),
+        ("timestamp_tz", "2299-12-31T22:00:00Z"),
+    ] {
+        let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| {
+            let r = r
+                .export_line("columns:")
+                .export_line(&format!("  v: \"{declared}\""));
+            match declared {
+                "timestamp_tz" => r.no_oracle("a declared microsecond timestamp drops the 100 ns digit by design; the oracle flags it and this cell asserts the delivered value"),
+                _ => r,
+            }
+        });
+        scn.rig.run_ok();
+        assert_eq!(
+            dir_parquet_display(&scn.rig.out_dir(), "v"),
+            vec![Some(want.to_string())],
+            "{declared}"
         );
     }
 }

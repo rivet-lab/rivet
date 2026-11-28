@@ -1579,11 +1579,11 @@ mod server_text_projection_tests {
         }
     }
 
-    /// An extension type with no rivet mapping (PostGIS `geometry`, `geography`) is server text, read as `::text` (EWKB hex), never refused.
+    /// An extension type with no rivet mapping (PostGIS `geometry`, `geography`, `hstore`) is server text, read as `::text`, never refused.
     #[test]
-    fn a_postgis_extension_type_is_server_text_not_a_refusal() {
+    fn an_extension_type_is_server_text_not_a_refusal() {
         use postgres::types::Kind;
-        for name in ["geometry", "geography"] {
+        for name in ["geometry", "geography", "hstore"] {
             let t = Type::new(name.into(), 90_100, Kind::Simple, "public".into());
             assert!(pg_server_text(&t), "{name} is server text");
             assert_eq!(
