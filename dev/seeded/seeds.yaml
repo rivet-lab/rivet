@@ -7657,6 +7657,38 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_oracle, a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-over-never-json-read
+    class: "the override table lists `json` as a readable target of a date, time, timestamp, uuid or interval column, so `check` and `run` accept a `columns: {c: json}` override whose text is never JSON on batch and on the CDC snapshot leg and write a Parquet JSON column no receiver can read"
+    history: "2026-11-28: a json override over PostgreSQL uuid, interval, date and timestamps, MySQL date, datetime and timestamp, Oracle DATE, TIMESTAMP, TIMESTAMP WITH TIME ZONE and INTERVAL was accepted by check and run and delivered non-JSON text (DuckDB: Malformed JSON at byte 0); the table now refuses the pair by code"
+    scope: source
+    switch: json-override-over-never-json-read
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres]
+      mysql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql]
+      mssql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql]
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+  - name: json-override-skips-cdc-routing
+    class: "a json override over a never-JSON column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so check and the stream deliver non-JSON text under a JSON column"
+    history: "2026-11-28: on PostgreSQL the stream delivered a uuid, an interval, a date and timestamps under json after the snapshot leg refused them; on MySQL the stream delivered date, datetime, timestamp and time"
+    scope: source
+    switch: json-override-skips-cdc-routing
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql]
+      mssql:
+        na: "the SQL Server CDC stream reads a table through the batch override table on every leg; the stream cell is the batch cell"
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "the Oracle CDC stream reads a table through the batch override table on every leg; the stream cell is the batch cell"
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement and the gate grades no split by it (a column check reports exact that a run refuses by a value is a split, known-red or fixed)"

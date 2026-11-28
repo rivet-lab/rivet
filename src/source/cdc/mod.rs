@@ -1341,7 +1341,7 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// An integer override over a numeric, float or text column is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, or a json override over a type whose text is never JSON, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1353,13 +1353,15 @@ pub(crate) fn refuse_by_override_table(
         .iter()
         .filter_map(|m| {
             let target = overrides.get(&m.column_name)?;
-            matches!(
+            (matches!(
                 (&m.rivet_type, target),
                 (
                     T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
-            )
+            ) || matches!(target, T::Json)
+                && crate::types::override_table::is_never_json_type(&m.rivet_type)
+                && seeded!("json-override-skips-cdc-routing", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
         })
         .collect();

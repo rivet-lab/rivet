@@ -189,6 +189,8 @@ override; MySQL DECIMAL or DOUBLE under one) is `RIVET_SOURCE_OVERRIDE_WIRE_MISM
 parts of the chunks it finished and a manifest whose run is marked `failed`; fix the
 value or declare a wider type, and re-run.
 
+A `json` override over a column whose text is never JSON (a date, a time, a timestamp, a uuid or an interval: PostgreSQL `uuid`, `interval`, `date`, `timestamp`, `timestamptz`, `time`; MySQL `date`, `datetime`, `timestamp`; SQL Server `datetime2`; Oracle `DATE`, `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL`) is refused by code at `check` and at `run`, on batch and on a CDC export (the snapshot leg and the stream leg alike), with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) saying "and its text is never JSON". The remedy is `columns: {col: text}`, which delivers the server's own text, or removing the override. A value of a type that can hold JSON but is not JSON (a PostgreSQL `inet`, a MySQL `enum`) is refused at the sink by value, `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5).
+
 A `bool` override over an integer column is a flag only for 0 and 1. PostgreSQL, SQL Server and Oracle refuse it for a batch export at plan time; MySQL, which checks each value, refuses a value outside 0 and 1 at the cell. A CDC stream reads every engine the way MySQL does: 0, 1 and NULL are delivered as `false`, `true` and NULL, and any other integer (2, 5, -1) is refused `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column, the value and its row, before a part is written and before the checkpoint moves. Declare the column `int64` in `columns:` to carry the number.
 
 The override path is safe: a `uid: uuid` declaration tries to parse each
