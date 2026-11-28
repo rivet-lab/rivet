@@ -245,21 +245,26 @@ pub(crate) fn outcome(case: &Case) -> (String, String) {
         readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: json}}", eng.col()));
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr).replace('\n', " ");
-    let line = delivered_line(eng, &rig, &checked);
+    let ran = rig.run();
+    let line = delivered_line(eng, &rig, &checked, &ran);
     (line, said)
 }
 
-fn delivered_line(eng: Eng, rig: &Rig, checked: &std::process::Output) -> String {
+fn delivered_line(
+    eng: Eng,
+    rig: &Rig,
+    checked: &std::process::Output,
+    out: &std::process::Output,
+) -> String {
     let check = if checked.status.success() {
         "check ok".to_string()
     } else {
         format!("check refused {}", said_code(checked))
     };
-    let out = rig.run();
     let parts = files_with_extension(&rig.out_dir(), "parquet").len();
     if !out.status.success() {
         let left = if parts > 0 { " parts left" } else { "" };
-        return format!("{check}; run refused {}{left}", said_code(&out));
+        return format!("{check}; run refused {}{left}", said_code(out));
     }
     let got = dir_parquet_display(&rig.out_dir(), eng.col());
     let held: Vec<&String> = got.iter().flatten().collect();
@@ -389,7 +394,8 @@ fn stream_outcome(case: &Case) -> (String, String) {
 fn stream_line(eng: Eng, rig: &Rig) -> (String, String) {
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr).replace('\n', " ");
-    (delivered_line(eng, rig, &checked), said)
+    let ran = rig.run();
+    (delivered_line(eng, rig, &checked, &ran), said)
 }
 
 /// Every pair of `eng` the stream grades like the batch does, against its expectation: the lines that differ from it.
