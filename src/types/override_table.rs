@@ -369,9 +369,14 @@ pub fn refusal_message(
              the source column definition), or remove the override."
                 .to_string()
         }
-        RivetType::Json if override_is_read(engine, native, detected, &RivetType::Text) => format!(
+        RivetType::Json
+            if is_never_json_type(detected)
+                && override_is_read(engine, native, detected, &RivetType::Text) =>
+        {
+            format!(
             "Instead: declare `{column}: text` to deliver the server's own text, or remove the override."
-        ),
+        )
+        }
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
