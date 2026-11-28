@@ -7742,6 +7742,22 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-text-remedy-ignores-cdc-leg
+    class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
+    history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
+    scope: source
+    switch: json-override-text-remedy-ignores-cdc-leg
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
+      mysql:
+        na: "text over a MySQL date, datetime or timestamp is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
+      mssql:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        na: "text over an Oracle DATE or TIMESTAMP* is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement and the gate grades no split by it (a column check reports exact that a run refuses by a value is a split, known-red or fixed)"

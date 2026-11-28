@@ -292,13 +292,25 @@ pub(crate) fn resolve_column(
     }
 }
 
+/// Whether `src` is a SQL Server date-time, which the batch reader delivers as the server's own text under a text declaration.
+fn is_mssql_datetime(src: &RivetType) -> bool {
+    matches!(kind_of(src), Naive | Utc | NaiveNs | UtcNs)
+}
+
+/// Whether `text` over a `src` column of `engine` is refused on a CDC baseline leg, or the change stream renders it in another spelling than the baseline does.
+pub(crate) fn text_differs_between_the_cdc_legs(engine: Engine, src: &RivetType) -> bool {
+    engine == Engine::Mssql && is_mssql_datetime(src)
+        || is_server_text_projection(engine, src, &RivetType::Text)
+        || engine == Engine::Postgres && kind_of(src) == Uuid
+}
+
 /// The first of `detected` that `overrides` declares text over a SQL Server date-time, which the batch reader delivers as the server's own text and a CDC change stream renders in its own form.
 pub(crate) fn mssql_datetime_text_declared<'a>(
     detected: &'a [crate::types::TypeMapping],
     overrides: &ColumnOverrides,
 ) -> Option<&'a crate::types::TypeMapping> {
     detected.iter().find(|m| {
-        matches!(kind_of(&m.rivet_type), Naive | Utc | NaiveNs | UtcNs)
+        is_mssql_datetime(&m.rivet_type)
             && overrides
                 .get(&m.column_name)
                 .is_some_and(|target| kind_of(target) == Text)
@@ -371,10 +383,15 @@ pub fn refusal_message(
         }
         RivetType::Json
             if is_never_json_type(detected)
-                && override_is_read(engine, native, detected, &RivetType::Text) =>
+                && override_is_read(engine, native, detected, &RivetType::Text)
+                && seeded!(
+                    "json-override-text-remedy-ignores-cdc-leg",
+                    true,
+                    !text_differs_between_the_cdc_legs(engine, detected)
+                ) =>
         {
             format!(
-            "Instead: declare `{column}: text` to deliver the server's own text, or remove the override."
+            "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
         )
         }
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
@@ -855,8 +872,39 @@ mod tests {
             text,
             "column `created` is datetime (read as timestamp(microsecond)) and `columns:` declares it json — Mysql does \
              not convert that pair, and its text is never JSON. Instead: declare `created: text` to deliver the \
-             server's own text, or remove the override."
+             column as text, or remove the override."
         );
+    }
+
+    #[test]
+    fn a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike() {
+        let time = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        let named = |engine, native: &str, detected: &RivetType| {
+            refusal_message(engine, "v", native, detected, &RivetType::Json)
+                .contains("declare `v: text`")
+        };
+        for (native, src) in [
+            ("date", RivetType::Date),
+            ("time", time),
+            ("timestamp", us_stamp()),
+            ("timestamptz", ts(TimeUnit::Microsecond, true)),
+        ] {
+            assert!(!named(Engine::Postgres, native, &src), "postgres {native}");
+        }
+        for (native, src) in [
+            ("datetime2", us_stamp()),
+            ("datetime2", ts(TimeUnit::Nanosecond, false)),
+            ("datetimeoffset", ts(TimeUnit::Microsecond, true)),
+            ("datetimeoffset", ts(TimeUnit::Nanosecond, true)),
+        ] {
+            assert!(!named(Engine::Mssql, native, &src), "mssql {native}");
+        }
+        assert!(!named(Engine::Postgres, "uuid", &RivetType::Uuid));
+        assert!(named(Engine::Postgres, "interval", &RivetType::Interval));
+        assert!(named(Engine::Mysql, "datetime", &us_stamp()));
+        assert!(named(Engine::Oracle, "TIMESTAMP", &us_stamp()));
     }
 
     #[test]

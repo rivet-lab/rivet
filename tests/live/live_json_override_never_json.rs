@@ -15,6 +15,7 @@ pub(crate) enum Eng {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Expect {
     NeverJson,
+    NeverJsonCdcSplit,
     Refused,
     Json,
 }
@@ -52,25 +53,25 @@ pub(crate) const CASES: &[Case] = &[
         "uuid",
         "UUID",
         "'550e8400-e29b-41d4-a716-446655440000'",
-        NeverJson,
+        NeverJsonCdcSplit,
     ),
     c(Postgres, "interval", "INTERVAL", "'1 day'", NeverJson),
-    c(Postgres, "date", "DATE", "'1999-01-02'", NeverJson),
+    c(Postgres, "date", "DATE", "'1999-01-02'", NeverJsonCdcSplit),
     c(
         Postgres,
         "timestamp",
         "TIMESTAMP",
         "'1999-01-02 03:04:05'",
-        NeverJson,
+        NeverJsonCdcSplit,
     ),
     c(
         Postgres,
         "timestamptz",
         "TIMESTAMPTZ",
         "'1999-01-02 03:04:05+00'",
-        NeverJson,
+        NeverJsonCdcSplit,
     ),
-    c(Postgres, "time", "TIME", "'03:04:05'", NeverJson),
+    c(Postgres, "time", "TIME", "'03:04:05'", NeverJsonCdcSplit),
     c(Postgres, "int4", "INT", "7", Refused),
     c(Postgres, "bool", "BOOLEAN", "true", Refused),
     c(Postgres, "bytea", "BYTEA", "'\\x0102'", Refused),
@@ -110,7 +111,7 @@ pub(crate) const CASES: &[Case] = &[
         "datetime2",
         "DATETIME2",
         "'1999-01-02 03:04:05'",
-        NeverJson,
+        NeverJsonCdcSplit,
     ),
     c(Mssql, "date", "DATE", "'1999-01-02'", Refused),
     c(Mssql, "time", "TIME", "'03:04:05'", Refused),
@@ -298,7 +299,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         let (line, said) = outcome(case);
         eprintln!("MATRIX {eng:?} | {} | {line}", case.label);
         let remedy = format!(
-            "declare `{}: text` to deliver the server's own text",
+            "declare `{}: text` to deliver the column as text",
             eng.col()
         );
         let want = match case.expect {
@@ -307,6 +308,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         };
         let remedy_ok = match case.expect {
             NeverJson => said.contains(&remedy) && said.contains("its text is never JSON"),
+            NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused => !said.contains(&remedy),
             Json => true,
         };
@@ -414,7 +416,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED, true),
-            NeverJson => (REFUSED, said.contains("its text is never JSON")),
+            NeverJson | NeverJsonCdcSplit => (REFUSED, said.contains("its text is never JSON")),
             Refused if eng == Eng::Mysql => (
                 REFUSED,
                 !said.contains(&format!("declare `{}: text`", eng.col())),
