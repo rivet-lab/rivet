@@ -60,7 +60,7 @@ fn utf8_is_rendered(ct: ColumnType) -> bool {
         )
 }
 
-/// A cell rendered as text (ISO temporals, exact decimals, lowercase hex bytes); `None` for SQL NULL.
+/// A cell rendered as text (date and time with a space, exact decimals, lowercase hex bytes); `None` for SQL NULL.
 pub(crate) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
     const DAYS_TO_1900: i64 = 693_595;
     const NANOS_PER_DAY: i128 = 86_400_000_000_000;
@@ -276,7 +276,11 @@ pub(super) fn mssql_columns_to_schema(
         );
         let native = format!("{:?}", col.column_type()).to_lowercase();
         let source = SourceColumn::simple(col.name(), native, true);
-        let mapping = label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides);
+        let mapping = label_sql_variant(
+            label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
+            col,
+            overrides,
+        );
         match build_arrow_field(&mapping) {
             Some(field) => {
                 if let Some(dt) = mapping
@@ -335,6 +339,21 @@ fn label_clr_udt(mapping: TypeMapping, col: &Column, overrides: &ColumnOverrides
     }
 }
 
+/// A `sql_variant` column with no `columns:` override is delivered as the text of its value, and says so.
+fn label_sql_variant(
+    mapping: TypeMapping,
+    col: &Column,
+    overrides: &ColumnOverrides,
+) -> TypeMapping {
+    let labelled =
+        col.column_type() == ColumnType::SSVariant && !overrides.contains_key(col.name());
+    if seeded!("mssql-sql-variant-unlabelled", false, labelled) {
+        mapping.with_text(crate::types::TextForm::ServerText)
+    } else {
+        mapping
+    }
+}
+
 /// A `time` column still at microseconds with no override keeps the scale-unread warning.
 fn warn_time_scale_unread(mapping: TypeMapping, overridden: bool) -> TypeMapping {
     if overridden
@@ -368,7 +387,11 @@ pub(super) fn mssql_type_mappings(
             );
             let native = format!("{:?}", col.column_type()).to_lowercase();
             let source = SourceColumn::simple(col.name(), native.clone(), true);
-            let mapping = label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides);
+            let mapping = label_sql_variant(
+                label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
+                col,
+                overrides,
+            );
             let mapping = if native == "timen" {
                 warn_time_scale_unread(mapping, overrides.contains_key(col.name()))
             } else {
@@ -1522,7 +1545,7 @@ mod tests {
             crate::types::Delivery::Text(crate::types::TextForm::HexBytes)
         );
         assert_eq!(mappings[0].arrow_type, Some(DataType::Utf8));
-        for (i, mapping) in mappings.iter().enumerate().skip(1).take(3) {
+        for (i, mapping) in mappings.iter().enumerate().skip(2).take(2) {
             assert_eq!(label(i), None, "{}", schema.field(i).name());
             assert_eq!(mapping.delivery, crate::types::Delivery::Native);
         }
@@ -1533,6 +1556,61 @@ mod tests {
     fn a_declared_udt_column_keeps_its_override_mapping() {
         let rows = [udt_row()];
         let declared = ColumnOverrides::from([("g".to_string(), RivetType::Text)]);
+        let (schema, _) =
+            mssql_columns_to_schema(rows[0].columns(), &declared, &rows, None).unwrap();
+        let mappings = mssql_type_mappings(rows[0].columns(), &declared, None).unwrap();
+        assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
+        assert!(
+            !schema
+                .field(0)
+                .metadata()
+                .contains_key(crate::types::META_TEXT_FORM)
+        );
+        assert_eq!(mappings[0].delivery, crate::types::Delivery::Native);
+        assert_eq!(mappings[0].rivet_type, RivetType::Text);
+    }
+
+    /// One `sql_variant` column beside an `xml`, an nvarchar and a varbinary.
+    fn variant_row() -> Row {
+        Row::builder()
+            .column("v", ColumnType::SSVariant, ColumnData::I32(Some(1)))
+            .column("x", ColumnType::Xml, ColumnData::Xml(None))
+            .column("s", ColumnType::NVarchar, ColumnData::String(None))
+            .column("b", ColumnType::BigVarBin, ColumnData::Binary(None))
+            .build()
+    }
+
+    /// A `sql_variant` column is labelled `server_text` by the batch schema and by the type report; nothing beside it is.
+    #[test]
+    fn a_sql_variant_column_carries_the_server_text_label_on_both_mapping_paths() {
+        let rows = [variant_row()];
+        let none = ColumnOverrides::new();
+        let (schema, _) = mssql_columns_to_schema(rows[0].columns(), &none, &rows, None).unwrap();
+        let mappings = mssql_type_mappings(rows[0].columns(), &none, None).unwrap();
+        let label = |i: usize| {
+            schema
+                .field(i)
+                .metadata()
+                .get(crate::types::META_TEXT_FORM)
+                .cloned()
+        };
+        assert_eq!(label(0).as_deref(), Some("server_text"));
+        assert_eq!(
+            mappings[0].delivery,
+            crate::types::Delivery::Text(crate::types::TextForm::ServerText)
+        );
+        assert_eq!(mappings[0].arrow_type, Some(DataType::Utf8));
+        for (i, mapping) in mappings.iter().enumerate().skip(1) {
+            assert_eq!(label(i), None, "{}", schema.field(i).name());
+            assert_eq!(mapping.delivery, crate::types::Delivery::Native);
+        }
+    }
+
+    /// A `sql_variant` column under a `columns:` override keeps the mapping the override gives it, unlabelled.
+    #[test]
+    fn a_declared_sql_variant_column_keeps_its_override_mapping() {
+        let rows = [variant_row()];
+        let declared = ColumnOverrides::from([("v".to_string(), RivetType::Text)]);
         let (schema, _) =
             mssql_columns_to_schema(rows[0].columns(), &declared, &rows, None).unwrap();
         let mappings = mssql_type_mappings(rows[0].columns(), &declared, None).unwrap();
@@ -1564,7 +1642,7 @@ mod tests {
         assert_eq!(cell_text(&ColumnData::Xml(None)), None);
     }
 
-    /// Every base type a `sql_variant` or UDT can carry renders as SQL Server's own ISO text.
+    /// Every base type a `sql_variant` can carry renders as the text pinned here.
     #[test]
     fn a_variant_cell_renders_each_base_type_as_text() {
         use tiberius::numeric::Numeric;

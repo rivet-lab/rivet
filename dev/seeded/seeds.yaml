@@ -7957,3 +7957,42 @@ seeds:
         na: "a MongoDB field is read into its one `document` column; no CLR UDT exists"
       oracle:
         na: "Oracle SDO_GEOMETRY is refused by code, not delivered as bytes"
+  - name: mssql-sql-variant-unlabelled
+    class: "a SQL Server sql_variant column is delivered as the text of its value with no `rivet.text_form` label, so the form the warehouse holds is not named and a reader cannot tell the text from a native string"
+    history: "found 2026-11-28 beside the CLR UDT label (mssql-clr-udt-unlabelled); RED on main 2026-11-28 (the cells below)"
+    scope: source
+    switch: mssql-sql-variant-unlabelled
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - "lib:a_sql_variant_column_carries_the_server_text_label_on_both_mapping_paths"
+      postgres:
+        na: "PostgreSQL has no sql_variant type; its server_text columns are labelled by the PostgreSQL text projection"
+      mysql:
+        na: "MySQL has no sql_variant type, so no variant text exists to label; its own text forms (a time beyond 24 hours as time_beyond_day, a spatial column as hex_wkb) are labelled by the MySQL type mapping"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no sql_variant exists"
+      oracle:
+        na: "Oracle has no sql_variant type, so no variant text exists to label; its own column types are labelled by the Oracle text projection"
+  - name: schema-drift-label-migration-repeats
+    class: "a column whose baseline type already equals the labelled type is migrated on every run, so every later run of a sql_variant export prints the false INFO 'is now delivered as server_text; the baseline did not record it that way' and rewrites the baseline, exit 0"
+    history: "found 2026-11-28 by a rivet-verifier pass on the sql_variant label: a stored Utf8 always equals the arrow of a String rivet type, and sql_variant is the first String-typed ServerText; RED on the PR head 2026-11-28 (the second run of each cell below)"
+    scope: source
+    switch: schema-drift-label-migration-repeats
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_snapshot_of_rows_present_before_the_first_run_labels_sql_variant_on_both_legs
+          - "lib:a_string_server_text_column_is_migrated_once_and_silent_after"
+      postgres:
+        na: "no PostgreSQL server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+      mysql:
+        na: "no MySQL server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no server_text label migrates"
+      oracle:
+        na: "no Oracle server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"

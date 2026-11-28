@@ -122,12 +122,17 @@ pub(super) fn migrate_baseline(
     }
 }
 
-/// True when `new` differs from its baseline entry only because rivet now labels it as text: absent, the old Arrow type, or the native name a run that refused it recorded.
+/// True when `new` differs from its baseline entry only because rivet now labels it as text: absent, the old Arrow type, or the native name a run that refused it recorded; a stored type already equal to the labelled one is never a migration.
 pub(super) fn is_upgrade_label_migration(
     old: Option<&SchemaColumn>,
     new: &crate::types::TypeMapping,
 ) -> bool {
-    use crate::types::{Delivery, TextForm, rivet_type_to_arrow};
+    use crate::types::{Delivery, TextForm, build_arrow_field, rivet_type_to_arrow};
+    let labelled = build_arrow_field(new).map(|f| format!("{:?}", f.data_type()));
+    let already_labelled = old.is_some_and(|c| Some(&c.data_type) == labelled.as_ref());
+    if already_labelled && seeded!("schema-drift-label-migration-repeats", false, true) {
+        return false;
+    }
     match new.delivery {
         Delivery::Text(TextForm::ServerText) => {
             old.map(|c| c.data_type.clone())
@@ -488,6 +493,32 @@ mod tests {
         );
         let text = mapping("s", "text", crate::types::RivetType::String);
         assert!(!is_upgrade_label_migration(None, &text));
+    }
+
+    /// A String column delivered as server text over a baseline that already holds `Utf8` is no migration: every run is silent and the baseline does not move.
+    #[test]
+    fn a_string_server_text_column_is_migrated_once_and_silent_after() {
+        let v = server_text("v", "ssvariant", crate::types::RivetType::String);
+        assert!(
+            !is_upgrade_label_migration(Some(&col("v", "Utf8")), &v),
+            "a stored Utf8 already equals the labelled type"
+        );
+        assert!(
+            is_upgrade_label_migration(Some(&col("v", "ssvariant")), &v),
+            "the native name a refused run recorded is migrated"
+        );
+        let cols = vec![mapping("id", "int", crate::types::RivetType::Int32), v];
+        let refused = vec![col("id", "Int32"), col("v", "ssvariant")];
+        let first = migrate_upgrade_labels(&refused, &cols, AbsentColumns::Adopt)
+            .expect("the first run migrates the refused baseline");
+        assert_eq!(first, vec![col("id", "Int32"), col("v", "Utf8")]);
+        for absent in [AbsentColumns::Adopt, AbsentColumns::Drift] {
+            assert_eq!(
+                migrate_upgrade_labels(&first, &cols, absent),
+                None,
+                "the second run reports nothing and rewrites nothing"
+            );
+        }
     }
 
     /// A spatial column delivered as hex WKB takes the `unknown` baseline a refused run recorded, and nothing else typed.
