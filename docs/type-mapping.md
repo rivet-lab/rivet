@@ -476,6 +476,7 @@ and scale.
 | `VARCHAR2` / `NVARCHAR2` / `CHAR` / `NCHAR` / `LONG` / `CLOB` / `NCLOB` | `string` | `Utf8` | escaped UTF-8 | | type table |
 | `JSON` | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | labelled `logical_string` | type table |
 | `RAW` / `LONG RAW` / `BLOB` | `binary` | `Binary` | hex in CSV | | type table |
+| `ROWID` / `UROWID` / `XMLTYPE` / `VECTOR` | `string` | `Utf8` | escaped UTF-8 | read as the server prints it: the rowid text, the XML document pretty-printed, the vector as a bracketed list; a `CDC` run refuses a table holding one with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | type ledger |
 
 Any other Oracle type (`BFILE`, ...) resolves to `Unsupported` and is named by
 `rivet check`; select a convertible expression of it in a `query:`, or drop it.

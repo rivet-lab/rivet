@@ -1027,7 +1027,7 @@ fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> Strin
     format!(
         "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
          COMMIT_SCN > {after_commit} AND OPERATION IN ('INSERT', 'UPDATE', 'DELETE', \
-         'UNSUPPORTED', 'DDL') AND ({}))",
+         'UNSUPPORTED', 'DDL') AND (CSF = 0 OR OPERATION = 'DDL') AND ({}))",
         contents_select(tables).join(", "),
         captured.join(" OR ")
     )
@@ -1889,7 +1889,7 @@ mod tests {
             sql.ends_with(
                 " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (COMMIT_SCN > 7 AND \
                  OPERATION IN ('INSERT', 'UPDATE', 'DELETE', 'UNSUPPORTED', 'DDL') AND \
-                 ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
+                 (CSF = 0 OR OPERATION = 'DDL') AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
             ),
             "{sql}"
         );
