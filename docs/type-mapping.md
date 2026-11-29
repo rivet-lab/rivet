@@ -493,6 +493,11 @@ exports as exactly two columns:
 | document key (`_id`) | `string` | `Utf8` | stringified key | ObjectId → hex, int → decimal string, … | live |
 | whole document | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | full BSON as extended JSON — relaxed by default, canonical opt-in (`source.mongo.json`) | live |
 
+Each BSON type is a value inside `document`, not a column of its own: the ledger
+(`docs/type-capability-matrix.yaml`, `engines.mongo`) carries one row per BSON type, every one
+`delivery: arrow.json`, and the release gate reads the value of each back from the blob in batch,
+in CDC and after `rivet load`.
+
 Per-field typing is deferred to the warehouse (`PARSE_JSON` → `VARIANT` on
 Snowflake, native `JSON` on BigQuery / DuckDB). This is lossless and
 schema-drift-proof: a new field in a document never breaks a load. Schema

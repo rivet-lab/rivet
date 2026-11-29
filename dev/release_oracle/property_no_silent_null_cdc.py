@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import itertools
 import json
 import os
@@ -30,11 +31,11 @@ CDC_STAND = {
     "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
     "mssql": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
     "oracle": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
-    "mongo": None,
+    "mongo": "mongodb://127.0.0.1:27018/rivet?directConnection=true",
 }
 DML_STAND = {"oracle": nsn.STAND["oracle"]}
 STAND_DROPPED = re.compile(r"DPY-600[05]|Listener refused|Login timeout|Lost connection|Can't connect", re.I)
-MONGO_NOT_GRADED = "MongoDB CDC delivers each change as the one `document` blob the batch grid grades; there is no typed column to cross"
+MONGO_LEGS = (("snapshot", ""), ("update", "update"), ("delete", "delete"), ("insert", "insert"))
 GROUP = 8
 UNITS_PER_ROUND = {"postgres": 8}
 WORKERS = 6
@@ -435,13 +436,119 @@ def attributed(engine: str, r: int, group: list[Col], units: list[Unit], image: 
     return [x for c in group for x in run_round(engine, next(solo), [c], solo_units(units, c), image, work)]
 
 
+def mongo_leg_bad(op: str, rows: list[dict], n: int) -> list[tuple[str, str]]:
+    """(class, detail) of one Mongo change-stream leg among all delivered rows: n changes of kind `op`, each `_id` once, every `document` graded as batch grades it."""
+    from . import type_matrix as tm
+
+    mine = [r for r in rows if (r.get("__op") or "") == op]
+    if len(mine) != n:
+        return [(EMPTY, f"{len(mine)} of {n} `{op or 'snapshot'}` changes delivered")]
+    bad: list[tuple[str, str]] = []
+    known = {d["n"] for d in (*tm.mongo_grid()[0], *tm.mongo_long()[0])}
+    if len({r.get("_id") for r in mine}) != n:
+        bad.append((WRONG, "an `_id` was delivered twice or not at all"))
+    for r in mine if op != "delete" else []:
+        try:
+            doc = json.loads(r["document"]) if isinstance(r.get("document"), str) else None
+        except ValueError:
+            doc = None
+        if doc is None or "n" not in doc:
+            bad.append((NULLED, f"change {r.get('_id')} delivered a NULL, unreadable or n-less document"))
+            continue
+        if type(doc["n"]) is not int:
+            bad.append((WRONG, f"change {r.get('_id')} delivered `n` as {doc['n']!r}, not the plain number batch delivers"))
+            continue
+        if doc["n"] not in known:
+            bad.append((WRONG, f"change {r.get('_id')} delivered `n` {doc['n']}, a document the grid never wrote"))
+            continue
+        bad += tm.mongo_grid_verdict(r["document"], doc["n"], stream=True)
+    return bad
+
+
+def mongo_cdc_config(d: Path, fmt: str) -> str:
+    """The Mongo change-stream export of the grid collection, its checkpoint and output beside the config."""
+    exp = {"name": "nsn", "table": nsn.TABLE, "mode": "cdc", "format": fmt,
+           "cdc": {"initial": "snapshot", "until_current": True, "checkpoint": str(d / "cdc.ckpt")},
+           "destination": {"type": "local", "path": str(d / "out")}}
+    return yaml.safe_dump({"source": {"type": "mongo", "url_env": "RIVET_NSN_URL"}, "exports": [exp]}, sort_keys=False)
+
+
+def mongo_write(url: str, leg: str, docs: list[dict]) -> None:
+    """The write a Mongo leg reads back: update every document, delete every document, insert `docs` (the snapshot leg adds the long ones to the seeded grid)."""
+    from pymongo import MongoClient
+
+    with MongoClient(url, serverSelectionTimeoutMS=5000) as client:
+        coll = client.get_default_database()[nsn.TABLE]
+        if leg == "update":
+            coll.update_many({}, {"$set": {"nsn_touched": 1}})
+        elif leg == "delete":
+            coll.delete_many({})
+        elif leg in ("snapshot", "insert") and docs:
+            coll.insert_many(docs)
+
+
+def run_mongo(work: Path, url: str) -> list[Result]:
+    """The grid collection through the change stream: the snapshot, then an update, a delete and an insert of every document; each format's whole output is read once by the second reader and graded by change kind."""
+    from . import type_matrix as tm
+
+    longs = tm.mongo_long()[0]
+    docs = [*tm.mongo_grid()[0], *longs]
+    n = nsn.mongo_seed(url) + len(longs)
+    mongo_write(url, "snapshot", longs)
+    env = {"RIVET_NSN_URL": url}
+    fmts = nsn.axes()["formats"]
+    dirs, checks, runs = {}, {}, {}
+    for fmt in fmts:
+        dirs[fmt] = work / fmt
+        shutil.rmtree(dirs[fmt], ignore_errors=True)
+        dirs[fmt].mkdir(parents=True)
+        (dirs[fmt] / f"{fmt}.yaml").write_text(mongo_cdc_config(dirs[fmt], fmt))
+        checks[fmt] = nsn.rivet(["check", "-c", str(dirs[fmt] / f"{fmt}.yaml"), "--type-report", "--json"], env, dirs[fmt])
+    for leg, _ in MONGO_LEGS:
+        mongo_write(url, leg, docs if leg == "insert" else [])
+        for fmt in fmts:
+            runs[fmt, leg] = nsn.rivet(["run", "-c", str(dirs[fmt] / f"{fmt}.yaml")], env, dirs[fmt])
+    out: list[Result] = []
+    for fmt in fmts:
+        try:
+            got, err = nsn.READER(dirs[fmt] / "out", fmt, ""), ""
+        except Exception as e:
+            got, err = None, f"the second reader failed: {type(e).__name__}: {e}"[:300]
+        rows = [] if got is None else got[1]
+        for leg, op in MONGO_LEGS:
+            out.append(grade_mongo_leg(f"mongo/document->none/cdc-{leg}/{fmt}", runs[fmt, leg], checks[fmt], rows, err, op, n))
+        if stray := len(rows) - sum(len([r for r in rows if (r.get("__op") or "") == op]) for _, op in MONGO_LEGS):
+            out.append(Result(f"mongo/document->none/cdc-stray/{fmt}", DELIVERED, WRONG, f"{stray} changes of a kind no leg wrote"))
+    return out
+
+
+def grade_mongo_leg(cell: str, p: core.Proc, check: core.Proc, rows: list[dict], err: str, op: str, n: int) -> Result:
+    """One Mongo change-stream leg: a coded refusal, or `n` changes of kind `op` whose documents the second reader finds whole."""
+    stop = nsn.grade_stop(cell, p, check, "document")
+    if stop:
+        return stop
+    if err:
+        return Result(cell, DELIVERED, NOT_GRADED, err)
+    bad = mongo_leg_bad(op, rows, n)
+    if bad:
+        klass = EMPTY if any(k == EMPTY for k, _ in bad) else NULLED if any(k == NULLED for k, _ in bad) else WRONG
+        return Result(cell, DELIVERED, klass, f"{len(bad)} faults: {[d for _, d in bad][:3]}")
+    return Result(cell, DELIVERED, "")
+
+
 def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]:
-    """Every round of one engine; MongoDB is NOT_GRADED with its reason."""
-    if CDC_STAND[engine] is None:
-        return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, MONGO_NOT_GRADED)]
+    """Every round of one engine; a Mongo stand that is down is NOT_GRADED with its reason."""
     untrusted = nsn.reader_trusted(nsn.READER)
     if untrusted:
         return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, untrusted)]
+    if engine == "mongo":
+        try:
+            return run_mongo(work, CDC_STAND[engine])
+        except Exception as e:
+            return [Result("mongo/*/cdc-*", REFUSED, NOT_GRADED, f"the Mongo replica set could not be driven: {type(e).__name__}: {e}"[:300])]
+        finally:
+            with contextlib.suppress(Exception):
+                mongo_write(CDC_STAND[engine], "delete", [])
     cols = nsn.columns(engine)
     results: list[Result] = []
     plan = rounds(engine, cols)
@@ -461,6 +568,33 @@ def verify_no_silent_null_cdc(led: Ledger) -> None:
         nsn.record(led, engine, results, scenario=SCENARIO, cause=SkipCause.ENV if CDC_STAND.get(engine) else SkipCause.REDUCED,
                    target=CDC_STAND.get(engine) or engine)
         led.ok(f"{engine}: {len(results)} cdc cells in {time.time() - t0:.0f}s")
+
+
+def mongo_self_test() -> None:
+    """Grade the Mongo leg grader: a faithful change passes, a lost field, a wrong op, a missing change and a repeated `_id` fail."""
+    from bson import json_util
+
+    from . import type_matrix as tm
+
+    docs = tm.mongo_grid()[0]
+    wired = lambda d: json_util.dumps(d, json_options=json_util.RELAXED_JSON_OPTIONS)
+    rows = [{"_id": str(d["_id"]), "__op": "insert", "document": wired(d)} for d in docs]
+    assert mongo_leg_bad("insert", rows, len(docs)) == [], "a faithful change stream owes nothing"
+    assert mongo_leg_bad("update", rows, len(docs))[0][0] == EMPTY, "the changes of another kind are no change of this one"
+    assert mongo_leg_bad("insert", rows[1:], len(docs))[0][0] == EMPTY, "a missing change is EMPTY"
+    assert mongo_leg_bad("insert", [rows[0], *rows[:-1]], len(docs)), "a repeated `_id` is wrong"
+    first = docs[0]
+    lost_name = sorted(k for k in first if k.startswith("c"))[0]
+    dropped = [{**rows[0], "document": wired({k: v for k, v in first.items() if k != lost_name})}, *rows[1:]]
+    assert any(k == NULLED for k, _ in mongo_leg_bad("insert", dropped, len(docs))), "a field the stream dropped is NULLED"
+    assert any(k == NULLED for k, _ in mongo_leg_bad("insert", [{**rows[0], "document": None}, *rows[1:]], len(docs))), "a NULL document is NULLED"
+    for odd in ({"$numberInt": "1"}, 987654):
+        moved = [{**rows[0], "document": wired({**first, "n": odd})}, *rows[1:]]
+        assert any(k == WRONG for k, _ in mongo_leg_bad("insert", moved, len(docs))), f"an `n` of {odd!r} is no document the grid wrote"
+    gone = [{"_id": r["_id"], "__op": "delete", "document": None} for r in rows]
+    assert mongo_leg_bad("delete", gone, len(docs)) == [], "a delete carries no document to grade"
+    exp = yaml.safe_load(mongo_cdc_config(Path("/x"), "csv"))["exports"][0]
+    assert exp["mode"] == "cdc" and exp["cdc"]["checkpoint"] == "/x/cdc.ckpt" and exp["destination"]["path"] == "/x/out", exp
 
 
 def self_test() -> None:
@@ -609,6 +743,7 @@ def self_test() -> None:
             raise AssertionError("a change row that never lands is a refusal, not a graded run")
     finally:
         cdc._wait_mssql_captured, globals()["sql"] = real_wait, real_sql
+    mongo_self_test()
     shutil.rmtree(d, ignore_errors=True)
     print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}")
 
