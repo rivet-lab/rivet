@@ -9,10 +9,10 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
 | postgres | 103 | 0 | 3 | 0 |
-| mysql | 45 | 37 | 0 | 0 |
+| mysql | 82 | 0 | 0 | 0 |
 | mssql | 25 | 30 | 0 | 0 |
 | oracle | 17 | 40 | 0 | 0 |
-| mongo | 0 | 20 | 0 | 0 |
+| mongo | 20 | 0 | 0 | 0 |
 
 No cell is empty.
 
@@ -160,6 +160,43 @@ No cell is empty.
 | mysql | `TIME(3)` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `TIME(5)` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `ENUM('a\\b','l\nf','c\rr','n\0l','😀','x\\y')` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `TINYINT UNSIGNED` | `Int16` | `exact` | `Nullable(Int16)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `SMALLINT UNSIGNED` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `MEDIUMINT UNSIGNED` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `TINYINT(1) UNSIGNED` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
+| mysql | `BIT(2)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(16)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(32)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(63)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `DECIMAL(1,0)` | `Decimal128(1, 0)` | `exact` | `Nullable(Decimal(1, 0))` | `NUMERIC` | `NUMBER(1,0)` |
+| mysql | `DECIMAL(10,2)` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mysql | `DECIMAL(10,2) UNSIGNED` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mysql | `DECIMAL(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
+| mysql | `DECIMAL(38,8)` | `Decimal128(38, 8)` | `exact` | `Nullable(Decimal(38, 8))` | `BIGNUMERIC` | `NUMBER(38,8)` |
+| mysql | `DECIMAL(38,30)` | `Decimal128(38, 30)` | `exact` | `Nullable(Decimal(38, 30))` | `BIGNUMERIC` | `NUMBER(38,30)` |
+| mysql | `DECIMAL(30,30)` | `Decimal128(30, 30)` | `exact` | `Nullable(Decimal(30, 30))` | `BIGNUMERIC` | `NUMBER(30,30)` |
+| mysql | `DECIMAL(39,0)` | `Decimal256(39, 0)` | `exact` | `Nullable(Decimal(39, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `DECIMAL(65,0)` | `Decimal256(65, 0)` | `exact` | `Nullable(Decimal(65, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `DECIMAL(65,30)` | `Decimal256(65, 30)` | `exact` | `Nullable(Decimal(65, 30))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `FLOAT UNSIGNED` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mysql | `DOUBLE UNSIGNED` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mysql | `FLOAT(10,2)` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mysql | `DOUBLE(20,5)` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mysql | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARCHAR(255)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `TINYTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `MEDIUMTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `LONGTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARBINARY(255)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `TINYBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `MEDIUMBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `LONGBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `DATETIME` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mysql | `DATETIME(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mysql | `TIMESTAMP(0) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mysql | `TIMESTAMP(3) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mysql | `TIME` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `GEOMETRY` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `POINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `LINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -168,7 +205,6 @@ No cell is empty.
 | mysql | `MULTIPOINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTILINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTIPOLYGON` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mysql | 37 matrix-only rows: `TINYINT UNSIGNED`, `SMALLINT UNSIGNED`, `MEDIUMINT UNSIGNED`, `BIGINT`, `TINYINT(1) UNSIGNED`, `BIT(2)`, `BIT(16)`, `BIT(32)`, `BIT(63)`, `DECIMAL(1,0)`, `DECIMAL(10,2)`, `DECIMAL(10,2) UNSIGNED`, `DECIMAL(38,0)`, `DECIMAL(38,8)`, `DECIMAL(38,30)`, `DECIMAL(30,30)`, `DECIMAL(39,0)`, `DECIMAL(65,0)`, `DECIMAL(65,30)`, `FLOAT UNSIGNED`, `DOUBLE UNSIGNED`, `FLOAT(10,2)`, `DOUBLE(20,5)`, `CHAR(10)`, `VARCHAR(255)`, `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT`, `VARBINARY(255)`, `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `DATETIME`, `DATETIME(3)`, `TIMESTAMP(0) NULL`, `TIMESTAMP(3) NULL`, `TIME` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
 | mssql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
 | mssql | `DECIMAL(18,4)` | `Decimal128(18, 4)` | `exact` | `Nullable(Decimal(18, 4))` | `NUMERIC` | `NUMBER(18,4)` |
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
@@ -213,23 +249,23 @@ No cell is empty.
 | oracle | `TIMESTAMP(9) WITH TIME ZONE` | `iso_timestamp_nanos` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `TIMESTAMP(9) WITH LOCAL TIME ZONE` | `iso_timestamp_nanos` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | 40 matrix-only rows: `FLOAT`, `FLOAT(10)`, `NUMBER(38,0)`, `NUMBER(10,-3)`, `NUMBER(10,2)`, `NUMBER(5,7)`, `NUMBER(18,0)`, `NUMBER(19,0)`, `INTEGER`, `SMALLINT`, `DECIMAL(20,5)`, `NUMBER(38,38)`, `CHAR(10)`, `CHAR(2000)`, `VARCHAR2(4000)`, `VARCHAR2(10 CHAR)`, `NCHAR(10)`, `NVARCHAR2(2000)`, `CLOB`, `NCLOB`, `BLOB`, `RAW(2000)`, `LONG`, `LONG RAW`, `TIMESTAMP(0)`, `TIMESTAMP(3)`, `TIMESTAMP(0) WITH TIME ZONE`, `TIMESTAMP(0) WITH LOCAL TIME ZONE`, `INTERVAL YEAR(9) TO MONTH`, `INTERVAL YEAR(2) TO MONTH`, `INTERVAL DAY(9) TO SECOND(9)`, `INTERVAL DAY(2) TO SECOND(0)`, `ROWID`, `UROWID(4000)`, `JSON`, `XMLTYPE`, `BOOLEAN`, `VECTOR(3, FLOAT32)`, `VECTOR(2, FLOAT64)`, `VECTOR(2, INT8)` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
-| mongo | `double` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `int` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `long` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `decimal` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `string` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `string (a document at the 16 MB limit)` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `binData (subtype 0)` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `binData (subtypes 2, 3, 4, 5, 9, 128)` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `objectId` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `bool` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `date` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `timestamp` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `array` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `object` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `regex` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `minKey` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `maxKey` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `javascript` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `javascriptWithScope` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `mixed types in one field` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
+| mongo | `double` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `int` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `long` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `decimal` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `string` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `string (a document at the 16 MB limit)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `binData (subtype 0)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `binData (subtypes 2, 3, 4, 5, 9, 128)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `objectId` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `bool` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `date` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `timestamp` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `array` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `object` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `regex` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `minKey` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `maxKey` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `javascript` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `javascriptWithScope` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `mixed types in one field` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |

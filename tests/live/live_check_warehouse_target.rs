@@ -234,7 +234,7 @@ fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
     rig.run_ok();
 }
 
-/// The HTTP status and `X-ClickHouse-Exception-Code` the server answers `sql` with for `user`.
+/// The HTTP status and the typed `X-ClickHouse-Exception-Code` the server answers `sql` with for `user`.
 fn ch_answer_as(user: &str, password: &str, sql: &str) -> (u16, Option<u32>) {
     let resp = reqwest::blocking::Client::new()
         .post(CLICKHOUSE_HTTP_URL)
@@ -250,6 +250,17 @@ fn ch_answer_as(user: &str, password: &str, sql: &str) -> (u16, Option<u32>) {
     (resp.status().as_u16(), code)
 }
 
+/// ClickHouse's `ACCESS_DENIED` exception code, which 24.8 answers with HTTP 500 and 26.8 with HTTP 403.
+const CH_ACCESS_DENIED: u32 = 497;
+
+/// The code `rivet load` stops with for a warehouse answer of HTTP `status`: 403 is `ACCESS_DENIED`, any other refusal `REJECTED`.
+fn load_code_for(status: u16) -> &'static str {
+    match status {
+        403 => "RIVET_LOAD_WAREHOUSE_ACCESS_DENIED",
+        _ => "RIVET_LOAD_WAREHOUSE_REJECTED",
+    }
+}
+
 /// A ClickHouse database that exists and on which the user holds no grant stops `check` with the code the server's own answer to a load statement gets, and its remedy is a grant, never `CREATE DATABASE`.
 #[test]
 #[ignore = "live: requires postgres + fake-gcs + clickhouse"]
@@ -260,19 +271,12 @@ fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_do
     let (rig, table) = staged_rig(&clickhouse_load_as(&db.0, &user.0));
     let create = format!("CREATE TABLE {}.t (x Int8) ENGINE = Memory", db.0);
     let (status, exception) = ch_answer_as(&user.0, NO_GRANT_PASSWORD, &create);
-    assert_eq!(
-        (status, exception),
-        (500, Some(497)),
-        "the load's statement"
-    );
-    let check = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)]);
+    assert_eq!(exception, Some(CH_ACCESS_DENIED), "the load's statement");
+    let envs = [(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)];
+    let check = rig.cli_env(&["check"], &envs);
     let check_err = stderr_of(&check);
     assert_eq!(check.status.code(), Some(1), "{check_err}");
-    assert_eq!(
-        code_of(&check_err),
-        "RIVET_LOAD_WAREHOUSE_REJECTED",
-        "{check_err}"
-    );
+    assert_eq!(code_of(&check_err), load_code_for(status), "{check_err}");
     assert!(
         check_err.contains(&format!(
             "ClickHouse database `{}` exists but user `{}` holds no grant on it",
@@ -284,9 +288,9 @@ fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_do
     rig.run_ok();
     let grant = printed_grant(&check_err);
     ch(&grant);
-    let again = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)]);
+    let again = rig.cli_env(&["check"], &envs);
     assert_eq!(again.status.code(), Some(0), "{}", stderr_of(&again));
-    rig.load_ok(&[], &[(CH_PASSWORD_ENV, NO_GRANT_PASSWORD)]);
+    rig.load_ok(&[], &envs);
     let held = ch_read(&format!(
         "SELECT count(), toFloat64(sum(amount)) FROM {}.{} FORMAT TSV",
         db.0,

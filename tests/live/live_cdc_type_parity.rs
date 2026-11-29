@@ -53,7 +53,7 @@ struct Ledger {
     rows: Vec<Row>,
 }
 
-/// The ledger's rows for `engine` whose `cdc:` verdict is `exact`, graded alike in both modes; a row the change stream refuses is graded by the release oracle's CDC grid.
+/// The ledger's rows for `engine` whose `cdc:` verdict is `exact` and that carry no `live_unverified:` reason, graded alike in both modes; a row the change stream refuses is graded by the release oracle's CDC grid.
 fn ledger(engine: &str) -> Ledger {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
     let doc: serde_yaml_ng::Value =
@@ -79,7 +79,7 @@ fn ledger(engine: &str) -> Ledger {
         .as_sequence()
         .unwrap_or_else(|| panic!("engines.{engine}.rows is not a list"))
         .iter()
-        .filter(|r| !r["delivery"].is_null())
+        .filter(|r| !r["delivery"].is_null() && r["live_unverified"].is_null())
         .filter(|r| match r["cdc"].as_str() {
             Some("exact") => true,
             Some(v) if v.starts_with("refuse:") => false,
@@ -1407,7 +1407,7 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
                 .collect();
             let texted: String = arrow
                 .iter()
-                .map(|c| format!(", {c}::text AS {c}"))
+                .map(|c| format!(", {} AS {c}", engine.cast_text().replace("{c}", c)))
                 .collect();
             queries.push((
                 "arrow_source",
