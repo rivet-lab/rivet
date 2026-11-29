@@ -2558,6 +2558,43 @@ mod tests {
         }
     }
 
+    /// The base64 run of a registered value masks exactly the characters its own bytes decide, whatever precedes and follows it in the stream.
+    #[test]
+    fn a_registered_values_base64_masks_exactly_the_characters_its_bytes_decide() {
+        use base64::Engine as _;
+        let value = "Vn7d2e4f6a8b1c3e@:/?#&\u{c9}x9y8z7w6";
+        mask_value_in_output(value);
+        for engine in [
+            &base64::engine::general_purpose::STANDARD_NO_PAD,
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        ] {
+            for lead in 0..3usize {
+                for suffix in ["", ":", ":z", ":zq"] {
+                    let stream = format!("{}{value}{suffix}", &"Qr"[..lead]);
+                    let text = engine.encode(&stream);
+                    let first = (8 * lead).div_ceil(6);
+                    let last = 8 * (lead + value.len()) / 6;
+                    let want = format!("got {}***{} end", &text[..first], &text[last..]);
+                    assert_eq!(
+                        redact_secrets(&format!("got {text} end")),
+                        want,
+                        "lead {lead}, suffix {suffix:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `base64_runs` returns each distinct run once and none shorter than a registrable value.
+    #[test]
+    fn base64_runs_are_distinct_and_never_shorter_than_the_minimum() {
+        assert!(base64_runs("abcd").is_empty());
+        assert_eq!(base64_runs("Zk3Qm9Xr2LpT").len(), 3);
+        let both = base64_runs("????>>>>????");
+        assert_eq!(both.len(), 6, "{both:?}");
+        assert!(both.iter().all(|run| run.len() >= MIN_MASKED_LEN));
+    }
+
     /// Every text of up to five tokens, with each of three registered values among them, hides all that the scanners and a plain replace hid.
     #[test]
     fn registered_masking_hides_all_on_every_short_text() {
