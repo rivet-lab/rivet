@@ -640,6 +640,39 @@ def csv_array_cell(got):
     return got
 
 
+_INTERVAL_UNITS = {"year": (12, 0, 0), "mon": (1, 0, 0), "month": (1, 0, 0), "week": (0, 7, 0), "day": (0, 1, 0),
+                   "hour": (0, 0, 3_600_000_000), "min": (0, 0, 60_000_000), "minute": (0, 0, 60_000_000), "sec": (0, 0, 1_000_000), "second": (0, 0, 1_000_000)}
+_INTERVAL_ISO = re.compile(r"P(?:(-?\d+)Y)?(?:(-?\d+)M)?(?:(-?\d+)W)?(?:(-?\d+)D)?(?:T(?:(-?\d+)H)?(?:(-?\d+)M)?(?:(-?\d+(?:\.\d+)?)S)?)?", re.I)
+_INTERVAL_CLOCK = re.compile(r"([+-]?)(\d+):(\d+):(\d+(?:\.\d+)?)")
+_INTERVAL_TERM = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*([a-z]+)", re.I)
+
+
+def _micros(v: str) -> int:
+    """Microseconds of a decimal seconds text."""
+    return int(Decimal(v) * 1_000_000)
+
+
+def interval_key(text: str) -> tuple[int, int, int] | None:
+    """An interval in PostgreSQL's text (`1 day 02:00:00`) or ISO 8601 (`P1DT2H`) as (months, days, microseconds); None when it is neither."""
+    t = text.strip()
+    if (m := _INTERVAL_ISO.fullmatch(t)) and len(t) > 1 and not t.upper().endswith("T"):
+        y, mo, w, d, h, mi, s = (m.group(i) for i in range(1, 8))
+        return (12 * int(y or 0) + int(mo or 0), 7 * int(w or 0) + int(d or 0), 3_600_000_000 * int(h or 0) + 60_000_000 * int(mi or 0) + _micros(s or "0"))
+    months = days = micros = 0
+    rest = t
+    if c := re.search(_INTERVAL_CLOCK, rest):
+        micros += (-1 if c.group(1) == "-" else 1) * (3_600_000_000 * int(c.group(2)) + 60_000_000 * int(c.group(3)) + _micros(c.group(4)))
+        rest = rest[:c.start()] + rest[c.end():]
+    terms = _INTERVAL_TERM.findall(rest)
+    for n, unit in terms:
+        u = unit.lower().rstrip("s")
+        if u not in _INTERVAL_UNITS:
+            return None
+        mm, dd, uu = _INTERVAL_UNITS[u]
+        months, days, micros = months + int(Decimal(n) * mm), days + int(Decimal(n) * dd), micros + int(Decimal(n) * uu)
+    return (months, days, micros) if (terms or c) and not _INTERVAL_TERM.sub("", rest).strip() else None
+
+
 def same_array(engine: str, lit: str, native: str, target: str, got, csv: bool = False) -> str:
     """OK, WRONG, NULLED or PRESENCE for a one-dimensional array: each element against its source literal, never as a whole."""
     base = native[:-2]
@@ -661,6 +694,8 @@ def same_array(engine: str, lit: str, native: str, target: str, got, csv: bool =
             seen.add("OK" if g is None else WRONG)
         elif g is None:
             seen.add(NULLED)
+        elif base.upper() == "INTERVAL" and isinstance(exp, str) and isinstance(g, str):
+            seen.add("OK" if (k := interval_key(exp)) is not None and k == interval_key(g) else WRONG)
         elif exp is ... and fam not in ("float4", "float8"):
             seen.add("PRESENCE")
         else:
@@ -1361,6 +1396,13 @@ def narrowing_self_test() -> None:
         assert excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), got
     for got in (dtime(17, 34, 56, 123456), dtime(12, 34, 56, 123457), dtime(0, 0), "garbage", 7):
         assert not excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), f"a lossy TIME does not excuse {got!r}"
+    iv = "'{\"1 day\",\"2 hours\"}'"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", "PT2H"]) == "OK", "an interval array's ISO elements are its source elements"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["1 day", "02:00:00"]) == "OK", "the server's own spelling is the same interval"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", "PT3H"]) == WRONG, "a changed interval element is a wrong value"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", None]) == NULLED, "a nulled interval element is nulled"
+    assert interval_key("garbage") is None and interval_key("P") is None and interval_key("1 day ago") is None
+    assert interval_key("1 year 2 mons 3 days 04:05:06.5") == interval_key("P1Y2M3DT4H5M6.5S") == (14, 3, 14_706_500_000)
     for native in ("INTERVAL", "INTERVAL DAY TO SECOND", "TIMESTAMP[]", "_TIMESTAMP", "VARCHAR(3)", "NUMBER(10,2)"):
         assert not excused_by_fidelity("postgres", [("'1'", "x")], "lossy", native, "none"), f"a lossy {native} has no bound and is not excused"
     assert excused_by_fidelity("postgres", [("'1'", "x")], "logical_string", "INTERVAL", "none"), "logical_string keeps the excuse for a native with no bound"

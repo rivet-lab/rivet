@@ -41,7 +41,7 @@ pub fn round_micros(s: &str) -> String {
     t.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
-/// An interval, or a JSON array of them, as `<months>m<days>d<micros>us` (an array keeps its shape, a null element stays null).
+/// An interval, in ISO 8601 (`P1DT2H`) or DuckDB's text (`1 day 02:00:00`), or a JSON array of them, as `<months>m<days>d<micros>us` (an array keeps its shape, a null element stays null).
 pub fn canon_interval(s: &str) -> String {
     if s.starts_with('[') {
         let list: Vec<Option<String>> =

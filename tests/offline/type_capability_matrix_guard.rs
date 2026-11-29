@@ -242,12 +242,20 @@ fn row_violations(doc: &Value) -> Vec<String> {
             for key in ["render", "today_render"] {
                 bad.extend(render_violations(&engine, &at, &r[key]));
             }
-            let duck = if r["today_render"].is_null() {
-                r["render"]["duck"].as_str().or(renders[d]["duck"].as_str())
+            let (duck, rendered) = if r["today_render"].is_null() {
+                (
+                    r["render"]["duck"].as_str().or(renders[d]["duck"].as_str()),
+                    d,
+                )
             } else {
-                r["today_render"]["duck"].as_str()
+                (
+                    r["today_render"]["duck"].as_str(),
+                    r["today_delivery"].as_str().unwrap_or(d),
+                )
             };
-            if duck == Some("arrow") && !(engine == "postgres" && d.starts_with("Decimal256(")) {
+            if duck == Some("arrow")
+                && !(engine == "postgres" && rendered.starts_with("Decimal256("))
+            {
                 arrow_rows.push(native);
             }
         }
@@ -398,10 +406,24 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                     ));
                     continue;
                 };
+                if !r[leg]["defect"].is_null() {
+                    let built =
+                        expected_leg(leg, &forms, r["today_delivery"].as_str().unwrap_or(d));
+                    match r[leg]["today"].as_str() {
+                        Some(today) if today != built => bad.push(format!(
+                            "{at}.today: `{today}`, `rivet load` builds `{built}`"
+                        )),
+                        Some(today) if got == today => bad.push(format!(
+                            "{at}.type: `{got}` is what `rivet load` builds today, the target must differ"
+                        )),
+                        _ => {}
+                    }
+                    continue;
+                }
                 if got != want {
                     bad.push(format!("{at}.type: `{got}`, `rivet load` builds `{want}`"));
                 }
-                if r["known_defect"].is_null() || !r[leg]["defect"].is_null() {
+                if r["known_defect"].is_null() {
                     continue;
                 }
                 let Some(td) = r["today_delivery"].as_str() else {
@@ -453,6 +475,7 @@ const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
     "postgres:INET",
     "postgres:CIDR",
+    "postgres:NUMERIC(38,38) (Snowflake)",
 ]; // ratchet-pin: end
 
 /// A row that never delivers carries `na:` dated and without `delivery`; an engine with no delivering row needs it on every row.
@@ -1104,6 +1127,41 @@ fn duck_arrow_is_for_a_postgres_decimal256_delivery_only() {
     assert!(bad[0].starts_with("engines.mysql:") && bad[1].starts_with("engines.postgres:"));
 }
 
+#[test]
+fn a_today_render_is_exempt_by_the_delivery_it_grades_not_the_declared_one() {
+    let mut doc = ledger();
+    let row = row_mut(&mut doc, "postgres", "NUMERIC(76,0)");
+    row.insert("known_defect".into(), "x".into());
+    row.insert("today_delivery".into(), "Float64".into());
+    row.insert(
+        "today_render".into(),
+        serde_yaml_ng::from_str("{duck: arrow}").unwrap(),
+    );
+    let bad: Vec<String> = row_violations(&doc)
+        .into_iter()
+        .filter(|b| b.contains("duck: arrow"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
+    let mut doc = ledger();
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "NUMBER(38,0)".into());
+    let bad = leg_violations(&doc);
+    let want = "engines.postgres.rows[NUMERIC(38,38)].snowflake.today: `NUMBER(38,0)`, `rivet load` builds `NUMBER(38,38)`";
+    assert!(bad.iter().any(|b| b == want), "{bad:?}");
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "NUMBER(38,38)".into());
+    leg.insert("type".into(), "NUMBER(38,38)".into());
+    let bad = leg_violations(&doc);
+    assert!(
+        bad.iter().any(|b| b.contains("the target must differ")),
+        "{bad:?}"
+    );
+}
+
 const FIDELITY: &str = "docs/cdc-type-fidelity-matrix.yaml";
 
 /// Every disagreement between the ledger's known_defect rows and the `known_defect:` lists of the CDC fidelity matrix.
@@ -1209,8 +1267,8 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
             }
         }
     }
-    assert!(
-        deciding >= 12,
+    assert_eq!(
+        deciding, 24,
         "the list, wide-decimal and nanosecond rows of every engine decide their csv: {deciding}"
     );
 }
