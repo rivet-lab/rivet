@@ -194,11 +194,26 @@ def mongo_grid() -> tuple[list[dict], dict[int, dict[str, tuple[Column, str, te.
     return docs, want
 
 
-def mongo_grid_verdict(doc, n: int) -> list[tuple[str, str]]:
-    """(class, detail) for every field of grid document n that the delivered JSON dropped or changed against the ledger's verdict."""
+LONG_AT = 3000
+
+
+@functools.cache
+def mongo_long() -> tuple[list[dict], dict[int, dict[str, tuple[Column, str, te.Edge]]]]:
+    """One document per long-string literal of the Mongo rows, `n` from LONG_AT: the grid leaves them out, every batch cell reads the grid."""
+    docs, want = [], {}
+    longs = [(c, lit, e) for c in columns("mongo") for lit, e in zip(c.lits, c.edges) if "REPEAT(" in lit]
+    for k, (c, lit, e) in enumerate(longs, LONG_AT):
+        docs.append({"_id": k, "n": k, c.name: te.mongo_value(lit)})
+        want[k] = {c.name: (c, lit, e)}
+    return docs, want
+
+
+def mongo_grid_verdict(doc, n: int, stream: bool = False) -> list[tuple[str, str]]:
+    """(class, detail) for every field of grid or long document n that the delivered JSON dropped or changed against the ledger's verdict; `stream` takes the edge's change-stream verdict where it names one."""
     bad = []
-    for name, (col, lit, edge) in mongo_grid()[1].get(n, {}).items():
-        k = klass(edge.x, observe_mongo(col, lit, doc, edge.x))
+    for name, (col, lit, edge) in (mongo_grid()[1].get(n) or mongo_long()[1].get(n, {})).items():
+        want = edge.cdc if stream and edge.cdc is not None else edge.x
+        k = klass(want, observe_mongo(col, lit, doc, want))
         if k and not (k.startswith("DEFECT_") and not k.startswith("DEFECT_GONE_")):
             bad.append((nsn.NULLED if k == nsn.NULLED else nsn.WRONG, f"{col.native}[{lit[:40]}]: {k}"))
     return bad
