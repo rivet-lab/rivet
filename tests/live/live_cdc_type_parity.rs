@@ -53,7 +53,7 @@ struct Ledger {
     rows: Vec<Row>,
 }
 
-/// The ledger's rows for `engine` whose `cdc:` verdict is `exact`, graded alike in both modes; a row the change stream refuses is graded by the release oracle's CDC grid.
+/// The ledger's rows for `engine` whose `cdc:` verdict is `exact` and that carry no `live_unverified:` reason, graded alike in both modes; a row the change stream refuses is graded by the release oracle's CDC grid.
 fn ledger(engine: &str) -> Ledger {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
     let doc: serde_yaml_ng::Value =
@@ -79,7 +79,7 @@ fn ledger(engine: &str) -> Ledger {
         .as_sequence()
         .unwrap_or_else(|| panic!("engines.{engine}.rows is not a list"))
         .iter()
-        .filter(|r| !r["delivery"].is_null())
+        .filter(|r| !r["delivery"].is_null() && r["live_unverified"].is_null())
         .filter(|r| match r["cdc"].as_str() {
             Some("exact") => true,
             Some(v) if v.starts_with("refuse:") => false,
@@ -1362,37 +1362,50 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
     if let Source::Attach { engine, database } = &st.source {
         let (_, from) = engine.source_sql(database, &st.bare);
         queries.push(("source_types", format!("DESCRIBE SELECT * FROM {from}")));
-        for (r, c) in lg.rows.iter().zip(&cols) {
-            if r.render.duck.as_deref() == Some(ARROW) {
-                assert!(
-                    !queries.iter().any(|(q, _)| *q == "arrow_source"),
-                    "one `duck: arrow` row per engine"
-                );
-                if let Some(w) = &st.warehouse {
-                    queries.push((
-                        "arrow_warehouse",
-                        format!(
-                            "SELECT decode(i), decode(v) FROM {}",
-                            clickhouse_relation(&format!(
-                                "SELECT toString(id) AS i, toString({c}) AS v FROM {}.{}{}",
-                                w.db,
-                                w.view,
-                                w.live()
-                            ))
-                        ),
-                    ));
-                }
+        let arrow: Vec<&String> = lg
+            .rows
+            .iter()
+            .zip(&cols)
+            .filter(|(r, _)| r.render.duck.as_deref() == Some(ARROW))
+            .map(|(_, c)| c)
+            .collect();
+        if !arrow.is_empty() {
+            if let Some(w) = &st.warehouse {
+                let narrowed: String = arrow
+                    .iter()
+                    .map(|c| format!(", toString({c}) AS {c}"))
+                    .collect();
+                let decoded: String = arrow.iter().map(|c| format!(", decode({c})")).collect();
                 queries.push((
-                    "arrow_source",
+                    "arrow_warehouse",
                     format!(
-                        "SELECT CAST(id AS VARCHAR), CAST({c} AS VARCHAR) FROM {}",
-                        engine.passthrough().replace(
-                            "{sql}",
-                            &format!("SELECT id, {c}::text AS {c} FROM {}", st.bare)
-                        )
+                        "SELECT decode(i){decoded} FROM {}",
+                        clickhouse_relation(&format!(
+                            "SELECT toString(id) AS i{narrowed} FROM {}.{}{}",
+                            w.db,
+                            w.view,
+                            w.live()
+                        ))
                     ),
                 ));
             }
+            let casted: String = arrow
+                .iter()
+                .map(|c| format!(", CAST({c} AS VARCHAR)"))
+                .collect();
+            let texted: String = arrow
+                .iter()
+                .map(|c| format!(", {} AS {c}", engine.cast_text().replace("{c}", c)))
+                .collect();
+            queries.push((
+                "arrow_source",
+                format!(
+                    "SELECT CAST(id AS VARCHAR){casted} FROM {}",
+                    engine
+                        .passthrough()
+                        .replace("{sql}", &format!("SELECT id{texted} FROM {}", st.bare))
+                ),
+            ));
         }
     }
     queries.extend(warehouse_types);
@@ -1512,9 +1525,12 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
     };
     // Snapshot id i holds what batch id `snap_twin(i)` holds (ids n+1..=2n were seeded NULL, like batch id 1).
     let snap_twin = |i: i64| if i <= n { n + i } else { 1 };
+    let mut arrow_seen = 0;
     for (k, (col, r)) in cols.iter().zip(&lg.rows).enumerate() {
         let what = format!("{col} {}", r.native);
         let arrow_row = r.render.duck.as_deref() == Some(ARROW);
+        let arrow_at = arrow_seen;
+        arrow_seen += usize::from(arrow_row);
         let mut seen = Seen {
             types: [("batch", &bs), ("cdc stream", &cs), ("cdc snapshot", &ss)]
                 .into_iter()
@@ -1528,7 +1544,7 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
         };
         for &id in &all {
             let src = if arrow_row {
-                canon(&arrow_source[&id][0], &canons[k])
+                canon(&arrow_source[&id][arrow_at], &canons[k])
             } else {
                 v("source", id, k)
             };
@@ -1546,7 +1562,7 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
                 push(
                     "ClickHouse",
                     if arrow_row {
-                        canon(&arrow_warehouse[&id][0], &canons[k])
+                        canon(&arrow_warehouse[&id][arrow_at], &canons[k])
                     } else {
                         v("warehouse", id, k)
                     },

@@ -409,8 +409,9 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `bit(64)` | `u_int64` → `UInt64` | `UInt64` | integer text | every value, including those with bit 63 set; `Int64` holds half of them | type_roundtrip |
 | `tinyint unsigned` | `int16` | `Int16` | integer text | 0–255 | type_roundtrip |
 | `smallint unsigned` | `int32` | `Int32` | integer text | up to 65535 | type_roundtrip |
-| `int unsigned` | `int64` | `Int64` | integer text | up to 4294967295 | type_roundtrip |
+| `int unsigned` / `mediumint unsigned` | `int64` | `Int64` | integer text | up to 4294967295; `mediumint unsigned` shares the wire type of `int` | type_roundtrip |
 | `decimal(10,2)` | `decimal(10,2)` | `DECIMAL(10,2)` | exact decimal text | p/s auto-resolved from the wire column definition (override only as fallback) | type_roundtrip |
+| `decimal(p,s)`, 38 < p <= 65 | `decimal(p,s)` | `Decimal256(p, s)` | exact plain decimal text | BigQuery and Snowflake load refuse a precision they cannot hold with `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`; ClickHouse holds it as `Decimal(p, s)` | live matrix |
 | `char` | `string` | `Utf8` | escaped | fixed `CHAR(n)` | type_roundtrip |
 | `mediumtext` / `longtext` | `text` | `Utf8` | escaped | large payloads | type_roundtrip |
 | `enum` / `set` | `enum` | `Utf8` + logical=enum | label text | SET comma-separated | type_roundtrip |

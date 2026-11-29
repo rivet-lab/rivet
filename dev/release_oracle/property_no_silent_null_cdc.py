@@ -781,6 +781,7 @@ def main() -> int:
         results += rs
         for k, g in nsn.summary(name, rs).items():
             print(f"{name:9} {k or 'ok':18} {len(g)}")
+        print("\n".join(nsn.known_red_lines(name, rs, SCENARIO)))
     lines = [nsn.verdict_line(r).replace(nsn.SCENARIO, SCENARIO, 1) for r in sorted(results, key=lambda r: r.cell)]
     print("\n".join([*lines, nsn.summary_line(results).replace(nsn.SCENARIO, SCENARIO, 1)]))
     if ns.out:

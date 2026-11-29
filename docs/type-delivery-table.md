@@ -9,7 +9,7 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
 | postgres | 77 | 26 | 2 | 0 |
-| mysql | 45 | 37 | 0 | 0 |
+| mysql | 82 | 0 | 0 | 0 |
 | mssql | 25 | 30 | 0 | 0 |
 | oracle | 17 | 40 | 0 | 0 |
 | mongo | 20 | 0 | 0 | 0 |
@@ -135,6 +135,43 @@ No cell is empty.
 | mysql | `TIME(3)` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `TIME(5)` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `ENUM('a\\b','l\nf','c\rr','n\0l','😀','x\\y')` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `TINYINT UNSIGNED` | `Int16` | `exact` | `Nullable(Int16)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `SMALLINT UNSIGNED` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `MEDIUMINT UNSIGNED` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `TINYINT(1) UNSIGNED` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
+| mysql | `BIT(2)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(16)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(32)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(63)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `DECIMAL(1,0)` | `Decimal128(1, 0)` | `exact` | `Nullable(Decimal(1, 0))` | `NUMERIC` | `NUMBER(1,0)` |
+| mysql | `DECIMAL(10,2)` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mysql | `DECIMAL(10,2) UNSIGNED` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mysql | `DECIMAL(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
+| mysql | `DECIMAL(38,8)` | `Decimal128(38, 8)` | `exact` | `Nullable(Decimal(38, 8))` | `BIGNUMERIC` | `NUMBER(38,8)` |
+| mysql | `DECIMAL(38,30)` | `Decimal128(38, 30)` | `exact` | `Nullable(Decimal(38, 30))` | `BIGNUMERIC` | `NUMBER(38,30)` |
+| mysql | `DECIMAL(30,30)` | `Decimal128(30, 30)` | `exact` | `Nullable(Decimal(30, 30))` | `BIGNUMERIC` | `NUMBER(30,30)` |
+| mysql | `DECIMAL(39,0)` | `Decimal256(39, 0)` | `exact` | `Nullable(Decimal(39, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `DECIMAL(65,0)` | `Decimal256(65, 0)` | `exact` | `Nullable(Decimal(65, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `DECIMAL(65,30)` | `Decimal256(65, 30)` | `exact` | `Nullable(Decimal(65, 30))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `FLOAT UNSIGNED` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mysql | `DOUBLE UNSIGNED` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mysql | `FLOAT(10,2)` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mysql | `DOUBLE(20,5)` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mysql | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARCHAR(255)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `TINYTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `MEDIUMTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `LONGTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARBINARY(255)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `TINYBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `MEDIUMBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `LONGBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `DATETIME` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mysql | `DATETIME(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mysql | `TIMESTAMP(0) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mysql | `TIMESTAMP(3) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mysql | `TIME` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `GEOMETRY` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `POINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `LINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -143,7 +180,6 @@ No cell is empty.
 | mysql | `MULTIPOINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTILINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTIPOLYGON` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mysql | 37 matrix-only rows: `TINYINT UNSIGNED`, `SMALLINT UNSIGNED`, `MEDIUMINT UNSIGNED`, `BIGINT`, `TINYINT(1) UNSIGNED`, `BIT(2)`, `BIT(16)`, `BIT(32)`, `BIT(63)`, `DECIMAL(1,0)`, `DECIMAL(10,2)`, `DECIMAL(10,2) UNSIGNED`, `DECIMAL(38,0)`, `DECIMAL(38,8)`, `DECIMAL(38,30)`, `DECIMAL(30,30)`, `DECIMAL(39,0)`, `DECIMAL(65,0)`, `DECIMAL(65,30)`, `FLOAT UNSIGNED`, `DOUBLE UNSIGNED`, `FLOAT(10,2)`, `DOUBLE(20,5)`, `CHAR(10)`, `VARCHAR(255)`, `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT`, `VARBINARY(255)`, `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `DATETIME`, `DATETIME(3)`, `TIMESTAMP(0) NULL`, `TIMESTAMP(3) NULL`, `TIME` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
 | mssql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
 | mssql | `DECIMAL(18,4)` | `Decimal128(18, 4)` | `exact` | `Nullable(Decimal(18, 4))` | `NUMERIC` | `NUMBER(18,4)` |
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |

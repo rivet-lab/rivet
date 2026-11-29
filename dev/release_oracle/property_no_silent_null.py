@@ -1195,7 +1195,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
 
 def pairs_of(results: list[Result]) -> list[str]:
     """The sorted source->override pairs of the cells, with the mode and format cut off."""
-    return sorted({re.sub(r"/(full|incremental|chunked|time_window|cdc-[\w@]+)/\w+(/integrity)?$", "", r.cell.split("/", 1)[1]) for r in results})
+    return sorted({re.sub(r"/(full|incremental|chunked|time_window|cdc-[\w@]+)/\w+(/integrity)?$", "", r.cell.partition("/")[2]) for r in results})
 
 
 def digest(results: list[Result]) -> str:
@@ -1233,6 +1233,11 @@ def label(engine: str, tier: str = "", scenario: str = SCENARIO) -> str:
 def failure_message(engine: str, klass: str, rs: list[Result], scenario: str = SCENARIO, tier: str = "") -> str:
     """The one ledger line of a failure class on one engine at one tier: a tier crosses modes and formats differently, so its pairs and its line differ."""
     return f"{label(engine, tier, scenario)}: {klass} over {len(pairs_of(rs))} source->override pairs #{digest(rs)}"
+
+
+def known_red_lines(engine: str, results: list[Result], scenario: str = SCENARIO, tier: str = "") -> list[str]:
+    """The ledger line of each failure class of one engine's cells: the key a known_red entry carries."""
+    return [f"known_red key: {failure_message(engine, k, g, scenario, tier)}" for k, g in summary(engine, results).items() if k and k != NOT_GRADED and g]
 
 
 def exit_code(results: list[Result]) -> int:
@@ -1379,6 +1384,9 @@ def self_test() -> None:
     assert compare("mysql", "-2147483600", "int", "decimal(18,-2)", Decimal("-2147483600")) == "OK"
     assert ZERO_DATE_LIT.fullmatch("'0000-00-00'") and ZERO_DATE_LIT.fullmatch("'2026-00-15 00:00:00'") and not ZERO_DATE_LIT.fullmatch("'2026-11-01 00:00:00'")
     spatial_self_test()
+    red = [Result("mysql/a->b/full/parquet", "run", "CHECK_RUN_SPLIT"), Result("mysql/c->d/full/parquet", "ok")]
+    assert known_red_lines("mysql", [Result("c", "run", "CHECK_RUN_SPLIT")]), "a cell with no slash must not crash the key"
+    assert known_red_lines("mysql", red) == [f"known_red key: {failure_message('mysql', 'CHECK_RUN_SPLIT', red[:1])}"], known_red_lines("mysql", red)
     assert parse_lit("mysql", "NULL") is None and parse_lit("oracle", "''") is None and parse_lit("mysql", "''") == ""
     assert parse_lit("mysql", "-5") == Decimal(-5) and parse_lit("mysql", "'a''b'") == "a'b" and parse_lit("postgres", "TRUE") is True
     assert parse_lit("mysql", "UNHEX('00')") == b"\0" and parse_lit("mysql", "JSON_OBJECT('a',1)") is ...
@@ -1753,6 +1761,7 @@ def main() -> int:
         groups = summary(name, rs)
         for k, g in groups.items():
             print(f"{name:9} {k or 'ok':18} {len(g)}")
+        print("\n".join(known_red_lines(name, rs, tier=ns.tier)))
         for k in FAIL_CLASSES:
             for r in sorted(groups[k], key=lambda r: r.cell)[:12]:
                 print(f"  {k}: {r.cell}: {r.detail}")
