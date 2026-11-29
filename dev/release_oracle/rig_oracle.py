@@ -645,7 +645,6 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         partial = len(selectable) < len(native)
         native = {c: n for c, n in native.items() if c in selectable}
         text_decimal = {c for c, n in native.items() if _mysql_scanner_text_decimal(n)}
-        wide = [c for c, n in native.items() if (d := re.match(r"DECIMAL\((\d+)", n)) and int(d.group(1)) > 38]
         invisible = ora.rows(
             "SELECT * FROM mysql_query('my', " + _lit(
                 f"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = {_lit(schema or db)} "
@@ -658,7 +657,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             key = key if set(key) <= set(native) else []
         zero = _mysql_zero_dated(ora, schema or db, leaf, native)
         served = {c: renders[f"server:{n}"] for c, n in native.items() if f"server:{n}" in renders}
-        if not wide and not invisible and not partial and not zero and not only and not served:
+        if not text_decimal and not invisible and not partial and not zero and not only and not served:
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
             served[c].replace("{c}", f"`{c}`") + f" AS `{c}`" if c in served
@@ -2455,6 +2454,7 @@ def _self_test() -> None:
     _mssql_query_projection_self_test()
     _mysql_server_render_self_test()
     _mysql_text_decimal_self_test()
+    _mysql_source_text_decimal_self_test()
     print("rig_oracle self-test ok")
 
 
@@ -2566,6 +2566,36 @@ def _mysql_text_decimal_self_test() -> None:
     text = ("DECIMAL(1,0)", "DECIMAL(10,0)", "DECIMAL(38,0)", "DECIMAL(10,2) UNSIGNED", "DECIMAL(39,0)", "DECIMAL(65,30)", "DECIMAL(10)")
     assert all(_mysql_scanner_text_decimal(n) for n in text), text
     assert not any(_mysql_scanner_text_decimal(n) for n in ("DECIMAL(10,2)", "DECIMAL(38,30)", "DOUBLE", "BIGINT UNSIGNED"))
+
+
+def _mysql_source_text_decimal_self_test() -> None:
+    """A MySQL table whose only scanner-misread decimal is narrow (a scale 0 or an unsigned one) is read through a CHAR cast, never as the bare relation; a signed scaled one is read bare."""
+
+    class Catalog:
+        """A MySQL catalog answering the queries `_source` makes for one table of two columns."""
+
+        def __init__(self, amount: str) -> None:
+            self.amount = amount
+
+        def rows(self, sql: str) -> list:
+            """The catalog's answer to one `mysql_query` the source builder issues."""
+            if "KEY_COLUMN_USAGE" in sql:
+                return [("id",)]
+            if "COLUMN_TYPE" in sql:
+                return [("id", b"int"), ("amount", self.amount.encode())]
+            if "LIMIT 0" in sql:
+                return []
+            if "INVISIBLE" in sql:
+                return []
+            raise AssertionError(sql)
+
+    spec = {"engine": "mysql", "url": "mysql://u@h:1/d", "database": "d", "table": "d.t"}
+    for narrow in ("decimal(10,0)", "decimal(10,2) unsigned"):
+        src, _key, _native = _source(Catalog(narrow), spec, {})
+        assert "CAST(`amount` AS CHAR) AS `amount`" in src and not src.startswith("my."), (narrow, src)
+        assert "CAST(`id` AS CHAR)" not in src, (narrow, src)
+    src, _key, _native = _source(Catalog("decimal(10,2)"), spec, {})
+    assert src == "my.d.t", src
 
 
 def _folded_duplicate_self_test() -> None:
