@@ -502,7 +502,6 @@ const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
     "postgres:INET",
     "postgres:CIDR",
-    "postgres:NUMERIC(38,38) (Snowflake)",
 ]; // ratchet-pin: end
 
 /// The fields a ledger row may carry.
