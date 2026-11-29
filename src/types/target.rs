@@ -1237,13 +1237,11 @@ mod clickhouse {
                  JSONExtract* functions",
                 None,
             ),
-            // The 16-byte UUID field autoloads as FixedString(16) (verified live).
-            // The bytes are the canonical UUID; recover the native UUID with the
-            // hex -> dashed-text -> toUUID round-trip clickhouse_load pins.
             RivetType::Uuid => Resolved::diverge(
                 ChType::Uuid,
                 ChType::FixedString16,
-                "UUID autoloads as FixedString(16); recover the native UUID with toUUID after load",
+                "UUID autoloads as FixedString(16) through a plain Parquet read; `rivet load` \
+                 converts it to a native UUID, and a direct read recovers it with toUUID",
                 Some(
                     "toUUID(concat(substring(lower(hex({col})),1,8),'-',substring(lower(hex({col})),9,4),'-',substring(lower(hex({col})),13,4),'-',substring(lower(hex({col})),17,4),'-',substring(lower(hex({col})),21,12)))",
                 ),
@@ -1256,8 +1254,8 @@ mod clickhouse {
                 if let (Some(inner), Some(inner_autoload)) =
                     (inner_r.target_type, inner_r.autoload_type)
                 {
-                    let null_note = "a ClickHouse Array cannot be NULL: a NULL list loads as [], \
-                                     the same value as an empty list";
+                    let null_note = "a ClickHouse Array cannot be NULL: a NULL list is refused at load \
+                                     (RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE)";
                     let note = match &inner_r.note {
                         Some(n) => format!("{null_note}; each element: {n}"),
                         None => null_note.to_string(),
@@ -1984,7 +1982,7 @@ mod tests {
             list.note
                 .as_deref()
                 .unwrap_or("")
-                .contains("a NULL list loads as []")
+                .contains("a NULL list is refused at load (RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE)")
         );
         let uuids = ch(&RivetType::List {
             inner: Box::new(RivetType::Uuid),

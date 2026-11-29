@@ -161,6 +161,114 @@ fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     duckdb_assert_deferred_changes_landed(&rig.out_dir(), 20);
 }
 
+const KEY_ID: &str = "load: { target: bigquery, project: p, dataset: d, pk: [id] }";
+const KEY_MISSING: &str = "load: { target: bigquery, project: p, dataset: d, pk: [nope] }";
+
+/// Whether the stored baseline of the rig's export records `v` with the given Arrow type.
+fn stored_v_is(rig: &Rig, arrow: &str) -> bool {
+    rig.state_count(&format!(
+        "SELECT COUNT(*) FROM export_schema WHERE export_name = '{{export}}' \
+         AND columns_json LIKE '%{{\"name\":\"v\",\"type\":\"{arrow}\"}}%'"
+    )) > 0
+}
+
+/// A CDC run that drifted under the default policy and is then refused after the drift check leaves the stored baseline as it found it; the retry that ends clean moves it.
+fn a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(rig: Rig, retype: &dyn Fn()) {
+    let mut rig = rig.top_line(KEY_ID);
+    rig.run_ok();
+    assert!(stored_v_is(&rig, "Int32"));
+    retype();
+    rig.replace_top_line("load:", KEY_MISSING);
+    let refused = rig.run_expect_fail();
+    assert!(
+        refused.contains("RIVET_LOAD_KEY_COLUMN_INVALID"),
+        "the run must be refused after the drift check, got:\n{refused}"
+    );
+    assert!(
+        stored_v_is(&rig, "Int32") && !stored_v_is(&rig, "Int64"),
+        "a refused run must not store the schema it observed"
+    );
+    rig.replace_top_line("load:", KEY_ID);
+    rig.run_ok();
+    assert!(
+        stored_v_is(&rig, "Int64"),
+        "the run that ended clean stores the schema it observed"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    use postgres::NoTls;
+    let tbl = unique_name("cdc_keep_pg");
+    let slot = unique_name("rivet_keep_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    c.batch_execute(&format!(
+        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
+    ))
+    .unwrap();
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let c = std::cell::RefCell::new(c);
+    a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(Rig::pg_cdc(&tbl, &slot), &|| {
+        c.borrow_mut()
+            .batch_execute(&format!(
+                "INSERT INTO {tbl} VALUES (1, 10); ALTER TABLE {tbl} ALTER COLUMN v TYPE BIGINT; \
+                 INSERT INTO {tbl} VALUES (2, 30000000000)"
+            ))
+            .unwrap();
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
+fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let tbl = unique_name("cdc_keep_my");
+    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+        .and_then(|p| p.get_conn())
+        .expect("connect mysql-cdc");
+    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
+    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
+        .unwrap();
+    let _guard = MysqlCdcTable(tbl.clone());
+    let c = std::cell::RefCell::new(c);
+    a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(Rig::mysql_cdc(&tbl), &|| {
+        let mut c = c.borrow_mut();
+        c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
+            .unwrap();
+        c.query_drop(format!("ALTER TABLE {tbl} MODIFY v BIGINT"))
+            .unwrap();
+        c.query_drop(format!("INSERT INTO {tbl} VALUES (2, 30000000000)"))
+            .unwrap();
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("cdc_keep_ms");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(
+        Rig::mssql_cdc(&table, &ci),
+        &|| {
+            mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, 10)"));
+            mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} ALTER COLUMN v BIGINT"));
+            mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2, 20)"));
+            wait_for_capture(&ci, 2);
+        },
+    );
+}
+
 /// Accept one HTTP POST on a loopback port; its body arrives on the channel.
 fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{Read as _, Write as _};
@@ -428,6 +536,101 @@ fn pg_cdc_upgrade_baseline_takes_server_text_silently_and_still_refuses_a_new_co
         )) && said.contains("extra"),
         "a genuinely new column still drifts under `fail`:\n{said}"
     );
+}
+
+/// The `export_schema` row the previous release's refused snapshot left for a bare `numeric` and a `numeric[]`: the native names.
+const BASELINE_A_REFUSED_SNAPSHOT_LEFT: &str = r#"[{"name":"id","type":"Int64"},{"name":"n","type":"numeric"},{"name":"m","type":"_numeric"}]"#;
+
+fn parquet_parts(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "parquet"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// After a refused snapshot of the previous release, the first run on this release snapshots every row once, reads no drift, and the stream then delivers a new row, under `policy`.
+fn a_snapshot_after_a_refused_run_is_taken_without_drift(policy: Option<&str>) {
+    use postgres::NoTls;
+    let tbl = unique_name("cdc_snap_upg");
+    let slot = unique_name("rivet_snap_upg_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC, m NUMERIC[]); \
+         INSERT INTO {tbl} VALUES (1, 1.50, ARRAY[2.5::numeric]), (2, 'NaN', NULL), (3, NULL, '{{}}')"
+    ))
+    .unwrap();
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let mut rig = Rig::pg_cdc(&tbl, &slot).cdc_line("initial: snapshot");
+    if let Some(line) = policy {
+        rig = rig.export_line(line);
+    }
+    let shown = rig.cli(&["state", "show"]);
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let db = rig.config_path().parent().unwrap().join(".rivet_state.db");
+    let state = rusqlite::Connection::open(&db).expect("the state db");
+    let put = state
+        .execute(
+            "INSERT OR REPLACE INTO export_schema (export_name, columns_json, updated_at) VALUES (?1, ?2, '2026-11-01T00:00:00Z')",
+            [rig.export_name(), BASELINE_A_REFUSED_SNAPSHOT_LEFT],
+        )
+        .expect("the previous release's baseline");
+    assert_eq!(put, 1, "the previous release's baseline is in place");
+
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "the snapshot after the upgrade must deliver:\n{said}"
+    );
+    assert!(
+        !said.contains("type changed") && !said.contains("schema drift"),
+        "the upgrade is not drift:\n{said}"
+    );
+    let snapshot = rig.out_dir().join("snapshot");
+    assert_eq!(
+        dir_parquet_id_set(&snapshot),
+        [1, 2, 3].into_iter().collect(),
+        "the snapshot holds every row"
+    );
+    let parts = parquet_parts(&snapshot);
+    assert_eq!(parts, 1, "one snapshot part, not one per attempt");
+
+    c.batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (4, 4.5, ARRAY[1::numeric])"
+    ))
+    .unwrap();
+    rig.run_ok();
+    assert_eq!(
+        parquet_parts(&snapshot),
+        parts,
+        "the snapshot is not taken again"
+    );
+    assert!(
+        dir_parquet_id_set(&rig.out_dir()).contains(&4),
+        "the stream delivers the row after the snapshot"
+    );
+}
+
+/// Upgrading over a refused snapshot under `on_schema_drift: fail`.
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_fail() {
+    a_snapshot_after_a_refused_run_is_taken_without_drift(Some(DRIFT_FAIL));
+}
+
+/// Upgrading over a refused snapshot under the default drift policy.
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_the_default_policy() {
+    a_snapshot_after_a_refused_run_is_taken_without_drift(None);
 }
 
 // ── a column added while a run is open (#644) ────────────────────────────────
@@ -864,5 +1067,38 @@ fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
         docs.iter()
             .any(|d| d.contains("\"c\"") && d.contains("three")),
         "the new field is in the document: {docs:?}"
+    );
+}
+
+/// A PostgreSQL CDC stream is unchanged by a column with no Arrow type added to the table: the stream delivers the row and reads no drift under `fail`, as before.
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_stream_takes_an_added_column_without_an_arrow_type_without_drift() {
+    use postgres::NoTls;
+    let tbl = unique_name("cdc_added_inet");
+    let slot = unique_name("rivet_added_inet_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
+    ))
+    .unwrap();
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
+    rig.run_ok();
+    c.batch_execute(&format!(
+        "ALTER TABLE {tbl} ADD COLUMN x inet; INSERT INTO {tbl} VALUES (1, 1, '10.0.0.1')"
+    ))
+    .unwrap();
+    let out = rig.run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        dir_parquet_id_set(&rig.out_dir()),
+        [1].into_iter().collect(),
+        "the row after the added column is delivered"
     );
 }

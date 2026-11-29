@@ -18,7 +18,7 @@ use postgres::types::{FromSql as PgFromSql, Kind, Type};
 
 use crate::error::Result;
 use crate::source::pg_numeric_wire::{
-    PgNumericWire, numeric_wire_normalized_plain, numeric_wire_special_text,
+    PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
 };
 use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping, build_arrow_field};
@@ -222,10 +222,8 @@ fn unrepresentable_temporal(col: &str, kind: &str, cause: impl std::fmt::Display
          no instant to map to, or a time of `24:00:00`, which Arrow's TIME range \
          [00:00, 24:00) excludes. rivet refuses rather than writing NULL, because a NULL \
          here is indistinguishable from a genuinely absent value and every count and \
-         checksum would agree about the loss. Project the column through a `query:` \
-         that maps the sentinels to a real bound (e.g. \
-         `CASE WHEN {col} = 'infinity' THEN '9999-12-31' ELSE {col} END`), or exclude \
-         the column."
+         checksum would agree about the loss. {}",
+        crate::types::override_table::text_remedy(col)
     );
     anyhow::Error::new(crate::error::CodedError::new(
         crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -241,7 +239,7 @@ fn pg_numeric_optional_utf8_string(row: &Row, col_idx: usize) -> Result<Option<S
 }
 
 fn numeric_raw_to_optional_decimal_text(raw: &[u8]) -> Option<String> {
-    numeric_wire_normalized_plain(raw)
+    numeric_wire_plain_at_display_scale(raw)
         .or_else(|| numeric_wire_special_text(raw).map(str::to_owned))
         .or_else(|| {
             let text = simdutf8::basic::from_utf8(raw).ok()?.trim();
@@ -333,20 +331,68 @@ pub(super) fn rivet_type_for_pg_column(
     )
 }
 
-/// Whether a wire type has no Rivet mapping and is delivered as the server's own text; a bare `numeric` keeps its refusal.
-pub(super) fn pg_server_text(t: &Type) -> bool {
-    fn unmapped(r: &RivetType) -> bool {
-        match r {
-            RivetType::Unsupported { .. } => *r != bare_numeric(),
-            RivetType::List { inner } => unmapped(inner),
-            _ => false,
-        }
+/// Whether `r` has no Arrow mapping, alone or as the element of a list.
+fn unmapped(r: &RivetType) -> bool {
+    match r {
+        RivetType::Unsupported { .. } => seeded!(
+            "pg-unmapped-type-refused",
+            false,
+            seeded!("pg-bare-numeric-refused", *r != bare_numeric(), true)
+        ),
+        RivetType::List { inner } => unmapped(inner),
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval => false,
     }
-    seeded!(
-        "pg-unmapped-type-refused",
-        false,
-        unmapped(&pg_type_to_rivet(t))
-    )
+}
+
+/// Whether wire type `t` has no Rivet mapping of its own and is delivered as the server's own text.
+pub(super) fn pg_server_text(t: &Type) -> bool {
+    unmapped(&pg_type_to_rivet(t))
+}
+
+/// Whether a `columns:` override declares `name` text over a date, time, timestamp or array wire type, which the server renders.
+fn pg_text_declared(t: &Type, name: &str, column_overrides: &ColumnOverrides) -> bool {
+    let declared = matches!(
+        column_overrides.get(name),
+        Some(RivetType::String | RivetType::Text)
+    ) && matches!(
+        pg_type_to_rivet(t),
+        RivetType::Date
+            | RivetType::Time { .. }
+            | RivetType::Timestamp { .. }
+            | RivetType::List { .. }
+    );
+    seeded!("value-refusal-text-remedy", false, declared)
+}
+
+/// Whether column `name` of wire type `t` is read through the text projection: a `numeric` keeps its wire read when a catalog hint or a `columns:` override types it.
+fn pg_text_projected(
+    t: &Type,
+    name: &str,
+    column_overrides: &ColumnOverrides,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> bool {
+    if pg_common_kind(t) == Some(CommonKind::Dec) {
+        return !column_overrides.contains_key(name)
+            && !numeric_hints.is_some_and(|h| h.contains_key(name));
+    }
+    pg_server_text(t) || pg_text_declared(t, name, column_overrides)
 }
 
 /// The SQL that renders `expr`, a cell of wire type `t`, as the server's own output text.
@@ -360,9 +406,9 @@ fn pg_text_render(t: &Type, expr: &str) -> String {
     format!("{expr}::text")
 }
 
-/// `sql` read through a projection that renders every server-text column as text, or `None` when no column is one.
-pub(super) fn pg_server_text_query(sql: &str, columns: &[(&str, &Type)]) -> Option<String> {
-    if !columns.iter().any(|(_, t)| pg_server_text(t)) {
+/// `sql` read through a projection that renders every server-text column (name, wire type, whether it is one) as text, or `None` when no column is one.
+pub(super) fn pg_server_text_query(sql: &str, columns: &[(&str, &Type, bool)]) -> Option<String> {
+    if !columns.iter().any(|(.., text)| *text) {
         return None;
     }
     let names = (0..columns.len())
@@ -372,9 +418,9 @@ pub(super) fn pg_server_text_query(sql: &str, columns: &[(&str, &Type)]) -> Opti
     let projection = columns
         .iter()
         .enumerate()
-        .map(|(i, (name, t))| {
+        .map(|(i, (name, t, text))| {
             let cell = format!("_rivet_text._c{i}");
-            let value = if pg_server_text(t) {
+            let value = if *text {
                 pg_text_render(t, &cell)
             } else {
                 cell
@@ -389,6 +435,20 @@ pub(super) fn pg_server_text_query(sql: &str, columns: &[(&str, &Type)]) -> Opti
     ))
 }
 
+/// The statement's columns as `pg_server_text_query` takes them: name, wire type and whether the column is read as text.
+pub(super) fn pg_text_columns<'a>(
+    declared: impl Iterator<Item = (&'a str, &'a Type)>,
+    column_overrides: &ColumnOverrides,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> Vec<(&'a str, &'a Type, bool)> {
+    declared
+        .map(|(name, t)| {
+            let text = pg_text_projected(t, name, column_overrides, numeric_hints);
+            (name, t, text)
+        })
+        .collect()
+}
+
 /// The mapping of one PostgreSQL column: its override, else its autodetected type, an unmapped type as the server's text.
 pub(super) fn pg_column_mapping(
     col: &postgres::Column,
@@ -400,14 +460,13 @@ pub(super) fn pg_column_mapping(
     let overridden = column_overrides.contains_key(col.name());
     Ok(pg_delivery(
         TypeMapping::from_source(&source, rivet),
-        col.type_(),
         overridden,
     ))
 }
 
-/// `mapping` of a column of wire type `t`: an undeclared unmapped type is delivered as the server's text.
-pub(super) fn pg_delivery(mapping: TypeMapping, t: &Type, overridden: bool) -> TypeMapping {
-    if !overridden && pg_server_text(t) {
+/// `mapping` of a column: an undeclared type with no Arrow mapping is delivered as the server's text.
+pub(super) fn pg_delivery(mapping: TypeMapping, overridden: bool) -> TypeMapping {
+    if !overridden && unmapped(&mapping.rivet_type) {
         mapping.with_text(crate::types::TextForm::ServerText)
     } else {
         mapping
@@ -981,12 +1040,10 @@ fn pg_array_decode_error(rows: &[Row], col_idx: usize, e: &postgres::Error) -> a
 fn array_decode_message(col: &str, e: &dyn std::fmt::Display) -> String {
     format!(
         "column '{col}': a PostgreSQL array value could not be decoded as a one-dimensional \
-         Arrow List ({e}). The usual cause is a MULTI-dimensional (nested) array value — an \
-         `integer[]` column may legally hold 2-D+ matrices, but Arrow's List is one-dimensional \
-         and has no flat mapping. Cast the column to text in the export query (e.g. `{col}::text`) \
-         to export the array literal, or flatten it to a 1-D array. In a date, time or timestamp \
-         array an element of `infinity`, `-infinity` or `24:00:00` fails the same way: map it \
-         to a real bound in the query."
+         Arrow List ({e}). The usual cause is a MULTI-dimensional (nested) array value, which \
+         Arrow's one-dimensional List cannot hold; in a date, time or timestamp array an element \
+         of `infinity`, `-infinity` or `24:00:00` fails the same way. {}",
+        crate::types::override_table::text_remedy(col)
     )
 }
 
@@ -1228,11 +1285,8 @@ fn build_pg_list_array(
 /// Decode a single `NUMERIC` cell to a scaled `i128` for Arrow `Decimal128`.
 fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>> {
     match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx) {
-        Ok(Some(wire)) => match numeric_wire_normalized_plain(wire.0) {
-            Some(plain) => {
-                let t = plain.trim();
-                Ok((!t.is_empty()).then(|| t.to_string()))
-            }
+        Ok(Some(wire)) => match numeric_wire_plain_at_display_scale(wire.0) {
+            Some(plain) => Ok(non_empty_text(plain.trim().to_string())),
             None => Err(crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 format!(
@@ -1242,7 +1296,7 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
         },
         Ok(None) => Ok(None),
         Err(_) => match row.try_get::<_, Option<PgDecimalFallback>>(col_idx) {
-            Ok(v) => Ok(v.and_then(|PgDecimalFallback(t)| (!t.is_empty()).then_some(t))),
+            Ok(v) => Ok(v.and_then(|PgDecimalFallback(t)| non_empty_text(t))),
             Err(_) => {
                 let c = &row.columns()[col_idx];
                 crate::rivet_bail!(
@@ -1257,6 +1311,11 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
             }
         },
     }
+}
+
+/// A cell's text, or `None` when it is empty.
+fn non_empty_text(t: String) -> Option<String> {
+    (!t.is_empty()).then_some(t)
 }
 
 /// A non-`numeric` cell read under a `decimal` override: an integer or text, as plain text.
@@ -1494,10 +1553,13 @@ mod cell_refusal_tests {
 
 #[cfg(test)]
 mod server_text_projection_tests {
-    use super::{pg_server_text, pg_server_text_query, pg_text_render};
+    use super::{
+        ColumnOverrides, HashMap, RivetType, TypeMapping, pg_delivery, pg_server_text,
+        pg_server_text_query, pg_text_columns, pg_text_projected, pg_text_render,
+    };
     use postgres::types::Type;
 
-    /// A type with no Arrow mapping, and a list of one, is server text; a mapped type and a bare numeric are not.
+    /// A type with no Arrow mapping, a list of one, and a `numeric` with no precision are server text; a mapped type is not.
     #[test]
     fn only_a_type_with_no_mapping_is_server_text() {
         for t in [
@@ -1506,18 +1568,117 @@ mod server_text_projection_tests {
             Type::MACADDR,
             Type::MONEY,
             Type::INET_ARRAY,
+            Type::TS_VECTOR,
+            Type::NUMERIC,
+            Type::NUMERIC_ARRAY,
         ] {
             assert!(pg_server_text(&t), "{t} is server text");
+        }
+        for t in [Type::INT4, Type::TEXT, Type::INT4_ARRAY, Type::TEXT_ARRAY] {
+            assert!(!pg_server_text(&t), "{t} is not server text");
+        }
+    }
+
+    /// An extension type with no rivet mapping (PostGIS `geometry`, `geography`, `hstore`) is server text, read as `::text`, never refused.
+    #[test]
+    fn an_extension_type_is_server_text_not_a_refusal() {
+        use postgres::types::Kind;
+        for name in ["geometry", "geography", "hstore"] {
+            let t = Type::new(name.into(), 90_100, Kind::Simple, "public".into());
+            assert!(pg_server_text(&t), "{name} is server text");
+            assert_eq!(
+                pg_server_text_query("SELECT 1", &[("g", &t, true)]).as_deref(),
+                Some(
+                    "SELECT _rivet_text._c0::text AS \"g\" FROM (SELECT 1\n) AS _rivet_text (_c0)"
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    /// A `numeric` the catalog or a `columns:` override types keeps its wire read; one nothing types, and a numeric array, is read as text.
+    #[test]
+    fn a_numeric_is_read_as_text_only_where_nothing_types_it() {
+        let hints: HashMap<String, (u8, i8)> = [("hinted".to_string(), (10, 2))].into();
+        let overrides: ColumnOverrides = [("declared".to_string(), RivetType::String)].into();
+        let projected = |t: &Type, name: &str| pg_text_projected(t, name, &overrides, Some(&hints));
+        assert!(projected(&Type::NUMERIC, "bare"));
+        assert!(!projected(&Type::NUMERIC, "hinted"));
+        assert!(!projected(&Type::NUMERIC, "declared"));
+        assert!(projected(&Type::NUMERIC_ARRAY, "hinted"));
+        assert!(projected(&Type::INET, "declared"));
+        assert!(!projected(&Type::INT4, "bare"));
+        assert!(pg_text_projected(
+            &Type::NUMERIC,
+            "bare",
+            &ColumnOverrides::new(),
+            None
+        ));
+    }
+
+    /// A date, time, timestamp or array declared text is read as the server's text; nothing else moves, and an undeclared one keeps its wire read.
+    #[test]
+    fn a_temporal_or_array_declared_text_is_projected_and_nothing_else_is() {
+        let text: ColumnOverrides = [("c".to_string(), RivetType::String)].into();
+        let int: ColumnOverrides = [("c".to_string(), RivetType::Int64)].into();
+        let none = ColumnOverrides::new();
+        for t in [
+            Type::DATE,
+            Type::TIME,
+            Type::TIMESTAMP,
+            Type::TIMESTAMPTZ,
+            Type::INT4_ARRAY,
+            Type::TEXT_ARRAY,
+            Type::DATE_ARRAY,
+        ] {
+            assert!(pg_text_projected(&t, "c", &text, None), "{t} declared text");
+            assert!(!pg_text_projected(&t, "c", &none, None), "{t} undeclared");
+            assert!(!pg_text_projected(&t, "c", &int, None), "{t} declared int");
+            assert!(
+                !pg_text_projected(&t, "other", &text, None),
+                "{t} other column"
+            );
         }
         for t in [
             Type::INT4,
             Type::TEXT,
-            Type::NUMERIC,
-            Type::INT4_ARRAY,
-            Type::TEXT_ARRAY,
+            Type::UUID,
+            Type::BYTEA,
+            Type::JSONB,
+            Type::BOOL,
         ] {
-            assert!(!pg_server_text(&t), "{t} is not server text");
+            assert!(
+                !pg_text_projected(&t, "c", &text, None),
+                "{t} keeps its wire read"
+            );
         }
+    }
+
+    /// An undeclared column with no Arrow mapping is labelled server text; a hinted numeric and an overridden column are not.
+    #[test]
+    fn the_server_text_label_follows_the_mapping_the_column_resolved_to() {
+        let mapping = |t: RivetType| {
+            TypeMapping::from_source(&crate::types::SourceColumn::simple("c", "numeric", true), t)
+        };
+        let bare = super::bare_numeric();
+        let labelled = pg_delivery(mapping(bare.clone()), false);
+        assert_eq!(
+            labelled.delivery,
+            crate::types::Delivery::Text(crate::types::TextForm::ServerText)
+        );
+        assert_ne!(
+            pg_delivery(mapping(bare), true).delivery,
+            labelled.delivery,
+            "an overridden column is not labelled"
+        );
+        let hinted = pg_delivery(
+            mapping(RivetType::Decimal {
+                precision: 10,
+                scale: 2,
+            }),
+            false,
+        );
+        assert_eq!(hinted.delivery, crate::types::Delivery::Native);
     }
 
     /// An `inet` cell loses a host mask only, every other type is the server's `::text`.
@@ -1531,18 +1692,43 @@ mod server_text_projection_tests {
         assert_eq!(pg_text_render(&Type::CIDR, "c"), "c::text");
     }
 
+    /// Each declared column keeps its name and wire type, flagged as text exactly where `pg_text_projected` says so.
+    #[test]
+    fn the_declared_columns_are_flagged_in_order_by_what_projects_them() {
+        let hints: HashMap<String, (u8, i8)> = [("hinted".to_string(), (10, 2))].into();
+        let declared = [
+            ("id", &Type::INT4),
+            ("bare", &Type::NUMERIC),
+            ("hinted", &Type::NUMERIC),
+            ("ip", &Type::INET),
+        ];
+        assert_eq!(
+            pg_text_columns(declared.into_iter(), &ColumnOverrides::new(), Some(&hints)),
+            vec![
+                ("id", &Type::INT4, false),
+                ("bare", &Type::NUMERIC, true),
+                ("hinted", &Type::NUMERIC, false),
+                ("ip", &Type::INET, true),
+            ]
+        );
+        assert!(pg_text_columns(std::iter::empty(), &ColumnOverrides::new(), None).is_empty());
+    }
+
     /// A query with no server-text column is left as it is; with one, only that column is rendered and the others pass through by name.
     #[test]
     fn the_projection_renders_the_server_text_columns_and_nothing_else() {
         assert_eq!(
-            pg_server_text_query("SELECT 1", &[("a", &Type::INT4), ("b", &Type::TEXT)]),
+            pg_server_text_query(
+                "SELECT 1",
+                &[("a", &Type::INT4, false), ("b", &Type::TEXT, false)]
+            ),
             None
         );
         assert_eq!(pg_server_text_query("SELECT 1", &[]), None);
         assert_eq!(
             pg_server_text_query(
                 "SELECT * FROM t",
-                &[("id", &Type::INT4), ("m\"x", &Type::MONEY)]
+                &[("id", &Type::INT4, false), ("m\"x", &Type::MONEY, true)]
             ),
             Some(
                 "SELECT _rivet_text._c0 AS \"id\", _rivet_text._c1::text AS \"m\"\"x\" \
@@ -1635,7 +1821,11 @@ mod temporal_refusal_tests {
         let panicking: Vec<&str> = product
             .lines()
             .filter(|l| l.contains(".get(") || l.contains(".get::<"))
-            .filter(|l| !l.contains("columns().get(") && !l.contains("h.get(name)"))
+            .filter(|l| {
+                !l.contains("columns().get(")
+                    && !l.contains("h.get(name)")
+                    && !l.contains("column_overrides.get(name)")
+            })
             .collect();
         assert!(
             panicking.is_empty(),
@@ -1942,17 +2132,32 @@ mod renderer_twins {
 mod array_decode_message_text {
     use super::array_decode_message;
 
-    /// The refusal names the column, the nested-array cause, the cast remedy and the temporal bounds remedy.
+    /// The refusal names the column, the nested-array cause, the temporal bounds cause and the text override remedy.
     #[test]
     fn the_refusal_text_names_cause_and_remedy() {
         let m = array_decode_message("tags", &"wire error");
         assert!(m.starts_with("column 'tags': a PostgreSQL array value could not be decoded"));
         assert!(m.contains("(wire error)"));
         assert!(m.contains("MULTI-dimensional"));
-        assert!(m.contains("`tags::text`"));
-        assert!(m.contains(
-            "In a date, time or timestamp array an element of `infinity`, `-infinity` or `24:00:00` fails the same way: map it to a real bound in the query."
-        ));
+        assert!(m.contains("`infinity`, `-infinity` or `24:00:00` fails the same way"));
+        assert!(m.contains("Declare `tags: text` under `columns:`"));
+    }
+}
+
+#[cfg(test)]
+mod unrepresentable_temporal_text {
+    use super::unrepresentable_temporal;
+
+    /// The refusal names the text override of its own column as the remedy.
+    #[test]
+    fn the_temporal_refusal_names_the_text_override_of_its_column() {
+        let m = unrepresentable_temporal("seen_at", "TIMESTAMP", "out of range").to_string();
+        assert!(
+            m.contains(
+                "Declare `seen_at: text` under `columns:` and rivet delivers the server's own text for every row"
+            ),
+            "{m}"
+        );
     }
 }
 
@@ -2034,5 +2239,11 @@ mod array_element_tests {
         let zero = PgInt::from_sql(&Type::OID, &0u32.to_be_bytes()).unwrap();
         assert_eq!(zero.0, 0);
         assert!(PgInt::from_sql(&Type::OID, &[0, 0, 1]).is_err());
+    }
+    #[test]
+    fn a_numeric_cell_is_text_unless_it_is_empty() {
+        assert_eq!(non_empty_text(String::new()), None);
+        assert_eq!(non_empty_text("0".into()), Some("0".into()));
+        assert_eq!(non_empty_text("1.50".into()), Some("1.50".into()));
     }
 }

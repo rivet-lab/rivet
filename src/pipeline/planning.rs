@@ -39,8 +39,9 @@ pub(crate) fn plan_batch_export(
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
 ) -> Result<PlannedExport> {
+    let mut probe = probe;
     let plan = crate::plan::build::build_plan_on(
-        probe,
+        probe.as_deref_mut().map(|s| s as &mut dyn Source),
         config,
         export,
         config_dir,
@@ -57,11 +58,193 @@ pub(crate) fn plan_batch_export(
             export.query.as_deref(),
         )
     })?;
+    refuse_mssql_datetime_text_in_a_cdc_baseline(
+        probe.as_mut().map(|p| &mut **p as &mut dyn Source),
+        config,
+        export,
+        &plan,
+        crate::plan::build::connect_source,
+    )?;
+    refuse_text_the_stream_renders_otherwise(
+        config,
+        export,
+        &plan,
+        probe,
+        crate::plan::build::connect_source,
+    )?;
     let diags = crate::plan::validate_plan(&plan);
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &diags) {
         return Err(err);
     }
     Ok(PlannedExport { plan, diags })
+}
+
+/// Refuses a CDC baseline leg that declares `text` over a SQL Server date-time: the leg delivers the server's own text, the change stream renders the same cell in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
+fn refuse_mssql_datetime_text_in_a_cdc_baseline(
+    probe: Option<&mut dyn Source>,
+    config: &Config,
+    export: &ExportConfig,
+    plan: &ResolvedRunPlan,
+    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
+) -> Result<()> {
+    let source_type = config.source.source_type;
+    if seeded!("cdc-leg-mssql-datetime-text", true, false) {
+        return Ok(());
+    }
+    let Some(parent) = mssql_cdc_baseline_parent(
+        export.snapshot_parent.as_deref(),
+        source_type,
+        &plan.column_overrides,
+    ) else {
+        return Ok(());
+    };
+    let Some(detected) =
+        catalog_for_text_check(parent, &config.source, &plan.base_query, probe, connect)
+    else {
+        return Ok(());
+    };
+    refuse_mssql_datetime_text_declared(
+        Some(parent),
+        source_type,
+        &detected,
+        &plan.column_overrides,
+    )
+}
+
+/// The parent export when this is a SQL Server CDC baseline leg that declares a `columns:` override `text`.
+fn mssql_cdc_baseline_parent<'a>(
+    snapshot_parent: Option<&'a str>,
+    source_type: crate::config::SourceType,
+    overrides: &crate::types::ColumnOverrides,
+) -> Option<&'a str> {
+    snapshot_parent.filter(|_| {
+        source_type == crate::config::SourceType::Mssql
+            && crate::types::override_table::declares_text(overrides)
+    })
+}
+
+/// The coded refusal for a SQL Server CDC baseline leg whose `overrides` declare text over a column of `detected` that is a date-time.
+fn refuse_mssql_datetime_text_declared(
+    snapshot_parent: Option<&str>,
+    source_type: crate::config::SourceType,
+    detected: &[crate::types::TypeMapping],
+    overrides: &crate::types::ColumnOverrides,
+) -> Result<()> {
+    let Some(parent) = mssql_cdc_baseline_parent(snapshot_parent, source_type, overrides) else {
+        return Ok(());
+    };
+    let Some(declared) =
+        crate::types::override_table::mssql_datetime_text_declared(detected, overrides)
+    else {
+        return Ok(());
+    };
+    let column = &declared.column_name;
+    let native = match declared.source_native_type.as_str() {
+        "datetimeoffsetn" => "datetimeoffset",
+        "datetimen" => "datetime or smalldatetime",
+        "datetime4" => "smalldatetime",
+        other => other,
+    };
+    let range_remedy = match declared.source_native_type.as_str() {
+        "datetimen" | "datetime" | "datetime4" => String::new(),
+        wire => format!(
+            "; if the column holds a value outside {}, declare `{column}: {}` instead, which \
+             delivers the full range at microseconds on both",
+            crate::types::NANOSECOND_RANGE,
+            if wire == "datetimeoffsetn" {
+                "timestamp_tz"
+            } else {
+                "timestamp"
+            }
+        ),
+    };
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+        "export '{parent}': column '{column}' is declared text over a `{native}` column, which the \
+         baseline leg would deliver as the server's own text while the change stream renders the \
+         same cell in its own form, so one `__changes` log would hold two spellings of it; no row \
+         was delivered. Remove `{column}` from `columns:` and the baseline and the stream both \
+         deliver the `{native}` column's own type{range_remedy}."
+    )
+}
+
+/// Refuses a CDC baseline leg that declares `text` over a column the server renders as text, which the change stream renders in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
+fn refuse_text_the_stream_renders_otherwise(
+    config: &Config,
+    export: &ExportConfig,
+    plan: &ResolvedRunPlan,
+    probe: Option<&mut dyn Source>,
+    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
+) -> Result<()> {
+    use crate::types::override_table::{Engine, declares_text, server_text_declared};
+    let Some(parent) = export.snapshot_parent.as_deref() else {
+        return Ok(());
+    };
+    if seeded!("cdc-leg-text-declaration", true, false) {
+        return Ok(());
+    }
+    if !declares_text(&plan.column_overrides)
+        || config.source.source_type != crate::config::SourceType::Postgres
+    {
+        return Ok(());
+    }
+    let Some(detected) =
+        catalog_for_text_check(parent, &config.source, &plan.base_query, probe, connect)
+    else {
+        return Ok(());
+    };
+    let Some(declared) = server_text_declared(Engine::Postgres, &detected, &plan.column_overrides)
+    else {
+        return Ok(());
+    };
+    let (column, native) = (&declared.column_name, &declared.source_native_type);
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+        "export '{parent}': column '{column}' is declared text over a `{native}` column, which the \
+         baseline leg would deliver as the server's own text while the change stream renders the \
+         same cell in its own form, so one `__changes` log would hold two spellings of it; no row \
+         was delivered. Remove `{column}` from `columns:`: the baseline and the stream then \
+         both deliver the `{native}` column's own type."
+    )
+}
+
+/// The catalog a baseline leg's text check reads, on the caller's probe or on a connection opened for it; a source it cannot connect to or describe draws the unchecked warning and no catalog.
+fn catalog_for_text_check(
+    parent: &str,
+    source: &crate::config::SourceConfig,
+    base_query: &str,
+    probe: Option<&mut dyn Source>,
+    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
+) -> Option<Vec<crate::types::TypeMapping>> {
+    let mut own;
+    let src: &mut dyn Source = match probe {
+        Some(probe) => probe,
+        None => match connect(source) {
+            Ok(connected) => {
+                own = connected;
+                own.as_mut()
+            }
+            Err(e) => {
+                warn_text_declaration_unchecked(parent, "connect", &e);
+                return None;
+            }
+        },
+    };
+    match src.type_mappings(base_query, &crate::types::ColumnOverrides::new()) {
+        Ok(detected) => Some(detected),
+        Err(e) => {
+            warn_text_declaration_unchecked(parent, "describe", &e);
+            None
+        }
+    }
+}
+
+/// The warning that the text-declaration check of a baseline leg did not run because the source could not be read.
+fn warn_text_declaration_unchecked(parent: &str, step: &str, cause: &anyhow::Error) {
+    log::warn!(
+        "export '{parent}': the check of its `columns:` text declarations against the source did not run, the {step} failed: {}; a date, time, timestamp or array column declared `text` there was not checked against the change stream's rendering",
+        crate::redact::redact_error(cause)
+    );
 }
 
 /// The refusals the source's own catalog decides before a write: an override the wire type cannot take, a missing relation, a strict or settle column.
@@ -117,7 +300,7 @@ pub(crate) fn select_exports(
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 fn plan_and_admit(
-    src: &mut Option<Box<dyn Source>>,
+    src: &mut std::result::Result<Box<dyn Source>, String>,
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
@@ -125,7 +308,7 @@ fn plan_and_admit(
     params: Option<&HashMap<String, String>>,
 ) -> Result<PlannedExport> {
     plan_batch_export(
-        src.as_deref_mut().map(|s| s as &mut dyn Source),
+        src.as_deref_mut().ok().map(|s| s as &mut dyn Source),
         config,
         export,
         config_dir,
@@ -133,10 +316,22 @@ fn plan_and_admit(
         params,
     )
     .and_then(|p| match src.as_deref_mut() {
-        Some(s) => {
+        Ok(s) => {
             admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
         }
-        None => Ok(p),
+        Err(_)
+            if p.plan.column_overrides.is_empty()
+                || seeded!("check-unreachable-override-admitted", true, false) =>
+        {
+            Ok(p)
+        }
+        Err(cause) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_CONNECT_FAILED,
+            format!(
+                "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause}",
+                export.name
+            ),
+        )),
     })
 }
 
@@ -151,11 +346,11 @@ pub(crate) fn plan_run(
 ) -> Result<Vec<(String, Result<PlannedExport>)>> {
     let exports = select_exports(config, export_name, config_dir, params)?;
     let mut src = match crate::source::create_source(&config.source) {
-        Ok(src) => Some(src),
+        Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
             return Err(super::attach_connect_hint(e, &config.source));
         }
-        Err(_) => None,
+        Err(e) => Err(format!("{e:#}")),
     };
     let mut planned = Vec::new();
     for export in &exports {
@@ -292,9 +487,10 @@ mod tests {
         let wide = || {
             col(
                 "n",
-                RivetType::Decimal {
-                    precision: 60,
-                    scale: 10,
+                RivetType::List {
+                    inner: Box::new(RivetType::List {
+                        inner: Box::new(RivetType::String),
+                    }),
                 },
             )
         };
@@ -334,9 +530,9 @@ mod tests {
         }
     }
 
-    /// A source that cannot connect stops a `columns_from: grants` plan with the connect refusal and lets any other plan go on without a catalog.
+    /// A source that cannot connect stops a `columns_from: grants` plan, refuses an export whose `columns:` it could not admit, and lets an export with no override go on.
     #[test]
-    fn an_unreachable_source_stops_a_grants_plan_and_not_a_plain_one() {
+    fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
         let dir = Path::new(".");
         let grants = one_export_config("mysql", ", columns_from: grants");
         let err = plan_run(&grants, dir, None, None, PlanFlags::default(), false)
@@ -347,6 +543,17 @@ mod tests {
         let planned = plan_run(&plain, dir, None, None, PlanFlags::default(), false).unwrap();
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].0, "e");
+        assert!(planned[0].1.is_ok());
+        let mut over = plain.clone();
+        over.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
+        let mut planned = plan_run(&over, dir, None, None, PlanFlags::default(), false).unwrap();
+        let err = planned
+            .remove(0)
+            .1
+            .err()
+            .expect("an override is not a pass");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
+        assert!(format!("{err:#}").contains("127.0.0.1"), "{err:#}");
     }
 
     /// Sealing refuses a destination holding `{partition}` by code and passes an expanded one.
@@ -364,5 +571,627 @@ mod tests {
             let err = refuse_to_seal(&p).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", 1);
         }
+    }
+
+    fn declared_text_plan(column: &str) -> ResolvedRunPlan {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.column_overrides = [(column.to_string(), crate::types::RivetType::String)].into();
+        plan
+    }
+
+    fn connect_to(
+        native: &str,
+        rivet_type: crate::types::RivetType,
+    ) -> impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>> + '_ {
+        move |_| {
+            let column = crate::types::SourceColumn::simple("d", native, true);
+            let mapping = crate::types::TypeMapping::from_source(&column, rivet_type);
+            Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
+        }
+    }
+
+    fn stream_leg(config: &Config) -> ExportConfig {
+        let mut export = config.exports[0].clone();
+        export.snapshot_parent = Some("parent".into());
+        export
+    }
+
+    /// A CDC baseline leg declaring text over a PostgreSQL date is refused by code with the column, the native type and the remedy.
+    #[test]
+    fn a_baseline_leg_declaring_text_over_a_postgres_date_is_refused_with_the_remedy() {
+        let config = one_export_config("postgres", "");
+        let err = refuse_text_the_stream_renders_otherwise(
+            &config,
+            &stream_leg(&config),
+            &declared_text_plan("d"),
+            None,
+            connect_to("date", crate::types::RivetType::Date),
+        )
+        .expect_err("a server-rendered date declared text");
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
+        );
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("export 'parent': column 'd' is declared text over a `date` column"),
+            "{text}"
+        );
+        assert!(
+            text.contains("no row was delivered. Remove `d` from `columns:`"),
+            "{text}"
+        );
+    }
+
+    fn run(
+        config: &Config,
+        export: &ExportConfig,
+        plan: &ResolvedRunPlan,
+        connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
+    ) -> Result<()> {
+        refuse_text_the_stream_renders_otherwise(config, export, plan, None, connect)
+    }
+
+    /// A source whose catalog describe fails with a connection string in the error.
+    struct DescribeFails;
+
+    impl Source for DescribeFails {
+        fn export(
+            &mut self,
+            _request: &crate::source::ExportRequest<'_>,
+            _sink: &mut dyn crate::source::BatchSink,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            anyhow::bail!("describe refused at postgres://u:describe_pw@127.0.0.1:1/db")
+        }
+    }
+
+    /// A one-shot source connector the test hands the guard in place of the real connect.
+    type ConnectFn = Box<dyn FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>>;
+
+    /// A stream leg of `config` that names `parent` as its snapshot parent.
+    fn named_leg(config: &Config, parent: &str) -> ExportConfig {
+        let mut export = stream_leg(config);
+        export.snapshot_parent = Some(parent.into());
+        export
+    }
+
+    /// The captured WARN lines that mention the export `parent`.
+    fn warnings_of(parent: &str) -> Vec<String> {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::pipeline::run::run_tail_tests::captured_warnings_mentioning(&format!(
+            "export '{parent}'"
+        ))
+    }
+
+    /// A connector that always fails with a password-bearing URL in its message.
+    fn unreachable(_: &crate::config::SourceConfig) -> Result<Box<dyn Source>> {
+        anyhow::bail!("connect refused at postgres://u:connect_pw@127.0.0.1:1/db")
+    }
+
+    /// A baseline leg whose source cannot be reached is not refused by the text guard and draws one warning naming the export, the step, the masked cause and that the check did not run, without claiming admission.
+    #[test]
+    fn an_unreachable_source_leaves_the_text_guard_with_one_masked_warning() {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let pg = one_export_config("postgres", "");
+        let leg = named_leg(&pg, "warn_connect");
+        assert!(run(&pg, &leg, &declared_text_plan("d"), unreachable).is_ok());
+        let said = warnings_of("warn_connect");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("the check of its `columns:` text declarations against the source did not run, the connect failed: connect refused at"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("admitted"), "{said:?}");
+        assert!(!said[0].contains("connect_pw"), "{said:?}");
+    }
+
+    /// A catalog describe that fails is not refused by the text guard and draws one warning naming the describe step and masking the cause.
+    #[test]
+    fn a_failed_describe_leaves_the_text_guard_with_one_masked_warning() {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let pg = one_export_config("postgres", "");
+        let leg = named_leg(&pg, "warn_describe");
+        let admitted = run(&pg, &leg, &declared_text_plan("d"), |_| {
+            Ok(Box::new(DescribeFails) as Box<dyn Source>)
+        });
+        assert!(admitted.is_ok());
+        let said = warnings_of("warn_describe");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("did not run, the describe failed: describe refused at"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("describe_pw"), "{said:?}");
+    }
+
+    /// The connection the caller already holds answers the check, so no second connection is opened, and a failure on it warns the same way.
+    #[test]
+    fn the_callers_probe_answers_the_check_without_a_second_connection() {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let pg = one_export_config("postgres", "");
+        let column = crate::types::SourceColumn::simple("d", "date", true);
+        let mapping =
+            crate::types::TypeMapping::from_source(&column, crate::types::RivetType::Date);
+        let mut probe = ScriptedSource(vec![mapping]);
+        let err = refuse_text_the_stream_renders_otherwise(
+            &pg,
+            &named_leg(&pg, "probe_refuses"),
+            &declared_text_plan("d"),
+            Some(&mut probe),
+            |_| panic!("a held probe must not open a second connection"),
+        )
+        .expect_err("a date declared text, read on the held probe");
+        assert!(format!("{err:#}").contains("export 'probe_refuses': column 'd'"));
+        let admitted = refuse_text_the_stream_renders_otherwise(
+            &pg,
+            &named_leg(&pg, "probe_warns"),
+            &declared_text_plan("d"),
+            Some(&mut DescribeFails),
+            |_| panic!("a held probe must not open a second connection"),
+        );
+        assert!(admitted.is_ok());
+        let said = warnings_of("probe_warns");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("the describe failed"), "{said:?}");
+    }
+
+    /// A scripted source whose describe returns one nullable `date` column named `d`.
+    fn date_probe() -> ScriptedSource {
+        let column = crate::types::SourceColumn::simple("d", "date", true);
+        ScriptedSource(vec![crate::types::TypeMapping::from_source(
+            &column,
+            crate::types::RivetType::Date,
+        )])
+    }
+
+    /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
+    fn declared_text_leg(parent: &str) -> (Config, ExportConfig) {
+        let mut config = one_export_config("postgres", "");
+        config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
+        let leg = named_leg(&config, parent);
+        (config, leg)
+    }
+
+    /// The caller's probe reaches the text guard through the batch plan: a date declared text is refused on it, with no second connection to fall back on.
+    #[test]
+    fn the_batch_plan_hands_its_probe_to_the_text_guard() {
+        let (config, leg) = declared_text_leg("planned_probe");
+        let err = plan_batch_export(
+            Some(&mut date_probe()),
+            &config,
+            &leg,
+            Path::new("."),
+            PlanFlags::default(),
+            None,
+        )
+        .err()
+        .expect("a date declared text, read on the probe the plan holds");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+        assert!(
+            format!("{err:#}").contains("export 'planned_probe': column 'd'"),
+            "{err:#}"
+        );
+    }
+
+    /// The library seam `plan_and_admit` (not the `check`, `doctor` or `run` commands) raises the connect refusal for an unreachable baseline leg with an override, and the guard's warning beside it does not call the leg admitted.
+    #[test]
+    fn an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect()
+    {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let (config, leg) = declared_text_leg("agree_unreachable");
+        let mut src = crate::source::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        assert!(src.is_err(), "the fixture source must be unreachable");
+        let err = plan_and_admit(
+            &mut src,
+            &config,
+            &leg,
+            Path::new("."),
+            PlanFlags::default(),
+            None,
+        )
+        .err()
+        .expect("an override on an unreachable source is not a pass");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
+        assert!(format!("{err:#}").contains("was not admitted"), "{err:#}");
+        let said = warnings_of("agree_unreachable");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("the connect failed"), "{said:?}");
+        assert!(said[0].contains("did not run"), "{said:?}");
+        assert!(!said[0].contains("admitted"), "{said:?}");
+    }
+
+    /// An unreachable PostgreSQL baseline leg declaring only a non-text override is still refused as not admitted, and draws no text-check warning.
+    #[test]
+    fn an_unreachable_postgres_baseline_leg_with_an_int_override_is_refused_without_a_warning() {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let mut config = one_export_config("postgres", "");
+        config.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
+        let leg = named_leg(&config, "agree_int_only");
+        let mut src = crate::source::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        assert!(src.is_err(), "the fixture source must be unreachable");
+        let err = plan_and_admit(
+            &mut src,
+            &config,
+            &leg,
+            Path::new("."),
+            PlanFlags::default(),
+            None,
+        )
+        .err()
+        .expect("an override on an unreachable source is not a pass");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
+        assert!(format!("{err:#}").contains("was not admitted"), "{err:#}");
+        let said = warnings_of("agree_int_only");
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    /// Where the check has nothing to read or no text to check, or reads and finds nothing, an unreachable source and a clean read stay silent.
+    #[test]
+    fn the_inputs_next_to_an_unchecked_leg_stay_silent() {
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let pg = one_export_config("postgres", "");
+        let mysql = one_export_config("mysql", "");
+        let mut int_only = crate::plan::test_support::test_plan();
+        int_only.column_overrides = [("d".to_string(), crate::types::RivetType::Int64)].into();
+        let cases: [(&str, &Config, ExportConfig, ResolvedRunPlan); 6] = [
+            (
+                "silent_no_parent",
+                &pg,
+                pg.exports[0].clone(),
+                declared_text_plan("d"),
+            ),
+            (
+                "silent_no_declaration",
+                &pg,
+                named_leg(&pg, "silent_no_declaration"),
+                crate::plan::test_support::test_plan(),
+            ),
+            (
+                "silent_not_postgres",
+                &mysql,
+                named_leg(&mysql, "silent_not_postgres"),
+                declared_text_plan("d"),
+            ),
+            (
+                "silent_clean_read",
+                &pg,
+                named_leg(&pg, "silent_clean_read"),
+                declared_text_plan("other"),
+            ),
+            (
+                "silent_int_only",
+                &pg,
+                named_leg(&pg, "silent_int_only"),
+                int_only,
+            ),
+            (
+                "silent_text_over_text",
+                &pg,
+                named_leg(&pg, "silent_text_over_text"),
+                declared_text_plan("d"),
+            ),
+        ];
+        for (name, config, export, plan) in cases {
+            let connect: ConnectFn = if name == "silent_clean_read" {
+                Box::new(|_| Ok(Box::new(ScriptedSource(Vec::new())) as Box<dyn Source>))
+            } else if name == "silent_text_over_text" {
+                Box::new(|_| {
+                    let column = crate::types::SourceColumn::simple("d", "text", true);
+                    let mapping = crate::types::TypeMapping::from_source(
+                        &column,
+                        crate::types::RivetType::String,
+                    );
+                    Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
+                })
+            } else {
+                Box::new(move |_| anyhow::bail!("connect refused for {name}"))
+            };
+            assert!(run(config, &export, &plan, connect).is_ok(), "{name}");
+            let said = crate::pipeline::run::run_tail_tests::captured_warnings_mentioning(name);
+            assert!(said.is_empty(), "{name}: {said:?}");
+        }
+    }
+
+    /// The same declaration is admitted where the leg is not a baseline, nothing is declared, the source is not PostgreSQL, the column is not server-rendered text or the source cannot be reached.
+    #[test]
+    fn the_inputs_next_to_a_refused_baseline_declaration_are_admitted() {
+        let date = || connect_to("date", crate::types::RivetType::Date);
+        let pg = one_export_config("postgres", "");
+        assert!(
+            run(&pg, &pg.exports[0], &declared_text_plan("d"), date()).is_ok(),
+            "no snapshot parent"
+        );
+        assert!(
+            run(
+                &pg,
+                &stream_leg(&pg),
+                &crate::plan::test_support::test_plan(),
+                date(),
+            )
+            .is_ok(),
+            "no declared column"
+        );
+        assert!(
+            run(
+                &pg,
+                &stream_leg(&pg),
+                &declared_text_plan("d"),
+                connect_to("int4", crate::types::RivetType::Int32),
+            )
+            .is_ok(),
+            "a column the server does not render as text"
+        );
+        assert!(
+            run(&pg, &stream_leg(&pg), &declared_text_plan("other"), date()).is_ok(),
+            "a declaration over another column"
+        );
+        assert!(
+            run(&pg, &stream_leg(&pg), &declared_text_plan("d"), |_| {
+                anyhow::bail!("unreachable")
+            })
+            .is_ok(),
+            "an unreachable source"
+        );
+        let mysql = one_export_config("mysql", "");
+        assert!(
+            run(
+                &mysql,
+                &stream_leg(&mysql),
+                &declared_text_plan("d"),
+                date(),
+            )
+            .is_ok(),
+            "a source that is not PostgreSQL"
+        );
+    }
+
+    fn dated(native: &str) -> crate::types::TypeMapping {
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        TypeMapping::from_source(
+            &SourceColumn::simple("v", native, true),
+            RivetType::Timestamp {
+                unit: TimeUnit::Microsecond,
+                timezone: None,
+            },
+        )
+    }
+
+    fn declare(ty: crate::types::RivetType) -> crate::types::ColumnOverrides {
+        crate::types::ColumnOverrides::from([("v".to_string(), ty)])
+    }
+
+    /// A SQL Server CDC baseline leg that declares text over a date-time is refused by code naming the column and the type, for every date-time spelling the catalog returns.
+    #[test]
+    fn a_cdc_baseline_leg_declaring_text_over_a_sql_server_date_time_is_refused() {
+        use crate::config::SourceType::Mssql;
+        use crate::types::RivetType;
+        for (native, said) in [
+            ("datetime2", "`datetime2`"),
+            ("datetimeoffsetn", "`datetimeoffset`"),
+            ("datetimen", "`datetime or smalldatetime`"),
+            ("datetime", "`datetime`"),
+            ("datetime4", "`smalldatetime`"),
+        ] {
+            for text in [RivetType::Text, RivetType::String] {
+                let err = refuse_mssql_datetime_text_declared(
+                    Some("parent"),
+                    Mssql,
+                    &[dated(native)],
+                    &declare(text),
+                )
+                .unwrap_err();
+                crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+                let said_all = format!("{err:#}");
+                assert!(
+                    said_all.contains(&format!(
+                        "export 'parent': column 'v' is declared text over a {said} column"
+                    )),
+                    "{native}: {said_all}"
+                );
+                let want = match native {
+                    "datetime2" => Some("declare `v: timestamp` instead"),
+                    "datetimeoffsetn" => Some("declare `v: timestamp_tz` instead"),
+                    _ => None,
+                };
+                assert!(
+                    said_all.contains("Remove `v` from `columns:`"),
+                    "{native}: {said_all}"
+                );
+                assert_eq!(
+                    said_all.contains("1677-09-21..2262-04-11"),
+                    want.is_some(),
+                    "{native}: {said_all}"
+                );
+                if let Some(want) = want {
+                    assert!(said_all.contains(want), "{native}: {said_all}");
+                }
+            }
+        }
+    }
+
+    /// Every neighbour of that refusal is admitted: a batch export, a stream-only export, text over a text column, a nanosecond declaration, no declaration and another source.
+    #[test]
+    fn a_cdc_baseline_text_refusal_admits_its_neighbours() {
+        use crate::config::SourceType::{Mssql, Mysql, Postgres};
+        use crate::types::{ColumnOverrides, RivetType, TimeUnit};
+        let text = || declare(RivetType::Text);
+        let nanos = RivetType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            timezone: None,
+        };
+        let dt = || [dated("datetime2")];
+        let admit = |parent: Option<&str>, st, detected: &[crate::types::TypeMapping], o| {
+            refuse_mssql_datetime_text_declared(parent, st, detected, &o).is_ok()
+        };
+        assert!(admit(None, Mssql, &dt(), text()), "batch export");
+        assert!(
+            admit(Some("p"), Mssql, &dt(), declare(nanos)),
+            "timestamp_ns"
+        );
+        assert!(
+            admit(Some("p"), Mssql, &dt(), ColumnOverrides::new()),
+            "none"
+        );
+        assert!(
+            admit(
+                Some("p"),
+                Mssql,
+                &[crate::types::TypeMapping::from_source(
+                    &crate::types::SourceColumn::simple("v", "nvarchar", true),
+                    RivetType::String
+                )],
+                text()
+            ),
+            "nvarchar text"
+        );
+        assert!(admit(Some("p"), Postgres, &dt(), text()), "postgres");
+        assert!(admit(Some("p"), Mysql, &dt(), text()), "mysql");
+        assert!(admit(Some("p"), Mssql, &[], text()), "no catalog column");
+        assert!(!admit(Some("p"), Mssql, &dt(), text()), "the refused pair");
+    }
+
+    /// A source that counts the catalog reads it answers.
+    struct CountingSource(std::cell::Cell<usize>, Vec<crate::types::TypeMapping>);
+
+    impl Source for CountingSource {
+        fn export(
+            &mut self,
+            _request: &crate::source::ExportRequest<'_>,
+            _sink: &mut dyn crate::source::BatchSink,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            self.0.set(self.0.get() + 1);
+            Ok(self.1.clone())
+        }
+    }
+
+    /// The wrapper reads the catalog only for a SQL Server baseline leg that declares an override, refuses on what it read, and admits with no catalog to read.
+    #[test]
+    fn the_cdc_baseline_guard_reads_the_catalog_only_where_it_can_refuse() {
+        use crate::types::RivetType;
+        let mssql = one_export_config("mssql", "");
+        let pg = one_export_config("postgres", "");
+        assert_eq!(mssql.source.source_type, crate::config::SourceType::Mssql);
+        let mut leg = mssql.exports[0].clone();
+        leg.snapshot_parent = Some("parent".into());
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.column_overrides = declare(RivetType::Text);
+        let run = |config: &Config, export: &ExportConfig, plan: &ResolvedRunPlan| {
+            let mut src = CountingSource(std::cell::Cell::new(0), vec![dated("datetime2")]);
+            let out = refuse_mssql_datetime_text_in_a_cdc_baseline(
+                Some(&mut src),
+                config,
+                export,
+                plan,
+                |_| panic!("a held probe must not open a second connection"),
+            );
+            (out, src.0.get())
+        };
+        let (out, reads) = run(&mssql, &leg, &plan);
+        crate::error::assert_coded(&out.unwrap_err(), "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+        assert_eq!(reads, 1);
+        let (out, reads) = run(&mssql, &mssql.exports[0], &plan);
+        assert!(out.is_ok() && reads == 0, "a batch export reads nothing");
+        let (out, reads) = run(&pg, &leg, &plan);
+        assert!(out.is_ok() && reads == 0, "another source reads nothing");
+        let mut bare = plan.clone();
+        bare.column_overrides.clear();
+        let (out, reads) = run(&mssql, &leg, &bare);
+        assert!(out.is_ok() && reads == 0, "no override reads nothing");
+        assert!(
+            refuse_mssql_datetime_text_in_a_cdc_baseline(None, &mssql, &leg, &plan, unreachable)
+                .is_ok(),
+            "no catalog admits"
+        );
+    }
+
+    /// A SQL Server baseline leg whose catalog cannot be reached, for want of a connection or a describe, is not refused and draws one masked warning saying the check did not run.
+    #[test]
+    fn an_unreadable_sql_server_baseline_leg_warns_unchecked() {
+        use crate::types::RivetType;
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let mssql = one_export_config("mssql", "");
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.column_overrides = declare(RivetType::Text);
+        let leg = named_leg(&mssql, "mssql_no_probe");
+        assert!(
+            refuse_mssql_datetime_text_in_a_cdc_baseline(None, &mssql, &leg, &plan, unreachable)
+                .is_ok()
+        );
+        let said = warnings_of("mssql_no_probe");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("did not run, the connect failed"),
+            "{said:?}"
+        );
+        let leg = named_leg(&mssql, "mssql_describe_fails");
+        let mut held = DescribeFails;
+        assert!(
+            refuse_mssql_datetime_text_in_a_cdc_baseline(
+                Some(&mut held),
+                &mssql,
+                &leg,
+                &plan,
+                |_| panic!("a held probe must not open a second connection")
+            )
+            .is_ok()
+        );
+        let said = warnings_of("mssql_describe_fails");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("did not run, the describe failed"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("describe_pw"), "{said:?}");
+    }
+
+    /// A SQL Server baseline leg with no text declaration opens no connection and warns of nothing; one with it reads the catalog on a connection of its own and refuses a date-time declared text.
+    #[test]
+    fn a_sql_server_baseline_leg_connects_only_to_check_a_text_declaration() {
+        use crate::types::{RivetType, TimeUnit};
+        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        let mssql = one_export_config("mssql", "");
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.column_overrides = declare(RivetType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            timezone: None,
+        });
+        let leg = named_leg(&mssql, "mssql_nanos_only");
+        assert!(
+            refuse_mssql_datetime_text_in_a_cdc_baseline(None, &mssql, &leg, &plan, |_| panic!(
+                "no text declaration opens no connection"
+            ))
+            .is_ok()
+        );
+        assert!(warnings_of("mssql_nanos_only").is_empty());
+        plan.column_overrides = declare(RivetType::Text);
+        let err = refuse_mssql_datetime_text_in_a_cdc_baseline(
+            None,
+            &mssql,
+            &named_leg(&mssql, "mssql_reconnects"),
+            &plan,
+            |_| Ok(Box::new(ScriptedSource(vec![dated("datetime2")])) as Box<dyn Source>),
+        )
+        .expect_err("a datetime2 declared text, read on a connection of the guard's own");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
     }
 }

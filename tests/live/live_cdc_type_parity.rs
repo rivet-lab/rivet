@@ -47,6 +47,7 @@ struct Row {
     refuses: bool,
 }
 
+#[derive(Clone)]
 struct Ledger {
     setup: Vec<String>,
     rows: Vec<Row>,
@@ -130,6 +131,46 @@ fn ledger(engine: &str) -> Ledger {
 /// `render.duck` for a type DuckDB cannot read exactly (Decimal256 reads as DOUBLE, ADR-0038 CP11).
 const ARROW: &str = "arrow";
 
+/// The ledger row `native` of `engine` as the column a `columns: {C: timestamp}` override delivers: Timestamp(µs), the digits past the sixth cut.
+#[cfg(feature = "oracle")]
+fn declared_timestamp_row(engine: &str, native: &str) -> Row {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
+    let doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let r = doc["engines"][engine]["rows"]
+        .as_sequence()
+        .unwrap_or_else(|| panic!("engines.{engine}.rows is not a list"))
+        .iter()
+        .find(|r| r["native_type"].as_str() == Some(native))
+        .unwrap_or_else(|| panic!("engines.{engine}: no ledger row {native}"));
+    Row {
+        native: native.to_string(),
+        sample: r["sample"]
+            .as_sequence()
+            .expect("sample")
+            .iter()
+            .map(|v| v.as_str().expect("sample literal").to_string())
+            .collect(),
+        delivery: "Timestamp(µs)".to_string(),
+        render: Render {
+            source: Some(
+                "SUBSTR(TO_CHAR({c}, 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF9'), 1, 27)".to_string(),
+            ),
+            duck: Some("strftime({c}, '%Y-%m-%dT%H:%M:%S.%f')".to_string()),
+            server: None,
+            canon: Some("timestamp".to_string()),
+        },
+        known_defect: None,
+        today_delivery: None,
+        defect_samples: Vec::new(),
+        clickhouse: Some("Nullable(DateTime64(6, 'UTC'))".to_string()),
+        today_clickhouse: None,
+        clickhouse_defect: None,
+        clickhouse_defect_samples: Vec::new(),
+        refuses: false,
+    }
+}
+
 /// The ledger without the rows batch refuses today, and those rows.
 fn split_refused(lg: Ledger) -> (Ledger, Vec<Row>) {
     let (refused, rows) = lg.rows.into_iter().partition(|r| r.refuses);
@@ -140,6 +181,38 @@ fn split_refused(lg: Ledger) -> (Ledger, Vec<Row>) {
         },
         refused,
     )
+}
+
+/// The ledger without the rows ClickHouse loads as an `Array`, and those rows: a NULL list is refused at load.
+fn split_lists(lg: Ledger) -> (Ledger, Vec<Row>) {
+    let (lists, rows) = lg.rows.into_iter().partition(|r| {
+        r.clickhouse
+            .as_deref()
+            .is_some_and(|t| t.starts_with("Array("))
+    });
+    (
+        Ledger {
+            setup: lg.setup,
+            rows,
+        },
+        lists,
+    )
+}
+
+/// Load a warehouse export that holds NULL lists and assert the one coded refusal that names the list column.
+fn assert_null_list_refused(w: &Warehouse) {
+    let out = w
+        .rig
+        .load_args_env(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE", 5),
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("holds a NULL list, and a ClickHouse Array cannot be NULL"),
+        "the refusal must name the NULL list: {said}"
+    );
 }
 
 /// How the verdict reads the source.
@@ -171,15 +244,64 @@ struct Stand<'a> {
     /// Both rigs carry `census_oracle()`: their parts and state DBs are visible to DuckDB.
     cdc: Rig,
     batch: Rig,
-    /// A second CDC export into the fake-gcs bucket that `rivet load` puts into ClickHouse.
+    /// A second export (CDC, or a full batch where the engine's stream is not loadable) into the fake-gcs bucket that `rivet load` puts into ClickHouse.
     warehouse: Option<Warehouse>,
 }
 
-/// A CDC rig loaded into a scratch ClickHouse database, dropped on drop.
+/// A rig loaded into a scratch ClickHouse database, dropped on drop; a CDC load reads through a view that hides deleted rows.
 struct Warehouse {
     rig: Rig,
     db: String,
     view: String,
+    changes: bool,
+}
+
+impl Warehouse {
+    /// The relation the queries read: the dedup view of a CDC load, a lower-cased view of a batch table.
+    fn rel(&self) -> String {
+        if self.changes {
+            self.view.clone()
+        } else {
+            format!("{}_lc", self.view)
+        }
+    }
+
+    /// Lower-case view over a batch-loaded table, whose server-folded names ClickHouse reads case-sensitively.
+    fn lower_view(&self) {
+        let cols: Vec<String> = clickhouse_run_sql_json(&format!(
+            "SELECT name FROM system.columns WHERE database = '{}' AND table = '{}' ORDER BY position",
+            self.db, self.view
+        ))
+        .iter()
+        .map(|r| {
+            let n = r["name"].as_str().expect("column name");
+            format!("`{n}` AS `{}`", n.to_lowercase())
+        })
+        .collect();
+        assert!(
+            !cols.is_empty(),
+            "no loaded table {}.{}",
+            self.db,
+            self.view
+        );
+        clickhouse_run_sql_json(&format!(
+            "CREATE OR REPLACE VIEW {}.{} AS SELECT {} FROM {}.`{}`",
+            self.db,
+            self.rel(),
+            cols.join(", "),
+            self.db,
+            self.view
+        ));
+    }
+
+    /// The `WHERE` that keeps only live rows of the loaded relation.
+    fn live(&self) -> &'static str {
+        if self.changes {
+            " WHERE NOT __is_deleted"
+        } else {
+            ""
+        }
+    }
 }
 
 impl Drop for Warehouse {
@@ -195,6 +317,17 @@ const CH_PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 /// `rig` exporting to the fake-gcs bucket as `<view>_wh` and loading into a fresh ClickHouse database; the view is named `view`.
 fn warehouse(rig: Rig, view: &str) -> Warehouse {
+    warehouse_of(rig.cdc("initial: snapshot"), view, true, "id")
+}
+
+/// `rig` as a `mode: full` batch export keyed on `pk` loaded into a fresh ClickHouse database; the loaded table is `view`.
+#[cfg(feature = "oracle")]
+fn warehouse_batch(rig: Rig, view: &str, pk: &str) -> Warehouse {
+    warehouse_of(rig.mode("full"), view, false, pk)
+}
+
+/// The shared wiring of [`warehouse`] and [`warehouse_batch`].
+fn warehouse_of(rig: Rig, view: &str, changes: bool, pk: &str) -> Warehouse {
     require_alive(LiveService::ClickHouse);
     require_alive(LiveService::FakeGcs);
     ensure_gcs_bucket(CH_BUCKET);
@@ -202,16 +335,16 @@ fn warehouse(rig: Rig, view: &str) -> Warehouse {
     clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
     let rig = rig
         .export_named(&format!("{view}_wh"))
-        .cdc("initial: snapshot")
         .dest_gcs(CH_BUCKET, &unique_name("ledger"), FAKE_GCS_ENDPOINT)
         .top_line(&format!(
             "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {db}, \
-             user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [id] }}"
+             user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}"
         ));
     Warehouse {
         rig,
         db,
         view: view.to_string(),
+        changes,
     }
 }
 
@@ -228,6 +361,9 @@ fn load(st: &Stand) {
     if let Some(w) = &st.warehouse {
         w.rig
             .load_ok(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+        if !w.changes {
+            w.lower_view();
+        }
     }
 }
 
@@ -254,7 +390,7 @@ fn naive_ts(delivery: &str) -> bool {
 /// The session time zone of the warehouse leg that reads naive timestamps as ClickHouse's own text.
 const CH_SESSION_TZ: &str = "Asia/Tokyo";
 
-/// The loaded view as DuckDB reads it, re-typed to each row's delivery (text from the bytes a ClickHouse `String` travels as, UUID from `FixedString(16)`, time of day from its decimal seconds, a naive timestamp from Parquet's UTC, or with `as_text` from ClickHouse's own text under a non-UTC session); a column `ns` names keeps every digit as text.
+/// The loaded view as DuckDB reads it, re-typed to each row's delivery (text from the bytes a ClickHouse `String` travels as, UUID from its text, time of day from its decimal seconds, a naive timestamp from Parquet's UTC, or with `as_text` from ClickHouse's own text under a non-UTC session); a column `ns` names keeps every digit as text.
 fn warehouse_relation(
     rows: &[Row],
     w: &Warehouse,
@@ -269,8 +405,10 @@ fn warehouse_relation(
         .zip(columns(rows))
         .enumerate()
         .filter_map(|(k, (r, c))| {
-            if naive(r) {
+            if naive(r) || r.delivery == "arrow.uuid" {
                 Some(format!("toString({c}) AS {c}"))
+            } else if r.delivery == "List(arrow.uuid)" {
+                Some(format!("arrayMap(x -> toString(x), {c}) AS {c}"))
             } else if ns_ts(k) {
                 Some(format!("toString({c}, 'UTC') AS {c}"))
             } else {
@@ -299,10 +437,7 @@ fn warehouse_relation(
             } else if d == "List(Utf8)" {
                 format!("list_transform({c}, x -> decode(x))")
             } else if d == "List(arrow.uuid)" {
-                format!(
-                    "list_transform({c}, x -> CAST(regexp_replace(lower(hex(x)), \
-                     '^(.{{8}})(.{{4}})(.{{4}})(.{{4}})(.{{12}})$', '\\1-\\2-\\3-\\4-\\5') AS UUID))"
-                )
+                format!("list_transform({c}, x -> CAST(decode(x) AS UUID))")
             } else if d == "List(Time64(µs))" {
                 format!(
                     "list_transform({c}, x -> TIME '00:00:00' + to_microseconds(CAST(x * 1000000 AS BIGINT)))"
@@ -310,10 +445,7 @@ fn warehouse_relation(
             } else if d.starts_with("List(Timestamp(") && !d.contains(',') {
                 format!("list_transform({c}, x -> CAST(x AS TIMESTAMP))")
             } else if d == "arrow.uuid" {
-                format!(
-                    "CAST(regexp_replace(lower(hex({c})), \
-                     '^(.{{8}})(.{{4}})(.{{4}})(.{{4}})(.{{12}})$', '\\1-\\2-\\3-\\4-\\5') AS UUID)"
-                )
+                format!("CAST(decode({c}) AS UUID)")
             } else if naive(r) {
                 format!("CAST(decode({c}) AS TIMESTAMP)")
             } else if naive_ts(d) {
@@ -332,13 +464,14 @@ fn warehouse_relation(
         String::new()
     };
     let from = clickhouse_relation(&if ch_text.is_empty() {
-        format!("SELECT * FROM {}.{} WHERE NOT __is_deleted", w.db, w.view)
+        format!("SELECT * FROM {}.{}{}", w.db, w.rel(), w.live())
     } else {
         format!(
-            "SELECT * REPLACE ({}) FROM {}.{} WHERE NOT __is_deleted{settings}",
+            "SELECT * REPLACE ({}) FROM {}.{}{}{settings}",
             ch_text.join(", "),
             w.db,
-            w.view
+            w.rel(),
+            w.live()
         )
     });
     if text.is_empty() {
@@ -850,7 +983,11 @@ struct Seen {
 /// The ledger verdict on one column: wrong types and values, excused only by the class a marker declares, and every marker or defect sample that no longer fires.
 fn grade_column(what: &str, r: &Row, seen: &Seen) -> Vec<String> {
     let mut bad = Vec::new();
-    let (kd, chd) = (r.known_defect.is_some(), r.clickhouse_defect.is_some());
+    let ch_ran = seen.clickhouse.is_some();
+    let (kd, chd) = (
+        r.known_defect.is_some(),
+        r.clickhouse_defect.is_some() && ch_ran,
+    );
     let (mut kd_hits, mut ch_hits) = (0usize, 0usize);
     let mut hit_samples: std::collections::BTreeSet<(bool, &str)> = Default::default();
     for (mode, got) in &seen.types {
@@ -910,7 +1047,7 @@ fn grade_column(what: &str, r: &Row, seen: &Seen) -> Vec<String> {
         (false, &r.defect_samples),
         (true, &r.clickhouse_defect_samples),
     ] {
-        for s in list {
+        for s in list.iter().filter(|_| !ch || ch_ran) {
             if !hit_samples.contains(&(ch, s.as_str())) {
                 bad.push(format!(
                     "{what}: defect sample `{s}` now matches the source — drop it from the ledger"
@@ -1018,6 +1155,12 @@ fn grade_column_excuses_only_the_declared_defect_class_and_flags_stale_markers()
                 ..Seen::default()
             },
             vec!["c0 T id 1: batch Some(\"[]\"), source Some(\"NULL\")"],
+        ),
+        (
+            "a ClickHouse marker on a run that loaded nothing is not stale",
+            &chd,
+            Seen::default(),
+            vec![],
         ),
         (
             "a stale marker",
@@ -1162,7 +1305,8 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
                 "SELECT decode(name), decode(type) FROM {}",
                 clickhouse_relation(&format!(
                     "SELECT name, type FROM system.columns WHERE database = '{}' AND table = '{}'",
-                    w.db, w.view
+                    w.db,
+                    w.rel()
                 ))
             ),
         )
@@ -1230,8 +1374,10 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
                         format!(
                             "SELECT decode(i), decode(v) FROM {}",
                             clickhouse_relation(&format!(
-                                "SELECT toString(id) AS i, toString({c}) AS v FROM {}.{} WHERE NOT __is_deleted",
-                                w.db, w.view
+                                "SELECT toString(id) AS i, toString({c}) AS v FROM {}.{}{}",
+                                w.db,
+                                w.view,
+                                w.live()
                             ))
                         ),
                     ));
@@ -1779,6 +1925,11 @@ fn census_violations(rig: &Rig, want: i64) -> Vec<String> {
 fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
     use postgres::NoTls;
     let (lg, refused) = split_refused(ledger("postgres"));
+    let (loadable, lists) = split_lists(lg.clone());
+    assert!(
+        !lists.is_empty(),
+        "the postgres ledger must hold list rows ClickHouse refuses a NULL of"
+    );
     let connect = || postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
     for s in &lg.setup {
         connect().batch_execute(s).unwrap();
@@ -1823,12 +1974,13 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         };
         (st, guards)
     };
-    let (st, _g) = stand(&lg.rows, "ledger_pg", true);
+    let (mut st, _g) = stand(&lg.rows, "ledger_pg", true);
     let n = seed(&lg, &st);
     capture(&st);
     rewrite(&lg, &st, n);
     capture(&st);
-    load(&st);
+    assert_null_list_refused(st.warehouse.as_ref().expect("warehouse leg"));
+    st.warehouse = None;
     st.batch.run_ok();
     let mut bad = duckdb_ledger_verdict(&lg, &st, n);
     bad.extend(census_violations(&st.batch, 3 * n));
@@ -1839,23 +1991,48 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         bad.join("\n")
     );
 
-    let (st, _g2) = stand(&refused, "ledger_pg_refused", false);
-    st.cdc.run_ok();
-    let n = seed_refused(&refused, &st);
-    st.cdc.run_ok();
-    let t = st.table.clone();
-    let bad = duckdb_refused_verdict(&refused, &st, n, &|col| {
-        Rig::pg_batch(&t)
-            .export_named(&format!("{t}_{col}"))
-            .source_url(POSTGRES_CDC_URL)
-            .query(&format!("SELECT id, {col} FROM {t}"))
-    });
+    let (st, _gl) = stand(&loadable.rows, "ledger_pg_ch", true);
+    let n = seed(&loadable, &st);
+    capture(&st);
+    rewrite(&loadable, &st, n);
+    capture(&st);
+    load(&st);
+    st.batch.run_ok();
+    let mut bad = duckdb_ledger_verdict(&loadable, &st, n);
+    bad.extend(census_violations(&st.batch, 3 * n));
     assert!(
         bad.is_empty(),
-        "{} violations on batch-refused rows:\n{}",
+        "{} ledger violations (ClickHouse leg, rows without a list):\n{}",
         bad.len(),
         bad.join("\n")
     );
+
+    for want in ["NUMERIC", "NUMERIC[]", "TSVECTOR"] {
+        assert!(
+            lg.rows.iter().any(|r| r.native == want),
+            "the delivered side must grade `{want}`: {:?}",
+            lg.rows.iter().map(|r| &r.native).collect::<Vec<_>>()
+        );
+    }
+    if !refused.is_empty() {
+        let (st, _g2) = stand(&refused, "ledger_pg_refused", false);
+        st.cdc.run_ok();
+        let n = seed_refused(&refused, &st);
+        st.cdc.run_ok();
+        let t = st.table.clone();
+        let bad = duckdb_refused_verdict(&refused, &st, n, &|col| {
+            Rig::pg_batch(&t)
+                .export_named(&format!("{t}_{col}"))
+                .source_url(POSTGRES_CDC_URL)
+                .query(&format!("SELECT id, {col} FROM {t}"))
+        });
+        assert!(
+            bad.is_empty(),
+            "{} violations on batch-refused rows:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
 }
 
 #[test]
@@ -1964,27 +2141,26 @@ fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
     let _serial = cross_process_serial("oracle_cdc");
     const DECLARED: &str = "TIMESTAMP(9)";
     let mut lg = ledger("oracle");
-    lg.rows
-        .iter_mut()
-        .filter(|r| r.native == DECLARED)
-        .for_each(|r| r.refuses = false);
+    let declared_at = lg.rows.len();
+    lg.rows.push(declared_timestamp_row("oracle", DECLARED));
     let t = crate::live_cdc_oracledb::cdc_table(
         "ledger_ora",
         &columns_ddl(&lg.rows, "id NUMBER(10) PRIMARY KEY"),
     );
-    let declared = format!(
-        "columns: {{{}}}",
-        lg.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.native == DECLARED)
-            .map(|(i, _)| format!("C{i}: timestamp"))
-            .collect::<Vec<_>>()
-            .join(", ")
+    let declared = format!("columns: {{C{declared_at}: timestamp}}");
+    assert_eq!(
+        lg.rows.iter().filter(|r| r.native == DECLARED).count(),
+        2,
+        "the ledger's undeclared {DECLARED} text column and the declared one are both graded"
     );
     let cdc = Rig::oracle_cdc(t.name())
         .cdc_line("initial: snapshot")
         .export_line(&declared);
+    let wh = warehouse_batch(
+        Rig::oracle_batch(t.name()).export_line(&declared),
+        t.name(),
+        "ID",
+    );
     let batch = batch_named(Rig::oracle_batch(t.name()), t.name()).export_line(&declared);
     let st = Stand {
         engine: "oracle",
@@ -1998,7 +2174,7 @@ fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
         settle: &|_| {},
         cdc: graded(cdc),
         batch: graded(batch),
-        warehouse: None,
+        warehouse: Some(wh),
     };
     let n = seed(&lg, &st);
     capture(&st);

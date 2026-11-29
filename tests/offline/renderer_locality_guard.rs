@@ -95,7 +95,7 @@ const CEILING: &[(&str, &[&str])] = &[
         &[
             "mssql/arrow_convert.rs::numeric_to_decimal_string",
             "oracle/cdc.rs::canonical_number",
-            "pg_numeric_wire.rs::numeric_wire_normalized_plain",
+            "pg_numeric_wire.rs::numeric_wire_plain_at_display_scale",
         ],
     ),
     (
@@ -107,11 +107,7 @@ const CEILING: &[(&str, &[&str])] = &[
     ),
     (
         "iso_timestamp_nanos",
-        &[
-            "cdc/value.rs::render_str",
-            "cdc/value.rs::to_json",
-            "oracle/arrow_convert.rs::timestamp_text",
-        ],
+        &["cdc/value.rs::render_str", "cdc/value.rs::to_json"],
     ),
     ("time_of_day_offset", &[]),
     ("time_beyond_day", &[]),

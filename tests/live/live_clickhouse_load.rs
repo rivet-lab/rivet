@@ -267,6 +267,55 @@ fn a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source()
     clickhouse_rows_match_source(&view, source(&mut c), "2\n4");
 }
 
+/// A PostgreSQL delete carries NULL in every non-key column, an array included: the change log still loads, and a NULL array in any other row is refused.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+fn a_postgres_cdc_delete_of_a_row_with_an_array_column_still_loads_and_a_null_array_insert_is_refused()
+ {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let tbl = unique_name("rivet_ch_pgarr");
+    let slot = unique_name("rivet_ch_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, a INT[]); \
+         INSERT INTO {tbl} SELECT g, g, ARRAY[g::int] FROM generate_series(1, 5) g"
+    ))
+    .expect("seed");
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
+    let view = format!("{}.{tbl}", db.0);
+
+    rig.run_ok();
+    load(&rig);
+    c.batch_execute(&format!(
+        "UPDATE {tbl} SET v = 99 WHERE id = 1; DELETE FROM {tbl} WHERE id = 2"
+    ))
+    .expect("changes");
+    rig.run_ok();
+    load(&rig);
+    clickhouse_rows_match_source(&view, vec![(1, 99), (3, 3), (4, 4), (5, 5)], "2");
+
+    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (6, 6, NULL)"))
+        .expect("a NULL array");
+    rig.run_ok();
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the NULL array must be refused:\n{err}"
+    );
+    assert!(
+        err.contains("column `a` holds a NULL list")
+            && err.contains("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"),
+        "{err}"
+    );
+    clickhouse_rows_match_source(&view, vec![(1, 99), (3, 3), (4, 4), (5, 5)], "2");
+}
+
 /// The same cycle from SQL Server: the version decodes a 10-byte LSN.
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
@@ -1180,7 +1229,7 @@ fn a_materialized_view_on_the_change_log_does_not_break_the_count() {
     clickhouse_rows_match_source(&view, source_rows(&tbl), "");
 }
 
-/// uuid, jsonb, a fractional time and arrays (one NULL) load and keep their values:
+/// uuid, jsonb, a fractional time and arrays (one empty) load and keep their values:
 /// the uuid recovers through the resolver's own cast, the time keeps its microseconds.
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + postgres"]
@@ -1194,7 +1243,7 @@ fn uuid_json_time_and_array_columns_load_with_their_values() {
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID, j JSONB, t TIME, a INT[]); \
          INSERT INTO {tbl} VALUES \
            (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{{\"k\": [1, 2]}}', '13:45:07.123456', '{{1,2}}'), \
-           (2, NULL, NULL, NULL, NULL)"
+           (2, NULL, NULL, NULL, '{{}}')"
     ))
     .expect("seed");
     let _t = PgTable::adopt(tbl.clone());
@@ -1205,9 +1254,7 @@ fn uuid_json_time_and_array_columns_load_with_their_values() {
 
     let table = format!("{}.{tbl}", db.0);
     let got = clickhouse_rows_tsv(&format!(
-        "SELECT id, if(u IS NULL, '', toString(toUUID(concat(substring(lower(hex(u)),1,8),'-',\
-         substring(lower(hex(u)),9,4),'-',substring(lower(hex(u)),13,4),'-',\
-         substring(lower(hex(u)),17,4),'-',substring(lower(hex(u)),21,12))))), \
+        "SELECT id, ifNull(toString(u), ''), \
          ifNull(j, ''), ifNull(toString(t), ''), toString(a) FROM {table} ORDER BY id FORMAT TSV"
     ));
     let rows: Vec<Vec<&str>> = got.lines().map(|l| l.split('\t').collect()).collect();
@@ -1221,9 +1268,441 @@ fn uuid_json_time_and_array_columns_load_with_their_values() {
     );
     assert_eq!(rows[0][4], "[1,2]", "array");
     assert_eq!(&rows[1][1..4], ["", "", ""], "NULLs stay NULL");
+    assert_eq!(rows[1][4], "[]", "an empty array loads as []");
+}
+
+/// The type ClickHouse's catalog holds for `column` of `database`.`table`.
+fn catalog_type(database: &str, table: &str, column: &str) -> String {
+    ch(&format!(
+        "SELECT type FROM system.columns WHERE database = '{database}' AND table = '{table}' \
+         AND name = '{column}' FORMAT TSVRaw"
+    ))
+}
+
+/// `id\tvalue` lines of a uuid column as ClickHouse prints it, a NULL as empty.
+fn clickhouse_rows_uuid_lines(table: &str, column: &str) -> Vec<String> {
+    ch(&format!(
+        "SELECT concat(toString(id), '\t', ifNull(toString({column}), 'NULL')) FROM {table} \
+         ORDER BY id FORMAT TSVRaw"
+    ))
+    .lines()
+    .map(str::to_string)
+    .collect()
+}
+
+const UUID_EDGES: [&str; 5] = [
+    "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+    "01020304-0506-0708-090a-0b0c0d0e0f10",
+    "00000000-0000-0000-0000-000000000000",
+    "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+];
+
+/// PostgreSQL `uuid` and `uuid[]` load as native `UUID` and `Array(Nullable(UUID))`, each value the text the source holds.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn a_postgres_uuid_and_uuid_array_load_into_clickhouse_as_native_uuid() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let mut c = pg_connect();
+    let tbl = unique_name("rivet_ch_uuid");
+    let [a, b, zero, full, v1] = UUID_EDGES;
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID, ua UUID[]); \
+         INSERT INTO {tbl} VALUES \
+           (1, '{a}', ARRAY['{b}'::uuid, NULL, '{v1}'::uuid]), \
+           (2, NULL, ARRAY[NULL::uuid]), \
+           (3, '{zero}', '{{}}'), \
+           (4, '{full}', ARRAY['{a}'::uuid])"
+    ))
+    .expect("seed");
+    let _t = PgTable::adopt(tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
+    rig.run_ok();
+    load(&rig);
+
+    assert_eq!(catalog_type(&db.0, &tbl, "u"), "Nullable(UUID)");
+    assert_eq!(catalog_type(&db.0, &tbl, "ua"), "Array(Nullable(UUID))");
+    let table = format!("{}.{tbl}", db.0);
+    let source: Vec<String> = c
+        .query(
+            &format!("SELECT id, coalesce(u::text, ''), ua::text FROM {tbl} ORDER BY id"),
+            &[],
+        )
+        .expect("read source")
+        .iter()
+        .map(|r| {
+            format!(
+                "{}\t{}\t{}",
+                r.get::<_, i64>(0),
+                r.get::<_, String>(1),
+                r.get::<_, String>(2)
+            )
+        })
+        .collect();
+    let got: Vec<String> = clickhouse_rows_tsv(&format!(
+        "SELECT concat(toString(id), '\t', ifNull(toString(u), ''), '\t', '{{', \
+         arrayStringConcat(arrayMap(x -> ifNull(toString(x), 'NULL'), ua), ','), '}}') \
+         FROM {table} ORDER BY id FORMAT TSVRaw"
+    ))
+    .lines()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(got, source, "the values a second client reads back");
+}
+
+/// An incremental export with a `uuid` column lands the first run and a later delta as native `UUID` in the change log behind the view.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn a_postgres_incremental_uuid_column_loads_into_clickhouse_as_native_uuid() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let mut c = pg_connect();
+    let tbl = unique_name("rivet_ch_uinc");
+    let [a, b, zero, full, _] = UUID_EDGES;
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID, updated_at TIMESTAMP NOT NULL); \
+         INSERT INTO {tbl} VALUES (1, '{a}', TIMESTAMP '2026-01-01'), (2, '{b}', TIMESTAMP '2026-01-01'), \
+           (3, NULL, TIMESTAMP '2026-01-01')"
+    ))
+    .expect("seed");
+    let _t = PgTable::adopt(tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(
+        Rig::pg_batch(&tbl)
+            .mode("incremental")
+            .export_line("cursor_column: updated_at"),
+        &db,
+    );
+    let view = format!("{}.{tbl}", db.0);
+    let live = || -> Vec<String> {
+        clickhouse_rows_tsv(&format!(
+            "SELECT concat(toString(id), '\t', ifNull(toString(u), 'NULL')) FROM {view} ORDER BY id FORMAT TSVRaw"
+        ))
+        .lines()
+        .map(str::to_string)
+        .collect()
+    };
+    let source = |c: &mut postgres::Client| -> Vec<String> {
+        c.query(
+            &format!("SELECT id, coalesce(u::text, 'NULL') FROM {tbl} ORDER BY id"),
+            &[],
+        )
+        .expect("read source")
+        .iter()
+        .map(|r| format!("{}\t{}", r.get::<_, i64>(0), r.get::<_, String>(1)))
+        .collect()
+    };
+
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(live(), source(&mut c));
+
+    c.batch_execute(&format!(
+        "UPDATE {tbl} SET u = '{full}', updated_at = TIMESTAMP '2026-02-01' WHERE id = 1; \
+         INSERT INTO {tbl} VALUES (4, '{zero}', TIMESTAMP '2026-02-01')"
+    ))
+    .expect("changes");
+    rig.run_ok();
+    load(&rig);
     assert_eq!(
-        rows[1][4], "[]",
-        "a NULL array loads as [] — the resolver says so"
+        catalog_type(&db.0, &format!("{tbl}__changes"), "u"),
+        "Nullable(UUID)"
+    );
+    assert_eq!(live(), source(&mut c));
+}
+
+/// SQL Server `uniqueidentifier` loads as native `UUID`, each value the text the source renders.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+fn a_sql_server_uniqueidentifier_loads_into_clickhouse_as_native_uuid() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let tbl = unique_name("rivet_ch_uid");
+    let rows: Vec<String> = UUID_EDGES
+        .iter()
+        .enumerate()
+        .map(|(i, u)| format!("({}, '{}')", i + 1, u.to_uppercase()))
+        .collect();
+    mssql_exec(&format!(
+        "CREATE TABLE dbo.{tbl} (id BIGINT PRIMARY KEY, u UNIQUEIDENTIFIER NULL); \
+         INSERT INTO dbo.{tbl} VALUES {}, (9, NULL)",
+        rows.join(", ")
+    ));
+    let _t = MssqlTable::adopt(format!("dbo.{tbl}"));
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(
+        Rig::mssql_batch(&tbl)
+            .query(&format!("SELECT id, u FROM dbo.{tbl}"))
+            .mode("full"),
+        &db,
+    );
+    rig.run_ok();
+    load(&rig);
+
+    assert_eq!(catalog_type(&db.0, &tbl, "u"), "Nullable(UUID)");
+    let source = mssql_query_strings(&format!(
+        "SELECT CONCAT(id, CHAR(9), ISNULL(LOWER(CONVERT(varchar(36), u)), 'NULL')) FROM dbo.{tbl} ORDER BY id"
+    ));
+    assert_eq!(
+        clickhouse_rows_uuid_lines(&format!("{}.{tbl}", db.0), "u"),
+        source,
+        "the values a second client reads back"
+    );
+}
+
+/// A SQL Server CDC stream with a `uniqueidentifier` column lands it as native `UUID`: inserted, updated and deleted keys read back as the source holds them.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
+fn a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_ch_msuid");
+    let ci = format!("dbo_{table}");
+    let [a, b, zero, full, _] = UUID_EDGES;
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, u UNIQUEIDENTIFIER NULL)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, '{a}'), (2, '{b}'), (3, NULL)"
+    ));
+    wait_for_capture(&ci, 3);
+    let source = || {
+        mssql_cdc_query_strings(&format!(
+            "SELECT CONCAT(id, CHAR(9), ISNULL(LOWER(CONVERT(varchar(36), u)), 'NULL')) \
+             FROM dbo.{table} ORDER BY id"
+        ))
+    };
+    let db = Db::new("rivet_chtest");
+    let rig = into_clickhouse(Rig::mssql_cdc(&table, &ci).cdc("until_current: true"), &db);
+    let view = format!("{}.{table}", db.0);
+    let live = || -> Vec<String> {
+        clickhouse_rows_tsv(&format!(
+            "SELECT concat(toString(id), '\t', ifNull(toString(u), 'NULL')) FROM {view} \
+             WHERE NOT __is_deleted ORDER BY id FORMAT TSVRaw"
+        ))
+        .lines()
+        .map(str::to_string)
+        .collect()
+    };
+
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(
+        catalog_type(&db.0, &format!("{table}__changes"), "u"),
+        "Nullable(UUID)"
+    );
+    assert_eq!(live(), source());
+
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (4, '{zero}'); \
+         UPDATE dbo.{table} SET u = '{full}' WHERE id = 1; \
+         DELETE FROM dbo.{table} WHERE id = 2"
+    ));
+    wait_for_capture(&ci, 7);
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(live(), source());
+}
+
+/// A PostgreSQL CDC stream with a `uuid` column lands it as native `UUID`: inserted, updated and deleted keys read back as the source holds them.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+fn a_postgres_cdc_uuid_column_loads_into_clickhouse_as_native_uuid() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let tbl = unique_name("rivet_ch_pguid");
+    let slot = unique_name("rivet_ch_slot");
+    let _slot = Slot::new(slot.clone());
+    let [a, b, zero, full, _] = UUID_EDGES;
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID); \
+         INSERT INTO {tbl} VALUES (1, '{a}'), (2, '{b}'), (3, NULL)"
+    ))
+    .expect("seed");
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
+    let view = format!("{}.{tbl}", db.0);
+    let live = || -> Vec<String> {
+        clickhouse_rows_tsv(&format!(
+            "SELECT concat(toString(id), '\t', ifNull(toString(u), 'NULL')) FROM {view} \
+             WHERE NOT __is_deleted ORDER BY id FORMAT TSVRaw"
+        ))
+        .lines()
+        .map(str::to_string)
+        .collect()
+    };
+    let source = |c: &mut postgres::Client| -> Vec<String> {
+        c.query(
+            &format!("SELECT id, coalesce(u::text, 'NULL') FROM {tbl} ORDER BY id"),
+            &[],
+        )
+        .expect("read source")
+        .iter()
+        .map(|r| format!("{}\t{}", r.get::<_, i64>(0), r.get::<_, String>(1)))
+        .collect()
+    };
+
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(
+        catalog_type(&db.0, &format!("{tbl}__changes"), "u"),
+        "Nullable(UUID)"
+    );
+    assert_eq!(live(), source(&mut c));
+
+    c.batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (4, '{zero}'); \
+         UPDATE {tbl} SET u = '{full}' WHERE id = 1; \
+         DELETE FROM {tbl} WHERE id = 2"
+    ))
+    .expect("changes");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(live(), source(&mut c));
+}
+
+/// A change log an earlier release loaded with `FixedString(16)` bytes is refused by code before anything is written, naming the column, the cause and a remedy that works.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn a_change_log_holding_uuid_as_fixed_string_is_refused_with_a_working_remedy() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let mut c = pg_connect();
+    let tbl = unique_name("rivet_ch_uuidlog");
+    let [a, b, ..] = UUID_EDGES;
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID, updated_at TIMESTAMP NOT NULL); \
+         INSERT INTO {tbl} VALUES (1, '{a}', TIMESTAMP '2026-01-01')"
+    ))
+    .expect("seed");
+    let _t = PgTable::adopt(tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(
+        Rig::pg_batch(&tbl)
+            .mode("incremental")
+            .export_line("cursor_column: updated_at"),
+        &db,
+    );
+    let log = format!("{}.{tbl}__changes", db.0);
+    rig.run_ok();
+    load(&rig);
+    c.batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (2, '{b}', TIMESTAMP '2026-02-01')"
+    ))
+    .expect("delta");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(
+        catalog_type(&db.0, &format!("{tbl}__changes"), "u"),
+        "Nullable(UUID)"
+    );
+
+    for st in [
+        format!("ALTER TABLE {log} ADD COLUMN u_old Nullable(FixedString(16))"),
+        format!(
+            "ALTER TABLE {log} UPDATE u_old = toFixedString(unhex(replaceAll(toString(u), '-', '')), 16) \
+             WHERE 1 SETTINGS mutations_sync = 2"
+        ),
+        format!("ALTER TABLE {log} DROP COLUMN u"),
+        format!("ALTER TABLE {log} RENAME COLUMN u_old TO u"),
+    ] {
+        ch(&st);
+    }
+    c.batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (3, '{a}', TIMESTAMP '2026-03-01')"
+    ))
+    .expect("second delta");
+    rig.run_ok();
+    let before = ch(&format!("SELECT count() FROM {log} FORMAT TSV"));
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    assert!(!out.status.success(), "the load must be refused");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("RIVET_LOAD_TARGET_OBJECT_CONFLICT")
+            && err.contains(&format!(
+                "column `u` of `{log}` holds UUIDs as FixedString(16) raw bytes"
+            ))
+            && err.contains("Or take the new type"),
+        "{err}"
+    );
+    assert_eq!(
+        ch(&format!("SELECT count() FROM {log} FORMAT TSV")),
+        before,
+        "nothing written"
+    );
+    let mut statements: Vec<&str> = Vec::new();
+    for l in err.lines() {
+        if l.starts_with(&format!("ALTER TABLE {log} ")) && !statements.contains(&l) {
+            statements.push(l);
+        }
+    }
+    assert_eq!(statements.len(), 4, "{err}");
+    for st in statements {
+        ch(st);
+    }
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    assert!(
+        out.status.success(),
+        "the remedy must clear the refusal: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        catalog_type(&db.0, &format!("{tbl}__changes"), "u"),
+        "Nullable(UUID)"
+    );
+    assert_eq!(
+        clickhouse_rows_uuid_lines(&format!("{}.{tbl}", db.0), "u"),
+        [format!("1\t{a}"), format!("2\t{b}"), format!("3\t{a}")]
+    );
+}
+
+/// A whole-table load over a table an earlier release landed with `FixedString(16)` replaces it with the native `UUID` column.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn a_full_load_replaces_a_fixed_string_uuid_table_with_the_native_column() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let mut c = pg_connect();
+    let tbl = unique_name("rivet_ch_uuidfull");
+    let [a, ..] = UUID_EDGES;
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID); INSERT INTO {tbl} VALUES (1, '{a}')"
+    ))
+    .expect("seed");
+    let _t = PgTable::adopt(tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
+    rig.run_ok();
+    load(&rig);
+    ch(&format!("DROP TABLE {}.{tbl}", db.0));
+    ch(&format!(
+        "CREATE TABLE {}.{tbl} (id Int64, u Nullable(FixedString(16))) ENGINE = MergeTree ORDER BY tuple()",
+        db.0
+    ));
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(catalog_type(&db.0, &tbl, "u"), "Nullable(UUID)");
+    assert_eq!(
+        clickhouse_rows_uuid_lines(&format!("{}.{tbl}", db.0), "u"),
+        [format!("1\t{a}")]
     );
 }
 
@@ -1635,6 +2114,156 @@ fn a_date_clickhouse_cannot_hold_is_refused_not_clamped() {
         };
         assert_eq!(rows.trim(), "0", "{day}: nothing was inserted");
     }
+}
+
+const NULL_ARRAY_COLUMNS: [(&str, &str); 7] = [
+    ("INT[]", "'{1,2}'"),
+    ("TEXT[]", "'{a,b}'"),
+    ("DOUBLE PRECISION[]", "'{1.5}'"),
+    ("DATE[]", "'{2024-01-01}'"),
+    ("TIMESTAMPTZ[]", "'{2024-01-01 00:00:00+00}'"),
+    ("BYTEA[]", "ARRAY['\\x0102'::bytea]"),
+    (
+        "UUID[]",
+        "ARRAY['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid]",
+    ),
+];
+
+/// Seeds `(id, a <ty>)` with `first` in row 1 and `second` in row 2, and loads it through `query` into ClickHouse.
+fn load_array_table(
+    ty: &str,
+    first: &str,
+    second: &str,
+    query: Option<&str>,
+) -> (std::process::Output, Db, String, PgTable) {
+    let mut c = pg_connect();
+    let tbl = unique_name("rivet_ch_nullarr");
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, a {ty}); \
+         INSERT INTO {tbl} VALUES (1, {first}), (2, {second})"
+    ))
+    .expect("seed");
+    let guard = PgTable::adopt(tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let mut rig = Rig::pg_batch(&tbl).mode("full");
+    if let Some(q) = query {
+        rig = rig.query(&q.replace("{tbl}", &tbl));
+    }
+    let rig = batch_into_clickhouse(rig, &db);
+    rig.run_ok();
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    (out, db, tbl, guard)
+}
+
+/// A NULL array is refused before any row is inserted, for every element type, never loaded as [].
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn a_null_array_is_refused_not_loaded_as_an_empty_array() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    for (ty, first) in NULL_ARRAY_COLUMNS {
+        let (out, db, tbl, _t) = load_array_table(ty, first, "NULL", None);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{ty}: the load must refuse:\n{err}");
+        assert!(
+            err.contains("column `a` holds a NULL list, and a ClickHouse Array cannot be NULL: it would load as [], the same value as an empty list. Nothing was written and no table was created.")
+                && err.contains("COALESCE(a, '{}') AS a")
+                && err.contains("a::text AS a")
+                && err.contains("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"),
+            "{ty}: {err}"
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(5),
+            "{ty}: exit follows the refusal class"
+        );
+        let stored = ch(&format!(
+            "SELECT count() FROM system.tables WHERE database = '{}' AND name = '{tbl}' FORMAT TSV",
+            db.0
+        ));
+        assert_eq!(stored.trim(), "0", "{ty}: no table was created");
+    }
+}
+
+/// The remedies the NULL-array refusal names load: COALESCE keeps [] by choice, a text cast keeps the NULL.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn the_remedies_the_null_array_refusal_names_load() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let (out, db, tbl, _t) = load_array_table(
+        "INT[]",
+        "'{1,2}'",
+        "NULL",
+        Some("SELECT id, COALESCE(a, '{}') AS a FROM {tbl}"),
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got = clickhouse_rows_tsv(&format!(
+        "SELECT id, toString(a) FROM {}.{tbl} ORDER BY id FORMAT TSV",
+        db.0
+    ));
+    assert_eq!(
+        got.trim(),
+        "1\t[1,2]\n2\t[]",
+        "COALESCE loads [] on purpose"
+    );
+    let (out, db, tbl, _t) = load_array_table(
+        "INT[]",
+        "'{1,2}'",
+        "NULL",
+        Some("SELECT id, a::text AS a FROM {tbl}"),
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got = clickhouse_rows_tsv(&format!(
+        "SELECT id, ifNull(a, '<NULL>') FROM {}.{tbl} ORDER BY id FORMAT TSV",
+        db.0
+    ));
+    assert_eq!(
+        got.trim(),
+        "1\t{1,2}\n2\t<NULL>",
+        "a text cast keeps the NULL"
+    );
+}
+
+/// What the NULL-array refusal does not reach: an empty array, a NULL element and a column without NULL lists load as they did.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn an_empty_array_a_null_element_and_a_table_without_null_arrays_still_load() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let (out, db, tbl, _t) = load_array_table("INT[]", "'{}'", "'{1,NULL,3}'", None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got = clickhouse_rows_tsv(&format!(
+        "SELECT id, toString(a) FROM {}.{tbl} ORDER BY id FORMAT TSV",
+        db.0
+    ));
+    assert_eq!(got.trim(), "1\t[]\n2\t[1,NULL,3]");
+    let (out, db, tbl, _t) = load_array_table("TEXT[]", "'{a}'", "'{b,c}'", None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got = clickhouse_rows_tsv(&format!(
+        "SELECT id, toString(a) FROM {}.{tbl} ORDER BY id FORMAT TSV",
+        db.0
+    ));
+    assert_eq!(got.trim(), "1\t[\\'a\\']\n2\t[\\'b\\',\\'c\\']");
 }
 
 /// The remedy the date refusal names, a String column, delivers 2300-01-01 as the source holds it.
@@ -4742,4 +5371,116 @@ fn an_unkeyed_mongo_cdc_export_of_mixed_id_types_still_runs_with_a_warning() {
         .map(|b| b.num_rows())
         .sum();
     assert_eq!(delivered, 2, "both documents are delivered");
+}
+
+/// A PostgreSQL CDC export of `(id, v, a INT[])` into ClickHouse, ids 1..=5 holding `{id}`, plus `extra` as one more `VALUES` tuple.
+fn cdc_array_stream(extra: Option<&str>) -> (String, Slot, PgTable, Db, Rig, postgres::Client) {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let tbl = unique_name("rivet_ch_cdcarr");
+    let slot = unique_name("rivet_ch_cdcarr_slot");
+    let guard_slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, a INT[]); \
+         INSERT INTO {tbl} SELECT g, g, ARRAY[g::int] FROM generate_series(1, 5) g"
+    ))
+    .expect("seed");
+    if let Some(row) = extra {
+        c.batch_execute(&format!("INSERT INTO {tbl} VALUES {row}"))
+            .expect("extra row");
+    }
+    let guard_tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
+    (tbl, guard_slot, guard_tbl, db, rig, c)
+}
+
+/// Assert the CDC wording of the NULL-list refusal: coded, the re-baseline recipe, no `query:` remedy.
+fn assert_cdc_null_list_refusal(out: &std::process::Output, when: &str) {
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "{when}: refused by class 5:\n{err}"
+    );
+    assert!(
+        err.contains("[RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE]")
+            && err.contains("column `a` holds a NULL list"),
+        "{when}: {err}"
+    );
+    assert!(
+        err.contains("so fixing the source alone does not lift this refusal")
+            && err.contains("then re-baseline the stream. Re-baseline the stream in one run:")
+            && err.contains(REBASELINE_REMEDY),
+        "{when}: the refusal names the re-baseline recipe: {err}"
+    );
+    assert!(
+        !err.contains("query:") && !err.contains("COALESCE") && !err.contains("::text"),
+        "{when}: a CDC export has no `query:`, so none is named: {err}"
+    );
+}
+
+/// The re-baseline recipe as printed, against ClickHouse: destination emptied, checkpoint and `cdc_snapshot` rows gone, `__changes` truncated when it exists.
+fn rebaseline_into_clickhouse(rig: &Rig, db: &Db, tbl: &str, changes_exist: bool) {
+    rig.empty_fake_gcs_destination();
+    let _ = std::fs::remove_file(rig.checkpoint());
+    let cleared = clear_cdc_snapshot(&rig.config_path(), rig.export_name(), "");
+    assert!(cleared > 0, "the export has a baseline to clear");
+    if changes_exist {
+        ch(&format!("TRUNCATE TABLE {}.{tbl}__changes", db.0));
+    }
+}
+
+/// A NULL array captured after the baseline is refused with the CDC remedy, stays refused after the source is fixed, and loads after the printed re-baseline.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+fn a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_loads() {
+    let (tbl, _slot, _tbl_guard, db, rig, mut c) = cdc_array_stream(None);
+    let view = format!("{}.{tbl}", db.0);
+    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD)];
+    rig.run_ok();
+    load(&rig);
+
+    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (6, 6, NULL)"))
+        .expect("a NULL array");
+    rig.run_ok();
+    assert_cdc_null_list_refusal(&rig.load_args_env(&[], &env), "change log, first load");
+    clickhouse_rows_match_source(&view, (1..=5).map(|i| (i, i)).collect(), "");
+
+    c.batch_execute(&format!("UPDATE {tbl} SET a = '{{}}' WHERE id = 6"))
+        .expect("fix the source");
+    rig.run_ok();
+    assert_cdc_null_list_refusal(&rig.load_args_env(&[], &env), "change log, source fixed");
+
+    rebaseline_into_clickhouse(&rig, &db, &tbl, true);
+    rig.run_ok();
+    load(&rig);
+    clickhouse_rows_match_source(&view, (1..=6).map(|i| (i, i)).collect(), "");
+    assert_eq!(
+        ch(&format!(
+            "SELECT id, toString(a) FROM {view} WHERE NOT __is_deleted ORDER BY id FORMAT TSV"
+        )),
+        "1\t[1]\n2\t[2]\n3\t[3]\n4\t[4]\n5\t[5]\n6\t[]",
+        "the re-baselined stream equals the corrected source"
+    );
+}
+
+/// A NULL array in the baseline itself is refused with the same CDC remedy, and loads after the source is fixed and the stream re-baselined.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+fn a_cdc_baseline_holding_a_null_array_is_refused_with_the_rebaseline_and_loads_after_it() {
+    let (tbl, _slot, _tbl_guard, db, rig, mut c) = cdc_array_stream(Some("(6, 6, NULL)"));
+    let view = format!("{}.{tbl}", db.0);
+    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD)];
+    rig.run_ok();
+    assert_cdc_null_list_refusal(&rig.load_args_env(&[], &env), "baseline");
+
+    c.batch_execute(&format!("UPDATE {tbl} SET a = '{{}}' WHERE id = 6"))
+        .expect("fix the source");
+    rebaseline_into_clickhouse(&rig, &db, &tbl, false);
+    rig.run_ok();
+    load(&rig);
+    clickhouse_rows_match_source(&view, (1..=6).map(|i| (i, i)).collect(), "");
 }

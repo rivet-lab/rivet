@@ -2518,34 +2518,6 @@ fn mssql_checkpoint_follows_a_failover_to_the_secondary() {
     );
 }
 
-/// A captured `xml` value has no CDC decoder: the run refuses instead of writing it as NULL.
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_refuses_a_captured_value_it_cannot_decode() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_xml");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, doc XML)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, '<a/>')"));
-    wait_for_capture(&ci, 1);
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let said = mssql_cdc_rig(&table, &ci, &d.path().join("cdc.ckpt"), &out).run_expect_fail();
-    assert!(
-        said.contains("no decoder for a captured Xml"),
-        "a valued xml cell must refuse the run, not land as NULL: {said}"
-    );
-}
-
 /// A snapshot-baselined SQL Server scenario with ids 1..=3 delivered and two updates waiting unread.
 fn baselined_with_two_unread_updates(label: &str, shape: fn(Rig) -> Rig) -> CdcScenario {
     let mut s = CdcScenario::mssql_with(label, "id INT PRIMARY KEY, v INT", |r, _| {
@@ -2788,5 +2760,101 @@ fn mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched
             }
             s.settle();
         },
+    );
+}
+
+/// A datetime2(7) past the nanosecond range under `timestamp_ns` is refused by one code on the batch export and the change stream.
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_ns");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, t7 DATETIME2(7))"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, '2000-01-01 00:00:00.1234567')"
+    ));
+    wait_for_capture(&ci, 1);
+    let declared = "columns: {t7: timestamp_ns}";
+    let rig = Rig::mssql_cdc(&table, &ci)
+        .cdc("initial: snapshot")
+        .cdc("until_current: true")
+        .export_line(declared);
+    let out = rig.out_dir();
+    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["t7"]);
+    assert!(
+        snapshot.as_ref().is_ok_and(|m| m.len() == 1),
+        "the in-range row is delivered: {snapshot:?}"
+    );
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (2, '9999-12-31 23:59:59.9999999')"
+    ));
+    wait_for_capture(&ci, 2);
+    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
+    assert_eq!(run_cells(&rig.run(), &out, "id", &["t7"]), want, "stream");
+    let batch_out = tempfile::tempdir().unwrap();
+    let batch = Rig::mssql_batch(&table)
+        .source_url(MSSQL_CDC_URL)
+        .dest_path(batch_out.path().to_path_buf())
+        .export_line(declared);
+    assert_eq!(
+        run_cells(&batch.run(), batch_out.path(), "id", &["t7"]),
+        want,
+        "batch"
+    );
+}
+
+/// A datetime2 declared `text` is the server's own text on the batch export and is refused by code on the pending baseline of a change stream.
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_a_cdc_baseline() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_tx");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, t7 DATETIME2(7))"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, '2000-01-01 00:00:00.5')"
+    ));
+    wait_for_capture(&ci, 1);
+    let declared = "columns: {t7: text}";
+    let rig = Rig::mssql_cdc(&table, &ci)
+        .cdc("initial: snapshot")
+        .cdc("until_current: true")
+        .export_line(declared);
+    let streamed = run_cells(&rig.run(), &rig.out_dir(), "id", &["t7"]);
+    assert_eq!(
+        streamed,
+        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        "a datetime2 declared text on a pending baseline is refused by code"
+    );
+    let batch_out = tempfile::tempdir().unwrap();
+    let batch = Rig::mssql_batch(&table)
+        .source_url(MSSQL_CDC_URL)
+        .dest_path(batch_out.path().to_path_buf())
+        .export_line(declared);
+    let batched = run_cells(&batch.run(), batch_out.path(), "id", &["t7"]);
+    assert_eq!(
+        batched,
+        Ok(std::collections::BTreeMap::from([(
+            ":1".to_string(),
+            "2000-01-01 00:00:00.5000000".to_string()
+        )])),
+        "batch delivers the server's own text"
     );
 }

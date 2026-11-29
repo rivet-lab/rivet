@@ -19,6 +19,16 @@ class Excuse:
     expires: str  # YYYY-MM-DD
 
 
+_EXPIRES = "2026-12-15"
+_REVIEWED = "2026-11-22"
+_MAIN = "14cd46ab"
+
+
+def _reviewed(text: str, expires: str) -> str:
+    """A reason that says on which main it was reviewed and when it is reviewed again."""
+    return f"reviewed {_REVIEWED} on main {_MAIN}: {text}; re-review {expires}"
+
+
 FOLD_CELLS = (
     "a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql",
     "a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server_mysql",
@@ -26,19 +36,11 @@ FOLD_CELLS = (
     "a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql",
 )
 
-PG_STATE_CELLS = (
-    "one_keeper_renews_every_lease_and_reports_the_one_that_is_gone",
-    "pg_a_chunk_run_whose_task_insert_fails_is_not_left_open",
-    "pg_chunk_checkpoint_claim_complete",
-    "pg_load_spec_round_trips",
-    "pg_several_writers_migrating_one_database_at_once_all_succeed",
-)
-
 BY_DESIGN_SKIPS = (
-    ("warehouse-load-success-path", "`rivet load` refuses a local destination and no object-store emulator stages a bucket; the config-time refusals are graded",
-     "the stand gets an object-store emulator"),
     ("gcp-secret-resolved", "the Secret Manager endpoint is a const https URL (src/config/gcp_secret.rs) with no mock seam; the fetch-fail and token paths are graded",
      "the endpoint becomes overridable for a stub"),
+    ("warehouse-load-snowflake", "the Snowflake API endpoint is built from the account name (src/load/snowflake_rest.rs) with no override and the cloud quota is never touched, so the Snowflake load error path after staging is not graded; the clickhouse and BigQuery paths are",
+     "the Snowflake endpoint becomes overridable for a stub"),
     *((f"ambient-metadata/{m}", f"reqsign reads a fixed link-local {m} metadata URL with no environment override and no stub can stand on it without root; the other ambient sources are graded",
        "the stand grants a stub the link-local address or reqsign reads an override") for m in ("aws", "azure", "google")),
 )
@@ -46,14 +48,13 @@ BY_DESIGN_SKIPS = (
 STAND_SKIPS = (
     ("no_secret_in_output/success-path", "-", "the stand holds no provisioned canary users, so the right-password success path of the source engines is not graded",
      "the seed provisions a canary user per source engine"),
-    ("no_secret_in_output/state-tls-success", "-", "the stand postgres runs ssl=off, so state over TLS success is not graded; the sslmode=require error path is",
+    ("no_secret_in_output/state-tls-success", "-", "the stand postgres and the cdc primary run ssl=off (`show ssl`), so state over TLS success is not graded; the sslmode=require error path is",
      "the stand postgres serves TLS"),
-    ("no_secret_in_output/wrong-password-live", "oracle", "no Oracle stand answers on the gate host, so a wrong password against a real Oracle server is not graded",
-     "the stand brings up Oracle on the gate host"),
-    ("no_secret_in_output/oracle-cdc-events", "-", "no Oracle stand answers, so Oracle CDC with events is not graded",
-     "the stand brings up Oracle on the gate host"),
+    ("no_secret_in_output/oracle-cdc-events", "-", "the stage has no cell that drives Oracle CDC with events although the stand runs Oracle, so it is not graded; "
+     "re-read 2026-11-26 on main 9dfb85d9: the stage still records this skip with no cell behind it",
+     "a cell drives an Oracle CDC run with events"),
     *((f"no_secret_in_output/slot-reach/{sl}", "-", f"no command connects to the {sl} credential slot on the stand, so its cells are clean but ungraded",
-       f"a stub or cloud account answers the {sl} slot") for sl in ("ambient", "bigquery", "load", "snowflake")),
+       f"a stub or cloud account answers the {sl} slot") for sl in ("ambient", "snowflake")),
     *(("memory", e, f"the island sets no RIVET_SCALE_{e.upper()}_URL, so the scale-memory pair of tables is not measured on {e}; flat_rss grades peak RSS over 10 thousand, 1 million and 5 million seeded rows",
        "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in ("postgres", "mysql", "mssql", "mongo")),
     ("cloud_legs", "-", "the gate host has no cloud credentials or bucket, so the cloud tier (no_silent_null_cloud, no_secret_in_output_cloud, no_debris_after_stop_cloud) is not graded",
@@ -62,19 +63,17 @@ STAND_SKIPS = (
 
 EXCUSES: tuple[Excuse, ...] = (
     *(Excuse("fix_cells", "all", cell,
-             "2026-11-03: the cell self-skips on v0.32.2 (the stand's lower_case_table_names=0, b0446717 gate log), so it is not proven to fail there. "
-             "Closes when the stand runs a folding MySQL or the next release leaves it out of the fix window",
-             "2026-12-03") for cell in FOLD_CELLS),
-    *(Excuse("fix_cells", "all", cell,
-             "2026-11-12: the stage runs the previous binary on the SQLite state only, so a Postgres-state cell self-skips there and is not proven to fail on 0.32.2; "
-             "it passes on the current binary in the live modules. Closes when the stage hands the previous binary a scratch Postgres state or the baseline moves past 0.32.2",
-             "2026-11-22") for cell in PG_STATE_CELLS),
-    *(Excuse(f"no_secret_in_output/{name}", "-", "-", f"2026-11-12: {why}. Closes when {closes}", "2026-11-22")
+             _reviewed("the stand's lower_case_table_names is 0, so the cell self-skips on v0.32.2 and is not proven to fail there; "
+                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window", _EXPIRES), _EXPIRES)
+      for cell in FOLD_CELLS),
+    *(Excuse(f"no_secret_in_output/{name}", "-", "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
       for name, why, closes in BY_DESIGN_SKIPS),
-    *(Excuse(scenario, engine, "-", f"2026-11-13: {why}. Closes when {closes}; 0.33 ships it ungraded, 0.34 closes it", "2026-11-22")
+    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
-    *(Excuse("no_silent_null_load_cloud", e, "-", "2026-11-16: the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse. Closes when the gate host is given both", "2026-11-22")
-      for e in ("postgres", "mysql", "mssql", "oracle", "mongo")),
+    *(Excuse("no_silent_null_load_cloud", e, "-",
+             _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
+                       "closes when the gate host is given both", _EXPIRES), _EXPIRES)
+      for e in ("postgres", "mysql", "mssql", "oracle")),
 )
 
 

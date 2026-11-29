@@ -9,6 +9,7 @@ reader (DuckDB) grades the delivered parts, never rivet's own counters.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import functools
 import hashlib
 import json
 import math
@@ -161,7 +162,7 @@ def family(native: str, delivery: str, engine: str = "") -> str:
     return "other"
 
 
-TEMPORAL = re.compile(r"(DATE|TIMESTAMPTZ|TIMESTAMP|DATETIME2|DATETIME|SMALLDATETIME|DATETIMEOFFSET)(\(\d\))?( WITH (LOCAL )?TIME ZONE)?( NULL)?")
+TEMPORAL = re.compile(r"(DATE|TIMESTAMPTZ|TIMESTAMP|DATETIME2|DATETIME|SMALLDATETIME|DATETIMEOFFSET|TIMETZ|TIME)(\(\d\))?( WITH(OUT)? (LOCAL )?TIME ZONE)?( NULL)?")
 
 
 ZERO_DATE_LIT = re.compile(r"'(0000-00-00|\d{4}-00-\d\d|\d{4}-\d\d-00)( [0-9:.]+)?'")
@@ -287,11 +288,80 @@ _PG_HEX = re.compile(r"'\\x([0-9A-Fa-f]*)'(?:::bytea)?")
 _BITS = re.compile(r"b'([01]+)'")
 _PG_BITS = re.compile(r"b'([01]*)'", re.I)
 _CAST = re.compile(r"('(?:[^']|'')*')::[a-z_]+")
+_BIT_NATIVE = re.compile(r"BIT(?:\((\d+)\))?", re.I)
+_HEX_PAIRS = re.compile(r"(?:[0-9A-Fa-f]{2})*")
+
+
+SRID_BYTES = 4
+_SPATIAL_LIT = re.compile(r"ST_GeomFromText\('(?:[^']|'')*'\)", re.I)
+SPATIAL_STANDS = (STAND["mysql"], "mysql://rivet:rivet@127.0.0.1:3307/rivet")
+
+
+class Spatial(bytes):
+    """The MySQL server's own bytes of a spatial value: a 4-byte SRID, then WKB."""
+
+
+@functools.cache
+def server_geometry(lit: str) -> Spatial:
+    """The bytes a MySQL server holds for a spatial literal, read as `HEX(literal)`; raises when no stand answers."""
+    for url in SPATIAL_STANDS:
+        p = cdc._mysql(url, f"SELECT HEX({lit});")
+        last = p.stdout.strip().splitlines()[-1:] if p.ok else []
+        if last and re.fullmatch(r"(?:[0-9A-F]{2})+", last[0]):
+            return Spatial(bytes.fromhex(last[0]))
+    raise RuntimeError(f"no MySQL stand rendered the spatial literal {lit}: it cannot be graded")
+
+
+def spatial_verdict(exp: Spatial, target: str, got, csv: bool = False) -> str:
+    """OK or WRONG for a delivered spatial cell: the lowercase hex of the WKB under no override and under `text`, the server's own bytes under `binary`, JSON text under `json`."""
+    if target == "json":
+        try:
+            json.loads(got.decode("utf-8") if isinstance(got, (bytes, bytearray, memoryview)) else got)
+        except (TypeError, ValueError):
+            return WRONG
+        return "OK"
+    if target == "binary":
+        raw = got if isinstance(got, (bytes, bytearray, memoryview)) else bytes.fromhex(got) if csv and isinstance(got, str) and _HEX_PAIRS.fullmatch(got) else None
+        return "OK" if raw is not None and bytes(raw) == bytes(exp) else WRONG
+    text = got.decode("ascii", "replace") if isinstance(got, (bytes, bytearray, memoryview)) else got
+    return "OK" if isinstance(text, str) and text == bytes(exp[SRID_BYTES:]).hex() else WRONG
+
+
+NARROWED_DIGITS = {"timestamp": 6, "timestamp_tz": 6, "timestamp_ns": 9, "timestamp_tz_ns": 9}
+_FRACTION = re.compile(r"(\d:\d{2}:\d{2})\.(\d+)")
+
+
+def _cut_fraction(exp: str, digits: int) -> str:
+    """A temporal text with its fraction cut, never rounded, to `digits` digits."""
+    return _FRACTION.sub(lambda m: m[1] + (f".{m[2][:digits]}" if digits else ""), exp, count=1)
+
+
+def honest_narrowing(engine: str, native: str, target: str, lit: str, got) -> bool | None:
+    """Whether a changed temporal value is its source value cut to the target precision; None when the native is no temporal type this rule can judge."""
+    if not TEMPORAL.fullmatch(native.upper()):
+        return None
+    exp = parse_lit(engine, lit)
+    if not isinstance(exp, str):
+        return False
+    digits = NARROWED_DIGITS.get(target)
+    cuts = [_cut_fraction(exp, k) for k in ([digits] if digits is not None else range(10))]
+    if digits is None:
+        cuts.append(exp[:10])
+    return any(_same_instant(engine, native, c, got) == "OK" for c in cuts)
+
+
+def excused_by_fidelity(engine: str, wrong: list[tuple[str, object]], fidelity: str, native: str = "", target: str = "none") -> bool:
+    """A changed value is declared by the column's fidelity: under lossy only as the source cut to the target precision, so a native this rule cannot judge is never excused; logical_string and unsupported keep the excuse for a native with no bound."""
+    if fidelity not in ("lossy", "logical_string", "unsupported") or any(isinstance(parse_lit(engine, l), Spatial) for l, _ in wrong):
+        return False
+    return all(v if (v := honest_narrowing(engine, native, target, l, g)) is not None else fidelity != "lossy" for l, g in wrong)
 
 
 def parse_lit(engine: str, lit: str):
-    """The Python value of a simple SQL literal: None for NULL, Decimal, bool, str; `...` when it cannot be read."""
+    """The Python value of a simple SQL literal: None for NULL, Decimal, bool, str, the server's bytes for a spatial literal; `...` when it cannot be read."""
     s = te.reduce(engine, lit).strip()
+    if engine == "mysql" and _SPATIAL_LIT.fullmatch(s):
+        return server_geometry(s)
     if (n := te.numeric_of(s)) is not None:
         return n
     if s.upper() == "NULL" or (engine == "oracle" and s == "''"):
@@ -306,7 +376,7 @@ def parse_lit(engine: str, lit: str):
         return Decimal(int(m.group(1), 2))
     if m := _HEX.fullmatch(s):
         hexed = m.group(1) or m.group(2) or m.group(3) or ""
-        return None if engine == "oracle" and not hexed else bytes.fromhex(hexed)
+        return None if engine == "oracle" and lit.strip().upper() == "HEXTORAW('')" else bytes.fromhex(hexed)
     if engine == "postgres" and (m := _PG_HEX.fullmatch(s)):
         return bytes.fromhex(m.group(1))
     if m := _TS_FUNC.fullmatch(s):
@@ -320,6 +390,22 @@ def parse_lit(engine: str, lit: str):
     if engine == "mysql":
         return re.sub(r"\\(.)", lambda e: _MYSQL_ESC.get(e.group(1), e.group(1)), body, flags=re.S)
     return body
+
+
+def _bit_bytes(native: str, exp) -> bytes | None:
+    """The big-endian bytes a MySQL BIT(M) column holds for the integer `exp`, ceil(M/8) of them; None when `native` is no BIT or `exp` no integer."""
+    m = _BIT_NATIVE.fullmatch(native.strip())
+    if not m or not isinstance(exp, (Decimal, bool)):
+        return None
+    width, n = (int(m.group(1) or 1) + 7) // 8, int(exp)
+    return n.to_bytes(width, "big") if 0 <= n < 1 << (8 * width) else None
+
+
+def _same_bit_bytes(exp: bytes, got, csv: bool) -> str:
+    """OK or WRONG for the bytes a binary override delivers of a BIT value: exactly the column's bytes, a CSV cell as their lowercase hex."""
+    if csv and isinstance(got, str):
+        got = bytes.fromhex(got) if _HEX_PAIRS.fullmatch(got) else None
+    return "OK" if isinstance(got, (bytes, bytearray, memoryview)) and bytes(got) == exp else WRONG
 
 
 def _num(v):
@@ -411,7 +497,7 @@ def _same_instant(engine: str, native: str, exp: str, got) -> str:
         except OverflowError:
             return "PRESENCE"
     if isinstance(e, timedelta) and isinstance(got, (int, float, Decimal)) and not isinstance(got, bool):
-        return "OK" if Decimal(e.days * 86400 + e.seconds) + Decimal(e.microseconds) / 10**6 == Decimal(str(got)) else WRONG
+        return "OK" if Decimal(e.days * 86400 + e.seconds) + Decimal(e.microseconds) / 10**6 + Decimal(_sub_us(exp)) / 10**9 == Decimal(str(got)) else WRONG
     if e is None or g is None:
         return WRONG if e is None and isinstance(got, (date, dtime, timedelta)) else "PRESENCE"
     if type(e) is date and type(g) is datetime:
@@ -522,8 +608,12 @@ def pg_array_elements(lit: str, base: str):
     return out
 
 
-def element_got(exp, got, base: str):
-    """A delivered element in the type its source literal is read as: bytes of a text value decode, text of a binary value encodes."""
+def element_got(exp, got, base: str, csv: bool = False):
+    """A delivered element in the type its source literal is read as: bytes of a text value decode, text of a binary value encodes, a CSV hex of bytes unhexes."""
+    if isinstance(exp, Spatial):
+        return got
+    if csv and isinstance(got, str) and isinstance(exp, bytes) and (raw := _unhex_text_bytes(got)) is not None:
+        return raw
     if isinstance(got, str) and isinstance(exp, bytes):
         return got.encode("utf-8", "surrogateescape")
     if isinstance(got, bytes) and not isinstance(exp, bytes) and base.upper() not in ("UUID", "UNIQUEIDENTIFIER"):
@@ -531,10 +621,30 @@ def element_got(exp, got, base: str):
     return got
 
 
-def same_array(engine: str, lit: str, native: str, target: str, got) -> str:
+def _unhex_text_bytes(hexed: str) -> bytes | None:
+    """The bytes a hex text spells; None when it is no hex."""
+    try:
+        return bytes.fromhex(hexed)
+    except ValueError:
+        return None
+
+
+def csv_array_cell(got):
+    """The elements of a CSV array cell, which is the JSON array text the writer renders; the cell itself when it is no JSON array."""
+    if isinstance(got, str):
+        try:
+            parsed = json.loads(got, parse_int=lambda t: -0.0 if t == "-0" else int(t))
+        except ValueError:
+            return got
+        return parsed if isinstance(parsed, list) else got
+    return got
+
+
+def same_array(engine: str, lit: str, native: str, target: str, got, csv: bool = False) -> str:
     """OK, WRONG, NULLED or PRESENCE for a one-dimensional array: each element against its source literal, never as a whole."""
     base = native[:-2]
     elems = pg_array_elements(lit, base)
+    got = csv_array_cell(got) if csv else got
     if elems is None or not isinstance(got, (list, tuple)):
         return "PRESENCE"
     if len(elems) != len(got):
@@ -554,7 +664,7 @@ def same_array(engine: str, lit: str, native: str, target: str, got) -> str:
         elif exp is ... and fam not in ("float4", "float8"):
             seen.add("PRESENCE")
         else:
-            seen.add(compare(engine, e, fam, target, element_got(exp, g, base), False, base))
+            seen.add(compare(engine, e, fam, target, element_got(exp, g, base, csv), False, base))
     return next((v for v in (WRONG, NULLED, "PRESENCE") if v in seen), "OK")
 
 
@@ -574,8 +684,12 @@ def compare(engine: str, src_lit: str, src_family: str, target: str, got, csv: b
         return NULLED
     if csv and got == "" and not _blank(exp):
         return WRONG
+    if isinstance(exp, Spatial) and target in ("none", "binary", "text", "json"):
+        return spatial_verdict(exp, target, got, csv)
+    if target == "binary" and engine == "mysql" and (bits := _bit_bytes(native, exp)) is not None:
+        return _same_bit_bytes(bits, got, csv)
     if engine == "postgres" and native.endswith("[]"):
-        return same_array(engine, src_lit, native, target, got)
+        return same_array(engine, src_lit, native, target, got, csv)
     if target == "binary" and csv and isinstance(got, str) and not isinstance(exp, bytes):
         got = _unhex_text(got)
         if got is None:
@@ -692,6 +806,12 @@ def part_set_diff(out: Path, fmt: str) -> str:
 TEXT_READ = ("TIMESTAMP_NS", "TIME_NS")
 
 
+def ns_text(ns: int) -> str:
+    """A nanosecond count since the epoch as the text DuckDB prints, read without DuckDB's own conversion that refuses the edge of its range."""
+    whole, frac = divmod(ns, 10**9)
+    return (datetime(1970, 1, 1) + timedelta(seconds=whole)).isoformat(sep=" ") + (f".{frac:09d}".rstrip("0") if frac else "")
+
+
 def read_files(parts: list[str], fmt: str, key: str = "id"):
     """As `read_parts`, for an explicit list of part files."""
     import duckdb
@@ -711,10 +831,14 @@ def read_files(parts: list[str], fmt: str, key: str = "id"):
             for f in tbl.schema:
                 if f.name.lower() in wide:
                     tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, tbl.column(f.name).cast(pa.string()))
+                elif pa.types.is_timestamp(f.type) and f.type.unit == "ns":
+                    texts = pa.array([None if v is None else ns_text(v) for v in tbl.column(f.name).cast(pa.int64()).to_pylist()], pa.string())
+                    tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, texts)
+                    wide[f.name.lower()] = "TIMESTAMP_NS"
             con.register("nsn_parts", tbl)
             src = "nsn_parts"
         else:
-            src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, allow_quoted_nulls=false)"
+            src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false)"
         desc = {r[0].lower(): wide.get(r[0].lower(), r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall()}
         sel = ", ".join(f'CAST("{k}" AS VARCHAR{"[]" if t.endswith("[]") else ""}) AS "{k}"' if "TIME ZONE" in t or t in TEXT_READ else f'"{k}"' for k, t in desc.items())
         cur = con.execute(f"SELECT {sel} FROM {src}")
@@ -838,7 +962,7 @@ def grade_run(engine: str, cell: str, p: core.Proc, check: core.Proc, fidelity: 
         return Result(cell, DELIVERED, COLUMNS, f"delivered {sorted(desc)}, expected {sorted(want)}", fidelity=fidelity)
     if fmt == "parquet" and target != "none" and not type_ok(target, desc.get(key, "?")):
         return Result(cell, DELIVERED, IGNORED, f"declared {target}, delivered {desc.get(key)}", fidelity=fidelity)
-    nulled, wrong, zeros = [], [], 0
+    nulled, wrong, wrong_vals, zeros = [], [], [], 0
     for i in range(1, n_rows + 1):
         lit = src_lits[i - 1] if i - 1 < len(src_lits) else "NULL"
         v = compare(engine, lit, col.family, target, rows[i][key], fmt == "csv", col.native) if expect is None \
@@ -849,11 +973,12 @@ def grade_run(engine: str, cell: str, p: core.Proc, check: core.Proc, fidelity: 
             nulled.append(lit)
         elif v == WRONG:
             wrong.append(f"{lit}->{rows[i][key]!r}")
+            wrong_vals.append((lit, rows[i][key]))
     if unwarned := zero_date_unwarned(zeros, warned_counts(p.out).get(key, 0)):
         nulled.append(unwarned)
     if nulled:
         return Result(cell, DELIVERED, NULLED, f"{len(nulled)} non-NULL values delivered as NULL, e.g. {nulled[:3]}", fidelity=fidelity)
-    if wrong and fidelity in ("lossy", "logical_string", "unsupported"):
+    if wrong and excused_by_fidelity(engine, wrong_vals, fidelity, col.native, target):
         return Result(cell, DECLARED, "", f"{len(wrong)} values changed under fidelity {fidelity}", fidelity=fidelity)
     if wrong:
         return Result(cell, DELIVERED, WRONG, f"{len(wrong)} values changed under fidelity {fidelity or '?'}, e.g. {wrong[:3]}", fidelity=fidelity)
@@ -1167,29 +1292,93 @@ def _proc(rc: int, err: str = "") -> core.Proc:
     return core.Proc(["rivet"], rc, "", err, gated=False)
 
 
+def csv_read_keeps_apostrophes() -> bool:
+    """Whether `read_files` hands back a CSV cell with apostrophes beside an empty cell exactly as written."""
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "p.csv"
+        f.write_text("id,v\n1,'a' 'b' 'c'\n2,\n")
+        _, rows, _ = read_files([str(f)], "csv")
+    return [rows[1]["v"], rows[2]["v"]] == ["'a' 'b' 'c'", None]
+
+
 def nanosecond_read_keeps_every_digit() -> bool:
-    """Whether `read_files` hands back a nanosecond timestamp, zoned timestamp and time of day with every digit."""
+    """Whether `read_files` hands back a nanosecond timestamp (even the one at the edge of DuckDB's range), zoned timestamp and time of day with every digit."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     with tempfile.TemporaryDirectory() as d:
         f = str(Path(d) / "p.parquet")
-        pq.write_table(pa.table({"id": pa.array([1], pa.int32()), "t": pa.array([1782208800123456700], pa.timestamp("ns")), "d": pa.array([49530123456700], pa.time64("ns")), "z": pa.array([1782208800123456700], pa.timestamp("ns", tz="UTC"))}), f)
+        pq.write_table(pa.table({"id": pa.array([1], pa.int32()), "t": pa.array([1782208800123456700], pa.timestamp("ns")), "d": pa.array([49530123456700], pa.time64("ns")), "z": pa.array([1782208800123456700], pa.timestamp("ns", tz="UTC")), "m": pa.array([-9223372036854775800], pa.timestamp("ns"))}), f)
         desc, rows, _ = read_files([f], "parquet")
     got = rows[1]
-    return got["t"].endswith(".1234567") and got["d"].endswith(".1234567") and "123456700" in got["z"] and desc["z"] == "TIMESTAMP WITH TIME ZONE"
+    return got["t"].endswith(".1234567") and got["d"].endswith(".1234567") and "123456700" in got["z"] and desc["z"] == "TIMESTAMP WITH TIME ZONE" \
+        and got["m"] == "1677-09-21 00:12:43.1452242" and desc["m"] == "TIMESTAMP_NS"
+
+
+POINT_ORIGIN = Spatial(bytes(SRID_BYTES) + bytes.fromhex("0101000000") + bytes(16))
+
+
+def spatial_self_test() -> None:
+    """A spatial cell is graded against the server's own bytes: a wrong value is WRONG, a right one OK, in both forms and under `binary`."""
+    global server_geometry
+    real, server_geometry = server_geometry, lambda lit: POINT_ORIGIN
+    try:
+        lit, wkb = "ST_GeomFromText('POINT(0 0)')", bytes(POINT_ORIGIN[SRID_BYTES:]).hex()
+        assert parse_lit("mysql", lit) == POINT_ORIGIN and parse_lit("mysql", "ST_GeomFromText('POINT(0 0)')") is not ...
+        assert compare("mysql", lit, "other", "none", wkb, False, "POINT") == "OK" and compare("mysql", lit, "other", "none", wkb, True, "POINT") == "OK"
+        assert compare("mysql", lit, "other", "none", "garbage", True, "POINT") == WRONG and compare("mysql", lit, "other", "none", wkb[:-2] + "01", False, "POINT") == WRONG
+        assert compare("mysql", lit, "other", "none", POINT_ORIGIN.hex(), True, "POINT") == WRONG, "the SRID prefix is not part of the delivered hex"
+        assert compare("mysql", lit, "other", "none", wkb.encode(), False, "POINT") == "OK" and compare("mysql", lit, "other", "none", wkb[:-2].encode() + b"01", False, "POINT") == WRONG, "a text column read back as bytes is its text"
+        assert compare("mysql", lit, "other", "none", "", True, "POINT") == WRONG and compare("mysql", lit, "other", "none", None, False, "POINT") == NULLED
+        assert compare("mysql", lit, "other", "binary", bytes(POINT_ORIGIN), False, "POINT") == "OK" and compare("mysql", lit, "other", "binary", POINT_ORIGIN.hex(), True, "POINT") == "OK"
+        assert compare("mysql", lit, "other", "binary", bytes(POINT_ORIGIN[SRID_BYTES:]), False, "POINT") == WRONG, "under binary the server's own bytes are the SRID and the WKB"
+        assert compare("mysql", lit, "other", "binary", POINT_ORIGIN.hex(), False, "POINT") == WRONG, "a typed binary column holds bytes, not their hex text"
+        assert excused_by_fidelity("mysql", [(lit, "x")], "logical_string") is False and excused_by_fidelity("mysql", [("1", "x")], "logical_string") is True and excused_by_fidelity("mysql", [("1", "x")], "exact") is False
+        internal = bytes(POINT_ORIGIN).decode("latin-1")
+        assert all(compare("mysql", lit, "other", "text", wkb, c, "POINT") == "OK" and compare("mysql", lit, "other", "text", internal, c, "POINT") == WRONG and compare("mysql", lit, "other", "text", wkb[:-2] + "01", c, "POINT") == WRONG and compare("mysql", lit, "other", "text", "garbage", c, "POINT") == WRONG for c in (False, True)), "a text override holds the WKB hex an undeclared column holds, never the server's raw bytes"
+        assert compare("mysql", lit, "other", "binary", b"garbage", False, "POINT") == WRONG and compare("mysql", lit, "other", "binary", "garbage", True, "POINT") == WRONG
+        gc = Spatial(bytes(SRID_BYTES) + bytes.fromhex("010700000001000000" + "0101000000" + "00" * 16))
+        assert spatial_verdict(gc, "json", bytes(gc)) == WRONG, "a json override takes JSON text, never the raw SRID and WKB bytes"
+        assert spatial_verdict(gc, "json", '{"type": "GeometryCollection"}') == "OK", "a json override takes JSON text"
+    finally:
+        server_geometry = real
+
+
+def narrowing_self_test() -> None:
+    """A lossy temporal column excuses the source value cut to the target's precision, and nothing else."""
+    ns9, ns7 = "TIMESTAMP '2000-01-01 00:00:00.123456789'", "'2000-01-01 00:00:00.1234567'"
+    cut = datetime(2000, 1, 1, 0, 0, 0, 123456)
+    for got in (cut, "2000-01-01 00:00:00.123456", "2000-01-01 00:00:00.123456+00"):
+        assert excused_by_fidelity("oracle", [(ns9, got)], "lossy", "TIMESTAMP(9)", "timestamp_tz" if isinstance(got, str) else "timestamp"), got
+    assert excused_by_fidelity("mssql", [(ns7, cut)], "lossy", "DATETIME2", "timestamp")
+    assert not excused_by_fidelity("oracle", [(ns9, datetime(2000, 1, 1, 0, 0, 0, 123457))], "lossy", "TIMESTAMP(9)", "timestamp"), "a rounded value is not a cut one"
+    for bad in (cut + timedelta(hours=5), cut.replace(year=1999), datetime(1970, 1, 1), "2000-01-01 05:00:00.123456+00", "garbage", 7):
+        assert not excused_by_fidelity("oracle", [(ns9, bad)], "lossy", "TIMESTAMP(9)", "timestamp"), f"a lossy column does not excuse {bad!r}"
+        assert not excused_by_fidelity("oracle", [(ns9, bad)], "lossy", "TIMESTAMP(9)", "none"), f"a lossy column with no override does not excuse {bad!r}"
+    assert not excused_by_fidelity("oracle", [(ns9, cut)], "exact", "TIMESTAMP(9)", "timestamp")
+    t7 = "'12:34:56.1234567'"
+    for got in (dtime(12, 34, 56, 123456), timedelta(hours=12, minutes=34, seconds=56, microseconds=123456)):
+        assert excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), got
+    for got in (dtime(17, 34, 56, 123456), dtime(12, 34, 56, 123457), dtime(0, 0), "garbage", 7):
+        assert not excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), f"a lossy TIME does not excuse {got!r}"
+    for native in ("INTERVAL", "INTERVAL DAY TO SECOND", "TIMESTAMP[]", "_TIMESTAMP", "VARCHAR(3)", "NUMBER(10,2)"):
+        assert not excused_by_fidelity("postgres", [("'1'", "x")], "lossy", native, "none"), f"a lossy {native} has no bound and is not excused"
+    assert excused_by_fidelity("postgres", [("'1'", "x")], "logical_string", "INTERVAL", "none"), "logical_string keeps the excuse for a native with no bound"
 
 
 def self_test() -> None:
     """Grade the grader: axes come from the product, every failure class fires on its exact harm, a delivered value passes."""
+    narrowing_self_test()
     ax = axes()
     assert {"postgres", "mysql", "mssql", "oracle", "mongo"} <= set(ax["engines"]), ax["engines"]
+    assert all(columns(e) for e in ("postgres", "mysql", "mssql", "oracle")), "every engine's ledger builds its override-grid columns"
     assert {"full", "incremental", "chunked", "cdc"} <= set(ax["modes"]) and set(ax["formats"]) == {"parquet", "csv"}, ax
     assert {"none", "float4", "float8", "int8", "bool", "decimal(38,10)", "text"} <= set(ax["targets"]), ax["targets"]
     assert {"decimal(18,-2)", "decimal(60,-2)"} <= set(ax["targets"]) and negative_scale_targets("fn parse_decimal_params let scale: u8 =") == []
     assert compare("mysql", "-2147483648", "int", "decimal(18,-2)", Decimal("-2147483600")) == WRONG, "a negative scale rounds away digits"
     assert compare("mysql", "-2147483600", "int", "decimal(18,-2)", Decimal("-2147483600")) == "OK"
     assert ZERO_DATE_LIT.fullmatch("'0000-00-00'") and ZERO_DATE_LIT.fullmatch("'2026-00-15 00:00:00'") and not ZERO_DATE_LIT.fullmatch("'2026-11-01 00:00:00'")
+    spatial_self_test()
     assert parse_lit("mysql", "NULL") is None and parse_lit("oracle", "''") is None and parse_lit("mysql", "''") == ""
     assert parse_lit("mysql", "-5") == Decimal(-5) and parse_lit("mysql", "'a''b'") == "a'b" and parse_lit("postgres", "TRUE") is True
     assert parse_lit("mysql", "UNHEX('00')") == b"\0" and parse_lit("mysql", "JSON_OBJECT('a',1)") is ...
@@ -1209,10 +1398,16 @@ def self_test() -> None:
     hostile = next(c for n, c in sib.items() if "\U0001F600" in n)
     assert {parse_lit("mysql", v) for v in hostile.lits} >= {"a\\b", "l\nf", "c\rr", "n\0l", "\U0001F600"}, hostile.lits
     assert "'12abc'" in next(c for c in columns("mysql") if c.native == "TEXT").lits
+    for lit, native, want, ok, bad in (("b'10101010'", "BIT(8)", "aa", b"\xaa", b"\xab"), ("b'1'", "BIT(64)", "0000000000000001", b"\0" * 7 + b"\1", b"\1"), ("1", "BIT(1)", "01", b"\1", b"\0")):
+        assert compare("mysql", lit, "int", "binary", ok, native=native) == "OK" and compare("mysql", lit, "int", "binary", bad, native=native) == WRONG, (lit, "a BIT under a binary override is compared as its bytes")
+        assert compare("mysql", lit, "int", "binary", want, csv=True, native=native) == "OK" and compare("mysql", lit, "int", "binary", want[:-2] + "ff", csv=True, native=native) == WRONG, (lit, "the CSV hex of a BIT is compared as its bytes")
+    assert compare("mysql", "b'10101010'", "int", "binary", "zz", csv=True, native="BIT(8)") == WRONG and compare("mysql", "b'10101010'", "int", "binary", 170, native="BIT(8)") == WRONG, "a shape that is no bytes is WRONG, never PRESENCE"
+    assert compare("mysql", "b'101'", "int", "int8", Decimal(5), native="BIT(8)") == "OK", "a BIT under an integer override is still a number"
     assert compare("mysql", "NULL", "int", "float4", None) == "OK"
     assert compare("mysql", "7", "int", "float4", None) == NULLED, "a non-NULL value delivered as NULL is the harm of the MySQL int->float override"
     assert compare("mysql", "7", "int", "float4", None, csv=True) == NULLED and compare("mysql", "7", "int", "float4", "", csv=True) == WRONG
     assert compare("mysql", "''", "text", "none", "", csv=True) == "OK" and compare("mysql", "''", "text", "none", None, csv=True) == NULLED
+    assert parse_lit("oracle", "EMPTY_BLOB()") == b"", "an Oracle empty LOB is zero-length, never NULL"
     assert parse_lit("oracle", "HEXTORAW('')") is None and parse_lit("mysql", "UNHEX('')") == b"" and parse_lit("mysql", "x''") == b""
     assert compare("oracle", "HEXTORAW('')", "other", "none", None, native="RAW(16)") == "OK", "an Oracle empty RAW is NULL at the source"
     with tempfile.TemporaryDirectory() as fc:
@@ -1232,6 +1427,7 @@ def self_test() -> None:
     assert compare("mssql", "'2026-06-23 10:00:00 +05:30'", "other", "none", "2026-06-23 04:30:00+00", native="DATETIMEOFFSET") == "OK"
     assert compare("mysql", "'14:30:00.123456'", "other", "none", dtime(14, 30, 0, 123456), native="TIME(6)") == "OK"
     assert compare("mssql", "'23:59:59.9999999'", "other", "none", dtime(23, 59, 59, 999999), native="TIME(7)") == WRONG, "the 100 ns digit dropped"
+    assert compare("mssql", "'12:34:56.1234567'", "other", "none", Decimal("45296.1234567"), native="TIME(7)") == "OK" and compare("mssql", "'12:34:56.1234567'", "other", "none", Decimal("45296.123456"), native="TIME(7)") == WRONG, "a time as decimal seconds keeps its 100 ns digit"
     assert compare("mssql", "'2000-01-01 00:00:00.1234567'", "other", "none", "2000-01-01 00:00:00.123456700", native="DATETIME2") == "OK"
     assert compare("mssql", "'2000-01-01 00:00:00.1234567'", "other", "none", "2000-01-01 00:00:00.123456", native="DATETIME2") == WRONG
     assert compare("mysql", "'-00:00:00.5'", "other", "none", dtime(0, 0, 0, 500000), native="TIME(1)") == WRONG, "a negative time delivered positive"
@@ -1300,6 +1496,12 @@ def self_test() -> None:
     dec = Col("c03", "DECIMAL(18,2)", "Float64", "float", ("1",))
     assert grade_run("mysql", "x", _proc(5, refusal), stated, "exact", Path("."), "csv", dec, 1, "float8", ["1"]).klass == "", "the batch grade passes the column it grades"
     assert grade_mongo("m", _proc(5, refusal), stated, Path("."), "parquet", "c03", "float8", 1).klass == "", "the Mongo grade passes the column it grades"
+    noted_out = "note[values-unread]: rivet check reads at most the first row of an export that declares `columns:`; a run may still refuse a value it did not read with RIVET_SOURCE_VALUE_UNREPRESENTABLE"
+    with_note = lambda fid, *warnings: core.Proc(["rivet"], 0, json.dumps({"columns": [{"column": "C03", "fidelity": fid, "warnings": list(warnings)}]}), noted_out, gated=False)
+    assert grade_stop("c", _proc(5, refusal), with_note("exact"), "c03").klass == SPLIT, "the note the product prints for every export with `columns:` excuses no refusal"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c04` holds 1.5"), with_note("exact"), "c04").klass == SPLIT, "a refusal of a column check reports exact is a split, note or not"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c04` holds 1.5"), with_note("lossy", "override float8 ... refused at run (RIVET_SOURCE_VALUE_UNREPRESENTABLE)"), "c04").klass == SPLIT, "another column's lossy row is no statement of this column"
+    assert grade_stop("c", _proc(5, refusal), with_note("lossy", "override float8 ... refused at run (RIVET_SOURCE_VALUE_UNREPRESENTABLE)"), "c03").klass == "", "a lossy row naming the code on the refused column is stated, note or not"
     wire = report("lossy", "override timestamp_ns ... refused at run (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH); this is lossy, not exact")
     assert grade_stop("c", _proc(5, refusal), wire, "c03").klass == SPLIT, "a lossy note that names another code is no statement of this refusal"
     assert grade_stop("c", _proc(5, refusal), report("exact"), "c03").klass == SPLIT, "an exact column that the run refuses is a split"
@@ -1449,7 +1651,9 @@ def _reader_self_test() -> bool:
         import pyarrow.parquet as pq
     except ImportError:
         return False
+    assert _same_instant("mssql", "TIME", "00:00:00.0000001", Decimal("0.0000001")) == "OK" and _same_instant("mssql", "TIME", "00:00:00.0000001", Decimal("0")) == WRONG, "a 100ns tick is graded in seconds-of-day, never dropped to the microsecond"
     assert nanosecond_read_keeps_every_digit(), "a nanosecond column is read as the text DuckDB holds, never a microsecond datetime"
+    assert csv_read_keeps_apostrophes(), "a CSV cell with apostrophes is read as written, never re-quoted by DuckDB dialect sniffing"
     col = Col("c00", "INT", "Int32", "int", ("1", "16777217", "-5"))
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
