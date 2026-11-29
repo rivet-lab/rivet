@@ -482,6 +482,12 @@ def _mysql_selectable(ora, db: str, leaf: str, cols: list[str]) -> set[str]:
 ZERO_DATE_SQL = "'^[0-9]{4}-(00-|[0-9]{2}-00)'"
 
 
+def _mysql_scanner_text_decimal(native: str) -> bool:
+    """A DECIMAL the DuckDB MySQL scanner misreads from a query result (it drops one digit of an unsigned or scale 0 precision) or cannot hold (over 38 digits), so the oracle reads its text."""
+    m = re.match(r"DECIMAL\((\d+)(?:,(\d+))?\)( UNSIGNED)?", native)
+    return bool(m) and (int(m.group(1)) > 38 or not int(m.group(2) or 0) or bool(m.group(3)))
+
+
 def _mysql_zero_dated(ora, db: str, leaf: str, native: dict) -> list[str]:
     """The date, datetime and timestamp columns of `db.leaf` that hold a zero or partial date, which the DuckDB scanner cannot parse."""
     temporal = [c for c, n in native.items() if n.startswith(("DATE", "TIMESTAMP"))]
@@ -638,6 +644,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         selectable = _mysql_selectable(ora, schema or db, leaf, list(native))
         partial = len(selectable) < len(native)
         native = {c: n for c, n in native.items() if c in selectable}
+        text_decimal = {c for c, n in native.items() if _mysql_scanner_text_decimal(n)}
         wide = [c for c, n in native.items() if (d := re.match(r"DECIMAL\((\d+)", n)) and int(d.group(1)) > 38]
         invisible = ora.rows(
             "SELECT * FROM mysql_query('my', " + _lit(
@@ -655,7 +662,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
             served[c].replace("{c}", f"`{c}`") + f" AS `{c}`" if c in served
-            else f"CAST(`{c}` AS CHAR) AS `{c}`" if c in wide
+            else f"CAST(`{c}` AS CHAR) AS `{c}`" if c in text_decimal
             else f"IF(CAST(`{c}` AS CHAR) REGEXP {ZERO_DATE_SQL}, NULL, `{c}`) AS `{c}`" if c in zero
             else f"`{c}`"
             for c in native
@@ -2447,6 +2454,7 @@ def _self_test() -> None:
     _key_absent_self_test()
     _mssql_query_projection_self_test()
     _mysql_server_render_self_test()
+    _mysql_text_decimal_self_test()
     print("rig_oracle self-test ok")
 
 
@@ -2551,6 +2559,13 @@ def _mysql_server_render_self_test() -> None:
     rows, _ = ledger("mysql", "batch")
     served = {n: _render(r)["server"] for n, r in rows.items() if _render(r).get("server")}
     assert served and not [n for n, e in served.items() if "LPAD(" in e.upper()], served
+
+
+def _mysql_text_decimal_self_test() -> None:
+    """A signed scale 0, an unsigned or a wide DECIMAL is read as text; a signed scaled one keeps the scanner's DECIMAL."""
+    text = ("DECIMAL(1,0)", "DECIMAL(10,0)", "DECIMAL(38,0)", "DECIMAL(10,2) UNSIGNED", "DECIMAL(39,0)", "DECIMAL(65,30)", "DECIMAL(10)")
+    assert all(_mysql_scanner_text_decimal(n) for n in text), text
+    assert not any(_mysql_scanner_text_decimal(n) for n in ("DECIMAL(10,2)", "DECIMAL(38,30)", "DOUBLE", "BIGINT UNSIGNED"))
 
 
 def _folded_duplicate_self_test() -> None:

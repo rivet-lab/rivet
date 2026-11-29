@@ -176,6 +176,7 @@ fn row_violations(doc: &Value) -> Vec<String> {
             bad.extend(edge_violations(&at, r));
             bad.extend(cdc_violations(&at, r));
             bad.extend(csv_violations(&at, r));
+            bad.extend(live_violations(&at, r));
             bad.extend(na_violations(&at, r, delivers));
             for key in r.as_mapping().into_iter().flat_map(|m| m.keys()) {
                 let key = key.as_str().unwrap_or("");
@@ -247,14 +248,14 @@ fn row_violations(doc: &Value) -> Vec<String> {
             } else {
                 r["today_render"]["duck"].as_str()
             };
-            if duck == Some("arrow") {
+            if duck == Some("arrow") && !d.starts_with("Decimal256(") {
                 arrow_rows.push(native);
             }
         }
-        if arrow_rows.len() > usize::from(engine == "postgres") {
+        if !arrow_rows.is_empty() {
             bad.push(format!(
-                "engines.{engine}: `duck: arrow` (Arrow's display instead of DuckDB) is for one \
-                 postgres row at most, here {arrow_rows:?}"
+                "engines.{engine}: `duck: arrow` (Arrow's display instead of DuckDB) is for a \
+                 Decimal256 delivery only, here {arrow_rows:?}"
             ));
         }
     }
@@ -490,7 +491,7 @@ fn na_violations(at: &str, r: &Value, engine_delivers: bool) -> Vec<String> {
 }
 
 /// The fields a ledger row may carry.
-const ROW_KEYS: [&str; 18] = [
+const ROW_KEYS: [&str; 19] = [
     "native_type",
     "sample",
     "delivery",
@@ -508,6 +509,7 @@ const ROW_KEYS: [&str; 18] = [
     "cdc_reason",
     "csv",
     "csv_reason",
+    "live_unverified",
     "na",
 ];
 
@@ -621,19 +623,38 @@ fn csv_text_delivery(delivery: &str) -> bool {
         || delivery.starts_with("Timestamp(ns")
 }
 
+/// Whether `w` opens with a `YYYY-MM-DD:` date and says something after it.
+fn dated_reason(w: &str) -> bool {
+    let d = w.as_bytes();
+    d.len() > 11
+        && d[..10].iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && d[10] == b':'
+}
+
+/// Every error in a row's `live_unverified:`: a dated reason on a delivering row, the live cell leaves such a row out.
+fn live_violations(at: &str, r: &Value) -> Vec<String> {
+    match &r["live_unverified"] {
+        Value::Null => Vec::new(),
+        Value::String(w) if dated_reason(w) && !r["delivery"].is_null() => Vec::new(),
+        _ => vec![format!(
+            "{at}: `live_unverified:` is `\"YYYY-MM-DD: why\"` on a delivering row"
+        )],
+    }
+}
+
 /// Every error in a row's `csv:` decision: a row whose delivery CSV writes as text carries `csv: text` and a dated `csv_reason`, and no other row does.
 fn csv_violations(at: &str, r: &Value) -> Vec<String> {
     let mut bad = Vec::new();
     let text_row = r["delivery"].as_str().is_some_and(csv_text_delivery);
     match (r["csv"].as_str(), text_row) {
         (Some("text"), true) => {
-            let dated = r["csv_reason"].as_str().is_some_and(|w| {
-                let d = w.as_bytes();
-                d.len() > 11
-                    && d[..10].iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
-                    && d[10] == b':'
-            });
-            if !dated {
+            if !r["csv_reason"].as_str().is_some_and(dated_reason) {
                 bad.push(format!("{at}: `csv: text` needs `csv_reason: \"YYYY-MM-DD: why\"`"));
             }
         }
@@ -1091,7 +1112,7 @@ fn the_oracle_cdc_type_table_is_covered_by_ledger_rows() {
 }
 
 #[test]
-fn duck_arrow_is_one_postgres_row_at_most() {
+fn duck_arrow_is_for_a_decimal256_delivery_only() {
     let arrow = || -> Value { serde_yaml_ng::from_str("{duck: arrow}").unwrap() };
     let mut doc = ledger();
     row_mut(&mut doc, "mysql", "DOUBLE").insert("render".into(), arrow());
@@ -1195,6 +1216,39 @@ fn a_csv_text_row_without_its_decision_or_a_stray_one_is_refused() {
             "{row}: {bad:?}"
         );
     }
+}
+
+#[test]
+fn an_undated_or_stray_live_unverified_reason_is_refused() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "mysql", "TINYINT(1) UNSIGNED")
+        .insert("live_unverified".into(), "no date".into());
+    row_mut(&mut doc, "mysql", "BIGINT").insert(
+        "live_unverified".into(),
+        "2026-11-29: stray is fine on a delivering row".into(),
+    );
+    let stray = row_mut(&mut doc, "mysql", "SMALLINT");
+    stray.remove("delivery");
+    stray.insert(
+        "live_unverified".into(),
+        "2026-11-29: a row that delivers nothing".into(),
+    );
+    let bad = row_violations(&doc);
+    assert!(
+        bad.iter()
+            .any(|b| b.contains("rows[TINYINT(1) UNSIGNED]") && b.contains("live_unverified")),
+        "{bad:?}"
+    );
+    assert!(
+        bad.iter()
+            .any(|b| b.contains("rows[SMALLINT]") && b.contains("live_unverified")),
+        "{bad:?}"
+    );
+    assert!(
+        !bad.iter()
+            .any(|b| b.contains("rows[BIGINT]") && b.contains("live_unverified")),
+        "{bad:?}"
+    );
 }
 
 #[test]

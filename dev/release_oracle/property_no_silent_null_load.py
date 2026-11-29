@@ -865,6 +865,7 @@ def main() -> int:
         r, s = run_engine(engine, urls[engine], Path(ns.work) / engine, targets, lambda m: print(m, flush=True), ns.only)
         results += r
         seen += s
+        print("\n".join(nsn.known_red_lines(engine, r, SCENARIO)))
     if ns.observe:
         Path(ns.observe).write_text(json.dumps(seen, indent=0))
     for r in sorted(results, key=lambda r: r.cell):
