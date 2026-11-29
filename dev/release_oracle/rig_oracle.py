@@ -212,7 +212,7 @@ def override_duck(declared: str) -> str | None:
 
 
 def norm_native(t: str | bytes) -> str:
-    """A declared source type in the ledger's spelling: upper case, single spaces, PostgreSQL's long names shortened (MySQL's catalog answers bytes)."""
+    """A declared source type in the ledger's spelling: upper case, single spaces, PostgreSQL's long names and MySQL's `geomcollection` spelled as the ledger does (MySQL's catalog answers bytes)."""
     t = t.decode() if isinstance(t, bytes) else t
     t = " ".join(t.upper().split()).replace(", ", ",")
     t = re.sub(r"^TIMESTAMP(\(\d+\))? WITHOUT TIME ZONE", r"TIMESTAMP\1", t)
@@ -221,6 +221,7 @@ def norm_native(t: str | bytes) -> str:
     t = re.sub(r"^TIME(\(\d+\))? WITH TIME ZONE", r"TIMETZ\1", t)
     t = re.sub(r"^(DATETIME2|DATETIMEOFFSET)\(7\)$", r"\1", t)
     t = re.sub(r"^CHARACTER VARYING", "VARCHAR", t)
+    t = re.sub(r"^GEOMCOLLECTION$", "GEOMETRYCOLLECTION", t)
     return re.sub(r"^CHARACTER\b", "CHAR", t)
 
 
@@ -508,13 +509,23 @@ def mysql_query_native(url: str, query: str) -> dict:
     return {n: MYSQL_TEMPORAL[code] + (f"({fsp})" if fsp else "") for n, code, fsp in mysql_describe(url, query) if code in MYSQL_TEMPORAL}
 
 
-def _mssql_query_projection(query: str, native: dict, renders: dict) -> tuple[str, dict] | None:
-    """(the query with each column the ledger renders server-side projected through its render, those columns' declared types), or `None` when no column of the result needs one: the scanner reads a datetime2(7) at microseconds."""
-    drawn = {c: n for c, n in native.items() if n in renders}
+#: SQL Server renders of a column declared `text`, which deliver the server's own text where the ledger's render of the native type would not.
+MSSQL_TEXT_RENDER = {"DATETIME": "CONVERT(varchar(23), {c}, 121)"}
+
+
+def _mssql_column_renders(native: dict, renders: dict, overrides: dict) -> dict:
+    """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text."""
+    text = {c.upper() for c, t in overrides.items() if override_duck(t or "") == "VARCHAR"}
+    return {c: r for c, n in native.items() if (r := MSSQL_TEXT_RENDER.get(n) if c.upper() in text and n in MSSQL_TEXT_RENDER else renders.get(n))}
+
+
+def _mssql_query_projection(query: str, native: dict, col_renders: dict) -> tuple[str, dict] | None:
+    """(the query with each column of `col_renders` projected through its render, those columns' declared types), or `None` when no column of the result needs one: the scanner reads a datetime2(7) at microseconds."""
+    drawn = {c: n for c, n in native.items() if c in col_renders}
     if not drawn:
         return None
     name = lambda c: "[" + c.replace("]", "]]") + "]"  # noqa: E731
-    cols = ", ".join(renders[drawn[c]].replace("{c}", name(c)) + f" AS {name(c)}" if c in drawn else name(c) for c in native)
+    cols = ", ".join(col_renders[c].replace("{c}", name(c)) + f" AS {name(c)}" if c in drawn else name(c) for c in native)
     return f"SELECT {cols} FROM ({query.rstrip().rstrip(';')}) AS rivet_q", drawn
 
 
@@ -639,10 +650,12 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             native = {by_lower[c.lower()]: native[by_lower[c.lower()]] for c in only if c.lower() in by_lower}
             key = key if set(key) <= set(native) else []
         zero = _mysql_zero_dated(ora, schema or db, leaf, native)
-        if not wide and not invisible and not partial and not zero and not only:
+        served = {c: renders[f"server:{n}"] for c, n in native.items() if f"server:{n}" in renders}
+        if not wide and not invisible and not partial and not zero and not only and not served:
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
-            f"CAST(`{c}` AS CHAR) AS `{c}`" if c in wide
+            served[c].replace("{c}", f"`{c}`") + f" AS `{c}`" if c in served
+            else f"CAST(`{c}` AS CHAR) AS `{c}`" if c in wide
             else f"IF(CAST(`{c}` AS CHAR) REGEXP {ZERO_DATE_SQL}, NULL, `{c}`) AS `{c}`" if c in zero
             else f"`{c}`"
             for c in native
@@ -651,7 +664,8 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
     if engine == "mssql":
         sch = schema or "dbo"
         if query:
-            if projected := _mssql_query_projection(query, _mssql_query_native(ora, query), renders):
+            q_native = _mssql_query_native(ora, query)
+            if projected := _mssql_query_projection(query, q_native, _mssql_column_renders(q_native, renders, spec.get("overrides") or {})):
                 return f"mssql_scan('ms', {_lit(projected[0])})", [], projected[1]
             return f"mssql_scan('ms', {_lit(query)})", [], native
         oid = f"OBJECT_ID({_lit(sch + '.' + leaf)})"
@@ -681,7 +695,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
                 "SELECT COLUMN_NAME, UPPER(DATA_TYPE) + CASE WHEN DATA_TYPE IN ('decimal', 'numeric') THEN "
                 "'(' + CAST(NUMERIC_PRECISION AS varchar) + ',' + CAST(NUMERIC_SCALE AS varchar) + ')' "
                 "WHEN DATA_TYPE IN ('datetime2', 'datetimeoffset') THEN '(' + CAST(DATETIME_PRECISION AS varchar) + ')' "
-                "WHEN CHARACTER_MAXIMUM_LENGTH > 0 THEN '(' + CAST(CHARACTER_MAXIMUM_LENGTH AS varchar) + ')' "
+                "WHEN CHARACTER_MAXIMUM_LENGTH > 0 AND DATA_TYPE <> 'hierarchyid' THEN '(' + CAST(CHARACTER_MAXIMUM_LENGTH AS varchar) + ')' "
                 "ELSE '' END FROM INFORMATION_SCHEMA.COLUMNS "
                 f"WHERE TABLE_SCHEMA = {_lit(sch)} AND TABLE_NAME = {_lit(leaf)}"
             ) + ")"
@@ -697,9 +711,10 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         native = {c: n for c, n in native.items() if c in readable} if partial else native
         # The scanner trims CHAR/NCHAR padding; the server's own cast keeps it.
         renders = {**{n: "CAST({c} AS NVARCHAR(MAX))" for n in native.values() if n.startswith(("CHAR(", "NCHAR("))}, **renders}
-        if not partial and not any(n in renders for n in native.values()):
+        col_renders = _mssql_column_renders(native, renders, spec.get("overrides") or {})
+        if not partial and not col_renders:
             return f"ms.{sch}.{leaf}", key, native
-        cols = ", ".join(renders.get(n, "{c}").replace("{c}", f"[{c}]") + f" AS [{c}]" for c, n in native.items())
+        cols = ", ".join(col_renders.get(c, "{c}").replace("{c}", f"[{c}]") + f" AS [{c}]" for c in native)
         return f"mssql_scan('ms', {_lit(f'SELECT {cols} FROM [{sch}].[{leaf}]')})", key, native
     if engine == "mongo":
         from .value_diff import mongo_mixed_id_source
@@ -1687,6 +1702,8 @@ def _prep(engine: str, cdc: bool) -> tuple[dict, set[str], dict, dict]:
     }
     renders = {n: e for n, e in renders.items() if e}
     renders.update({f"source:{n}": _render(r)["source"] for n, r in rows.items() if _render(r).get("source")})
+    if engine == "mysql":
+        renders.update({f"server:{n}": _render(r)["server"] for n, r in rows.items() if r.get("delivery") in forms and _render(r).get("server")})
     # Two threads: every live test runs this, and a scanner opens a connection per thread.
     return rows, forms, renders, {"threads": 2, **SCANNER_SETTINGS.get(engine, {})}
 
@@ -1826,16 +1843,19 @@ def grade_load(spec: dict) -> dict:
             wide = {c for c, t in wh_types.items() if (m := re.search(r"Decimal\((\d+)", t)) and int(m.group(1)) > 38}
             wide |= {c for c, t in wh_types.items() if (m := re.search(r"DateTime64\((\d+)", t)) and int(m.group(1)) > 6}
             blob_lists = [c for c, n in native.items() if (rows.get(n) or {}).get("delivery") == "List(Binary)" and "String" in wh_types.get(c, "")]
-            uuid_lists = [c for c, n in native.items() if (rows.get(n) or {}).get("delivery") == "List(arrow.uuid)" and "FixedString" in wh_types.get(c, "")]
+            uuid_lists = [c for c, t in wh_types.items() if t.startswith("Array(") and "UUID" in t]
+            uuid_scalars = [c for c, t in wh_types.items() if not t.startswith("Array(") and "UUID" in t]
             sel = ", ".join(
-                f"hex(`{c}`) AS `{c}`" if c in blobs else f"arrayMap(x -> hex(x), `{c}`) AS `{c}`" if c in blob_lists + uuid_lists
+                f"hex(`{c}`) AS `{c}`" if c in blobs else f"arrayMap(x -> hex(x), `{c}`) AS `{c}`" if c in blob_lists
+                else f"arrayMap(x -> toString(x), `{c}`) AS `{c}`" if c in uuid_lists else f"toString(`{c}`) AS `{c}`" if c in uuid_scalars
                 else f"toString(`{c}`) AS `{c}`" if c in wide else f"`{c}`" for c in wh_types
             )
             rel = _clickhouse(load, password, f"SELECT {sel} FROM `{db}`.`{leaf}`")
-            if blobs or blob_lists or uuid_lists:
+            if blobs or blob_lists or uuid_lists or uuid_scalars:
                 unhexed = [f"unhex(CAST({_qi(c)} AS VARCHAR)) AS {_qi(c)}" for c in blobs]
                 unhexed += [f"list_transform({_qi(c)}, x -> unhex(x)) AS {_qi(c)}" for c in blob_lists]
-                unhexed += [f"list_transform({_qi(c)}, x -> CAST(lower(x[1:8] || '-' || x[9:12] || '-' || x[13:16] || '-' || x[17:20] || '-' || x[21:32]) AS UUID)) AS {_qi(c)}" for c in uuid_lists]
+                unhexed += [f"list_transform({_qi(c)}, x -> CAST(x AS UUID)) AS {_qi(c)}" for c in uuid_lists]
+                unhexed += [f"CAST({_qi(c)} AS UUID) AS {_qi(c)}" for c in uuid_scalars]
                 rel = f"(SELECT * REPLACE ({', '.join(unhexed)}) FROM {rel})"
             buffered = 0
         elif target == "snowflake":
@@ -2426,6 +2446,7 @@ def _self_test() -> None:
     _folded_duplicate_self_test()
     _key_absent_self_test()
     _mssql_query_projection_self_test()
+    _mysql_server_render_self_test()
     print("rig_oracle self-test ok")
 
 
@@ -2513,12 +2534,23 @@ def _absent_table_self_test() -> None:
 
 
 def _mssql_query_projection_self_test() -> None:
-    """A SQL Server query whose result holds a ledger-rendered type is read through the server's render; one that does not is read as it is."""
-    renders = {"DATETIME2": "CONVERT(varchar(max), {c}, 121)"}
-    sql, drawn = _mssql_query_projection("SELECT id, t2 FROM t;", {"id": "INT", "t2": "DATETIME2", "o]k": "INT"}, renders)
+    """A SQL Server query whose result holds a ledger-rendered type is read through the server's render; one that does not is read as it is; a DATETIME declared `text` is read as the server's own text."""
+    renders = {"DATETIME2": "CONVERT(varchar(max), {c}, 121)", "DATETIME": "CONVERT(varchar(max), CAST({c} AS DATETIME2(7)), 121)"}
+    native = {"id": "INT", "t2": "DATETIME2", "o]k": "INT"}
+    sql, drawn = _mssql_query_projection("SELECT id, t2 FROM t;", native, _mssql_column_renders(native, renders, {}))
     assert sql == "SELECT [id], CONVERT(varchar(max), [t2], 121) AS [t2], [o]]k] FROM (SELECT id, t2 FROM t) AS rivet_q", sql
     assert drawn == {"t2": "DATETIME2"}, drawn
-    assert _mssql_query_projection("SELECT id FROM t", {"id": "INT"}, renders) is None, "no rendered column leaves the query as written"
+    assert _mssql_query_projection("SELECT id FROM t", {"id": "INT"}, _mssql_column_renders({"id": "INT"}, renders, {})) is None, "no rendered column leaves the query as written"
+    dt = {"v": "DATETIME", "w": "DATETIME"}
+    got = _mssql_column_renders(dt, renders, {"V": "text", "w": "timestamp"})
+    assert got == {"v": MSSQL_TEXT_RENDER["DATETIME"], "w": renders["DATETIME"]}, f"only the column declared text is read as the server's text: {got}"
+
+
+def _mysql_server_render_self_test() -> None:
+    """No MySQL server-side render pads with LPAD, which cuts a value longer than its width (an 838-hour TIME lost a digit)."""
+    rows, _ = ledger("mysql", "batch")
+    served = {n: _render(r)["server"] for n, r in rows.items() if _render(r).get("server")}
+    assert served and not [n for n, e in served.items() if "LPAD(" in e.upper()], served
 
 
 def _folded_duplicate_self_test() -> None:

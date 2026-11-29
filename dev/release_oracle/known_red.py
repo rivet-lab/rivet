@@ -30,8 +30,7 @@ class KnownRed:
         return (self.match, *self.alt)
 
 
-_EXPIRES = "2026-11-29"
-_BASELINE_EXPIRES = "2026-12-15"
+_EXPIRES = "2026-12-15"
 GATE, ISLAND, OFFLINE, NIGHTLY = "gate", "island", "offline", "nightly"
 _ISLAND_TIER = re.compile(r"\] full: ")
 _OFFLINE_TIER = re.compile(r"\[offline\]: ")
@@ -40,8 +39,7 @@ _GATE_CLASS = re.compile(r"^(?P<matrix>[a-z_]+)\[(?P<kind>[a-z_]+)\](?: (?P<tier
 _CELL = re.compile(r"^(?P<cell>[A-Za-z_]\w*::\w[\w:]*) — ")
 _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
 _ORACLE_CDC_LOAD = (
-    "2026-11-25: the previous release's `rivet init --mode cdc` for Oracle writes no `load:` block and Oracle CDC does not load yet, so the cell's `load` refuses; "
-    "closes when Oracle CDC loads (ADR-0037, Oracle GA); re-review 2026-11-29"
+    "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` grades what the scaffold does promise (the baseline Parquet equals the source). The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (cdc_refusal_into), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; re-review 2026-12-15"
 )
 
 
@@ -63,54 +61,48 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed("upgrade[oracle/cdc-load/tz=Asia/Tokyo]: cycle1/load: prev exit 1 [RIVET_LOAD_BLOCK_MISSING]: Error: [RIVET_LOAD_BLOCK_MISSING] config has no top-level `load:` block — add `load: { target, ... }` to load into a warehouse",
              _ORACLE_CDC_LOAD,
              _EXPIRES),
-    KnownRed("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 33 source->override pairs #aee2fb98",
-             "2026-11-25: CDC leg: check exits 0 and run refuses RIVET_SOURCE_CDC_PREREQUISITE on the added and type_changed legs, a prerequisite the stream reads from the server at run time; measured 2026-11-25 on main 772aa68d, 33 pairs, no other code; closes with #912 (check decides the prerequisite); re-review 2026-11-29",
+    KnownRed("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 40 source->override pairs #ea596364",
+             "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses by code (RIVET_SOURCE_CDC_PREREQUISITE on the added and type_changed legs, a prerequisite the stream reads from the server at run time, and RIVET_SOURCE_VALUE_UNREPRESENTABLE, exit 5, because check reads no values); open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-21 from two release-binary runs on 4b389582 over the pairs left once the grid stopped grading group-mates of a refused column and format refusals as stream failures; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (35 pairs), still red; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (35 pairs), still red; re-measured 2026-11-28 on the PR build (live stand, release binary of 8ee7cb4a, product code unchanged): 40 pairs over 138 cells, every cell CHECK_RUN_SPLIT; main with the same binary reads 38 pairs over 134 cells, and the two added pairs are the DATETIMEOFFSET to timestamp and timestamp_tz fine-fraction units on the added and type_changed legs (4 cells, RIVET_SOURCE_CDC_PREREQUISITE, the same refusal as every other unit on those legs); keyed by this exact key, so a pair count or digest other than 40 and ea596364 is a new red; the key read the same on three live runs; closes with the same check decision; re-review 2026-12-15",
              _EXPIRES),
-    KnownRed("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 37 source->override pairs #bae71028",
-             "2026-11-25: CDC leg: check exits 0 and run refuses RIVET_SOURCE_CDC_PREREQUISITE on the MINIMAL and NOBLOB row-image legs, a prerequisite the stream reads from the server at run time; measured 2026-11-25 on main 772aa68d, 37 pairs, no other code; closes with #912 (check decides the prerequisite); re-review 2026-11-29",
-             _EXPIRES),
-    KnownRed("check_equals_run_cloud[offline]: CHECK_RUN_SPLIT over 1 cells #3aec5ed8",
-             "2026-11-25: BigQuery load leg: check exits 0 and load refuses RIVET_LOAD_WAREHOUSE_REJECTED (dataset not found) because check never contacts the warehouse; replayed 2026-11-25 on main 772aa68d with cloud_legs --tier offline, still RED; closes with #1180; re-review 2026-11-29",
-             _EXPIRES,
-             alt=("check_equals_run_cloud[cloud]: CHECK_RUN_SPLIT over 1 cells #3aec5ed8",)),
-    KnownRed("no_secret_in_output_cloud[offline]: SECRET_LEAK over 1 cells #6e8be2c9",
-             "2026-11-25: BigQuery load leg: a 401 body that echoes the Authorization header is printed verbatim in stderr and the summary because the warehouse error text is not masked; replayed 2026-11-25 on main 772aa68d with cloud_legs --tier offline, still RED; closes with #1146; re-review 2026-11-29",
+    KnownRed("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 47 source->override pairs #12de2fcd",
+             "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses by code (RIVET_SOURCE_CDC_PREREQUISITE on the MINIMAL and NOBLOB row-image legs, a prerequisite the stream reads from the server at run time, and RIVET_SOURCE_VALUE_UNREPRESENTABLE, exit 5, because check reads no values); the format, unmapped-column and declared-type refusals of the pending baseline leg are decided by check and doctor since 2026-11-19 and no pair of them remains; open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-22 to 39 pairs: DECIMAL(18,2) to float8 left them, check reports it lossy and names RIVET_SOURCE_VALUE_UNREPRESENTABLE, which the matrix reads as a stated refusal; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (39 pairs), still red; re-keyed 2026-11-24 to 47 pairs: the 8 MySQL spatial types are delivered as hex_wkb and join the MINIMAL and NOBLOB row-image prerequisite split like every other type, measured on the live stand with the PR #1230 build; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (47 pairs), still red; re-review 2026-12-15",
              _EXPIRES),
     KnownRed("ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
-             "2026-11-24: the parallel keyset export (chunk_size 5000, parallel 4, 50000 rows) writes 64 parts where 0.33.0 wrote 12, rows read back identical (50000); intended by #1125 (changelog.d/keyset-uuid-recut.md); closes when 0.34.0 is the previous release the ab-diff compares against; re-review 2026-12-15",
-             _BASELINE_EXPIRES),
+             "2026-11-24: ab-diff against the previous release: the parallel keyset export (chunk_by_key, chunk_size 5000, parallel 4, 50000 rows) writes 64 parts where 0.33.0 wrote 12; rows read back by DuckDB are identical (50000), exit 0 on both; the cause is the recut of #1125 (an integer or uuid key takes the seek and recut path at any table size, so the ranges are cut by density instead of by exact row percentiles), changelogged in changelog.d/keyset-uuid-recut.md; a run crashed by the previous release is resumed by this build with no duplicate and no lost row (50000 rows, 50000 distinct ids, manifest success), as it is by each release alone, measured 2026-11-24 on the live stand; intended by #1125, recorded 2026-11-24; closes when 0.34.0 is the previous release the ab-diff compares against, or when the part count is graded as intended; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact key, still red; re-review 2026-12-15",
+             _EXPIRES),
     KnownRed("ab-diff: 8 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above",
-             "2026-11-24: the count row of the ab-diff stage that reports the keyset_parallel difference above; closes with it; re-review 2026-12-15",
-             _BASELINE_EXPIRES),
-    KnownRed("no_silent_null_load_cloud[postgres]: DEFECT_PG_NULL_LIST_EMPTY_BQ over 20 source->override pairs #cf3f250f",
-             "2026-11-25: class PG_NULL_LIST_EMPTY_BQ: a NULL list is delivered as an empty list at BigQuery; accepted by owner 2026-11-21; unverified on the stand, the cloud tier needs BigQuery credentials; closes with #1188; re-review 2026-11-29",
+             "2026-11-24: the count row of the ab-diff stage that reports the keyset_parallel part-count difference of the entry above; closes with it; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact count row, still red; re-review 2026-12-15",
              _EXPIRES),
     KnownRed("byte-identical[mysql/full]: 1 of 1 parts differ in bytes",
-             "2026-11-24: v0.33.0 against this binary: the Arrow field metadata of every MySQL date, datetime and timestamp column reads rivet.fidelity compatible where v0.33.0 wrote exact; rows, schema and statistics are equal (#1084, a declared Behaviour change); closes when the release the gate grades against carries #1084; re-review 2026-11-29",
+             "2026-11-24: v0.33.0 against this binary, same rows, same init config: the part's bytes differ and nothing else does; the Arrow field metadata of every MySQL date, datetime and timestamp column reads rivet.fidelity compatible where v0.33.0 wrote exact (#1084, see #994, changelog.d/fix-994-zero-date-fidelity-and-counts.md, a declared Behaviour change); the rows, the Parquet schema and the column statistics are equal, which is why the stamped cells pass; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-row seed; open, closes when the release the gate grades against carries #1084: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed both keys (full 1 of 1, chunked 3 of 3), still red; re-review 2026-12-15",
              _EXPIRES,
              ("byte-identical[mysql/chunked]: 3 of 3 parts differ in bytes",)),
     KnownRed("byte-identical[mssql/full]: 1 of 1 parts differ in bytes",
-             "2026-11-24: v0.33.0 against this binary: a DATETIME2(7) column is Timestamp(ns) where v0.33.0 wrote Timestamp(us) (#1083, ADR-0038 CP1, a declared Behaviour change); closes when the release the gate grades against carries #1083; re-review 2026-11-29",
+             "2026-11-24: v0.33.0 against this binary, same rows, same init config: a DATETIME2(7) column is Timestamp(ns) where v0.33.0 wrote Timestamp(us), so the part's bytes differ and the stamped cells read updated_at as TIMESTAMP_NS against TIMESTAMP (#1083, ADR-0038 CP1, changelog.d/mssql-datetime2-7-nanoseconds.md, a declared Behaviour change that keeps the 100 ns tick the old type dropped); datetime2(0..6), datetime and smalldatetime are unchanged; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-row seed; open, closes when the release the gate grades against carries #1083: the cells pass and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed all four keys, still red; re-review 2026-12-15",
              _EXPIRES,
              ("byte-identical[mssql/chunked]: 3 of 3 parts differ in bytes",
               "byte-identical[mssql/full_as_init_writes_it]: the schemas differ: previous [('id', 'BIGINT'), ('v', 'BIGINT'), ('updated_at', 'TIMESTAMP'), ('_rivet_exported_at', 'TIMESTAMP WITH TIME ZONE'), ('_rivet_row_hash', 'BIGINT')], this [('id', 'BIGINT'), ('v', 'BIGINT'), ('updated_at', 'TIMESTAMP_NS'), ('_rivet_exported_at', 'TIMESTAMP WITH TIME ZONE'), ('_rivet_row_hash', 'BIGINT')]",
               "byte-identical[mssql/chunked_as_init_writes_it]: the schemas differ: previous [('id', 'BIGINT'), ('v', 'BIGINT'), ('updated_at', 'TIMESTAMP'), ('_rivet_exported_at', 'TIMESTAMP WITH TIME ZONE'), ('_rivet_row_hash', 'BIGINT')], this [('id', 'BIGINT'), ('v', 'BIGINT'), ('updated_at', 'TIMESTAMP_NS'), ('_rivet_exported_at', 'TIMESTAMP WITH TIME ZONE'), ('_rivet_row_hash', 'BIGINT')]")),
     KnownRed("byte-identical[mongo/full]: 1 of 1 parts differ in bytes",
-             "2026-11-24: v0.33.0 against this binary: the flat _id column of a collection holding int keys is labelled logical_string where v0.33.0 wrote objectid and exact; values and Arrow type unchanged (#1045, a declared Behaviour change); closes when the release the gate grades against carries #1045; re-review 2026-11-29",
+             "2026-11-24: v0.33.0 against this binary, same documents, same init config: the part's bytes differ and nothing else does; the flat _id column of a collection holding int keys is labelled rivet.native_type number (int, long, double or decimal) with rivet.fidelity logical_string where v0.33.0 wrote objectid and exact (#1045, see #996, changelog.d/fix-996-mongo-flat-id-label.md, a declared Behaviour change); the value of every cell and the column's Arrow type are unchanged, which is why the stamped cell passes; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-document seed; open, closes when the release the gate grades against carries #1045: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed this exact key, still red; re-review 2026-12-15",
              _EXPIRES),
-    KnownRed(nightly_key("refusal_names_true_cause", "reader", "the"),
-             "2026-11-25: #917, the nightly refusal-names-true-cause part: 27 reader cells, 21 source cells (a RIVET_VERIFY_* code named in src and in neither errors.md nor codes::ALL), the STATEMENT_TIMEOUT word cell and the CHUNK_CHECKPOINT_GONE remedy stay red; replayed on main 772aa68d (offline and live); closes with the fix of #917; re-review 2026-11-29",
+    KnownRed(nightly_key("refusal_names_true_cause", "source", "named"),
+             "2026-11-14: #917, the nightly refusal-names-true-cause part: refusals stay uncoded, name the wrong cause or a remedy flag that does not exist; open, closes with the fix of #917; reviewed 2026-11-28 on main cfefd496: nightly run 46123315079 printed exactly these 4 red classes (Gate parts verdict refusal-names-true-cause KNOWN 4, new 0): source|named (21 source/RIVET_VERIFY_* named in src and in neither errors.md nor codes::ALL), reader|the (metrics, metrics_json and journal name RIVET_SOURCE_CONNECT_FAILED, TABLE_NOT_FOUND or COLLECTION_NOT_FOUND where the reader does not, 15 rows offline and 15 live), word|printed (mysql max_execution_time prints RIVET_SOURCE_STATEMENT_TIMEOUT where TABLE_NOT_FOUND was injected), wording|remedy (RIVET_STATE_CHUNK_CHECKPOINT_GONE leads with a bare retry on exit 5); the 8 classes this entry held before (cause|uncoded, cmd|printed, cmd|uncoded, decoy|uncoded, field|uncoded, guard|printed, remedy|remedy, site|remedy) printed green and are removed so that a regression in them is a new red; re-review 2026-12-15",
              _EXPIRES,
-             alt=tuple(nightly_key("refusal_names_true_cause", kind, cause) for kind, cause in (("source", "named"), ("word", "printed"), ("wording", "remedy")))),
+             alt=tuple(nightly_key("refusal_names_true_cause", kind, cause) for kind, cause in (
+                 ("reader", "the"), ("word", "printed"), ("wording", "remedy")))),
     _open("live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream",
-          "batch and the stream disagree on a timestamp declared text: batch refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1], stream delivered",
-          "2026-11-25: a PostgreSQL timestamp declared `text` is refused by batch (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH) and delivered by the stream; replayed 2026-11-25 on main 772aa68d, as recorded; found in #1162, closes with #1233 (PG declared text on batch) or a stream refusal by the same code"),
+          "assertion `left == right` failed: a timestamp declared text reads differently on the stream and on batch",
+          "2026-11-25: a PostgreSQL timestamp declared `text` is delivered by batch as the server's text (2024-02-29 13:14:15.5) while the stream writes chrono's text (2024-02-29 13:14:15.500); a CDC export with a pending baseline refuses the declaration by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH so one `__changes` never holds both spellings, a stream-only export still delivers chrono's text; closes when the stream writes the server's text; found in #1162, narrowed by the value-refusal text remedy; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
     _open("live_cdc::open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream",
           "assertion `left == right` failed: a zero datetime declared text reads differently on the stream and on batch",
-          "2026-11-25: a MySQL `0000-00-00 00:00:00` declared `text` is `0000-00-00 00:00:00.000000` on batch and NULL on the stream; replayed 2026-11-25 on main 772aa68d, as recorded; found in #1162, no open PR, closes when the stream writes the batch text"),
+          "2026-11-22: a MySQL `0000-00-00 00:00:00` declared `text` is `0000-00-00 00:00:00.000000` on batch and NULL on the stream; closes when the stream writes the batch text; found in #1162, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
     _open("live_cdc_oracledb::open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it",
           "stream was refused: refused[RIVET_SOURCE_CDC_CELL_UNSUPPORTED exit 5]",
-          "2026-11-25: an Oracle DATE only the Julian calendar holds (1500-02-29) declared `text` is delivered by batch and refused by the stream; replayed 2026-11-25 on main 772aa68d, as recorded; found in #1162, no open PR, closes when the stream delivers the text batch delivers"),
+          "2026-11-22: an Oracle DATE only the Julian calendar holds (1500-02-29) declared `text` is delivered by batch and refused by the stream; closes when the stream delivers the text batch delivers; found in #1162, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
+    _open("check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run",
+          "refusal contract: the invocation ended with success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+          "2026-11-24: `SELECT NULL AS g` reads as binary through check's derived-table probe and as wire type NULL through the run, which refuses RIVET_TYPE_UNSAFE_MAPPING; closes when check reads the wire type the run reads; found in the MySQL spatial change, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
 )
 
 
@@ -212,12 +204,19 @@ def self_test() -> int:
     assert _of_class(other, cls) and _of_class(cls.match, cls), "a class entry matches any pair count and digest of its class"
     for near in ("no_silent_null_cdc[f]: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[e]: WRONG_VALUE over 9 pairs #bb", "no_silent_null[e] full: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[e]: CHECK_RUN_SPLIT"):
         assert not _of_class(near, cls), f"a class entry never covers another engine, cause or scenario: {near}"
+    day = _dt.date(2026, 11, 21)
+    assert match("no_silent_null_cdc[oracle]: CHECK_RUN_SPLIT over 17 source->override pairs #2b19b3e8", day)[1], "the oracle CDC class holds whatever pair set a run reports"
+    assert match("no_silent_null_cdc[oracle]: WRONG_VALUE over 17 source->override pairs #2b19b3e8", day)[0] is None and match("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 41 source->override pairs #2b19b3e8", day)[0] is None, \
+        "a class entry holds its own engine and cause only"
+    mssql_cdc = "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"
+    assert match(mssql_cdc.format(40, "ea596364"), day)[1], "the measured mssql CDC key is accepted"
+    for pairs, digest in ((41, "ea596364"), (40, "deadbeef"), (41, "deadbeef")):
+        assert match(mssql_cdc.format(pairs, digest), day)[0] is None, f"the mssql CDC entry is exact: {pairs} pairs #{digest} is a new red"
     assert exact.by_class is False and not any(k.by_class and " over " not in k.match for k in KNOWN_RED)
-    own = nightly_key("refusal_names_true_cause", "cmd", "printed")
-    nightly = KnownRed(own, "2026-11-19: x", _EXPIRES)
-    assert lane_of(own) == NIGHTLY and not any(owed_by(nightly, lane) for lane in (GATE, ISLAND, OFFLINE)), \
+    own = nightly_key("refusal_names_true_cause", "source", "named")
+    assert lane_of(own) == NIGHTLY and not any(owed_by(k, lane) for k in KNOWN_RED if own in k.keys() for lane in (GATE, ISLAND, OFFLINE)), \
         "a nightly class is owed by no gate run: a full gate would block on it"
-    cut = nightly_classes((KnownRed("no_silent_null[mysql] smoke: CHECK_RUN_SPLIT over 3 source->override pairs #ab", "2026-11-19: x", _EXPIRES), KnownRed("no_silent_null[oracle] full: CHECK_RUN_SPLIT over 3 source->override pairs #ab", "2026-11-19: x", _EXPIRES)))
+    cut = nightly_classes()
     assert nightly_key("no_silent_null", "mysql", "CHECK_RUN_SPLIT") in cut and nightly_key("no_silent_null", "oracle", "CHECK_RUN_SPLIT") in cut, \
         "a gate entry is cut to its (matrix, engine, cause) class"
     from .property_no_silent_null import Result, failure_message
@@ -270,6 +269,9 @@ def _class_entries_hold_the_stage_messages() -> None:
             assert match(msg, day)[0] is k, f"the class entry {k.match} does not hold the stage message {msg}"
     assert all(k.by_class for k in KNOWN_RED if "flap" in k.reason and _GATE_CLASS.match(k.match)), \
         "a gate entry whose reason says the pair set flaps between runs is keyed by class"
+    for line in ("no_silent_null_load[oracle]: CHECK_RUN_SPLIT over 7 source->override pairs #c2f5d4cb",
+                 "no_silent_null[oracle] smoke: CHECK_RUN_SPLIT over 8 source->override pairs #c64bbd9d"):
+        assert match(line, day)[0] is not None, f"the printed gate line is held by the ledger: {line}"
 
 def main() -> int:
     """Print the entry count when every entry is well formed, else the problems and exit 1."""

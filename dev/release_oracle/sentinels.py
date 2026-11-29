@@ -17,7 +17,7 @@ the keyset path. The expected value is the SOURCE row, read by DuckDB — never 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import engines
 from .core import Ledger, SkipCause
@@ -134,7 +134,7 @@ MSSQL = [
         ),
     ),
     _risky("mssql", "rivet_sent_dt2_100ns", "DATETIME2(7)", "'2024-01-01 00:00:00.0000001'"),
-    _risky("mssql", "rivet_sent_xml", "XML", "'<a/>'"),
+    replace(_risky("mssql", "rivet_sent_xml", "XML", "'<a/>'"), risky=False),
     _risky("mssql", "rivet_sent_variant", "SQL_VARIANT", "CAST(1 AS INT)"),
 ]
 
@@ -160,7 +160,16 @@ ORACLE = [
         ),
     ),
     _risky("oracle", "rivet_sent_date_bc", "DATE", "DATE '-0044-03-15'", bc_text=True),
-    _risky("oracle", "rivet_sent_ts9", "TIMESTAMP(9)", "TIMESTAMP '2024-01-01 00:00:00.000000001'"),
+    Table(
+        "rivet_sent_ts9",
+        "CREATE TABLE rivet_sent_ts9 (id INT PRIMARY KEY, v TIMESTAMP(9))",
+        (
+            "(1, TIMESTAMP '2024-01-01 00:00:00.000000001')",
+            "(2, NULL)",
+            "(3, TIMESTAMP '0001-01-01 00:00:00.123456789')",
+            "(4, TIMESTAMP '9999-12-31 23:59:59.999999999')",
+        ),
+    ),
 ]
 
 TABLES = {"postgres": PG, "mysql": MYSQL, "mssql": MSSQL, "oracle": ORACLE}

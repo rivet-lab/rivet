@@ -1866,6 +1866,124 @@ seeds:
         na: "a MongoDB document has no TIME type; the MySQL TIME mapping does not run"
       oracle:
         na: "Oracle has no TIME type; the MySQL TIME mapping does not run"
+  - name: mysql-spatial-srid-dropped
+    class: "a MySQL spatial value with an SRID other than 0 is delivered as WKB hex without its SRID, so the coordinates reach the file with no SRS and, for a geographic SRS, in the other axis order than ST_AsBinary writes, exit 0"
+    history: "2026-11-24 - MySQL spatial types were refused RIVET_TYPE_UNSAFE_MAPPING; delivering them as hex_wkb must refuse an SRID other than 0 by code (RIVET_SOURCE_VALUE_UNREPRESENTABLE), because WKB holds no SRID; batch and CDC share wkb_hex_of_internal"
+    scope: source
+    switch: mysql-spatial-srid-dropped
+    engines:
+      postgres:
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
+      mysql:
+        cells:
+          - a_spatial_value_with_an_srid_is_refused_by_code_with_its_remedies
+          - a_cdc_stream_refuses_a_spatial_value_with_an_srid_by_code_with_the_streams_remedy
+          - "lib:a_nonzero_srid_is_refused_with_its_remedy"
+          - "lib:a_spatial_cell_is_delivered_as_the_batch_hex_and_an_srid_is_refused"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial mapping does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial mapping does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial mapping does not run"
+  - name: mysql-spatial-ceiling-on-hex
+    class: "the per-value ceiling is measured on the doubled hex of a MySQL spatial value, so a geometry whose bytes fit tuning.max_value_mb is refused RIVET_SOURCE_VALUE_TOO_LARGE where the same value declared binary is delivered"
+    history: "2026-11-24 - verifier finding on the MySQL spatial change: build_wkb_text skipped value_within_ceiling and the sink measured the hex at twice the bytes MySQL holds"
+    scope: source
+    switch: mysql-spatial-ceiling-on-hex
+    engines:
+      postgres:
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
+      mysql:
+        cells:
+          - a_spatial_value_is_held_to_the_value_ceiling_on_its_bytes_like_a_binary_column
+          - "lib:a_spatial_value_over_the_ceiling_is_refused_like_binary"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial mapping does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial mapping does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial mapping does not run"
+  - name: mysql-spatial-override-raw-bytes
+    class: "a MySQL spatial column declared `text` is delivered as the server's raw SRID-and-WKB bytes (NUL and control bytes in a text column) where an undeclared one is its WKB hex, and a column declared `json` is accepted and delivered as the same raw bytes, exit 0 on batch and on CDC"
+    history: "2026-11-28 - known_red audit of PR #1266: property_no_silent_null WRONG_VALUE and INTEGRITY_BLIND on the 8 spatial types; the override table let any override over an unsupported-detected column pass on MySQL, and a declared text kept no hex_wkb form"
+    scope: source
+    switch: mysql-spatial-override-raw-bytes
+    engines:
+      postgres:
+        na: "a PostgreSQL geometric type is the server's text and no PostGIS is installed; the MySQL spatial override rule does not run"
+      mysql:
+        cells:
+          - a_text_override_of_every_spatial_type_delivers_the_servers_wkb_hex_in_parquet_and_csv
+          - a_json_override_of_every_spatial_type_is_refused_by_code_before_any_write
+          - a_cdc_run_over_a_spatial_column_declared_text_delivers_wkb_hex_and_json_is_refused
+          - a_spatial_column_loads_into_clickhouse_as_the_servers_wkb_hex
+          - "lib:mysql_reads_a_spatial_column_as_text_or_bytes_only"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex_bytes under text; the MySQL spatial override rule does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial override rule does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial override rule does not run"
+  - name: cdc-spatial-new-column-adopted
+    class: "a spatial column added to a CDC stream is adopted into the schema baseline as an upgrade-label migration, so on_schema_drift fail and warn report no drift for a new column and the baseline gains it, exit 0"
+    history: "2026-11-24 - verifier finding on the MySQL spatial change: the HexWkb arm of is_upgrade_label_migration migrated an absent column and the CDC path adopts absent columns; a pre-upgrade CDC baseline already holds the spatial column as Utf8 (measured with v0.32.2 and v0.33.0), so only a recorded unknown migrates"
+    scope: source
+    switch: cdc-spatial-new-column-adopted
+    engines:
+      postgres:
+        na: "a PostgreSQL geometry is the server's text; the MySQL spatial migration arm does not run"
+      mysql:
+        cells:
+          - a_spatial_column_added_to_a_cdc_stream_is_drift_under_fail
+          - a_spatial_column_added_to_a_cdc_stream_is_reported_and_delivered_under_warn
+          - "lib:a_hex_wkb_column_migrates_over_the_baseline_a_refused_run_recorded"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial migration arm does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial migration arm does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial migration arm does not run"
+  - name: mysql-spatial-srid-prefix-kept
+    class: "a MySQL spatial column is delivered as the hex of the server's internal bytes, the 4-byte SRID prefix included, labelled hex_wkb, so no WKB reader in the warehouse can parse it, exit 0"
+    history: "2026-11-24 - MySQL spatial types were refused RIVET_TYPE_UNSAFE_MAPPING; the hex_wkb form is the STANDARD WKB, equal to LOWER(HEX(ST_AsBinary(col))), so the SRID prefix must be stripped in batch and CDC"
+    scope: source
+    switch: mysql-spatial-srid-prefix-kept
+    engines:
+      postgres:
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
+      mysql:
+        cells:
+          - a_batch_parquet_export_delivers_every_spatial_type_as_the_servers_wkb_hex
+          - a_batch_csv_export_delivers_every_spatial_type_as_the_servers_wkb_hex
+          - a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_and_binlog
+          - mysql_batch_and_cdc_deliver_every_ledger_row_alike
+          - "lib:srid_zero_delivers_the_wkb_after_the_prefix"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial mapping does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial mapping does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial mapping does not run"
+  - name: cdc-mysql-spatial-cell-unconverted
+    class: "a MySQL CDC stream writes a spatial column's internal bytes into the column the plan labels hex_wkb text, so the stream and the batch export of the same column disagree, or the sink stops on a type mismatch"
+    history: "2026-11-24 - MySQL spatial types were refused RIVET_TYPE_UNSAFE_MAPPING; the CDC sink converts a spatial cell through mysql_cell_fix exactly as the batch builder does (ADR-0038 CP12)"
+    scope: source
+    switch: cdc-mysql-spatial-cell-unconverted
+    engines:
+      postgres:
+        na: "a PostgreSQL geometry is the server's text and PostGIS has no rivet mapping; the MySQL spatial mapping does not run"
+      mysql:
+        cells:
+          - a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_and_binlog
+          - mysql_batch_and_cdc_deliver_every_ledger_row_alike
+          - "lib:a_spatial_cell_is_delivered_as_the_batch_hex_and_an_srid_is_refused"
+      mssql:
+        na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial mapping does not run"
+      mongo:
+        na: "a MongoDB document has no MySQL spatial column; the MySQL spatial mapping does not run"
+      oracle:
+        na: "an Oracle SDO_GEOMETRY is refused by its own mapping; the MySQL spatial mapping does not run"
   - name: mysql-session-off-utc-read
     class: "a MySQL read whose session is still at the server's time zone after rivet's `SET time_zone = '+00:00'` (a proxy dropped or rerouted the SET) writes every TIMESTAMP shifted by the offset, exit 0"
     history: "0.32.1 D5, 2026-10-18: a pilot's ProxySQL in front of a Europe/Moscow MySQL; measured on main 51a1b69c through proxysql-tz (a rule answering `SET time_zone` with OK): `2026-01-01T12:00:00Z` exported for `09:00:00Z`, exit 0. ProxySQL 2.5.5 with no rule forwards the SET and logs `Unable to parse unknown SET query ... Setting lock_hostgroup` for rivet's reset `SET time_zone = @@global.time_zone`"
@@ -4178,6 +4296,41 @@ seeds:
       clickhouse:
         na: "the seed edits src/load/bq_rest.rs, which only a BigQuery load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
 
+  - name: check-leaves-warehouse-target-unprobed
+    class: "`rivet check` exits 0 over a `load:` block whose BigQuery dataset, ClickHouse database, or Snowflake database or schema the warehouse does not show, where `rivet load` stops at its first statement, because check never contacts the warehouse"
+    history: "2026-11-10 - the check_equals_run_cloud cloud leg, known red #3aec5ed8 (CHECK_RUN_SPLIT: check exits 0, load exits 1); RED on main 2026-11-22 on the live BigQuery tier and the recorded offline tier; 2026-11-27 - ClickHouse and Snowflake found open on the BigQuery-only probe and closed"
+    scope: target
+    switch: check-leaves-warehouse-target-unprobed
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_missing_bigquery_dataset_is_refused_by_check_with_the_loads_code"
+          - check_refuses_a_bigquery_dataset_the_project_does_not_hold
+      snowflake:
+        cells:
+          - "lib:a_snowflake_place_the_login_cannot_see_is_refused_by_check"
+          - check_refuses_a_snowflake_place_the_login_cannot_see_and_passes_the_stand
+      clickhouse:
+        cells:
+          - "lib:a_missing_clickhouse_database_is_refused_by_check_with_the_loads_code"
+          - check_refuses_a_clickhouse_database_the_server_does_not_hold
+
+  - name: check-reads-denied-as-missing
+    class: "`rivet check` reads a BigQuery dataset or ClickHouse database that exists and refuses the load's credential (`accessDenied`, `ACCESS_DENIED`) as a missing one, so its refusal carries the missing-place code and advises creating what exists, where `rivet load` stops with the refusal code"
+    history: "2026-11-28 - verifier of the warehouse-target probe: a ClickHouse database the user holds no grant on printed RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND and advised CREATE DATABASE while `rivet load` stopped RIVET_LOAD_WAREHOUSE_REJECTED (ACCESS_DENIED)"
+    scope: target
+    switch: check-reads-denied-as-missing
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy"
+      clickhouse:
+        cells:
+          - "lib:a_clickhouse_database_without_a_grant_is_refused_with_a_grant_remedy"
+          - check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_does
+      snowflake:
+        na: "Snowflake's SHOW lists only what the role may see, so a missing and a refused place answer alike and the probe has no refused state to misread"
+
   - name: token-endpoint-transient-final
     class: "an HTTP 5xx, 429 or 408 from Google's OAuth token endpoint is coded RIVET_DEST_CREDENTIALS_INVALID, exit 1, with no retry, so a scheduler fails the task for good on a blip of the endpoint"
     history: "2026-11-06 - observed live on 0.32.2: a BigQuery load stopped 'ADC token request failed (HTTP 500 Internal Server Error)', exit 1; the next load with the same credential succeeded"
@@ -5269,6 +5422,22 @@ seeds:
           - a_cdc_baseline_holding_a_null_array_is_refused_with_the_rebaseline_and_loads_after_it
           - "lib:a_null_list_is_refused_before_any_write_and_an_empty_list_or_null_element_passes"
 
+  - name: bigquery-null-array-loads-as-empty
+    class: "a BigQuery REPEATED field cannot be NULL, so a NULL array column value loads as [] and is the same value as an empty array, exit 0"
+    history: "owner decision 2026-11-22 (DEFECT_PG_NULL_LIST_EMPTY_BQ): every PostgreSQL array type loaded a NULL as [] at BigQuery; the load now refuses a part holding a NULL list before any write"
+    scope: target
+    switch: bigquery-null-array-loads-as-empty
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_null_list_part_is_refused_before_the_warehouse_write"
+          - "lib:a_null_list_is_refused_with_the_remedy_its_load_mode_can_apply"
+          - "lib:an_empty_list_a_null_element_and_a_cdc_delete_row_are_not_refused"
+      clickhouse:
+        na: "the seed edits the orchestrated pre-write check (refuse_unholdable_parts), which gives ClickHouse no list check: its own loader reads its footers (checked_part_rows)"
+      snowflake:
+        na: "the seed edits the orchestrated pre-write check (refuse_unholdable_parts), which checks only a BigQuery plan: Snowflake holds a NULL list as a NULL"
+
   - name: cleanup-removes-a-pointer-that-changed-hands
     class: "`cleanup_source` removes a directory's canonical manifest.json and _SUCCESS on the strength of a read taken before the warehouse jobs ran, so an extract that commits during the jobs loses its markers and the dataset reads as not whole, exit 0"
     history: "found 2026-11-01 by a rivet-verifier probe of cleanup_target_leased (canonical_run_id read once, maybe_cleanup removes unconditionally); RED on main 2026-11-01 (lib cell: r2's canonical manifest.json absent after the load cleaned r1)"
@@ -5743,6 +5912,70 @@ seeds:
         na: "MySQL has no nanosecond builder: a timestamp_ns override is refused at the schema stage with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH before any value is read (seed override-without-builder-internal-stop), so no value reaches a nanosecond builder"
       mongo:
         na: "a document source has no declared column wire type and no builder takes a nanosecond override"
+  - name: mssql-offset-nanos-refusal-advises-text
+    class: "the SQL Server nanosecond refusal over a `datetimeoffset` is worded as the `datetime2` one, which does not say that a stream-only CDC export drops the offset and that `timestamp_tz` drops the sub-microsecond part silently"
+    history: "2026-11-28: the refusal text of the `datetime2` column was reused for `datetimeoffset`; on a stream-only export 2300-01-01 00:00:00.0000001 +02:00 arrives as 2299-12-31 22:00:00.000000100 under text and 2299-12-31T22:00:00Z under timestamp_tz"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-offset-nanos-refusal-advises-text
+        cells: [a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording]
+      postgres:
+        na: "PostgreSQL refuses a nanosecond override with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so no value reaches the nanosecond refusal"
+      mysql:
+        na: "MySQL has no nanosecond builder and no offset-carrying date-time type"
+      mongo:
+        na: "a document source has no declared column wire type and no builder takes a nanosecond override"
+      oracle:
+        na: "the Oracle nanosecond refusal is worded by NanosSource::Oracle, which names no CDC baseline and no stream-only advice"
+  - name: oracle-object-refusal-names-no-remedy
+    class: "the Oracle refusal of an object or collection column names a remedy rivet does not run, or none, so the operator cannot follow it"
+    history: "2026-11-28: the text said `select their attributes in a query:` and named nothing for a collection or an SDO_GEOMETRY; it now names the forms a live cell runs and the functions Oracle documents"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-object-refusal-names-no-remedy
+        cells: [an_object_or_collection_column_refusal_names_remedies_that_deliver]
+      postgres:
+        na: "a PostgreSQL composite or extension type is delivered as the server's text, not refused with this text"
+      mysql:
+        na: "MySQL has no object or collection column type"
+      mssql:
+        na: "a SQL Server CLR type is delivered as hex, not refused with this text"
+      mongo:
+        na: "a document source has no declared object column type"
+  - name: mssql-text-over-datetime-refused
+    class: "a SQL Server `datetime2`, `datetimeoffset`, `datetime` or `smalldatetime` column declared `text` under `columns:` is refused with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, so a value past 1677..2262 that the refusal says to deliver as text has no remedy"
+    history: "ADR-0038 CP1, owner rule 2026-11-24: a value the native type cannot hold is delivered as its server text; the SQL Server override table read no text for a temporal"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-text-over-datetime-refused
+        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+      postgres:
+        na: "the PostgreSQL table (postgres_reads) is a separate read, changed by its own PR"
+      mysql:
+        na: "the MySQL table (mysql_reads) already reads a text override over a date-time and no MySQL value is refused for its range"
+      oracle:
+        na: "an Oracle text override over a timestamp is read by its own table (oracle_reads) and is no part of this class"
+      mongo:
+        na: "a document source has no declared column wire type"
+  - name: cdc-leg-mssql-datetime-text
+    class: "a SQL Server CDC baseline leg declared `text` over a `datetime2`, `datetimeoffset`, `datetime` or `smalldatetime` column delivers the server's own text while the change stream renders the same cell in its own form (`.000000100` against `.0000001`, a UTC-shifted offset, `.996667` against `.997`), so one `__changes` log holds two spellings of a cell"
+    history: "ADR-0038 CP1, 2026-11-25 verifier of the SQL Server text declaration: the CDC baseline accepted the declaration the batch table now reads, and the stream's text differs"
+    scope: source
+    engines:
+      mssql:
+        switch: cdc-leg-mssql-datetime-text
+        cells: [a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers]
+      postgres:
+        na: "the PostgreSQL override table is a separate read, guarded for its CDC baseline leg by its own change"
+      mysql:
+        na: "this class is the SQL Server override table's text arm; the MySQL table is not changed by it"
+      oracle:
+        na: "this class is the SQL Server override table's text arm; the Oracle table is not changed by it"
+      mongo:
+        na: "a document source has no declared column wire type"
   - name: oracle-ltz-year-past-ceiling-delivered
     class: "an Oracle TIMESTAMP WITH LOCAL TIME ZONE value Oracle stored a year past either end of its own 4712 BC to 9999 range (a session whose zone is ahead of or behind UTC wrote a value within its offset of an end) is delivered as the instant 10000-12-31 23:59:59 UTC, exit 0, fidelity exact, instead of being refused by code"
     history: "2026-11-22 probe of the type ledger (rows-156 report, HIGH finding 1): Parquet int64 253433923199000000 against 253402300799000000 for the TZ column with the same literal; the matrix recorded the shift as an accepted form since #1069"
@@ -5795,17 +6028,18 @@ seeds:
       mongo:
         na: "a document source has no declared column wire type and takes no columns override"
   - name: oracle-timestamp-ns-undeclared-truncated
-    class: an undeclared Oracle TIMESTAMP(7..9) column is delivered at microseconds with a warning and exit 0, so a second client reads a value the source does not hold
-    history: "2026-11-05 cluster C5: the sentinel rivet_sent_ts9 failed with SUCCEEDED WITH A CHANGED VALUE; the mapping now carries a refusal that every consumer routes through TypePolicy::validate"
+    class: an undeclared Oracle TIMESTAMP(7..9) column is delivered at microseconds with a warning and exit 0 instead of as nanosecond text, so a second client reads a value the source does not hold
+    history: "2026-11-05 cluster C5: the sentinel rivet_sent_ts9 failed with SUCCEEDED WITH A CHANGED VALUE; 2026-11-25 owner rule text-if-lossless-text-exists: the refusal became nanosecond text (IsoTimestampNanos) on batch and CDC; the seed restores the microsecond read with a warning"
     scope: source
     engines:
       oracle:
         switch: oracle-timestamp-ns-undeclared-truncated
         cells:
-          - an_undeclared_nanosecond_timestamp_is_refused_and_the_declared_ns_type_delivers_every_digit
-          - oracle_batch_timestamp9_is_refused_until_declared_under_every_policy
-          - oracle_cdc_timestamp9_is_refused_until_declared_and_a_declared_timestamp_delivers_the_row
-          - "lib:a_sub_microsecond_timestamp_is_refused_and_a_bare_number_warns_by_name"
+          - an_undeclared_nanosecond_timestamp_is_delivered_as_text_and_the_declared_ns_type_delivers_every_digit
+          - oracle_batch_timestamp9_is_delivered_as_text_undeclared_under_every_policy
+          - oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestamp_delivers_the_row
+          - oracle_timestamp9_undeclared_is_nanosecond_text_on_batch_and_cdc
+          - "lib:a_sub_microsecond_timestamp_is_text_and_a_bare_number_warns_by_name"
       postgres:
         na: "PostgreSQL timestamp is microsecond-exact, so no column maps with a refusal and there is no truncation to seed"
       mysql:
@@ -5868,9 +6102,9 @@ seeds:
           - mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte
           - "lib:an_oracle_or_mysql_stamp_in_a_text_column_prints_as_the_batch_prints_it"
       postgres:
-        na: "the batch export refuses text over a timestamp on PostgreSQL, so no batch text exists to differ from; the stream text stays chrono form, an open defect graded by open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream"
+        na: "the PostgreSQL stream text stays chrono form while batch delivers the server's text, an open defect graded by open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream"
       mssql:
-        na: "the override table reads no text over a datetime2 on SQL Server, so batch and the stream both refuse it by code (mssql_a_datetime2_declared_text_is_one_refusal_on_batch_and_cdc) and no text is written to differ"
+        na: "a datetime2 declared text is delivered as the server's text by batch and refused by code on a CDC baseline (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_a_cdc_baseline), so the stream's own text never meets it in one log"
       mongo:
         na: "a document source reads its document as plain text and refuses any other column retype, so no per-column text override over a date exists"
   - name: pg-temporal-uuid-bytea-array-refused
@@ -6282,6 +6516,108 @@ seeds:
         na: "SQL Server has no array column type"
       mongo:
         na: "a MongoDB array is a BSON value inside the document column, never a typed array column"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-session-reads-whole-type-catalog
+    class: "the PostgreSQL CDC reader reads every array type of pg_type, built-in ones included, when a session opens, whatever the captured tables hold, so each reader session costs about 1800 more source tuples than the tables it reads need"
+    history: "found 2026-11-24 by the Nightly Gate perf probe (postgres/cdc pg_tup_returned 6905 over its 5077 baseline, first red b04f2301, since #1145); RED on main: one session open returned 3135 tuples over the 2000 ceiling"
+    scope: source
+    switch: pg-cdc-session-reads-whole-type-catalog
+    engines:
+      postgres:
+        cells: ["lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog"]
+      mysql:
+        na: "the MySQL reader asks information_schema.TABLES for each configured table by name at open and holds no whole-catalog read"
+      mssql:
+        na: "the SQL Server reader joins sys.tables and sys.columns on the one capture instance it reads, never the whole catalog"
+      mongo:
+        na: "a MongoDB change stream reads no type catalog"
+      oracle:
+        na: "the Oracle reader reads all_tab_cols for the one owner and table it mines, never the whole catalog"
+
+  - name: pg-cdc-array-map-decided-at-read-time
+    class: "the PostgreSQL CDC reader decides which array types deliver as the server's text when it reads a row, not when the session opens, so a type renamed, moved to another schema or dropped between the open and the read, or a search_path with one name in two schemas, is delivered as a list where the open-time map delivers the server's text"
+    history: "found 2026-11-25 by rivet-verifier on #1214 head a719fc94: after ALTER TYPE comp RENAME the stream delivered A[B((1,x))] where main delivered B({\"(1,x)\"}); same for RENAME SCHEMA, SET SCHEMA, a table row type rename and an enum and a composite of one name under a search_path"
+    scope: source
+    switch: pg-cdc-array-map-decided-at-read-time
+    engines:
+      postgres:
+        cells: ["lib:live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does"]
+      mysql:
+        na: "MySQL has no array column type, so no array label is resolved"
+      mssql:
+        na: "SQL Server has no array column type, so no array label is resolved"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-builtin-name-taken-not-read-at-open
+    class: "the PostgreSQL CDC reader leaves the built-in array types unread at the session open even when a user type bears a built-in name, so a built-in array label printed schema-qualified is delivered as a list where the whole-catalog map delivers the server's text"
+    history: "found 2026-11-25 while probing #1214 after a719fc94: with search_path public, pg_catalog and a public.inet type, an inet[] column arrives as pg_catalog.inet[]"
+    scope: source
+    switch: pg-cdc-builtin-name-taken-not-read-at-open
+    engines:
+      postgres:
+        cells: ["lib:live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does"]
+      mysql:
+        na: "MySQL has no array column type, so no array label is resolved"
+      mssql:
+        na: "SQL Server has no array column type, so no array label is resolved"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-built-in-schema-arrays-not-read-at-open
+    class: "the PostgreSQL CDC reader leaves the array types of a built-in schema other than pg_catalog unread at the session open, so an information_schema domain array is delivered as a list where the whole-catalog map delivers the server's text"
+    history: "found 2026-11-25 by rivet-verifier on #1214 head e2f742b7: with search_path public, information_schema, a cardinal_number[] column arrives as a list on the head and as text on main"
+    scope: source
+    switch: pg-cdc-built-in-schema-arrays-not-read-at-open
+    engines:
+      postgres:
+        cells: ["lib:live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does"]
+      mysql:
+        na: "MySQL has no array column type, so no array label is resolved"
+      mssql:
+        na: "SQL Server has no array column type, so no array label is resolved"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-user-schema-label-asked-of-catalog
+    class: "the PostgreSQL CDC reader puts the array label of a schema other than pg_catalog to the catalog by to_regtype, which raises permission denied for a schema the CDC role cannot use, so a change of a table outside the export stops the run"
+    history: "found 2026-11-25 by rivet-verifier on #1214 head 27141343: a REPLICATION role with no USAGE on schema secret, a secret.mood[] column changed and then a captured public table changed, stopped on permission denied for schema secret where main delivered both rows"
+    scope: source
+    switch: pg-cdc-user-schema-label-asked-of-catalog
+    engines:
+      postgres:
+        cells: ["lib:live_a_role_without_usage_on_a_schema_reads_past_its_array_labels"]
+      mysql:
+        na: "MySQL has no array column type, so no array label is resolved"
+      mssql:
+        na: "SQL Server has no array column type, so no array label is resolved"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-unheld-array-label-asked-per-row
+    class: "the PostgreSQL CDC reader asks the catalog again for an array label it has been told the catalog does not hold, so each row carrying a renamed or dropped type costs a catalog query and its transactions"
+    history: "found 2026-11-25 by rivet-verifier on #1214 head a719fc94: 20000 rows of a renamed composite array read in 18.6 s and 40025 transactions against 0.26 s and 25 on main"
+    scope: source
+    switch: pg-cdc-unheld-array-label-asked-per-row
+    engines:
+      postgres:
+        cells: ["lib:live_a_label_the_catalog_does_not_hold_is_asked_once_per_session", "lib:absorbing_an_answer_decides_every_label_asked"]
+      mysql:
+        na: "MySQL has no array column type, so no array label is resolved"
+      mssql:
+        na: "SQL Server has no array column type, so no array label is resolved"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
       oracle:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
@@ -7025,11 +7361,9 @@ seeds:
       postgres:
         na: "2026-11-24: a PostgreSQL type with no Arrow mapping is delivered as the server's text and an array is always a flat list, so no Postgres column reaches the format refusal or the unmapped refusal (measured: the declared-type cell stays green under the seed); reopens if a Postgres type or a declared override gains an Arrow type csv/parquet cannot write, or if an undeclared unmapped type stops being server text"
       mysql:
-        cells:
-          - a_column_without_an_arrow_type_is_refused_by_check_like_the_run_mysql
+        na: "2026-11-24: the only MySQL column that reaches the unmapped refusal is a NULL literal (SELECT NULL AS g, wire type NULL), which check reads as binary and run refuses RIVET_TYPE_UNSAFE_MAPPING, so its cell is red without the seed (open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run) and cannot grade it; closes when check reads the NULL wire type as run does"
       mssql:
-        cells:
-          - a_column_without_an_arrow_type_is_refused_by_check_like_the_run_mssql
+        na: "2026-11-25: xml is now delivered as text and ColumnType::Null (a typeless NULL, never a table column) is the only SQL Server wire type left without an Arrow mapping, so no SQL Server column reaches the unmapped refusal or the format refusal; reopens if a SQL Server wire type loses its Arrow mapping"
       oracle:
         na: "2026-11-23: csv now writes every type an Oracle source delivers, so no Oracle column reaches the format refusal; the format half is held by the lib cells and the unmapped-column cell for Oracle is open"
       mongo:
@@ -7114,6 +7448,22 @@ seeds:
         na: "Oracle has no TIME type; a time of day is a DATE or TIMESTAMP column"
       mongo:
         na: "BSON has no time-of-day type, so no MongoDB value is a TIME column"
+  - name: mssql-xml-refused
+    class: "a SQL Server xml column is refused (batch RIVET_TYPE_UNSAFE_MAPPING, CDC RIVET_SOURCE_CDC_CELL_UNSUPPORTED) where every other wire type with a lossless text form is delivered as that text"
+    history: "owner 2026-11-25: no native type means the server's lossless text, refuse only where none exists; the xml type table row was unsupported(xml) through 0.33"
+    scope: source
+    switch: mssql-xml-refused
+    engines:
+      mssql:
+        cells: ["lib:the_mssql_type_table_is_pinned", "lib:every_wire_type_is_typed_through_its_kind_or_the_engine_table", a_batch_export_delivers_xml_columns_as_the_source_renders_them, a_cdc_baseline_and_stream_deliver_the_same_xml_text_as_the_source_renders]
+      postgres:
+        na: "PostgreSQL xml has been delivered as the server's text since #1144; no PostgreSQL column reaches the SQL Server wire-type table"
+      mysql:
+        na: "MySQL has no xml column type, so no MySQL wire type reaches the SQL Server table"
+      oracle:
+        na: "Oracle XMLTYPE is a separate path (text serialized on the server), not the SQL Server wire-type table"
+      mongo:
+        na: "BSON has no xml type, and Mongo has no SQL Server wire-type table"
   - name: mssql-money-decoded-as-f64
     class: "a SQL Server MONEY or SMALLMONEY past 2^53 scaled units (|value| of about 9.007e11 and more) is carried as an f64 and so is refused by code (batch, RIVET_SOURCE_VALUE_UNREPRESENTABLE) or stopped in the stream (CDC, RIVET_SOURCE_CDC_CELL_UNSUPPORTED) instead of delivered exact"
     history: "type matrix class MSSQL_MONEY_BIG (known_red 2026-11-16, MONEY Decimal(19,4) and SMALLMONEY Decimal(10,4) across ClickHouse, BigQuery and Snowflake); fixed 2026-11-21 by decoding money as Numeric at scale 4 in the tiberius pin"
@@ -7159,9 +7509,9 @@ seeds:
           - "lib:a_date_past_either_end_of_bigquery_date_is_refused_with_its_day"
           - "lib:a_timestamp_past_either_end_of_bigquery_timestamp_is_refused"
       clickhouse:
-        na: "the seed edits the orchestrated pre-write check (refuse_parts_outside_ranges), which gives ClickHouse no ranges: its own loader reads its footers (checked_part_rows)"
+        na: "the seed edits the orchestrated pre-write check (refuse_unholdable_parts), which gives ClickHouse no ranges: its own loader reads its footers (checked_part_rows)"
       snowflake:
-        na: "the seed edits the orchestrated pre-write check (refuse_parts_outside_ranges), which gives Snowflake no ranges: Snowflake holds every year and delivers it as a form"
+        na: "the seed edits the orchestrated pre-write check (refuse_unholdable_parts), which gives Snowflake no ranges: Snowflake holds every year and delivers it as a form"
 
   - name: pg-unmapped-type-refused
     class: "a PostgreSQL type with no Arrow mapping (network, bit, money, geometric, range, tsvector, OID alias, composite, extension type) is refused by a batch run with RIVET_TYPE_UNSAFE_MAPPING where it is delivered as the server's text"
@@ -7207,7 +7557,7 @@ seeds:
         na: "the seed edits the PostgreSQL column classification (pg_server_text, pg_delivery); the other sources map their own types in their own tables"
 
   - name: upgrade-baseline-not-migrated
-    class: "a drift baseline an earlier release stored for a column now delivered as server text (the native name a refused run recorded, `numeric` or `_numeric`) is read as drift on the first run after the upgrade: exit 4 under fail, a warning under the default policy, a new part every attempt"
+    class: "a drift baseline an earlier release stored for a column now delivered as text (the native name a refused run recorded: `numeric` or `_numeric`, or `unknown` for a MySQL spatial column) is read as drift on the first run after the upgrade: exit 4 under fail, a warning under the default policy, a new part every attempt"
     history: "verifier finding on #1163 head 431e0b11 2026-11-22; RED on that head by the upgrade cells below (state written by the previous release, then this release)"
     scope: source
     switch: upgrade-baseline-not-migrated
@@ -7224,7 +7574,10 @@ seeds:
           - pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_the_default_policy
           - "lib:a_baseline_a_refused_run_left_is_migrated_for_every_batch_mode_too"
       mysql:
-        na: "only PostgreSQL labels an unmapped type server text from the catalog's native name; the other sources never recorded a native name for a refused column"
+        cells:
+          - a_spatial_column_a_previous_release_refused_is_not_drift_under_fail
+          - a_spatial_column_a_previous_release_refused_is_not_drift_under_warn
+          - "lib:a_hex_wkb_column_migrates_over_the_baseline_a_refused_run_recorded"
       mssql:
         na: "only PostgreSQL labels an unmapped type server text from the catalog's native name; the other sources never recorded a native name for a refused column"
       mongo:
@@ -7314,6 +7667,36 @@ seeds:
       oracle:
         cells: ["lib:narrows_flags_a_decimal_float8_override_past_fifteen_digits_as_lossy", "lib:a_float8_override_over_a_wide_decimal_is_reported_lossy"]
 
+  - name: secret-value-not-registered
+    class: "a credential held in a Secret is masked only where a call site remembers to register it, so a BigQuery access token (RIVET_BQ_ACCESS_TOKEN or an ADC token) a warehouse echoes in its error body reaches stderr and --summary-output verbatim"
+    history: "known_red no_secret_in_output_cloud[offline] SECRET_LEAK 2026-11-10 (the hostile replay echoes the Authorization header in a 401); Secret::new did not register, only the S3 and Azure call sites did; owner decision 2026-11-20: fix at the I1 seam (ADR-0040), register by construction"
+    scope: target
+    switch: secret-value-not-registered
+    engines:
+      bigquery:
+        cells: ["lib:a_secret_is_masked_in_output_by_construction"]
+      snowflake:
+        cells: ["lib:a_secret_is_masked_in_output_by_construction"]
+      clickhouse:
+        cells: ["lib:a_secret_is_masked_in_output_by_construction"]
+
+  - name: registered-anchor-masked
+    class: "a registered credential equal to a scanner anchor (a URL scheme such as `postgres`, a key such as `signature` or `db.password`) is masked before the URL, keyword and query scanners run, so the anchor becomes `***` (or, for a percent-encoded key or a value straddling the anchor, is cut) and the scanner leaves ANOTHER credential after it in clear"
+    history: "independent verifier on PR 1146 head cd495ddb, 2026-11-21: registered `postgres` printed `***://rivet:StatePw1146x@db...` where main printed `postgres://REDACTED@...`; same for `signature` and `db.password`"
+    scope: source
+    switch: registered-anchor-masked
+    engines:
+      postgres:
+        cells: ["lib:a_registered_scanner_anchor_does_not_leave_another_credential_in_clear", "lib:a_registered_query_key_in_any_spelling_does_not_leave_another_credential_in_clear", "lib:a_registered_value_straddling_an_anchor_leaves_no_other_credential_in_clear", "lib:a_registered_value_covering_the_separator_before_a_password_key_keeps_the_value_masked", "lib:a_registered_substring_never_hides_the_password_a_scanner_masks"]
+      mysql:
+        cells: ["lib:a_registered_scanner_anchor_does_not_leave_another_credential_in_clear", "lib:a_registered_query_key_in_any_spelling_does_not_leave_another_credential_in_clear", "lib:a_registered_value_straddling_an_anchor_leaves_no_other_credential_in_clear", "lib:a_registered_value_covering_the_separator_before_a_password_key_keeps_the_value_masked", "lib:a_registered_substring_never_hides_the_password_a_scanner_masks"]
+      mssql:
+        cells: ["lib:a_registered_scanner_anchor_does_not_leave_another_credential_in_clear", "lib:a_registered_query_key_in_any_spelling_does_not_leave_another_credential_in_clear", "lib:a_registered_value_straddling_an_anchor_leaves_no_other_credential_in_clear", "lib:a_registered_value_covering_the_separator_before_a_password_key_keeps_the_value_masked", "lib:a_registered_substring_never_hides_the_password_a_scanner_masks"]
+      mongo:
+        cells: ["lib:a_registered_scanner_anchor_does_not_leave_another_credential_in_clear", "lib:a_registered_query_key_in_any_spelling_does_not_leave_another_credential_in_clear", "lib:a_registered_value_straddling_an_anchor_leaves_no_other_credential_in_clear", "lib:a_registered_value_covering_the_separator_before_a_password_key_keeps_the_value_masked", "lib:a_registered_substring_never_hides_the_password_a_scanner_masks"]
+      oracle:
+        cells: ["lib:a_registered_scanner_anchor_does_not_leave_another_credential_in_clear", "lib:a_registered_query_key_in_any_spelling_does_not_leave_another_credential_in_clear", "lib:a_registered_value_straddling_an_anchor_leaves_no_other_credential_in_clear", "lib:a_registered_value_covering_the_separator_before_a_password_key_keeps_the_value_masked", "lib:a_registered_substring_never_hides_the_password_a_scanner_masks"]
+
   - name: cdc-override-value-refusal-wire-coded
     class: "a value a `columns:` override cannot hold is refused on the change stream with the wire-mismatch code (exit 1) while the batch converter and the snapshot leg of the same engine refuse it with the value code (exit 5), so one condition has two exits and `rivet check` names the other"
     history: "2026-11-21: Oracle CDC `initial: snapshot` refused a DATE with a time of day under `date` with exit 5 and the stream leg with exit 1; CellRefusal::into_error coded every overridden refusal as the wire-mismatch code"
@@ -7362,6 +7745,54 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_oracle, a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-over-never-json-read
+    class: "the override table lists `json` as a readable target of a date, time, timestamp, uuid or interval column, so `check` and `run` accept a `columns: {c: json}` override whose text is never JSON on batch and on the CDC snapshot leg and write a Parquet JSON column no receiver can read"
+    history: "2026-11-28: a json override over PostgreSQL uuid, interval, date and timestamps, MySQL date, datetime and timestamp, Oracle DATE, TIMESTAMP, TIMESTAMP WITH TIME ZONE and INTERVAL was accepted by check and run and delivered non-JSON text (DuckDB: Malformed JSON at byte 0); the table now refuses the pair by code"
+    scope: source
+    switch: json-override-over-never-json-read
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres]
+      mysql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql]
+      mssql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql]
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+  - name: json-override-skips-cdc-routing
+    class: "a json override over a never-JSON column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so check and the stream deliver non-JSON text under a JSON column"
+    history: "2026-11-28: on PostgreSQL the stream delivered a uuid, an interval, a date and timestamps under json after the snapshot leg refused them; on MySQL the stream delivered date, datetime, timestamp and time"
+    scope: source
+    switch: json-override-skips-cdc-routing
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql]
+      mssql:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-text-remedy-ignores-cdc-leg
+    class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
+    history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
+    scope: source
+    switch: json-override-text-remedy-ignores-cdc-leg
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
+      mysql:
+        na: "text over a MySQL date, datetime or timestamp is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
+      mssql:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        na: "text over an Oracle DATE or TIMESTAMP* is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement; owner decision 2026-11-22: a value refusal belongs to run (ADR-0038 CP11, ADR-0040 I3) and the gate grades no split by it, whatever check reports for the column"
@@ -7386,7 +7817,7 @@ seeds:
     switch: narrowing-override-reported-exact
     engines:
       oracle:
-        cells: ["lib:a_time_override_narrowing_a_result_column_is_lossy_on_batch_and_stream", "lib:the_stream_resolver_reports_a_narrowing_override_lossy_as_check_does", an_oracle_batch_time_override_is_graded_by_the_result_column_it_lands_on, an_oracle_cdc_time_override_is_graded_as_the_batch_override, oracle_batch_timestamp9_is_refused_until_declared_under_every_policy]
+        cells: ["lib:a_time_override_narrowing_a_result_column_is_lossy_on_batch_and_stream", "lib:the_stream_resolver_reports_a_narrowing_override_lossy_as_check_does", an_oracle_batch_time_override_is_graded_by_the_result_column_it_lands_on, an_oracle_cdc_time_override_is_graded_as_the_batch_override, oracle_batch_timestamp9_is_delivered_as_text_undeclared_under_every_policy]
       mssql:
         cells: ["lib:a_time_override_narrowing_a_result_column_is_lossy_on_batch_and_stream", "lib:the_stream_resolver_reports_a_narrowing_override_lossy_as_check_does", a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on, a_mssql_cdc_time_override_is_graded_as_the_batch_override]
       postgres:
@@ -7456,6 +7887,22 @@ seeds:
       oracle:
         cells: ["lib:an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan"]
 
+  - name: schema-baseline-before-refusal
+    class: "a run that will be refused (the quality gate, a coded stop after the drift check, an undecodable change) has already replaced the export's stored drift baseline with the schema it observed, so the next run reads no drift against a schema the refused run never delivered"
+    history: "2026-11-23 - Oracle CDC a-change-older-than-an-alter cell under PostgreSQL state: the anchor run stored ID,V, the next run under the default warn policy rewrote it to ID,V,W and only then LogMiner refused with RIVET_SOURCE_CDC_UNDECODABLE; the rig oracle graded the changed export_schema row a resume-point leftover; RED on main by the batch cells below"
+    scope: source
+    switch: schema-baseline-before-refusal
+    engines:
+      postgres:
+        cells: [a_refused_single_run_leaves_the_stored_baseline_as_it_found_it_pg, a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_pg, pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it, "lib:a_run_that_never_ends_clean_leaves_the_stored_baseline_untouched"]
+      mysql:
+        cells: [a_refused_single_run_leaves_the_stored_baseline_as_it_found_it_mysql, a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_mysql, mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it, "lib:a_run_that_never_ends_clean_leaves_the_stored_baseline_untouched"]
+      mssql:
+        cells: [a_refused_single_run_leaves_the_stored_baseline_as_it_found_it_mssql, a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_mssql, mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it, "lib:a_run_that_never_ends_clean_leaves_the_stored_baseline_untouched"]
+      oracle:
+        cells: [a_refused_single_run_leaves_the_stored_baseline_as_it_found_it_oracle, a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_oracle, a_change_older_than_an_alter_is_refused_by_code_oracle, "lib:a_run_that_never_ends_clean_leaves_the_stored_baseline_untouched"]
+      mongo:
+        cells: ["lib:a_run_that_never_ends_clean_leaves_the_stored_baseline_untouched"]
   - name: doctor-probe-fixed-temp-path
     class: "`rivet doctor` stages its destination write-probe at one temp path shared by every process, so a parallel doctor removes the file between another's write and copy and reports `[FAIL] Destination ... No such file or directory (os error 2)`"
     history: "2026-11-24 - gate cell sec_keyword_value_credentials, 12 parallel doctors with separate local destinations: 81 of 720 runs failed, 0 of 60 serial; RED on main: parallel_destination_probes_on_separate_local_destinations_all_succeed fails 857 of 1800 probes"
@@ -7495,3 +7942,140 @@ seeds:
           - "lib:a_date32_inside_a_list_that_chrono_cannot_name_is_refused_not_written_as_an_empty_string"
           - "lib:a_microsecond_timestamp_chrono_cannot_name_is_refused_not_written_as_an_empty_cell"
           - "lib:a_microsecond_timestamp_inside_a_list_that_chrono_cannot_name_is_refused_not_written_as_an_empty_string"
+
+  - name: value-refusal-text-remedy
+    class: "a value refusal prescribes a `columns:` text declaration that the override table then refuses, so the remedy it names cannot be followed"
+    history: "2026-11-25 - owner decision on refusal-gap group C: a PostgreSQL date, time, timestamp or array column declared text was refused as an unread pair, so the infinity, 24:00:00 and multi-dimensional-array refusals had no working remedy"
+    scope: source
+    switch: value-refusal-text-remedy
+    engines:
+      postgres:
+        cells:
+          - the_remedy_of_a_value_refusal_delivers_the_server_text_postgres
+          - "lib:a_temporal_or_array_declared_text_is_projected_and_nothing_else_is"
+          - a_text_declared_column_loads_into_clickhouse_as_the_server_text
+          - a_text_declared_column_loads_into_bigquery_as_the_server_text
+      mysql:
+        na: "a MySQL date, time and datetime are read as text already and refuse nothing a text declaration would recover; the PostgreSQL text projection does not run"
+      mssql:
+        na: "the patched PostgreSQL text projection does not run on SQL Server, whose XML refusal is an unmapped type, not a value refusal (open defect, 2026-11-25: `columns: text` over XML is refused as an override mismatch)"
+      mongo:
+        na: "a MongoDB export has no PostgreSQL text projection, and its values have no refusal that a text declaration recovers"
+      oracle:
+        na: "the patched PostgreSQL text projection does not run on Oracle; a NUMBER of 1E125 is refused by number_text and a text declaration does not recover it (open question)"
+
+  - name: cdc-leg-text-declaration
+    class: "a CDC baseline leg that declares text over a PostgreSQL date, time, timestamp or array column delivers the server text while the change stream renders the same cell in its own form, so one `__changes` log holds two spellings"
+    history: "2026-11-25 - verifier on the group C text remedy: broadening the override table made the baseline leg accept a text declaration the stream renders differently; main refused it before any write"
+    scope: source
+    switch: cdc-leg-text-declaration
+    engines:
+      postgres:
+        cells:
+          - a_pending_baseline_declared_text_over_a_server_text_column_is_refused_and_its_remedy_delivers_postgres
+      mysql:
+        na: "a MySQL baseline leg reads date and time as text already; the PostgreSQL text projection the guard names does not run"
+      mssql:
+        na: "the guard is PostgreSQL only; a SQL Server CDC baseline leg has no server text projection"
+      mongo:
+        na: "a MongoDB export has no PostgreSQL text projection"
+      oracle:
+        na: "the guard is PostgreSQL only; an Oracle CDC baseline leg has no server text projection"
+
+  - name: text-declared-temporal-cursor
+    class: "an incremental cursor_column declared text over a date or timestamp lands as text, whose order is not its order in time, and the cursor admission lets it through"
+    history: "2026-11-25 - verifier on the group C text remedy: the override table now reads a temporal column as text, so cursor_renders admitted a Utf8 cursor over it"
+    scope: source
+    switch: text-declared-temporal-cursor
+    engines:
+      postgres:
+        cells:
+          - a_temporal_cursor_declared_text_is_refused_on_every_command_postgres
+      mysql:
+        na: "a MySQL temporal column is not read through a server text projection; its text declaration is refused as an override mismatch"
+      mssql:
+        na: "a SQL Server temporal column is not read through a server text projection"
+      mongo:
+        na: "a MongoDB export has no PostgreSQL text projection"
+      oracle:
+        na: "an Oracle temporal column is not read through a server text projection"
+  - name: clickhouse-uuid-lands-as-bytes
+    class: "a ClickHouse load lands a uuid column as `FixedString(16)` raw bytes where ClickHouse has a native `UUID`"
+    history: "owner decision 2026-11-22 (types topic): the ledger carried clickhouse defect rows for PG UUID, PG UUID[] and MSSQL UNIQUEIDENTIFIER (ADR-0038 CP1); RED on main 2026-11-22 (the cells below)"
+    scope: source
+    switch: clickhouse-uuid-lands-as-bytes
+    engines:
+      postgres:
+        cells:
+          - a_postgres_uuid_and_uuid_array_load_into_clickhouse_as_native_uuid
+          - a_postgres_cdc_uuid_column_loads_into_clickhouse_as_native_uuid
+          - "lib:json_lands_as_its_parquet_type_and_uuid_native_also_inside_an_array"
+          - "lib:a_part_with_uuid_columns_is_converted_and_one_without_is_untouched"
+      mssql:
+        cells:
+          - a_sql_server_uniqueidentifier_loads_into_clickhouse_as_native_uuid
+          - a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid
+      mysql:
+        na: "MySQL has no uuid column type; a `columns:` override reaches the same shared column_type (lib:json_lands_as_its_parquet_type_and_uuid_native_also_inside_an_array) and the type ledger holds no uuid row for it"
+      oracle:
+        na: "Oracle has no uuid column type and the type ledger holds no uuid row for it; the shared column_type is graded by the postgres and mssql cells"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no uuid column reaches the ClickHouse typed loader"
+  - name: mssql-clr-udt-unlabelled
+    class: "a SQL Server geometry, geography or hierarchyid column is delivered as the hex of its CLR serialization with no `rivet.text_form` label, so the form the warehouse holds is not named and the recovery of the bytes is not discoverable"
+    history: "owner decision 2026-11-27 (geometry/geography keep today's hex, gain the label and the documented remedy); RED on main 2026-11-27 (the cells below)"
+    scope: source
+    switch: mssql-clr-udt-unlabelled
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value
+          - a_cdc_capture_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value
+          - "lib:a_clr_udt_column_carries_the_hex_bytes_label_on_both_mapping_paths"
+      postgres:
+        na: "PostgreSQL has no CLR UDT; a PostGIS geometry is delivered by the PostgreSQL text projection, not a serialization this label names"
+      mysql:
+        na: "MySQL spatial columns are delivered as hex_wkb, already labelled (mysql_spatial cells in live_mysql_spatial.rs)"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no CLR UDT exists"
+      oracle:
+        na: "Oracle SDO_GEOMETRY is refused by code, not delivered as bytes"
+  - name: mssql-sql-variant-unlabelled
+    class: "a SQL Server sql_variant column is delivered as the text of its value with no `rivet.text_form` label, so the form the warehouse holds is not named and a reader cannot tell the text from a native string"
+    history: "found 2026-11-28 beside the CLR UDT label (mssql-clr-udt-unlabelled); RED on main 2026-11-28 (the cells below)"
+    scope: source
+    switch: mssql-sql-variant-unlabelled
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - "lib:a_sql_variant_column_carries_the_server_text_label_on_both_mapping_paths"
+      postgres:
+        na: "PostgreSQL has no sql_variant type; its server_text columns are labelled by the PostgreSQL text projection"
+      mysql:
+        na: "MySQL has no sql_variant type, so no variant text exists to label; its own text forms (a time beyond 24 hours as time_beyond_day, a spatial column as hex_wkb) are labelled by the MySQL type mapping"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no sql_variant exists"
+      oracle:
+        na: "Oracle has no sql_variant type, so no variant text exists to label; its own column types are labelled by the Oracle text projection"
+  - name: schema-drift-label-migration-repeats
+    class: "a column whose baseline type already equals the labelled type is migrated on every run, so every later run of a sql_variant export prints the false INFO 'is now delivered as server_text; the baseline did not record it that way' and rewrites the baseline, exit 0"
+    history: "found 2026-11-28 by a rivet-verifier pass on the sql_variant label: a stored Utf8 always equals the arrow of a String rivet type, and sql_variant is the first String-typed ServerText; RED on the PR head 2026-11-28 (the second run of each cell below)"
+    scope: source
+    switch: schema-drift-label-migration-repeats
+    engines:
+      mssql:
+        cells:
+          - a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type
+          - a_cdc_snapshot_of_rows_present_before_the_first_run_labels_sql_variant_on_both_legs
+          - "lib:a_string_server_text_column_is_migrated_once_and_silent_after"
+      postgres:
+        na: "no PostgreSQL server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+      mysql:
+        na: "no MySQL server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+      mongo:
+        na: "a MongoDB field is read into its one `document` column; no server_text label migrates"
+      oracle:
+        na: "no Oracle server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"

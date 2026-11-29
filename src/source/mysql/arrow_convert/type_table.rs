@@ -228,7 +228,7 @@ fn table() -> Vec<Case> {
         case(
             "date",
             of(MYSQL_TYPE_DATE, BIN, 10, none, 0),
-            "date | Date32 | native | compatible | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "date | Date32 | native | compatible | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "time",
@@ -243,22 +243,22 @@ fn table() -> Vec<Case> {
         case(
             "datetime",
             of(MYSQL_TYPE_DATETIME, BIN, 19, none, 0),
-            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "datetime (DATETIME2 wire)",
             of(MYSQL_TYPE_DATETIME2, BIN, 19, none, 0),
-            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "timestamp",
             of(MYSQL_TYPE_TIMESTAMP, BIN, 19, none, 0),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "timestamp (TIMESTAMP2 wire)",
             of(MYSQL_TYPE_TIMESTAMP2, BIN, 19, none, 0),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "bit(1)",
@@ -278,7 +278,7 @@ fn table() -> Vec<Case> {
         case(
             "geometry",
             of(MYSQL_TYPE_GEOMETRY, BIN, 0, none, 0),
-            "unsupported(unknown) | - | unsupported | unsupported | reads bool,int16,int32,int64,uint64,float32,float64,decimal(18,2),decimal(50,2),date,time(microsecond),timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,binary,json,uuid,enum,interval,list<int32>,unsupported(x)",
+            "unsupported(geometry) | Utf8 | text:hex_wkb | logical_string | reads string,binary,unsupported(x)",
         ),
         case(
             "null",

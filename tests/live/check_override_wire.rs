@@ -11,6 +11,11 @@ fn check_and_run_refuse_alike(rig: Rig, name: &str) -> String {
 
 /// The run and both `check` spellings refuse `rig`'s export by `want`; returns the run's stderr.
 pub(crate) fn check_and_run_refuse_alike_by(rig: Rig, name: &str, want: Refused<'_>) -> String {
+    check_and_run_refuse_alike_of(&rig, name, want)
+}
+
+/// The run and both `check` spellings refuse the export of `rig`, which stays usable; returns the run's stderr.
+pub(crate) fn check_and_run_refuse_alike_of(rig: &Rig, name: &str, want: Refused<'_>) -> String {
     let run = rig.run_args(&["--export", name]);
     assert_refused(&run, want);
     assert_refused(&rig.cli(&["check", "--export", name]), want);
@@ -559,14 +564,15 @@ fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_th
     );
 }
 
+/// A NULL literal column is refused by `check` like the run. Open defect: check reads its wire type as binary and exits 0.
 #[test]
-#[ignore = "live: mysql"]
-fn a_column_without_an_arrow_type_is_refused_by_check_like_the_run_mysql() {
+#[ignore = "live+gate-only: mysql"]
+fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
     require_alive(LiveService::Mysql);
     let name = unique_name("unmapped_my");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&name)
-        .query("SELECT ST_GeomFromText('POINT(1 1)') AS g")
+        .query("SELECT 1 AS id, NULL AS g")
         .mode("full")
         .dest_path(out.path().to_path_buf());
     unmapped_column_is_refused_like_the_run(rig, &name, "g");
@@ -694,17 +700,4 @@ fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_
     csv_column_is_delivered_like_check(rig, &name, "D", "timestamp_ns", |l| {
         l == "2024-01-01T10:30:00.000000000"
     });
-}
-
-#[test]
-#[ignore = "live: mssql"]
-fn a_column_without_an_arrow_type_is_refused_by_check_like_the_run_mssql() {
-    require_alive(LiveService::Mssql);
-    let name = unique_name("unmapped_ms");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mssql_batch(&name)
-        .query("SELECT CAST('<a/>' AS XML) AS x")
-        .mode("full")
-        .dest_path(out.path().to_path_buf());
-    unmapped_column_is_refused_like_the_run(rig, &name, "x");
 }
