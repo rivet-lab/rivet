@@ -1210,7 +1210,7 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
         }
     }
     assert_eq!(
-        deciding, 12,
-        "ten PostgreSQL rows, DATETIME2, DATETIMEOFFSET"
+        deciding, 15,
+        "ten PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
     );
 }
