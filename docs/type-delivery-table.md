@@ -8,7 +8,7 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 77 | 26 | 2 | 0 |
+| postgres | 103 | 0 | 2 | 0 |
 | mysql | 45 | 37 | 0 | 0 |
 | mssql | 25 | 30 | 0 | 0 |
 | oracle | 17 | 40 | 0 | 0 |
@@ -56,9 +56,22 @@ No cell is empty.
 | postgres | `UUID[]` | `List(arrow.uuid)` | `exact` | `Array(Nullable(UUID))` | `ARRAY<STRUCT<item BYTES>>` | `ARRAY` |
 | postgres | `BYTEA[]` | `List(Binary)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item BYTES>>` | `ARRAY` |
 | postgres | `NUMERIC[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `INTEGER` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| postgres | `NUMERIC(38,10)` | `Decimal128(38, 10)` | `exact` | `Nullable(Decimal(38, 10))` | `BIGNUMERIC` | `NUMBER(38,10)` |
+| postgres | `NUMERIC(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
+| postgres | `NUMERIC(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `NUMBER(38,38)` |
+| postgres | `NUMERIC(76,0)` | `Decimal256(76, 0)` | `exact` | `Nullable(Decimal(76, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | postgres | `NUMERIC(1000,0)` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `NUMERIC(5,2)` | `Decimal128(5, 2)` | `exact` | `Nullable(Decimal(5, 2))` | `NUMERIC` | `NUMBER(5,2)` |
+| postgres | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `BPCHAR` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `CHARACTER VARYING(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `NAME` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `"char"` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `TIME(3)` | `Time64(µs)` | `exact` | `Nullable(Decimal(18, 6))` | `TIME` | `TIME` |
 | postgres | `TIMETZ` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `TIMESTAMP(0)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| postgres | `TIMESTAMP(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
 | postgres | `MACADDR` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MACADDR8` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT(8)` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -82,6 +95,7 @@ No cell is empty.
 | postgres | `TSRANGE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `TSTZRANGE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `INT4MULTIRANGE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `OID` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
 | postgres | `REGCLASS` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `REGTYPE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `XID` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -90,14 +104,25 @@ No cell is empty.
 | postgres | `PG_LSN` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `TID` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `rivet_pair` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `rivet_posint` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| postgres | `SMALLINT[]` | `List(Int16)` | `exact` | `Array(Nullable(Int16))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `BIGINT[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `BOOLEAN[]` | `List(Boolean)` | `exact` | `Array(Nullable(Bool))` | `ARRAY<STRUCT<item BOOL>>` | `ARRAY` |
+| postgres | `REAL[]` | `List(Float32)` | `exact` | `Array(Nullable(Float32))` | `ARRAY<STRUCT<item FLOAT64>>` | `ARRAY` |
 | postgres | `NUMERIC(10,2)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `VARCHAR(10)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `CHAR(5)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `JSON[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `JSONB[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `INTERVAL[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `OID[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `rivet_status[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `INET[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MONEY[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `INT4RANGE[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `POINT[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT(5)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT VARYING[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| postgres | 26 matrix-only rows: `INTEGER`, `NUMERIC(38,10)`, `NUMERIC(38,0)`, `NUMERIC(38,38)`, `NUMERIC(76,0)`, `NUMERIC(5,2)`, `CHAR(10)`, `BPCHAR`, `CHARACTER VARYING(10)`, `NAME`, `TIME(3)`, `TIMESTAMP(0)`, `TIMESTAMP(3)`, `OID`, `rivet_posint`, `SMALLINT[]`, `BIGINT[]`, `BOOLEAN[]`, `REAL[]`, `VARCHAR(10)[]`, `CHAR(5)[]`, `JSON[]`, `JSONB[]`, `INTERVAL[]`, `OID[]`, `rivet_status[]` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
 | mysql | `VARCHAR(200)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `VARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `DECIMAL(18,2)` | `Decimal128(18, 2)` | `exact` | `Nullable(Decimal(18, 2))` | `NUMERIC` | `NUMBER(18,2)` |

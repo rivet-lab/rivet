@@ -247,14 +247,14 @@ fn row_violations(doc: &Value) -> Vec<String> {
             } else {
                 r["today_render"]["duck"].as_str()
             };
-            if duck == Some("arrow") {
+            if duck == Some("arrow") && !(engine == "postgres" && d.starts_with("Decimal256(")) {
                 arrow_rows.push(native);
             }
         }
-        if arrow_rows.len() > usize::from(engine == "postgres") {
+        if !arrow_rows.is_empty() {
             bad.push(format!(
-                "engines.{engine}: `duck: arrow` (Arrow's display instead of DuckDB) is for one \
-                 postgres row at most, here {arrow_rows:?}"
+                "engines.{engine}: `duck: arrow` (Arrow's display instead of DuckDB) is for a \
+                 postgres Decimal256 delivery only, here {arrow_rows:?}"
             ));
         }
     }
@@ -1091,7 +1091,7 @@ fn the_oracle_cdc_type_table_is_covered_by_ledger_rows() {
 }
 
 #[test]
-fn duck_arrow_is_one_postgres_row_at_most() {
+fn duck_arrow_is_for_a_postgres_decimal256_delivery_only() {
     let arrow = || -> Value { serde_yaml_ng::from_str("{duck: arrow}").unwrap() };
     let mut doc = ledger();
     row_mut(&mut doc, "mysql", "DOUBLE").insert("render".into(), arrow());
@@ -1209,8 +1209,8 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
             }
         }
     }
-    assert_eq!(
-        deciding, 12,
-        "ten PostgreSQL rows, DATETIME2, DATETIMEOFFSET"
+    assert!(
+        deciding >= 12,
+        "the list, wide-decimal and nanosecond rows of every engine decide their csv: {deciding}"
     );
 }

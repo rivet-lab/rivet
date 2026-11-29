@@ -41,8 +41,17 @@ pub fn round_micros(s: &str) -> String {
     t.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
-/// An ISO 8601 duration (`P1Y2M3DT4H5M6.5S`) or DuckDB's interval text (`1 year 2 months 3 days 04:05:06.5`) as `<months>m<days>d<micros>us`.
+/// An interval, or a JSON array of them, as `<months>m<days>d<micros>us` (an array keeps its shape, a null element stays null).
 pub fn canon_interval(s: &str) -> String {
+    if s.starts_with('[') {
+        let list: Vec<Option<String>> =
+            serde_json::from_str(s).unwrap_or_else(|e| panic!("{s}: {e}"));
+        let canon: Vec<Option<String>> = list
+            .iter()
+            .map(|e| e.as_deref().map(canon_interval))
+            .collect();
+        return serde_json::to_string(&canon).unwrap();
+    }
     let (mut months, mut days, mut micros) = (0i64, 0i64, 0i64);
     let secs = |v: &str| -> i64 {
         let (neg, v) = v.strip_prefix('-').map_or((false, v), |r| (true, r));
