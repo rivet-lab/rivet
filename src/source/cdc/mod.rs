@@ -1348,7 +1348,7 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// An integer override over a numeric, float or text column, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1366,8 +1366,11 @@ pub(crate) fn refuse_by_override_table(
                     T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
-            ) || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
-                && seeded!("mysql-spatial-override-raw-bytes", false, true))
+            ) || matches!(target, T::Json)
+                && crate::types::override_table::is_never_json_mapping(m)
+                && seeded!("json-override-skips-cdc-routing", false, true)
+                || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
+                    && seeded!("mysql-spatial-override-raw-bytes", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
         })
         .collect();
@@ -3552,6 +3555,31 @@ mod override_table_tests {
             .expect("a string override is not the table's pair");
         super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
+    }
+
+    fn column(native: &str, t: RivetType) -> TypeMapping {
+        TypeMapping::from_source(&SourceColumn::simple("v", native, true), t)
+    }
+
+    fn routed(m: TypeMapping, target: RivetType) -> bool {
+        let mut src = TableSource(vec![m.clone()]);
+        super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+    }
+
+    /// A json override goes to the batch table over a type whose text is never JSON and over a MySQL TIME, and over nothing else.
+    #[test]
+    fn a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json() {
+        let time =
+            column("time", RivetType::String).with_text(crate::types::TextForm::TimeBeyondDay);
+        assert!(routed(column("date", RivetType::Date), RivetType::Json));
+        assert!(routed(time.clone(), RivetType::Json));
+        assert!(!routed(column("date", RivetType::Date), RivetType::Text));
+        assert!(!routed(time, RivetType::Text));
+        assert!(!routed(column("int", RivetType::Int32), RivetType::Json));
+        assert!(!routed(
+            column("varchar", RivetType::String),
+            RivetType::Json
+        ));
     }
 }
 

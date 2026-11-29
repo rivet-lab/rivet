@@ -147,12 +147,12 @@ fn table() -> Vec<Case> {
         case(
             "uuid",
             of(&Type::UUID),
-            "uuid | FixedSizeBinary(16) | native | exact | reads string,json,uuid",
+            "uuid | FixedSizeBinary(16) | native | exact | reads string,uuid",
         ),
         case(
             "interval",
             of(&Type::INTERVAL),
-            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,json,interval",
+            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,interval",
         ),
         case(
             "numeric(18,2) (catalog hint)",

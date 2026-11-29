@@ -228,7 +228,7 @@ fn table() -> Vec<Case> {
         case(
             "date",
             of(MYSQL_TYPE_DATE, BIN, 10, none, 0),
-            "date | Date32 | native | compatible | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "date | Date32 | native | compatible | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "time",
@@ -243,22 +243,22 @@ fn table() -> Vec<Case> {
         case(
             "datetime",
             of(MYSQL_TYPE_DATETIME, BIN, 19, none, 0),
-            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "datetime (DATETIME2 wire)",
             of(MYSQL_TYPE_DATETIME2, BIN, 19, none, 0),
-            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "timestamp",
             of(MYSQL_TYPE_TIMESTAMP, BIN, 19, none, 0),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "timestamp (TIMESTAMP2 wire)",
             of(MYSQL_TYPE_TIMESTAMP2, BIN, 19, none, 0),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | compatible | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "bit(1)",
