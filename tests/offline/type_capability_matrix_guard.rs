@@ -502,7 +502,6 @@ const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
     "postgres:INET",
     "postgres:CIDR",
-    "postgres:NUMERIC(38,38) (Snowflake)",
 ]; // ratchet-pin: end
 
 /// The fields a ledger row may carry.
@@ -1131,17 +1130,33 @@ fn a_today_render_is_exempt_by_the_delivery_it_grades_not_the_declared_one() {
     assert_eq!(bad.len(), 1, "{bad:?}");
 }
 
+/// The ledger with a synthetic defect leg on postgres NUMERIC(38,38) snowflake, the fixture the leg-defect tests edit.
+fn ledger_with_leg_defect() -> Value {
+    let mut doc = ledger();
+    leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake").insert(
+        "defect".into(),
+        "2026-11-29: synthetic leg-defect fixture for the guard tests".into(),
+    );
+    doc
+}
+
 #[test]
 fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
-    let mut doc = ledger();
+    let mut doc = ledger_with_leg_defect();
     let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
     leg.insert("today".into(), "NUMBER(38,0)".into());
     let bad = leg_violations(&doc);
-    let want = "engines.postgres.rows[NUMERIC(38,38)].snowflake.today: `NUMBER(38,0)`, `rivet load` builds `NUMBER(38,38)`";
+    let want = "engines.postgres.rows[NUMERIC(38,38)].snowflake.today: `NUMBER(38,0)`, `rivet load` builds `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`";
     assert!(bad.iter().any(|b| b == want), "{bad:?}");
     let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
-    leg.insert("today".into(), "NUMBER(38,38)".into());
-    leg.insert("type".into(), "NUMBER(38,38)".into());
+    leg.insert(
+        "today".into(),
+        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+    );
+    leg.insert(
+        "type".into(),
+        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+    );
     let bad = leg_violations(&doc);
     assert!(
         bad.iter().any(|b| b.contains("the target must differ")),
@@ -1164,7 +1179,7 @@ fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
         "FLOAT",
         "NUMBER(38,0)",
     ] {
-        let mut doc = ledger();
+        let mut doc = ledger_with_leg_defect();
         let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
         leg.insert("type".into(), target.into());
         let bad = leg_violations(&doc);
@@ -1180,12 +1195,15 @@ fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
         !bad.iter().any(|b| b.contains("is neither the resolver's")),
         "the ledger's own refusal leg: {bad:?}"
     );
-    let mut doc = ledger();
+    let mut doc = ledger_with_leg_defect();
     let row = row_mut(&mut doc, "postgres", "NUMERIC(38,38)");
     row.insert("today_delivery".into(), "Float64".into());
     let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
     leg.insert("today".into(), "FLOAT".into());
-    leg.insert("type".into(), "NUMBER(38,38)".into());
+    leg.insert(
+        "type".into(),
+        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+    );
     let bad = leg_violations(&doc);
     assert!(
         !bad.iter().any(|b| b.contains("is neither the resolver's")),

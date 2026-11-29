@@ -8,7 +8,7 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 103 | 0 | 3 | 0 |
+| postgres | 103 | 0 | 2 | 0 |
 | mysql | 82 | 0 | 0 | 0 |
 | mssql | 25 | 30 | 0 | 0 |
 | oracle | 17 | 40 | 0 | 0 |
@@ -59,7 +59,7 @@ No cell is empty.
 | postgres | `INTEGER` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
 | postgres | `NUMERIC(38,10)` | `Decimal128(38, 10)` | `exact` | `Nullable(Decimal(38, 10))` | `BIGNUMERIC` | `NUMBER(38,10)` |
 | postgres | `NUMERIC(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
-| postgres | `NUMERIC(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`; today `NUMBER(38,38)` (defect) |
+| postgres | `NUMERIC(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | postgres | `NUMERIC(76,0)` | `Decimal256(76, 0)` | `exact` | `Nullable(Decimal(76, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | postgres | `NUMERIC(1000,0)` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `NUMERIC(5,2)` | `Decimal128(5, 2)` | `exact` | `Nullable(Decimal(5, 2))` | `NUMERIC` | `NUMBER(5,2)` |

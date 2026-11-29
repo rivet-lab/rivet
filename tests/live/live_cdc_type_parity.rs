@@ -2219,10 +2219,10 @@ fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
     );
 }
 
-/// A decimal(38,38) is refused by the Snowflake resolver, whose scale tops at 37. Open defect: the resolver builds NUMBER(38,38) and the warehouse rejects it at load.
+/// A decimal(38,38) is refused by the Snowflake resolver, whose scale tops at 37.
 #[test]
-#[ignore = "live+gate-only: resolver open defect, no stand"]
-fn open_defect_a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
+#[ignore = "resolver-only, no stand"]
+fn a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
     use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
     use rivet::types::{RivetType, derive_fidelity};
     let rivet_type = RivetType::Decimal {
