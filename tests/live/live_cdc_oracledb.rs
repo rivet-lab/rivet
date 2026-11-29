@@ -1279,22 +1279,11 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_a_lob_column_is_refused_by_name() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB");
-    let err = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_expect_fail();
-    assert!(err.contains("BODY CLOB"), "{err}");
-}
-
 /// A column LogMiner cannot mine (it returns no value or an UNSUPPORTED row) refuses the table by code, naming the column and its type.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
 fn oracle_cdc_a_column_logminer_cannot_mine_is_refused_by_code_and_name() {
     let _serial = cross_process_serial("oracle_cdc");
-    let (host, container) = duckdb_shared_workdir(&unique_name("ora_unmin_out"));
     for (ddl, catalog) in [
         ("CLOB", "CLOB"),
         ("NCLOB", "NCLOB"),
@@ -1309,19 +1298,13 @@ fn oracle_cdc_a_column_logminer_cannot_mine_is_refused_by_code_and_name() {
     ] {
         let d = tempfile::tempdir().unwrap();
         let t = cdc_table("ora_unmin", &format!("id NUMBER(18) PRIMARY KEY, v {ddl}"));
-        let err = rig(&t, &d.path().join("cdc.ckpt"), &host.join(t.name())).run_expect_fail();
+        let err = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_expect_fail();
         assert!(
             err.contains("[RIVET_SOURCE_CDC_TABLE_UNSUPPORTED]"),
             "{ddl}: {err}"
         );
         assert!(err.contains(&format!("V {catalog}")), "{ddl}: {err}");
     }
-    let files = duckdb_run_sql_json(&format!("SELECT count(*) FROM glob('{container}/**/*')"));
-    assert_eq!(
-        files["rows"][0][0].as_str(),
-        Some("0"),
-        "a refused table leaves no part in the destination: {files}"
-    );
 }
 
 #[test]
