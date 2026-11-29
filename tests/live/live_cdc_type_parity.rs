@@ -794,6 +794,18 @@ fn canon_interval_reads_both_renderings_alike() {
         assert_eq!(canon_interval(iso), canon_interval(duck), "{iso} vs {duck}");
     }
     assert_ne!(canon_interval("P1M"), canon_interval("1 day"));
+    assert_eq!(
+        canon_interval(r#"["P1D","PT2H",null]"#),
+        canon_interval(r#"["1 day","02:00:00",null]"#)
+    );
+    assert_ne!(
+        canon_interval(r#"["P1D"]"#),
+        canon_interval(r#"["P1D","PT2H"]"#)
+    );
+    assert_ne!(
+        canon_interval(r#"["P1D",null]"#),
+        canon_interval(r#"["P1D"]"#)
+    );
 }
 
 /// Column names `c0..` of the ledger rows.
@@ -2204,5 +2216,28 @@ fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
         "{} ledger violations:\n{}",
         bad.len(),
         bad.join("\n")
+    );
+}
+
+/// A decimal(38,38) is refused by the Snowflake resolver, whose scale tops at 37. Open defect: the resolver builds NUMBER(38,38) and the warehouse rejects it at load.
+#[test]
+#[ignore = "live+gate-only: resolver open defect, no stand"]
+fn open_defect_a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
+    use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
+    use rivet::types::{RivetType, derive_fidelity};
+    let rivet_type = RivetType::Decimal {
+        precision: 38,
+        scale: 38,
+    };
+    let spec = ExportTarget::Snowflake.resolve_column(TargetInput {
+        column_name: "c",
+        rivet_type: &rivet_type,
+        arrow_type: None,
+        fidelity: derive_fidelity(&rivet_type),
+    });
+    assert!(
+        spec.status == TargetStatus::Fail,
+        "snowflake resolver: decimal(38,38) is built as {}, scale tops at 37",
+        spec.target_type
     );
 }

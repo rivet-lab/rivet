@@ -240,12 +240,18 @@ fn row_violations(doc: &Value) -> Vec<String> {
             for key in ["render", "today_render"] {
                 bad.extend(render_violations(&engine, &at, &r[key]));
             }
-            let duck = if r["today_render"].is_null() {
-                r["render"]["duck"].as_str().or(renders[d]["duck"].as_str())
+            let (duck, rendered) = if r["today_render"].is_null() {
+                (
+                    r["render"]["duck"].as_str().or(renders[d]["duck"].as_str()),
+                    d,
+                )
             } else {
-                r["today_render"]["duck"].as_str()
+                (
+                    r["today_render"]["duck"].as_str(),
+                    r["today_delivery"].as_str().unwrap_or(d),
+                )
             };
-            if duck == Some("arrow") && !d.starts_with("Decimal256(") {
+            if duck == Some("arrow") && !rendered.starts_with("Decimal256(") {
                 arrow_rows.push(native);
             }
         }
@@ -378,6 +384,14 @@ fn canonical_decimal64(t: &str) -> String {
     }
 }
 
+/// Whether a defect leg's `type` is the one refusal the resolver emits (a registered code) or the type it builds for the row's own delivery.
+fn defect_target_known(forms: &BTreeSet<String>, leg: &str, delivery: &str, got: &str) -> bool {
+    match got.strip_prefix("refuse:") {
+        Some(code) => got == LOAD_UNMAPPED && rivet::error::codes::ALL.iter().any(|c| c.id == code),
+        None => expected_leg(leg, forms, delivery) == got,
+    }
+}
+
 /// Every delivering row whose `clickhouse`, `bigquery` or `snowflake` leg is absent or names a type the resolver does not build for its delivery (and, on a `known_defect` row, for its `today_delivery`).
 fn leg_violations(doc: &Value) -> Vec<String> {
     let forms = keys(doc, "forms");
@@ -396,10 +410,29 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                     ));
                     continue;
                 };
+                if !r[leg]["defect"].is_null() {
+                    if !defect_target_known(&forms, leg, d, got) {
+                        bad.push(format!(
+                            "{at}.type: `{got}` is neither the resolver's registered refusal `{LOAD_UNMAPPED}` nor the type `rivet load` builds for this row's delivery"
+                        ));
+                    }
+                    let built =
+                        expected_leg(leg, &forms, r["today_delivery"].as_str().unwrap_or(d));
+                    match r[leg]["today"].as_str() {
+                        Some(today) if today != built => bad.push(format!(
+                            "{at}.today: `{today}`, `rivet load` builds `{built}`"
+                        )),
+                        Some(today) if got == today => bad.push(format!(
+                            "{at}.type: `{got}` is what `rivet load` builds today, the target must differ"
+                        )),
+                        _ => {}
+                    }
+                    continue;
+                }
                 if got != want {
                     bad.push(format!("{at}.type: `{got}`, `rivet load` builds `{want}`"));
                 }
-                if r["known_defect"].is_null() || !r[leg]["defect"].is_null() {
+                if r["known_defect"].is_null() {
                     continue;
                 }
                 let Some(td) = r["today_delivery"].as_str() else {
@@ -469,6 +502,7 @@ const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
     "postgres:INET",
     "postgres:CIDR",
+    "postgres:NUMERIC(38,38) (Snowflake)",
 ]; // ratchet-pin: end
 
 /// The fields a ledger row may carry.
@@ -1080,6 +1114,85 @@ fn duck_arrow_is_for_a_decimal256_delivery_only() {
     assert!(bad[0].starts_with("engines.mysql:") && bad[1].starts_with("engines.postgres:"));
 }
 
+#[test]
+fn a_today_render_is_exempt_by_the_delivery_it_grades_not_the_declared_one() {
+    let mut doc = ledger();
+    let row = row_mut(&mut doc, "postgres", "NUMERIC(76,0)");
+    row.insert("known_defect".into(), "x".into());
+    row.insert("today_delivery".into(), "Float64".into());
+    row.insert(
+        "today_render".into(),
+        serde_yaml_ng::from_str("{duck: arrow}").unwrap(),
+    );
+    let bad: Vec<String> = row_violations(&doc)
+        .into_iter()
+        .filter(|b| b.contains("duck: arrow"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
+    let mut doc = ledger();
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "NUMBER(38,0)".into());
+    let bad = leg_violations(&doc);
+    let want = "engines.postgres.rows[NUMERIC(38,38)].snowflake.today: `NUMBER(38,0)`, `rivet load` builds `NUMBER(38,38)`";
+    assert!(bad.iter().any(|b| b == want), "{bad:?}");
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "NUMBER(38,38)".into());
+    leg.insert("type".into(), "NUMBER(38,38)".into());
+    let bad = leg_violations(&doc);
+    assert!(
+        bad.iter().any(|b| b.contains("the target must differ")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
+    for target in [
+        "refuse:RIVET_NO_SUCH_CODE",
+        "refuse:RIVET_CONFIG_NO_EXPORTS",
+        "refuse:RIVET_LOAD_WAREHOUSE_REJECTED",
+        "refuse:",
+        "NUMBER(38,99)",
+        "garbage",
+        "BOOLEAN",
+        "TEXT",
+        "VARIANT",
+        "FLOAT",
+        "NUMBER(38,0)",
+    ] {
+        let mut doc = ledger();
+        let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+        leg.insert("type".into(), target.into());
+        let bad = leg_violations(&doc);
+        assert!(
+            bad.iter().any(|b| b.contains(&format!(
+                ".snowflake.type: `{target}` is neither the resolver's registered refusal"
+            ))),
+            "{target}: {bad:?}"
+        );
+    }
+    let bad = leg_violations(&ledger());
+    assert!(
+        !bad.iter().any(|b| b.contains("is neither the resolver's")),
+        "the ledger's own refusal leg: {bad:?}"
+    );
+    let mut doc = ledger();
+    let row = row_mut(&mut doc, "postgres", "NUMERIC(38,38)");
+    row.insert("today_delivery".into(), "Float64".into());
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "FLOAT".into());
+    leg.insert("type".into(), "NUMBER(38,38)".into());
+    let bad = leg_violations(&doc);
+    assert!(
+        !bad.iter().any(|b| b.contains("is neither the resolver's")),
+        "{bad:?}"
+    );
+}
+
 const FIDELITY: &str = "docs/cdc-type-fidelity-matrix.yaml";
 
 /// Every disagreement between the ledger's known_defect rows and the `known_defect:` lists of the CDC fidelity matrix.
@@ -1237,7 +1350,7 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
         }
     }
     assert_eq!(
-        deciding, 15,
-        "ten PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
+        deciding, 27,
+        "twenty-two PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
     );
 }
