@@ -140,27 +140,27 @@ fn table() -> Vec<Case> {
         case(
             "datetime",
             of(ColumnType::Datetime, None),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC)",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "datetime4 (smalldatetime)",
             of(ColumnType::Datetime4, None),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC)",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "datetimen",
             of(ColumnType::Datetimen, None),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC)",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "datetime2 (no catalog hint)",
             of(ColumnType::Datetime2, None),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC)",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "datetimeoffsetn (datetimeoffset)",
             of(ColumnType::DatetimeOffsetn, None),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC)",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
         ),
         case(
             "bigvarbin (varbinary)",
@@ -210,17 +210,17 @@ fn table() -> Vec<Case> {
         case(
             "ssvariant (sql_variant)",
             of(ColumnType::SSVariant, None),
-            "string | Utf8 | native | exact | reads string,json,uuid",
+            "string | Utf8 | text:server_text | logical_string | reads string,json,uuid",
         ),
         case(
             "udt",
             of(ColumnType::Udt, None),
-            "string | Utf8 | native | exact | reads string,json,uuid",
+            "string | Utf8 | text:hex_bytes | logical_string | reads string,json,uuid",
         ),
         case(
             "xml",
             of(ColumnType::Xml, None),
-            "unsupported(xml) | - | unsupported | unsupported | reads bool,int16,int32,int64,uint64,float32,float64,decimal(18,2),decimal(50,2),date,time(microsecond),timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,binary,json,uuid,enum,interval,list<int32>,unsupported(x)",
+            "string | Utf8 | native | exact | reads string,json,uuid",
         ),
         case(
             "decimaln(18,2) (catalog hint)",

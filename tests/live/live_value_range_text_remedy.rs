@@ -171,7 +171,7 @@ fn text_remedy_lands(e: SqlEngine, kind: WarehouseKind, family: &Family) {
     };
     declared.run_ok();
     w.load(&declared);
-    let (landed, landed_type) = w.texts(&table, "id", "v");
+    let (landed, landed_type) = w.texts_and_type(&table, "id", "v");
     assert!(
         landed_type.to_lowercase().contains("string")
             || landed_type.to_lowercase().contains("text")

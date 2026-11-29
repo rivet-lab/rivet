@@ -140,9 +140,8 @@ def sql(engine: str, url: str, stmt: str) -> core.Proc:
     return p
 
 
-def exec_all(engine: str, url: str, stmts: list[str], image: str = "") -> None:
-    """Run statements on the source; SQL Server waits for its capture job; raises on the first refusal."""
-    before = cdc._mssql_max_lsn(url) if engine == "mssql" else ""
+def exec_all(engine: str, url: str, stmts: list[str], image: str = "", leg: str = "", t: str = "", n: int = 0) -> None:
+    """Run statements on the source; SQL Server then waits for the change row of the last write of `leg`; raises on the first refusal."""
     if engine == "mysql" and image:
         p = sql(engine, url, f"SET SESSION binlog_row_image = {image}; " + " ".join(s + ";" for s in stmts))
         if not p.ok:
@@ -152,8 +151,10 @@ def exec_all(engine: str, url: str, stmts: list[str], image: str = "") -> None:
             p = sql(engine, url, s + ";")
             if not p.ok:
                 raise RuntimeError(f"{engine} refused `{s[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
-    if engine == "mssql":
-        cdc._wait_mssql_captured(url, before)
+    if engine == "mssql" and leg:
+        op, row_id, _ = expected(leg, n)[-1]
+        if not cdc._wait_mssql_captured(url, f"dbo_{t}", op, row_id):
+            raise RuntimeError(f"the capture job did not harvest the {leg} leg's last change ({op} id={row_id})")
 
 
 def capture_on(engine: str, url: str, t: str) -> list[str]:
@@ -294,7 +295,7 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             if missing:
                 out.append(Result(cell, DELIVERED, EMPTY, f"{len(missing)} of {len(exp)} change rows not delivered, e.g. {missing[:3]}"))
                 continue
-            nulled, wrong = [], []
+            nulled, wrong, wrong_vals = [], [], []
             run = leg_run(leg)
             zeros = 0
             for op, i, k in exp:
@@ -305,13 +306,14 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
                     nulled.append(f"{op or 'snapshot'}:{i}:{lit(c, k)}")
                 elif v == WRONG:
                     wrong.append(f"{op or 'snapshot'}:{i}:{lit(c, k)}->{seen[(op, i)].get(key)!r}")
+                    wrong_vals.append((lit(c, k), seen[(op, i)].get(key)))
             if zeros:
                 total = zero_nulls_by_run(engine, c, u, n, seen)[run]
                 if unwarned := nsn.zero_date_unwarned(total, nsn.warned_counts(p.out).get(key, 0)):
                     nulled.append(unwarned)
             if nulled:
                 out.append(Result(cell, DELIVERED, NULLED, f"{len(nulled)} non-NULL values delivered as NULL, e.g. {nulled[:3]}", fidelity=fid))
-            elif wrong and fid in ("lossy", "logical_string", "unsupported"):
+            elif wrong and nsn.excused_by_fidelity(engine, wrong_vals, fid, c.native, u.target):
                 out.append(Result(cell, nsn.DECLARED, "", f"{len(wrong)} values changed under fidelity {fid}", fidelity=fid))
             elif wrong:
                 out.append(Result(cell, DELIVERED, WRONG, f"{len(wrong)} values changed under fidelity {fid or '?'}, e.g. {wrong[:3]}", fidelity=fid))
@@ -358,10 +360,10 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
 
     try:
         each("snapshot")
-        exec_all(engine, dml_url, dml(engine, cols, t, n), image)
+        exec_all(engine, dml_url, dml(engine, cols, t, n), image, "delete", t, n)
         each("stream")
         for kind in ddl_kinds():
-            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), image)
+            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), image, kind, t, n)
             each(kind)
     except RuntimeError as e:
         note = f"the round's source DML was refused: {e}"[:300]
@@ -386,18 +388,28 @@ def groups(cols: list[Col]) -> list[list[Col]]:
     return [whole[g:g + GROUP] for g in range(0, len(whole), GROUP)] + [[c] for c in cols if c not in whole]
 
 
+FINE_FRACTION = re.compile(r"^(DATETIME2|DATETIMEOFFSET)$|^TIMESTAMP\([789]\)")
+FINE_TARGETS = ("timestamp", "timestamp_tz")
+
+
 def rounds(engine: str, cols: list[Col]) -> list[tuple[list[Col], list[Unit], str]]:
-    """(columns, units, row image) rounds: per column group the `none` units in every format and one override unit per family representative and target on Parquet; MySQL adds every non-default row image; a column whose CDC verdict is a refusal is a round of its own."""
+    """(columns, units, row image) rounds: per column group the `none` units in every format and one override unit per family representative and target on Parquet, plus the timestamp and timestamp_tz units of every fine-fraction native type that is not a representative; MySQL adds every non-default row image; a column whose CDC verdict is a refusal is a round of its own."""
     ax = nsn.axes()
     cap = UNITS_PER_ROUND.get(engine, 64)
     seen: set[str] = set()
+    fine_seen: set[str] = set()
     out = []
     for group in groups(cols):
         units = [Unit("none", None, f) for f in ax["formats"]]
         for c in group:
+            fine = FINE_FRACTION.search(c.native) is not None
             if c.family not in seen and not stops_alone(c):
                 seen.add(c.family)
+                fine_seen |= {c.native} if fine else set()
                 units += [Unit(t, c, "parquet") for t in ax["targets"] if t != "none"]
+            elif fine and c.native not in fine_seen and not stops_alone(c):
+                fine_seen.add(c.native)
+                units += [Unit(t, c, "parquet") for t in FINE_TARGETS if t in ax["targets"]]
         out += [(group, units[k:k + cap], "") for k in range(0, len(units), cap)]
     if engine == "mysql":
         default = nsn.sql("mysql", CDC_STAND["mysql"], "SELECT @@global.binlog_row_image;").out
@@ -532,6 +544,30 @@ def self_test() -> None:
     assert agree_on_code([snap, held])[1] is held, "a leg that carries another class keeps it"
     split = Result(snap.cell, REFUSED, nsn.SPLIT, "", "RIVET_A")
     assert agree_on_code([split, ins])[1].klass == CDC_DIFFERS, "a snapshot leg graded a check split still fixes the code its stream legs must carry"
+    fine = Col("t00", "DATETIME2", "Timestamp", "other", ("'2000-01-01 00:00:00.1234567'",))
+
+    def report(fidelity: str) -> core.Proc:
+        return core.Proc(["rivet"], 0, json.dumps({"columns": [{"column": "t00", "fidelity": fidelity}]}) + "\n", "", gated=False)
+
+    def fine_graded(fidelity: str, delivered: str, target: str = "timestamp") -> list[Result]:
+        rows = [{"id": i, "__op": op or None, "t00": delivered} for leg in legs() for op, i, _ in expected(leg, 1)]
+        nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "t00": "TIMESTAMP" if target == "timestamp" else "TIMESTAMP WITH TIME ZONE", "__op": "VARCHAR"}, rows, 1)
+        try:
+            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, {k: ok for k in ("snapshot", "stream", *ddl_kinds())}, {"snapshot": report(fidelity)}, d, "")
+        finally:
+            nsn.read_parts = saved
+
+    honest = fine_graded("lossy", "2000-01-01 00:00:00.123456")
+    assert nsn.DECLARED in {r.verdict for r in honest} and {r.klass for r in honest} == {""}, [(r.cell, r.verdict, r.klass) for r in honest]
+    assert {r.klass for r in fine_graded("lossy", "2000-01-01 00:00:00.123456+00", "timestamp_tz")} == {""}, "the cut value read as a zoned instant is declared"
+    for harm in ("2000-01-01 05:00:00.123456", "1999-01-01 00:00:00.123456", "1970-01-01 00:00:00", "2000-01-01 00:00:00.123457"):
+        assert WRONG in {r.klass for r in fine_graded("lossy", harm)}, f"a lossy column does not excuse {harm}"
+    assert WRONG in {r.klass for r in fine_graded("lossy", "2000-01-01 05:00:00.123456+00", "timestamp_tz")}, "a shifted zoned value is WRONG_VALUE under lossy"
+    assert WRONG in {r.klass for r in fine_graded("exact", "2000-01-01 00:00:00.123456")} and not any(r.verdict == nsn.DECLARED for r in fine_graded("exact", "2000-01-01 00:00:00.123456")), "a truncated stream value under fidelity exact is WRONG_VALUE"
+    date_c, ns9 = Col("t01", "DATE", "Timestamp", "other", ("DATE '2000-01-01'",)), Col("t02", "TIMESTAMP(9)", "Timestamp", "other", ("TIMESTAMP '2000-01-01 00:00:00.123456789'",))
+    ns9z = Col("t03", "TIMESTAMP(9) WITH TIME ZONE", "Timestamp", "other", ("TIMESTAMP '2000-01-01 00:00:00.123456789 +00:00'",))
+    reps = {(u.col.native, u.target) for _, units, _ in rounds("oracle", [date_c, ns9, ns9z]) for u in units if u.col is not None}
+    assert {("TIMESTAMP(9)", "timestamp"), ("TIMESTAMP(9)", "timestamp_tz"), ("TIMESTAMP(9) WITH TIME ZONE", "timestamp"), ("TIMESTAMP(9) WITH TIME ZONE", "timestamp_tz"), ("DATE", "timestamp")} <= reps and ("TIMESTAMP(9)", "text") not in reps, reps
     value_stop = nsn._proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `e00` holds 1.1234567890123456789")
     stated = core.Proc(["rivet"], 0, json.dumps({"columns": [{"column": "E00", "fidelity": "lossy", "warnings": ["refused at run (RIVET_SOURCE_VALUE_UNREPRESENTABLE)"]}]}), "", gated=False)
     rs = grade_unit("mysql", Unit("float8", exact_c, "parquet"), [exact_c], 1, {"snapshot": value_stop}, {"snapshot": stated}, d, "")
@@ -556,6 +592,23 @@ def self_test() -> None:
     finally:
         globals()["run_round"] = saved_round
     assert asked == [(7, ["e00"], [none, units[1]]), (8, ["e01"], [none, units[2]])] and [x.cell for x in solo] == ["e00", "e01"], asked
+    waits, real_wait, real_sql = [], cdc._wait_mssql_captured, globals()["sql"]
+    cdc._wait_mssql_captured = lambda url, ci, op, row_id: waits.append((ci, op, row_id)) or bool(row_id != 2002)
+    globals()["sql"] = lambda *_a, **_k: nsn._proc(0)
+    try:
+        exec_all("mssql", "u", ["x"], "", "removed", "t", 3)
+        exec_all("mssql", "u", ["x"], "", "delete", "t", 3)
+        exec_all("mssql", "u", ["x"])
+        exec_all("postgres", "u", ["x"], "", "removed", "t", 3)
+        assert waits == [("dbo_t", "insert", 2003), ("dbo_t", "delete", 3)], f"a leg waits for the change row of its last write: {waits}"
+        try:
+            exec_all("mssql", "u", ["x"], "", "type_changed", "t", 3)
+        except RuntimeError as e:
+            assert "type_changed" in str(e), e
+        else:
+            raise AssertionError("a change row that never lands is a refusal, not a graded run")
+    finally:
+        cdc._wait_mssql_captured, globals()["sql"] = real_wait, real_sql
     shutil.rmtree(d, ignore_errors=True)
     print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}")
 
