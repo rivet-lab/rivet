@@ -131,7 +131,7 @@ fn ledger(engine: &str) -> Ledger {
 /// `render.duck` for a type DuckDB cannot read exactly (Decimal256 reads as DOUBLE, ADR-0038 CP11).
 const ARROW: &str = "arrow";
 
-/// The `declarable` matrix-only row `native` of `engine` as the column a `columns: {C: timestamp}` override delivers: Timestamp(µs), the digits past the sixth cut.
+/// The ledger row `native` of `engine` as the column a `columns: {C: timestamp}` override delivers: Timestamp(µs), the digits past the sixth cut.
 #[cfg(feature = "oracle")]
 fn declared_timestamp_row(engine: &str, native: &str) -> Row {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
@@ -141,10 +141,8 @@ fn declared_timestamp_row(engine: &str, native: &str) -> Row {
         .as_sequence()
         .unwrap_or_else(|| panic!("engines.{engine}.rows is not a list"))
         .iter()
-        .find(|r| {
-            r["native_type"].as_str() == Some(native) && r["declarable"].as_bool() == Some(true)
-        })
-        .unwrap_or_else(|| panic!("engines.{engine}: no `declarable` row {native}"));
+        .find(|r| r["native_type"].as_str() == Some(native))
+        .unwrap_or_else(|| panic!("engines.{engine}: no ledger row {native}"));
     Row {
         native: native.to_string(),
         sample: r["sample"]
@@ -392,7 +390,7 @@ fn naive_ts(delivery: &str) -> bool {
 /// The session time zone of the warehouse leg that reads naive timestamps as ClickHouse's own text.
 const CH_SESSION_TZ: &str = "Asia/Tokyo";
 
-/// The loaded view as DuckDB reads it, re-typed to each row's delivery (text from the bytes a ClickHouse `String` travels as, UUID from `FixedString(16)`, time of day from its decimal seconds, a naive timestamp from Parquet's UTC, or with `as_text` from ClickHouse's own text under a non-UTC session); a column `ns` names keeps every digit as text.
+/// The loaded view as DuckDB reads it, re-typed to each row's delivery (text from the bytes a ClickHouse `String` travels as, UUID from its text, time of day from its decimal seconds, a naive timestamp from Parquet's UTC, or with `as_text` from ClickHouse's own text under a non-UTC session); a column `ns` names keeps every digit as text.
 fn warehouse_relation(
     rows: &[Row],
     w: &Warehouse,
@@ -407,8 +405,10 @@ fn warehouse_relation(
         .zip(columns(rows))
         .enumerate()
         .filter_map(|(k, (r, c))| {
-            if naive(r) {
+            if naive(r) || r.delivery == "arrow.uuid" {
                 Some(format!("toString({c}) AS {c}"))
+            } else if r.delivery == "List(arrow.uuid)" {
+                Some(format!("arrayMap(x -> toString(x), {c}) AS {c}"))
             } else if ns_ts(k) {
                 Some(format!("toString({c}, 'UTC') AS {c}"))
             } else {
@@ -437,10 +437,7 @@ fn warehouse_relation(
             } else if d == "List(Utf8)" {
                 format!("list_transform({c}, x -> decode(x))")
             } else if d == "List(arrow.uuid)" {
-                format!(
-                    "list_transform({c}, x -> CAST(regexp_replace(lower(hex(x)), \
-                     '^(.{{8}})(.{{4}})(.{{4}})(.{{4}})(.{{12}})$', '\\1-\\2-\\3-\\4-\\5') AS UUID))"
-                )
+                format!("list_transform({c}, x -> CAST(decode(x) AS UUID))")
             } else if d == "List(Time64(µs))" {
                 format!(
                     "list_transform({c}, x -> TIME '00:00:00' + to_microseconds(CAST(x * 1000000 AS BIGINT)))"
@@ -448,10 +445,7 @@ fn warehouse_relation(
             } else if d.starts_with("List(Timestamp(") && !d.contains(',') {
                 format!("list_transform({c}, x -> CAST(x AS TIMESTAMP))")
             } else if d == "arrow.uuid" {
-                format!(
-                    "CAST(regexp_replace(lower(hex({c})), \
-                     '^(.{{8}})(.{{4}})(.{{4}})(.{{4}})(.{{12}})$', '\\1-\\2-\\3-\\4-\\5') AS UUID)"
-                )
+                format!("CAST(decode({c}) AS UUID)")
             } else if naive(r) {
                 format!("CAST(decode({c}) AS TIMESTAMP)")
             } else if naive_ts(d) {
@@ -2147,24 +2141,18 @@ fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
     let _serial = cross_process_serial("oracle_cdc");
     const DECLARED: &str = "TIMESTAMP(9)";
     let mut lg = ledger("oracle");
+    let declared_at = lg.rows.len();
     lg.rows.push(declared_timestamp_row("oracle", DECLARED));
     let t = crate::live_cdc_oracledb::cdc_table(
         "ledger_ora",
         &columns_ddl(&lg.rows, "id NUMBER(10) PRIMARY KEY"),
     );
-    let declared_cols: Vec<String> = lg
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.native == DECLARED)
-        .map(|(i, _)| format!("C{i}: timestamp"))
-        .collect();
+    let declared = format!("columns: {{C{declared_at}: timestamp}}");
     assert_eq!(
-        declared_cols.len(),
-        1,
-        "exactly one {DECLARED} column is declared `timestamp`"
+        lg.rows.iter().filter(|r| r.native == DECLARED).count(),
+        2,
+        "the ledger's undeclared {DECLARED} text column and the declared one are both graded"
     );
-    let declared = format!("columns: {{{}}}", declared_cols.join(", "));
     let cdc = Rig::oracle_cdc(t.name())
         .cdc_line("initial: snapshot")
         .export_line(&declared);

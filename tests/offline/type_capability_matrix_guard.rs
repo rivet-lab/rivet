@@ -239,15 +239,6 @@ fn row_violations(doc: &Value) -> Vec<String> {
                      behaviour; refusal is not an ADR target"
                 ));
             }
-            if !r["declarable"].is_null()
-                && (r["declarable"].as_bool() != Some(true)
-                    || !r["delivery"].is_null()
-                    || !r["refuses"].is_string())
-            {
-                bad.push(format!(
-                    "{at}: `declarable` is `true` on a matrix-only row with `refuses`"
-                ));
-            }
             for key in ["render", "today_render"] {
                 bad.extend(render_violations(&engine, &at, &r[key]));
             }
@@ -462,10 +453,6 @@ const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
     "postgres:INET",
     "postgres:CIDR",
-    "postgres:UUID (ClickHouse)",
-    // 2026-11-22: eight array rows left this list, a NULL array is refused at the ClickHouse load (RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE); UUID[] keeps its FixedString(16) defect.
-    "postgres:UUID[] (ClickHouse)",
-    "mssql:UNIQUEIDENTIFIER (ClickHouse)",
 ]; // ratchet-pin: end
 
 /// A row that never delivers carries `na:` dated and without `delivery`; an engine with no delivering row needs it on every row.
@@ -503,11 +490,10 @@ fn na_violations(at: &str, r: &Value, engine_delivers: bool) -> Vec<String> {
 }
 
 /// The fields a ledger row may carry.
-const ROW_KEYS: [&str; 19] = [
+const ROW_KEYS: [&str; 18] = [
     "native_type",
     "sample",
     "delivery",
-    "declarable",
     "render",
     "known_defect",
     "today_render",
@@ -797,7 +783,7 @@ fn a_known_defect_without_today_delivery_is_refused() {
     row_mut(&mut doc, "postgres", "INET")
         .remove("today_delivery")
         .unwrap();
-    row_mut(&mut doc, "mssql", "UNIQUEIDENTIFIER")
+    row_mut(&mut doc, "postgres", "CIDR")
         .get_mut("clickhouse")
         .and_then(Value::as_mapping_mut)
         .unwrap()

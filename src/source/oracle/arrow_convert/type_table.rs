@@ -118,57 +118,57 @@ fn table() -> Vec<Case> {
         case(
             "date",
             of(OraKind::Date, "date", 0, 0),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp(0)",
             of(OraKind::Timestamp, "timestamp", 0, 0),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp(6)",
             of(OraKind::Timestamp, "timestamp", 0, 6),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp(9)",
             of(OraKind::Timestamp, "timestamp", 0, 9),
-            "timestamp(microsecond) | Timestamp(µs) | native | lossy | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp(microsecond) | Utf8 | text:iso_timestamp_nanos | logical_string | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp_tz(6)",
             of(OraKind::TimestampTz, "timestamp_tz", 0, 6),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp_tz(9)",
             of(OraKind::TimestampTz, "timestamp_tz", 0, 9),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | lossy | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Utf8 | text:iso_timestamp_nanos | logical_string | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp_ltz(6)",
             of(OraKind::TimestampLtz, "timestamp_ltz", 0, 6),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "timestamp_ltz(9)",
             of(OraKind::TimestampLtz, "timestamp_ltz", 0, 9),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | lossy | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string,json",
+            "timestamp_tz(microsecond,UTC) | Utf8 | text:iso_timestamp_nanos | logical_string | reads date,timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "interval day to second(6)",
             of(OraKind::IntervalDs, "interval_ds", 0, 6),
-            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,json,interval",
+            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,interval",
         ),
         case(
             "interval day to second(9)",
             of(OraKind::IntervalDs, "interval_ds", 0, 9),
-            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,json,interval",
+            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,interval",
         ),
         case(
             "interval year to month",
             of(OraKind::IntervalYm, "interval_ym", 0, 0),
-            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,json,interval",
+            "interval | Utf8 | text:iso8601_duration | logical_string | reads string,interval",
         ),
         case(
             "varchar2",
