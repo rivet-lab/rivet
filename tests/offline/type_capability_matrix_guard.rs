@@ -177,6 +177,11 @@ fn row_violations(doc: &Value) -> Vec<String> {
             bad.extend(cdc_violations(&at, r));
             bad.extend(csv_violations(&at, r));
             bad.extend(na_violations(&at, r, delivers));
+            if engine == "mssql" && d == "server_text" && r["render"]["server"].is_null() {
+                bad.push(format!(
+                    "{at}: a `server_text` row needs `render.server`: DuckDB's SQL Server scanner cannot read the column raw"
+                ));
+            }
             for key in r.as_mapping().into_iter().flat_map(|m| m.keys()) {
                 let key = key.as_str().unwrap_or("");
                 if !ROW_KEYS.contains(&key) {
@@ -903,6 +908,20 @@ fn an_edge_listed_twice_or_with_an_unknown_key_is_refused() {
     for want in ["is listed twice", "`bigquerry:` is not an edge field"] {
         assert!(bad.iter().any(|b| b.contains(want)), "{want}: {bad:?}");
     }
+}
+
+#[test]
+fn an_mssql_server_text_row_without_a_server_render_is_refused() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "mssql", "SQL_VARIANT")
+        .remove("render")
+        .unwrap();
+    let bad = row_violations(&doc);
+    assert!(
+        bad.iter()
+            .any(|b| b.contains("rows[SQL_VARIANT]") && b.contains("needs `render.server`")),
+        "{bad:?}"
+    );
 }
 
 #[test]

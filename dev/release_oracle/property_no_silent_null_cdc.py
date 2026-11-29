@@ -164,7 +164,7 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     if engine == "oracle":
         return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {t} TO c##rivetcdc"]
     if engine == "mssql":
-        return [f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
+        return ["EXEC sys.sp_configure 'max text repl size (B)', -1; RECONFIGURE", f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
 
 
