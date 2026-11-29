@@ -496,10 +496,10 @@ exports as exactly two columns:
 Each BSON type is a value inside `document`, not a column of its own: the ledger
 (`docs/type-capability-matrix.yaml`, `engines.mongo`) carries one row per BSON type, every one
 `delivery: arrow.json`, and the release gate reads the value of each back from the blob in batch,
-in CDC and after `rivet load`.
+in CDC and after `rivet load`; the 16 MB document is graded in CDC and after `rivet load` only.
 
 Per-field typing is deferred to the warehouse (`PARSE_JSON` → `VARIANT` on
-Snowflake, native `JSON` on BigQuery / DuckDB). This is lossless and
+Snowflake, native `JSON` on BigQuery / DuckDB, `Nullable(String)` on ClickHouse). This is lossless and
 schema-drift-proof: a new field in a document never breaks a load. Schema
 inference / auto-discovery into typed columns is deliberately out of OSS scope.
 CDC (change streams) emits the same two-column shape prefixed with the

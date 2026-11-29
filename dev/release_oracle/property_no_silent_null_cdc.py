@@ -36,6 +36,7 @@ CDC_STAND = {
 DML_STAND = {"oracle": nsn.STAND["oracle"]}
 STAND_DROPPED = re.compile(r"DPY-600[05]|Listener refused|Login timeout|Lost connection|Can't connect", re.I)
 MONGO_LEGS = (("snapshot", ""), ("update", "update"), ("delete", "delete"), ("insert", "insert"))
+MONGO_TOUCH = {"nsn_touched": 1}
 GROUP = 8
 UNITS_PER_ROUND = {"postgres": 8}
 WORKERS = 6
@@ -437,14 +438,14 @@ def attributed(engine: str, r: int, group: list[Col], units: list[Unit], image: 
 
 
 def mongo_leg_bad(op: str, rows: list[dict], n: int) -> list[tuple[str, str]]:
-    """(class, detail) of one Mongo change-stream leg among all delivered rows: n changes of kind `op`, each `_id` once, every `document` graded as batch grades it."""
+    """(class, detail) of one Mongo change-stream leg among all delivered rows: n changes of kind `op`, each `_id` once and carrying its own document, every `document` graded as batch grades it, an update's document carrying the write."""
     from . import type_matrix as tm
 
     mine = [r for r in rows if (r.get("__op") or "") == op]
     if len(mine) != n:
         return [(EMPTY, f"{len(mine)} of {n} `{op or 'snapshot'}` changes delivered")]
     bad: list[tuple[str, str]] = []
-    known = {d["n"] for d in (*tm.mongo_grid()[0], *tm.mongo_long()[0])}
+    n_of = {str(d["_id"]): d["n"] for d in (*tm.mongo_grid()[0], *tm.mongo_long()[0])}
     if len({r.get("_id") for r in mine}) != n:
         bad.append((WRONG, "an `_id` was delivered twice or not at all"))
     for r in mine if op != "delete" else []:
@@ -452,15 +453,17 @@ def mongo_leg_bad(op: str, rows: list[dict], n: int) -> list[tuple[str, str]]:
             doc = json.loads(r["document"]) if isinstance(r.get("document"), str) else None
         except ValueError:
             doc = None
-        if doc is None or "n" not in doc:
+        if not isinstance(doc, dict) or "n" not in doc:
             bad.append((NULLED, f"change {r.get('_id')} delivered a NULL, unreadable or n-less document"))
             continue
         if type(doc["n"]) is not int:
             bad.append((WRONG, f"change {r.get('_id')} delivered `n` as {doc['n']!r}, not the plain number batch delivers"))
             continue
-        if doc["n"] not in known:
-            bad.append((WRONG, f"change {r.get('_id')} delivered `n` {doc['n']}, a document the grid never wrote"))
+        if n_of.get(str(r.get("_id"))) != doc["n"]:
+            bad.append((WRONG, f"change {r.get('_id')} delivered the document of `n` {doc['n']}, not the grid's document for that `_id`"))
             continue
+        if op == "update" and any(type(doc.get(k)) is not int or doc[k] != v for k, v in MONGO_TOUCH.items()):
+            bad.append((WRONG, f"change {r.get('_id')} is an update whose document does not carry the write {MONGO_TOUCH}"))
         bad += tm.mongo_grid_verdict(r["document"], doc["n"], stream=True)
     return bad
 
@@ -480,7 +483,7 @@ def mongo_write(url: str, leg: str, docs: list[dict]) -> None:
     with MongoClient(url, serverSelectionTimeoutMS=5000) as client:
         coll = client.get_default_database()[nsn.TABLE]
         if leg == "update":
-            coll.update_many({}, {"$set": {"nsn_touched": 1}})
+            coll.update_many({}, {"$set": MONGO_TOUCH})
         elif leg == "delete":
             coll.delete_many({})
         elif leg in ("snapshot", "insert") and docs:
@@ -570,10 +573,14 @@ def verify_no_silent_null_cdc(led: Ledger) -> None:
         led.ok(f"{engine}: {len(results)} cdc cells in {time.time() - t0:.0f}s")
 
 
-def mongo_self_test() -> None:
-    """Grade the Mongo leg grader: a faithful change passes, a lost field, a wrong op, a missing change and a repeated `_id` fail."""
-    from bson import json_util
-
+def mongo_self_test() -> bool:
+    """Grade the Mongo leg grader: a faithful change passes, a lost field, a wrong op, a missing change, a repeated or foreign `_id`, a mistyped `n` and an update that did not land fail; False when bson is not installed."""
+    exp = yaml.safe_load(mongo_cdc_config(Path("/x"), "csv"))["exports"][0]
+    assert exp["mode"] == "cdc" and exp["cdc"]["checkpoint"] == "/x/cdc.ckpt" and exp["destination"]["path"] == "/x/out", exp
+    try:
+        from bson import json_util
+    except ImportError:
+        return False
     from . import type_matrix as tm
 
     docs = tm.mongo_grid()[0]
@@ -588,13 +595,18 @@ def mongo_self_test() -> None:
     dropped = [{**rows[0], "document": wired({k: v for k, v in first.items() if k != lost_name})}, *rows[1:]]
     assert any(k == NULLED for k, _ in mongo_leg_bad("insert", dropped, len(docs))), "a field the stream dropped is NULLED"
     assert any(k == NULLED for k, _ in mongo_leg_bad("insert", [{**rows[0], "document": None}, *rows[1:]], len(docs))), "a NULL document is NULLED"
-    for odd in ({"$numberInt": "1"}, 987654):
+    for odd in ({"$numberInt": "1"}, 987654, 1.0, True):
         moved = [{**rows[0], "document": wired({**first, "n": odd})}, *rows[1:]]
         assert any(k == WRONG for k, _ in mongo_leg_bad("insert", moved, len(docs))), f"an `n` of {odd!r} is no document the grid wrote"
+    swapped = [{**rows[0], "document": rows[1]["document"]}, *rows[1:]]
+    assert any(k == WRONG and "not the grid's document" in d for k, d in mongo_leg_bad("insert", swapped, len(docs))), "a document delivered under another document's `_id` is wrong"
+    landed = [{**r, "__op": "update", "document": wired({**d, **MONGO_TOUCH})} for r, d in zip(rows, docs)]
+    assert mongo_leg_bad("update", landed, len(docs)) == [], "an update that landed owes nothing"
+    stale = [{**r, "__op": "update"} for r in rows]
+    assert any(k == WRONG and "does not carry the write" in d for k, d in mongo_leg_bad("update", stale, len(docs))), "an update whose document is the pre-image did not land"
     gone = [{"_id": r["_id"], "__op": "delete", "document": None} for r in rows]
     assert mongo_leg_bad("delete", gone, len(docs)) == [], "a delete carries no document to grade"
-    exp = yaml.safe_load(mongo_cdc_config(Path("/x"), "csv"))["exports"][0]
-    assert exp["mode"] == "cdc" and exp["cdc"]["checkpoint"] == "/x/cdc.ckpt" and exp["destination"]["path"] == "/x/out", exp
+    return True
 
 
 def self_test() -> None:
@@ -743,9 +755,9 @@ def self_test() -> None:
             raise AssertionError("a change row that never lands is a refusal, not a graded run")
     finally:
         cdc._wait_mssql_captured, globals()["sql"] = real_wait, real_sql
-    mongo_self_test()
+    mongo_ran = mongo_self_test()
     shutil.rmtree(d, ignore_errors=True)
-    print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}")
+    print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}; mongo grader {'ran' if mongo_ran else 'NOT RUN (no pymongo)'}")
 
 
 def main() -> int:
