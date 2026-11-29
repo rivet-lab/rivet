@@ -2164,6 +2164,58 @@ mod tests {
         );
     }
 
+    /// A server that answers 401 with the request it got does not put the Basic credential in the printed error.
+    #[test]
+    fn an_echoed_basic_credential_is_not_printed() {
+        use base64::Engine as _;
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim_end().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = v.trim().parse().unwrap();
+                }
+                head.push_str(line.trim_end());
+                head.push_str(" | ");
+            }
+            reader.read_exact(&mut vec![0u8; length]).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+                head.len()
+            )
+            .unwrap();
+        });
+        let password = "Cq3a9e1f07b2c4d85@:/?#&\u{c9}zZk6b1d0c7e9a2f4";
+        unsafe { std::env::set_var("RIVET_CH_ECHO_TEST_PASSWORD", password) };
+        let loader = ClickhouseLoader::new(
+            &format!("http://{addr}"),
+            "d",
+            "rivet",
+            "RIVET_CH_ECHO_TEST_PASSWORD",
+            crate::config::DestinationConfig::default(),
+        );
+        let shown = crate::redact::redact_error(&loader.query_once("SELECT 1").unwrap_err());
+        let sent = base64::engine::general_purpose::STANDARD.encode(format!("rivet:{password}"));
+        assert!(
+            shown.to_lowercase().contains("authorization: basic"),
+            "{shown}"
+        );
+        assert!(!shown.contains(&sent[..16]), "{shown}");
+        assert!(!shown.contains(&sent[sent.len() - 16..]), "{shown}");
+    }
+
     /// An empty `X-ClickHouse-Query-Id` names no statement.
     #[test]
     fn an_empty_query_id_names_no_statement() {
