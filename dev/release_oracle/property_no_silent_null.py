@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from uuid import UUID
 from zoneinfo import ZoneInfo
-from decimal import Context, Decimal, InvalidOperation, localcontext
+from decimal import ROUND_HALF_DOWN, Context, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 import yaml
@@ -649,16 +649,23 @@ _INTERVAL_TERM = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*([a-z]+)", re.I)
 
 def _micros(v: str) -> int:
     """Microseconds of a decimal seconds text."""
-    return int(Decimal(v) * 1_000_000)
+    return _round_half_down(Decimal(v) * 1_000_000)
+
+
+def _round_half_down(x: Decimal) -> int:
+    """A decimal rounded to the nearest whole number, a tie toward zero."""
+    return int(x.quantize(Decimal(1), rounding=ROUND_HALF_DOWN))
 
 
 def _unit_key(n: Decimal, unit: tuple[int, int, int]) -> tuple[int, int, int]:
-    """A decimal count of one interval unit as (months, days, microseconds), a fraction carried into the next smaller field the way PostgreSQL does."""
+    """A decimal count of one interval unit as (months, days, microseconds): a year rounds to whole months (a tie to even) and carries nothing into days, a fraction of a month becomes 30-day days, a fraction of a day becomes microseconds rounded to nearest (a tie toward zero)."""
+    if unit == (12, 0, 0):
+        return int((n * 12).to_integral_value()), 0, 0
     months = n * unit[0]
     whole_months = int(months)
     days = n * unit[1] + (months - whole_months) * 30
     whole_days = int(days)
-    return whole_months, whole_days, int(n * unit[2] + (days - whole_days) * 86_400_000_000)
+    return whole_months, whole_days, _round_half_down(n * unit[2] + (days - whole_days) * 86_400_000_000)
 
 
 def interval_key(text: str) -> tuple[int, int, int] | None:
@@ -1423,6 +1430,11 @@ def narrowing_self_test() -> None:
     assert interval_key("1.5 weeks") == interval_key("10 days 12:00:00") == (0, 10, 43_200_000_000)
     assert interval_key("1.5 hours") == interval_key("01:30:00") == (0, 0, 5_400_000_000)
     assert interval_key("-1.5 days") == interval_key("-1 days -12:00:00") == (0, -1, -43_200_000_000)
+    for text, key in (("1.7 years", (20, 0, 0)), ("0.1 years", (1, 0, 0)), ("-0.1 years", (-1, 0, 0)), ("1.01 years", (12, 0, 0)), ("0.05 years", (1, 0, 0)), ("0.125 years", (2, 0, 0)), ("1.5 years", (18, 0, 0)),
+                      ("0.0000007 seconds", (0, 0, 1)), ("-0.0000007 seconds", (0, 0, -1)), ("0.0000015 seconds", (0, 0, 1)),
+                      ("0.25 months", (0, 7, 43_200_000_000)), ("1.75 months", (1, 22, 43_200_000_000)), ("-1.5 months 2.5 days", (-1, -13, 43_200_000_000)),
+                      ("1.5 hours 30 minutes", (0, 0, 7_200_000_000)), ("1 day 1.5 hours", (0, 1, 5_400_000_000)), ("1.5 mins", (0, 0, 90_000_000)), ("2.5 weeks -1.5 days", (0, 16, 0))):
+        assert interval_key(text) == key, f"{text!r} is {key}, read as {interval_key(text)}"
     frac = "'{\"1.5 days\"}'"
     assert same_array("postgres", frac, "INTERVAL[]", "none", ["P1DT12H"]) == "OK", "a fractional-day source is its ISO hours"
     assert same_array("postgres", frac, "INTERVAL[]", "none", ["P1D"]) == WRONG, "a fractional day cut to its whole day is a wrong value"

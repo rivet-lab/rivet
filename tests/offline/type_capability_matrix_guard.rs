@@ -384,18 +384,12 @@ fn canonical_decimal64(t: &str) -> String {
     }
 }
 
-/// Whether a defect leg's `type` is a registered `refuse:CODE` or a type the resolver builds for some delivery of the ledger.
-fn defect_target_known(doc: &Value, forms: &BTreeSet<String>, leg: &str, got: &str) -> bool {
-    if let Some(code) = got.strip_prefix("refuse:") {
-        return rivet::error::codes::ALL.iter().any(|c| c.id == code);
+/// Whether a defect leg's `type` is a registered `refuse:CODE` or the type the resolver builds for the row's own delivery.
+fn defect_target_known(forms: &BTreeSet<String>, leg: &str, delivery: &str, got: &str) -> bool {
+    match got.strip_prefix("refuse:") {
+        Some(code) => rivet::error::codes::ALL.iter().any(|c| c.id == code),
+        None => expected_leg(leg, forms, delivery) == got,
     }
-    keys(doc, "engines").iter().any(|e| {
-        rows(doc, e).iter().any(|(_, r)| {
-            r["delivery"]
-                .as_str()
-                .is_some_and(|d| expected_leg(leg, forms, d) == got)
-        })
-    })
 }
 
 /// Every delivering row whose `clickhouse`, `bigquery` or `snowflake` leg is absent or names a type the resolver does not build for its delivery (and, on a `known_defect` row, for its `today_delivery`).
@@ -417,9 +411,9 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                     continue;
                 };
                 if !r[leg]["defect"].is_null() {
-                    if !defect_target_known(doc, &forms, leg, got) {
+                    if !defect_target_known(&forms, leg, d, got) {
                         bad.push(format!(
-                            "{at}.type: `{got}` is neither a registered `refuse:CODE` (rivet::error::codes::ALL) nor a type `rivet load` builds for any delivery"
+                            "{at}.type: `{got}` is neither a registered `refuse:CODE` (rivet::error::codes::ALL) nor the type `rivet load` builds for this row's delivery"
                         ));
                     }
                     let built =
@@ -1156,12 +1150,17 @@ fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
 }
 
 #[test]
-fn a_leg_defect_target_off_the_registry_and_the_resolver_is_refused() {
+fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
     for target in [
         "refuse:RIVET_NO_SUCH_CODE",
         "refuse:",
         "NUMBER(38,99)",
         "garbage",
+        "BOOLEAN",
+        "TEXT",
+        "VARIANT",
+        "FLOAT",
+        "NUMBER(38,0)",
     ] {
         let mut doc = ledger();
         let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
@@ -1175,8 +1174,11 @@ fn a_leg_defect_target_off_the_registry_and_the_resolver_is_refused() {
         );
     }
     let mut doc = ledger();
+    let row = row_mut(&mut doc, "postgres", "NUMERIC(38,38)");
+    row.insert("today_delivery".into(), "Float64".into());
     let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
-    leg.insert("type".into(), "NUMBER(38,0)".into());
+    leg.insert("today".into(), "FLOAT".into());
+    leg.insert("type".into(), "NUMBER(38,38)".into());
     let bad = leg_violations(&doc);
     assert!(
         !bad.iter().any(|b| b.contains("is neither a registered")),
