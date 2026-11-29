@@ -3417,6 +3417,36 @@ pub(crate) mod tests {
         )
     }
 
+    /// A Snowflake decimal(38,38) is refused by its code before any warehouse write.
+    #[test]
+    fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
+        let rivet_type = crate::types::RivetType::Decimal {
+            precision: 38,
+            scale: 38,
+        };
+        let specs = vec![
+            crate::types::target::ExportTarget::Snowflake.resolve_column(
+                crate::types::target::TargetInput {
+                    column_name: "c",
+                    rivet_type: &rivet_type,
+                    arrow_type: None,
+                    fidelity: crate::types::derive_fidelity(&rivet_type),
+                },
+            ),
+        ];
+        let f = fake_loader(3);
+        let err = run_load(&f, "t", &specs, &uris(), Some(3), None, Ownership::Own).unwrap_err();
+        assert!(err.is::<Refused>(), "{err:#}");
+        assert_eq!(
+            (
+                crate::error::error_code(&err),
+                crate::error::classify_exit(&err)
+            ),
+            (Some("RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED"), 1)
+        );
+        assert!(f.materialized.borrow().is_empty());
+    }
+
     /// Every stop of the whole-table driver before its write names its code, and stays a `Refused`.
     #[test]
     fn each_whole_table_stop_carries_its_code() {
