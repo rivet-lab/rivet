@@ -384,10 +384,10 @@ fn canonical_decimal64(t: &str) -> String {
     }
 }
 
-/// Whether a defect leg's `type` is a registered `refuse:CODE` or the type the resolver builds for the row's own delivery.
+/// Whether a defect leg's `type` is the one refusal the resolver emits (a registered code) or the type it builds for the row's own delivery.
 fn defect_target_known(forms: &BTreeSet<String>, leg: &str, delivery: &str, got: &str) -> bool {
     match got.strip_prefix("refuse:") {
-        Some(code) => rivet::error::codes::ALL.iter().any(|c| c.id == code),
+        Some(code) => got == LOAD_UNMAPPED && rivet::error::codes::ALL.iter().any(|c| c.id == code),
         None => expected_leg(leg, forms, delivery) == got,
     }
 }
@@ -413,7 +413,7 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                 if !r[leg]["defect"].is_null() {
                     if !defect_target_known(&forms, leg, d, got) {
                         bad.push(format!(
-                            "{at}.type: `{got}` is neither a registered `refuse:CODE` (rivet::error::codes::ALL) nor the type `rivet load` builds for this row's delivery"
+                            "{at}.type: `{got}` is neither the resolver's registered refusal `{LOAD_UNMAPPED}` nor the type `rivet load` builds for this row's delivery"
                         ));
                     }
                     let built =
@@ -1153,6 +1153,8 @@ fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
 fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
     for target in [
         "refuse:RIVET_NO_SUCH_CODE",
+        "refuse:RIVET_CONFIG_NO_EXPORTS",
+        "refuse:RIVET_LOAD_WAREHOUSE_REJECTED",
         "refuse:",
         "NUMBER(38,99)",
         "garbage",
@@ -1168,11 +1170,16 @@ fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
         let bad = leg_violations(&doc);
         assert!(
             bad.iter().any(|b| b.contains(&format!(
-                ".snowflake.type: `{target}` is neither a registered `refuse:CODE`"
+                ".snowflake.type: `{target}` is neither the resolver's registered refusal"
             ))),
             "{target}: {bad:?}"
         );
     }
+    let bad = leg_violations(&ledger());
+    assert!(
+        !bad.iter().any(|b| b.contains("is neither the resolver's")),
+        "the ledger's own refusal leg: {bad:?}"
+    );
     let mut doc = ledger();
     let row = row_mut(&mut doc, "postgres", "NUMERIC(38,38)");
     row.insert("today_delivery".into(), "Float64".into());
@@ -1181,7 +1188,7 @@ fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
     leg.insert("type".into(), "NUMBER(38,38)".into());
     let bad = leg_violations(&doc);
     assert!(
-        !bad.iter().any(|b| b.contains("is neither a registered")),
+        !bad.iter().any(|b| b.contains("is neither the resolver's")),
         "{bad:?}"
     );
 }

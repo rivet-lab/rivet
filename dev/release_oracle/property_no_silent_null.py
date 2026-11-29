@@ -658,7 +658,7 @@ def _round_half_down(x: Decimal) -> int:
 
 
 def _unit_key(n: Decimal, unit: tuple[int, int, int]) -> tuple[int, int, int]:
-    """A decimal count of one interval unit as (months, days, microseconds): a year rounds to whole months (a tie to even) and carries nothing into days, a fraction of a month becomes 30-day days, a fraction of a day becomes microseconds rounded to nearest (a tie toward zero)."""
+    """A decimal count of one interval unit as (months, days, microseconds): a year rounds half-even to whole months with no carry into days, a month fraction becomes 30-day days, a day fraction becomes microseconds; microseconds round to nearest, a tie toward zero."""
     if unit == (12, 0, 0):
         return int((n * 12).to_integral_value()), 0, 0
     months = n * unit[0]
@@ -1431,7 +1431,7 @@ def narrowing_self_test() -> None:
     assert interval_key("1.5 hours") == interval_key("01:30:00") == (0, 0, 5_400_000_000)
     assert interval_key("-1.5 days") == interval_key("-1 days -12:00:00") == (0, -1, -43_200_000_000)
     for text, key in (("1.7 years", (20, 0, 0)), ("0.1 years", (1, 0, 0)), ("-0.1 years", (-1, 0, 0)), ("1.01 years", (12, 0, 0)), ("0.05 years", (1, 0, 0)), ("0.125 years", (2, 0, 0)), ("1.5 years", (18, 0, 0)),
-                      ("0.0000007 seconds", (0, 0, 1)), ("-0.0000007 seconds", (0, 0, -1)), ("0.0000015 seconds", (0, 0, 1)),
+                      ("0.0000007 seconds", (0, 0, 1)), ("PT0.0000007S", (0, 0, 1)), ("00:00:00.0000007", (0, 0, 1)), ("1 day 00:00:00.0000007", (0, 1, 1)), ("-0.0000007 seconds", (0, 0, -1)), ("0.0000015 seconds", (0, 0, 1)),
                       ("0.25 months", (0, 7, 43_200_000_000)), ("1.75 months", (1, 22, 43_200_000_000)), ("-1.5 months 2.5 days", (-1, -13, 43_200_000_000)),
                       ("1.5 hours 30 minutes", (0, 0, 7_200_000_000)), ("1 day 1.5 hours", (0, 1, 5_400_000_000)), ("1.5 mins", (0, 0, 90_000_000)), ("2.5 weeks -1.5 days", (0, 16, 0))):
         assert interval_key(text) == key, f"{text!r} is {key}, read as {interval_key(text)}"
