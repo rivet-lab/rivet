@@ -384,6 +384,20 @@ fn canonical_decimal64(t: &str) -> String {
     }
 }
 
+/// Whether a defect leg's `type` is a registered `refuse:CODE` or a type the resolver builds for some delivery of the ledger.
+fn defect_target_known(doc: &Value, forms: &BTreeSet<String>, leg: &str, got: &str) -> bool {
+    if let Some(code) = got.strip_prefix("refuse:") {
+        return rivet::error::codes::ALL.iter().any(|c| c.id == code);
+    }
+    keys(doc, "engines").iter().any(|e| {
+        rows(doc, e).iter().any(|(_, r)| {
+            r["delivery"]
+                .as_str()
+                .is_some_and(|d| expected_leg(leg, forms, d) == got)
+        })
+    })
+}
+
 /// Every delivering row whose `clickhouse`, `bigquery` or `snowflake` leg is absent or names a type the resolver does not build for its delivery (and, on a `known_defect` row, for its `today_delivery`).
 fn leg_violations(doc: &Value) -> Vec<String> {
     let forms = keys(doc, "forms");
@@ -403,6 +417,11 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                     continue;
                 };
                 if !r[leg]["defect"].is_null() {
+                    if !defect_target_known(doc, &forms, leg, got) {
+                        bad.push(format!(
+                            "{at}.type: `{got}` is neither a registered `refuse:CODE` (rivet::error::codes::ALL) nor a type `rivet load` builds for any delivery"
+                        ));
+                    }
                     let built =
                         expected_leg(leg, &forms, r["today_delivery"].as_str().unwrap_or(d));
                     match r[leg]["today"].as_str() {
@@ -1132,6 +1151,35 @@ fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
     let bad = leg_violations(&doc);
     assert!(
         bad.iter().any(|b| b.contains("the target must differ")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn a_leg_defect_target_off_the_registry_and_the_resolver_is_refused() {
+    for target in [
+        "refuse:RIVET_NO_SUCH_CODE",
+        "refuse:",
+        "NUMBER(38,99)",
+        "garbage",
+    ] {
+        let mut doc = ledger();
+        let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+        leg.insert("type".into(), target.into());
+        let bad = leg_violations(&doc);
+        assert!(
+            bad.iter().any(|b| b.contains(&format!(
+                ".snowflake.type: `{target}` is neither a registered `refuse:CODE`"
+            ))),
+            "{target}: {bad:?}"
+        );
+    }
+    let mut doc = ledger();
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("type".into(), "NUMBER(38,0)".into());
+    let bad = leg_violations(&doc);
+    assert!(
+        !bad.iter().any(|b| b.contains("is neither a registered")),
         "{bad:?}"
     );
 }

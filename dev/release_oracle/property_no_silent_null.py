@@ -652,6 +652,15 @@ def _micros(v: str) -> int:
     return int(Decimal(v) * 1_000_000)
 
 
+def _unit_key(n: Decimal, unit: tuple[int, int, int]) -> tuple[int, int, int]:
+    """A decimal count of one interval unit as (months, days, microseconds), a fraction carried into the next smaller field the way PostgreSQL does."""
+    months = n * unit[0]
+    whole_months = int(months)
+    days = n * unit[1] + (months - whole_months) * 30
+    whole_days = int(days)
+    return whole_months, whole_days, int(n * unit[2] + (days - whole_days) * 86_400_000_000)
+
+
 def interval_key(text: str) -> tuple[int, int, int] | None:
     """An interval in PostgreSQL's text (`1 day 02:00:00`) or ISO 8601 (`P1DT2H`) as (months, days, microseconds); None when it is neither."""
     t = text.strip()
@@ -668,8 +677,8 @@ def interval_key(text: str) -> tuple[int, int, int] | None:
         u = unit.lower().rstrip("s")
         if u not in _INTERVAL_UNITS:
             return None
-        mm, dd, uu = _INTERVAL_UNITS[u]
-        months, days, micros = months + int(Decimal(n) * mm), days + int(Decimal(n) * dd), micros + int(Decimal(n) * uu)
+        dm, dd, du = _unit_key(Decimal(n), _INTERVAL_UNITS[u])
+        months, days, micros = months + dm, days + dd, micros + du
     return (months, days, micros) if (terms or c) and not _INTERVAL_TERM.sub("", rest).strip() else None
 
 
@@ -1408,6 +1417,15 @@ def narrowing_self_test() -> None:
     assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", None]) == NULLED, "a nulled interval element is nulled"
     assert interval_key("garbage") is None and interval_key("P") is None and interval_key("1 day ago") is None
     assert interval_key("1 year 2 mons 3 days 04:05:06.5") == interval_key("P1Y2M3DT4H5M6.5S") == (14, 3, 14_706_500_000)
+    assert interval_key("1.5 days") == interval_key("1 day 12:00:00") == interval_key("P1DT12H") == (0, 1, 43_200_000_000), "a fractional day carries its half into hours"
+    assert interval_key("1.5 months") == interval_key("1 mon 15 days") == (1, 15, 0), "a fractional month carries its half into 30-day days"
+    assert interval_key("0.5 years") == interval_key("6 mons") == (6, 0, 0), "a fractional year carries its half into months"
+    assert interval_key("1.5 weeks") == interval_key("10 days 12:00:00") == (0, 10, 43_200_000_000)
+    assert interval_key("1.5 hours") == interval_key("01:30:00") == (0, 0, 5_400_000_000)
+    assert interval_key("-1.5 days") == interval_key("-1 days -12:00:00") == (0, -1, -43_200_000_000)
+    frac = "'{\"1.5 days\"}'"
+    assert same_array("postgres", frac, "INTERVAL[]", "none", ["P1DT12H"]) == "OK", "a fractional-day source is its ISO hours"
+    assert same_array("postgres", frac, "INTERVAL[]", "none", ["P1D"]) == WRONG, "a fractional day cut to its whole day is a wrong value"
     for native in ("INTERVAL", "INTERVAL DAY TO SECOND", "TIMESTAMP[]", "_TIMESTAMP", "VARCHAR(3)", "NUMBER(10,2)"):
         assert not excused_by_fidelity("postgres", [("'1'", "x")], "lossy", native, "none"), f"a lossy {native} has no bound and is not excused"
     assert excused_by_fidelity("postgres", [("'1'", "x")], "logical_string", "INTERVAL", "none"), "logical_string keeps the excuse for a native with no bound"
