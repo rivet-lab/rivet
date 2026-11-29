@@ -3658,7 +3658,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A dataset that exists and refuses the credential is refused with the code a load's `accessDenied` job gets, and its remedy is a grant.
+    /// A dataset that exists and refuses the credential is refused with the code of the load's first request, and its remedy is a grant.
     #[test]
     fn a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy() {
         let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), 403, ACCESS_DENIED_BODY);
