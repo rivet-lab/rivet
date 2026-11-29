@@ -406,8 +406,8 @@ def json_text(v: object) -> str:
 
 
 def _bound(c: str, op: str, bound: object, native: object) -> str:
-    """`c <op> bound`; a column registered as exact NUMBER text (Oracle) compares by value, not as text."""
-    if str(native or "").startswith("NUMBER") and re.fullmatch(r"-?\d+(\.\d+)?", str(bound)):
+    """`c <op> bound`; a column the catalog declares numeric (an Oracle NUMBER, a MySQL DECIMAL read as text) compares by value, not as text."""
+    if (str(native or "").startswith("NUMBER") or catalog_duck(str(native or ""))) and re.fullmatch(r"-?\d+(\.\d+)?", str(bound)):
         return f"TRY_CAST({c} AS DECIMAL(38, 10)) {op} {bound}"
     return f"{c} {op} {_lit(str(bound))}"
 
@@ -2455,6 +2455,7 @@ def _self_test() -> None:
     _mysql_server_render_self_test()
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
+    _numeric_cursor_bound_self_test()
     print("rig_oracle self-test ok")
 
 
@@ -2596,6 +2597,20 @@ def _mysql_source_text_decimal_self_test() -> None:
         assert "CAST(`id` AS CHAR)" not in src, (narrow, src)
     src, _key, _native = _source(Catalog("decimal(10,2)"), spec, {})
     assert src == "my.d.t", src
+
+
+def _numeric_cursor_bound_self_test() -> None:
+    """A cursor the oracle reads as text but the catalog declares numeric (a MySQL scale 0 or unsigned DECIMAL) is windowed by value, not as text."""
+    import duckdb
+
+    with duckdb.connect() as con:
+        con.sql("CREATE TABLE t AS SELECT * FROM (VALUES ('5'), ('10'), ('100')) v(c)")
+        for native in ("DECIMAL(10,0)", "DECIMAL(10,2) UNSIGNED", "DECIMAL(65,30)", "NUMBER(10)", "NUMBER", "BINARY_DOUBLE"):
+            got = sorted(int(r[0]) for r in con.sql(f"SELECT c FROM t WHERE {_bound('c', '>', 5, native)}").fetchall())
+            assert got == [10, 100], (native, got)
+            kept = sorted(int(r[0]) for r in con.sql(f"SELECT c FROM t WHERE {_bound('c', '<=', 10, native)}").fetchall())
+            assert kept == [5, 10], (native, kept)
+    assert _bound("c", ">", "5", "VARCHAR(10)") == "c > '5'" and _bound("c", ">", "5", None) == "c > '5'", "a text cursor compares as text"
 
 
 def _folded_duplicate_self_test() -> None:

@@ -1252,6 +1252,24 @@ fn an_undated_or_stray_live_unverified_reason_is_refused() {
 }
 
 #[test]
+fn exactly_one_row_of_the_ledger_opts_out_of_the_live_cdc_parity() {
+    let doc = ledger();
+    let mut opted = Vec::new();
+    for engine in ["postgres", "mysql", "mssql", "oracle", "mongo"] {
+        for (native, r) in rows(&doc, engine) {
+            if !r["live_unverified"].is_null() {
+                opted.push(format!("{engine} {native}"));
+            }
+        }
+    }
+    assert_eq!(
+        opted,
+        ["mysql TINYINT(1) UNSIGNED"],
+        "`live_unverified:` leaves a row out of live_cdc_type_parity: a new one is a reviewed decision, raise this pin with it"
+    );
+}
+
+#[test]
 fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_decision() {
     let doc = ledger();
     let mut deciding = 0;
