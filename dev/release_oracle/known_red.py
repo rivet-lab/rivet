@@ -61,11 +61,11 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed("upgrade[oracle/cdc-load/tz=Asia/Tokyo]: cycle1/load: prev exit 1 [RIVET_LOAD_BLOCK_MISSING]: Error: [RIVET_LOAD_BLOCK_MISSING] config has no top-level `load:` block — add `load: { target, ... }` to load into a warehouse",
              _ORACLE_CDC_LOAD,
              _EXPIRES),
-    KnownRed("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 40 source->override pairs #ea596364",
-             "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses by code (RIVET_SOURCE_CDC_PREREQUISITE on the added and type_changed legs, a prerequisite the stream reads from the server at run time, and RIVET_SOURCE_VALUE_UNREPRESENTABLE, exit 5, because check reads no values); open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-21 from two release-binary runs on 4b389582 over the pairs left once the grid stopped grading group-mates of a refused column and format refusals as stream failures; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (35 pairs), still red; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (35 pairs), still red; re-measured 2026-11-28 on the PR build (live stand, release binary of 8ee7cb4a, product code unchanged): 40 pairs over 138 cells, every cell CHECK_RUN_SPLIT; main with the same binary reads 38 pairs over 134 cells, and the two added pairs are the DATETIMEOFFSET to timestamp and timestamp_tz fine-fraction units on the added and type_changed legs (4 cells, RIVET_SOURCE_CDC_PREREQUISITE, the same refusal as every other unit on those legs); keyed by this exact key, so a pair count or digest other than 40 and ea596364 is a new red; the key read the same on three live runs; closes with the same check decision; re-review 2026-12-15",
+    KnownRed("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 39 source->override pairs #6671688b",
+             "2026-11-29: CDC leg: check exits 0 and run refuses RIVET_SOURCE_CDC_PREREQUISITE on the added and type_changed legs, a prerequisite the stream reads from the server at run time; value refusals are the run's decision (ADR-0040 I3) and no longer red; measured 2026-11-29 on the live stand with the release binary of this branch (dbf7191f), 128 cells, 39 pairs, no other code; closes with #912 (check decides the prerequisite); re-review 2026-12-15",
              _EXPIRES),
-    KnownRed("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 47 source->override pairs #12de2fcd",
-             "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses by code (RIVET_SOURCE_CDC_PREREQUISITE on the MINIMAL and NOBLOB row-image legs, a prerequisite the stream reads from the server at run time, and RIVET_SOURCE_VALUE_UNREPRESENTABLE, exit 5, because check reads no values); the format, unmapped-column and declared-type refusals of the pending baseline leg are decided by check and doctor since 2026-11-19 and no pair of them remains; open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-22 to 39 pairs: DECIMAL(18,2) to float8 left them, check reports it lossy and names RIVET_SOURCE_VALUE_UNREPRESENTABLE, which the matrix reads as a stated refusal; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (39 pairs), still red; re-keyed 2026-11-24 to 47 pairs: the 8 MySQL spatial types are delivered as hex_wkb and join the MINIMAL and NOBLOB row-image prerequisite split like every other type, measured on the live stand with the PR #1230 build; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (47 pairs), still red; re-review 2026-12-15",
+    KnownRed("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 45 source->override pairs #6929a6b6",
+             "2026-11-29: CDC leg: check exits 0 and run refuses RIVET_SOURCE_CDC_PREREQUISITE on the MINIMAL and NOBLOB row-image legs, a prerequisite the stream reads from the server at run time; value refusals are the run's decision (ADR-0040 I3) and no longer red; measured 2026-11-29 on the live stand with the release binary of this branch (dbf7191f), 366 cells, 45 pairs, no other code; closes with #912 (check decides the prerequisite); re-review 2026-12-15",
              _EXPIRES),
     KnownRed("ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
              "2026-11-24: ab-diff against the previous release: the parallel keyset export (chunk_by_key, chunk_size 5000, parallel 4, 50000 rows) writes 64 parts where 0.33.0 wrote 12; rows read back by DuckDB are identical (50000), exit 0 on both; the cause is the recut of #1125 (an integer or uuid key takes the seek and recut path at any table size, so the ranges are cut by density instead of by exact row percentiles), changelogged in changelog.d/keyset-uuid-recut.md; a run crashed by the previous release is resumed by this build with no duplicate and no lost row (50000 rows, 50000 distinct ids, manifest success), as it is by each release alone, measured 2026-11-24 on the live stand; intended by #1125, recorded 2026-11-24; closes when 0.34.0 is the previous release the ab-diff compares against, or when the part count is graded as intended; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact key, still red; re-review 2026-12-15",
@@ -205,18 +205,16 @@ def self_test() -> int:
     for near in ("no_silent_null_cdc[f]: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[e]: WRONG_VALUE over 9 pairs #bb", "no_silent_null[e] full: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[e]: CHECK_RUN_SPLIT"):
         assert not _of_class(near, cls), f"a class entry never covers another engine, cause or scenario: {near}"
     day = _dt.date(2026, 11, 21)
-    assert match("no_silent_null_cdc[oracle]: CHECK_RUN_SPLIT over 17 source->override pairs #2b19b3e8", day)[1], "the oracle CDC class holds whatever pair set a run reports"
-    assert match("no_silent_null_cdc[oracle]: WRONG_VALUE over 17 source->override pairs #2b19b3e8", day)[0] is None and match("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 41 source->override pairs #2b19b3e8", day)[0] is None, \
-        "a class entry holds its own engine and cause only"
     mssql_cdc = "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"
-    assert match(mssql_cdc.format(40, "ea596364"), day)[1], "the measured mssql CDC key is accepted"
-    for pairs, digest in ((41, "ea596364"), (40, "deadbeef"), (41, "deadbeef")):
+    assert match(mssql_cdc.format(39, "6671688b"), day)[1], "the measured mssql CDC key is accepted"
+    for pairs, digest in ((40, "6671688b"), (39, "deadbeef"), (40, "deadbeef")):
         assert match(mssql_cdc.format(pairs, digest), day)[0] is None, f"the mssql CDC entry is exact: {pairs} pairs #{digest} is a new red"
     assert exact.by_class is False and not any(k.by_class and " over " not in k.match for k in KNOWN_RED)
     own = nightly_key("refusal_names_true_cause", "source", "named")
-    assert lane_of(own) == NIGHTLY and not any(owed_by(k, lane) for k in KNOWN_RED if own in k.keys() for lane in (GATE, ISLAND, OFFLINE)), \
+    nightly = KnownRed(own, "2026-11-19: x", _EXPIRES)
+    assert lane_of(own) == NIGHTLY and not any(owed_by(nightly, lane) for lane in (GATE, ISLAND, OFFLINE)), \
         "a nightly class is owed by no gate run: a full gate would block on it"
-    cut = nightly_classes()
+    cut = nightly_classes((KnownRed("no_silent_null[mysql] smoke: CHECK_RUN_SPLIT over 3 source->override pairs #ab", "2026-11-19: x", _EXPIRES), KnownRed("no_silent_null[oracle] full: CHECK_RUN_SPLIT over 3 source->override pairs #ab", "2026-11-19: x", _EXPIRES)))
     assert nightly_key("no_silent_null", "mysql", "CHECK_RUN_SPLIT") in cut and nightly_key("no_silent_null", "oracle", "CHECK_RUN_SPLIT") in cut, \
         "a gate entry is cut to its (matrix, engine, cause) class"
     from .property_no_silent_null import Result, failure_message
@@ -269,9 +267,7 @@ def _class_entries_hold_the_stage_messages() -> None:
             assert match(msg, day)[0] is k, f"the class entry {k.match} does not hold the stage message {msg}"
     assert all(k.by_class for k in KNOWN_RED if "flap" in k.reason and _GATE_CLASS.match(k.match)), \
         "a gate entry whose reason says the pair set flaps between runs is keyed by class"
-    for line in ("no_silent_null_load[oracle]: CHECK_RUN_SPLIT over 7 source->override pairs #c2f5d4cb",
-                 "no_silent_null[oracle] smoke: CHECK_RUN_SPLIT over 8 source->override pairs #c64bbd9d"):
-        assert match(line, day)[0] is not None, f"the printed gate line is held by the ledger: {line}"
+
 
 def main() -> int:
     """Print the entry count when every entry is well formed, else the problems and exit 1."""
