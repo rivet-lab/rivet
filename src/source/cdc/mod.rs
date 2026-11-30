@@ -3713,6 +3713,21 @@ mod override_table_tests {
             RivetType::Json
         ));
     }
+
+    /// A json override over a SQL Server xml, CLR UDT or sql_variant goes to the batch table, and a text override over them does not.
+    #[test]
+    fn a_json_override_over_a_sql_server_xml_udt_or_sql_variant_is_the_batch_tables_pair() {
+        for native in ["xml", "udt", "ssvariant"] {
+            assert!(
+                routed(column(native, RivetType::String), RivetType::Json),
+                "{native}"
+            );
+            assert!(
+                !routed(column(native, RivetType::String), RivetType::Text),
+                "{native}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

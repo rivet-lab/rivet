@@ -114,6 +114,8 @@ pub(crate) mod url_text;
 #[cfg(test)]
 pub(crate) mod test_budget;
 pub(crate) mod test_hook;
+#[cfg(test)]
+pub(crate) mod test_stub;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
