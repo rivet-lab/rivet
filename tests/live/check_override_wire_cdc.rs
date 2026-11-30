@@ -778,3 +778,91 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
         str::to_string,
     );
 }
+
+#[cfg(feature = "oracle")]
+const XMLTYPE_DOCUMENT: &str = "<a>1</a>";
+
+#[cfg(feature = "oracle")]
+fn an_xmltype_table(label: &str) -> OracleTable {
+    let t = OracleTable::create(label, "id NUMBER(18) PRIMARY KEY, v XMLTYPE");
+    ora_exec(&format!(
+        "INSERT INTO {} (id, v) VALUES (1, XMLTYPE('{XMLTYPE_DOCUMENT}'))",
+        t.name()
+    ));
+    t
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_json_override_over_an_xmltype_is_refused_on_batch_and_the_text_remedy_delivers_the_document_oracle()
+ {
+    require_alive(LiveService::Oracle);
+    let t = an_xmltype_table("cdcj_xb_or");
+    let rig = |declared: &str| {
+        readback_only(Rig::oracle_batch(t.name()))
+            .export_line(&format!("columns: {{V: {declared}}}"))
+    };
+    let json = rig("json");
+    let name = json.export_name().to_string();
+    let said = check_and_run_refuse_alike_of(&json, &name, WIRE);
+    assert!(said.contains("its text is never JSON"), "{said}");
+    let text = "declare `V: text` to deliver the column as text";
+    assert!(said.contains(text), "{said}");
+    let remedy = rig("text");
+    remedy.run_ok();
+    let delivered: Vec<String> = dir_parquet_display(&remedy.out_dir(), "V")
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(
+        delivered.iter().any(|v| v.contains(XMLTYPE_DOCUMENT)),
+        "the text remedy ran green and delivered no {XMLTYPE_DOCUMENT}: {delivered:?}"
+    );
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle (LogMiner)"]
+fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let unsupported = Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+    let scenario = |tag: &str, snapshot_as: Option<&'static str>| {
+        let mut scn = CdcScenario::oracle_cols_with(
+            &format!("cdcj_x{tag}_or"),
+            "id NUMBER(18) PRIMARY KEY, v XMLTYPE",
+            move |r, _| match snapshot_as {
+                Some(declared) => declare(r.cdc_line("initial: snapshot"), "V", declared),
+                None => r,
+            },
+        );
+        let table = scn.table.clone();
+        scn.sql(&format!(
+            "INSERT INTO {table} (id, v) VALUES (1, XMLTYPE('{XMLTYPE_DOCUMENT}'))"
+        ));
+        scn
+    };
+    let run_refuses = |rig: &Rig, name: &str, tag: &str| {
+        let run = rig.run_args(&["--export", name]);
+        assert_refused(&run, unsupported);
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(said.contains("V XMLTYPE"), "{tag}: {said}");
+    };
+    let mut snap = scenario("snapjson", Some("json"));
+    let name = snap.rig.export_name().to_string();
+    snap.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(snap.rig));
+    run_refuses(&snap.rig, &name, "snapshot, json");
+    let checked = snap.rig.cli(&["check", "--export", &name]);
+    assert_refused(&checked, WIRE);
+    apply_the_remedy(&mut snap.rig, "V", true);
+    run_refuses(&snap.rig, &name, "snapshot, text");
+    for (tag, declared) in [("strm", None), ("strmjson", Some("json"))] {
+        let mut scn = scenario(tag, None);
+        if let Some(d) = declared {
+            scn.rig
+                .amend_export_lines(&["columns:", &format!("  V: \"{d}\"")]);
+        }
+        let name = scn.rig.export_name().to_string();
+        run_refuses(&readback_only(scn.rig), &name, tag);
+    }
+}
