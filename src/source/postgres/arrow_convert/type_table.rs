@@ -222,7 +222,7 @@ fn table() -> Vec<Case> {
         case(
             "xml (unmapped)",
             of(&Type::XML),
-            "unsupported(xml) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(xml) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "ts vector (unmapped)",

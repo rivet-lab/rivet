@@ -94,6 +94,8 @@ mod harness_env_hygiene_guard;
 mod harness_metrics_guard;
 #[path = "offline/keyword_value_credentials.rs"]
 mod keyword_value_credentials;
+#[path = "offline/live_clickhouse_endpoint_guard.rs"]
+mod live_clickhouse_endpoint_guard;
 #[path = "offline/mssql_column_data_fixture_guard.rs"]
 mod mssql_column_data_fixture_guard;
 #[path = "offline/mutation_gate_config.rs"]

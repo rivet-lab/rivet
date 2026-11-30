@@ -109,6 +109,7 @@ enum Native {
     Money,
     Number,
     Spatial,
+    Xml,
     Plain,
 }
 
@@ -122,6 +123,8 @@ fn native_class(native: &str) -> Native {
         Native::Number
     } else if n == "geometry" {
         Native::Spatial
+    } else if matches!(n.as_str(), "xml" | "xmltype") {
+        Native::Xml
     } else {
         Native::Plain
     }
@@ -230,9 +233,28 @@ pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t))
 }
 
-/// Whether a column mapping delivers text that is never JSON: a never-JSON type, or a MySQL `TIME` delivered as duration text.
+/// Whether a column of `engine` declared `native` is an XML document: PostgreSQL `xml`, or an Oracle XMLTYPE, which the driver names `object` once re-read as text.
+fn is_xml_document(engine: Engine, native: &str) -> bool {
+    match engine {
+        Engine::Postgres => native_class(native) == Native::Xml,
+        Engine::Oracle => {
+            native_class(native) == Native::Xml || native.eq_ignore_ascii_case("object")
+        }
+        _ => false,
+    }
+}
+
+/// Whether a column of `engine` declared `native` and autodetected as `t` delivers text that is never JSON.
+fn is_never_json_for_engine(engine: Engine, native: &str, t: &RivetType) -> bool {
+    is_never_json_type(t) || is_xml_document(engine, native)
+}
+
+/// Whether a json override over this column mapping is the table's pair on the CDC legs: a never-JSON type, an XML document, bytes, or a MySQL `TIME` delivered as duration text.
 pub(crate) fn is_never_json_mapping(m: &super::TypeMapping) -> bool {
     is_never_json_type(&m.rivet_type)
+        || native_class(&m.source_native_type) == Native::Xml
+        || m.rivet_type == RivetType::Binary
+            && seeded!("json-override-skips-bytes-routing", false, true)
         || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
 }
 
@@ -244,10 +266,16 @@ pub(crate) fn override_is_read(
     tgt: &RivetType,
 ) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
-    let native = native_class(native);
+    let class = native_class(native);
     let spatial = engine == Engine::Mysql
-        && native == Native::Spatial
+        && class == Native::Spatial
         && seeded!("mysql-spatial-override-raw-bytes", false, true);
+    if t == Json
+        && is_xml_document(engine, native)
+        && seeded!("json-override-over-xml-read", false, true)
+    {
+        return false;
+    }
     if src == tgt
         || s == Unsupported && engine != Engine::Postgres && !spatial
         || s == t && !matches!(s, Dec)
@@ -265,10 +293,10 @@ pub(crate) fn override_is_read(
         return false;
     }
     match engine {
-        Engine::Mysql => mysql_reads(native, s, t),
+        Engine::Mysql => mysql_reads(class, s, t),
         Engine::Postgres => postgres_reads(s, t),
-        Engine::Mssql => mssql_reads(native, s, t),
-        Engine::Oracle => oracle_reads(native, s, t),
+        Engine::Mssql => mssql_reads(class, s, t),
+        Engine::Oracle => oracle_reads(class, s, t),
         Engine::Mongo => s == Json && t == Text,
     }
 }
@@ -382,7 +410,7 @@ pub fn refusal_message(
                 .to_string()
         }
         RivetType::Json
-            if is_never_json_type(detected)
+            if is_never_json_for_engine(engine, native, detected)
                 && override_is_read(engine, native, detected, &RivetType::Text)
                 && seeded!(
                     "json-override-text-remedy-ignores-cdc-leg",
@@ -401,7 +429,9 @@ pub fn refusal_message(
     };
     let consequence = if spatial {
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
-    } else if matches!(target, RivetType::Json) && is_never_json_type(detected) {
+    } else if matches!(target, RivetType::Json)
+        && is_never_json_for_engine(engine, native, detected)
+    {
         "and its text is never JSON"
     } else {
         "and writing it as NULL would lose every value"
@@ -880,6 +910,116 @@ mod tests {
                     src.label()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text() {
+        let xml = |native: &str| RivetType::Unsupported {
+            native_type: native.into(),
+            reason: "no mapping".into(),
+        };
+        for (engine, native) in [
+            (Engine::Postgres, "xml"),
+            (Engine::Oracle, "xmltype"),
+            (Engine::Oracle, "XMLTYPE"),
+            (Engine::Oracle, "object"),
+        ] {
+            let src = xml(native);
+            assert!(
+                !override_is_read(engine, native, &src, &RivetType::Json),
+                "{engine:?} {native} -> json"
+            );
+            assert!(
+                override_is_read(engine, native, &src, &RivetType::Text),
+                "{engine:?} {native} -> text"
+            );
+        }
+        assert!(
+            !override_is_read(
+                Engine::Oracle,
+                "object",
+                &RivetType::String,
+                &RivetType::Json
+            ),
+            "an Oracle XMLTYPE re-read as text is still an XML document"
+        );
+        assert!(
+            override_is_read(Engine::Oracle, "clob", &RivetType::String, &RivetType::Json),
+            "an Oracle CLOB is not an XML document"
+        );
+    }
+
+    #[test]
+    fn an_xml_refusal_names_the_text_remedy_and_says_its_text_is_never_json() {
+        for (engine, native) in [(Engine::Postgres, "xml"), (Engine::Oracle, "xmltype")] {
+            let src = RivetType::Unsupported {
+                native_type: native.into(),
+                reason: "no mapping".into(),
+            };
+            let said = refusal_message(engine, "doc", native, &src, &RivetType::Json);
+            assert!(
+                said.ends_with(
+                    "and its text is never JSON. Instead: declare `doc: text` to deliver the column as text, or remove the override."
+                ),
+                "{engine:?}: {said}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pairs_next_to_an_xml_document_keep_the_answer_main_gave() {
+        let text_like = [
+            (Engine::Postgres, "text", RivetType::Text),
+            (Engine::Postgres, "varchar", RivetType::String),
+            (Engine::Postgres, "jsonb", RivetType::Json),
+            (Engine::Mssql, "xml", RivetType::Text),
+            (Engine::Mssql, "nvarchar", RivetType::String),
+            (Engine::Oracle, "clob", RivetType::Text),
+            (Engine::Oracle, "varchar2", RivetType::String),
+            (Engine::Mysql, "longtext", RivetType::Text),
+        ];
+        for (engine, native, src) in text_like {
+            assert!(
+                override_is_read(engine, native, &src, &RivetType::Json),
+                "{engine:?} {native} -> json"
+            );
+        }
+    }
+
+    #[test]
+    fn a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs() {
+        let mapping = |native: &str, t: RivetType| {
+            crate::types::TypeMapping::from_source(
+                &crate::types::SourceColumn::simple("v", native.to_string(), true),
+                t,
+            )
+        };
+        let unsupported = RivetType::Unsupported {
+            native_type: "xml".into(),
+            reason: "no mapping".into(),
+        };
+        for (native, t) in [
+            ("xml", unsupported.clone()),
+            ("XMLTYPE", unsupported),
+            ("bytea", RivetType::Binary),
+            ("varbinary", RivetType::Binary),
+        ] {
+            assert!(is_never_json_mapping(&mapping(native, t)), "{native}");
+        }
+        for (native, t) in [
+            ("text", RivetType::Text),
+            ("int4", RivetType::Int32),
+            (
+                "numeric",
+                RivetType::Decimal {
+                    precision: 10,
+                    scale: 2,
+                },
+            ),
+            ("jsonb", RivetType::Json),
+        ] {
+            assert!(!is_never_json_mapping(&mapping(native, t)), "{native}");
         }
     }
 

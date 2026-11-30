@@ -45,7 +45,7 @@ pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
 
     let resp = reqwest::blocking::Client::new()
         .post(format!("{CLICKHOUSE_HTTP_URL}/?database={CLICKHOUSE_DB}"))
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(final_sql)
         .send()
         .expect("post to clickhouse");

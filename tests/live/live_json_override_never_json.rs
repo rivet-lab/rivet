@@ -17,7 +17,10 @@ pub(crate) enum Expect {
     NeverJson,
     NeverJsonCdcSplit,
     Refused,
+    RefusedByType,
     Json,
+    Verbatim(&'static str),
+    VerbatimOnBatch(&'static str),
 }
 
 pub(crate) struct Case {
@@ -74,7 +77,8 @@ pub(crate) const CASES: &[Case] = &[
     c(Postgres, "time", "TIME", "'03:04:05'", NeverJsonCdcSplit),
     c(Postgres, "int4", "INT", "7", Refused),
     c(Postgres, "bool", "BOOLEAN", "true", Refused),
-    c(Postgres, "bytea", "BYTEA", "'\\x0102'", Refused),
+    c(Postgres, "bytea", "BYTEA", "'\\x0102'", RefusedByType),
+    c(Postgres, "xml", "XML", "'<a>1</a>'", NeverJson),
     c(Postgres, "numeric", "NUMERIC(10,2)", "12.50", Json),
     c(Postgres, "text json", "TEXT", "'{\"a\":1}'", Json),
     c(Mysql, "date", "DATE", "'1999-01-02'", NeverJson),
@@ -93,6 +97,18 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Mysql, "time", "TIME", "'03:04:05'", Refused),
+    c(Mysql, "enum", "ENUM('a','b')", "'a'", Verbatim("a")),
+    c(Mysql, "set", "SET('a','b')", "'a,b'", Verbatim("a,b")),
+    c(
+        Mysql,
+        "binary",
+        "BINARY(4)",
+        "X'01020304'",
+        Verbatim("\u{1}\u{2}\u{3}\u{4}"),
+    ),
+    c(Mysql, "bit", "BIT(8)", "b'101'", VerbatimOnBatch("\u{5}")),
+    c(Mysql, "char", "CHAR(8)", "'abc'", Verbatim("abc")),
+    c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
     c(Mysql, "blob json", "BLOB", "X'7B2261223A317D'", Json),
     c(Mysql, "tinyint1", "TINYINT(1)", "1", Json),
@@ -148,6 +164,27 @@ pub(crate) const CASES: &[Case] = &[
         "interval",
         "INTERVAL DAY TO SECOND",
         "INTERVAL '1 02:03:04' DAY TO SECOND",
+        NeverJson,
+    ),
+    c(
+        Oracle,
+        "raw",
+        "RAW(16)",
+        "HEXTORAW('0102')",
+        Verbatim("0102"),
+    ),
+    c(
+        Oracle,
+        "blob",
+        "BLOB",
+        "UTL_RAW.CAST_TO_RAW('{\"a\":1}')",
+        Verbatim("7B2261223A317D"),
+    ),
+    c(
+        Oracle,
+        "xmltype",
+        "XMLTYPE",
+        "XMLTYPE('<a>1</a>')",
         NeverJson,
     ),
     c(Oracle, "number", "NUMBER(10,2)", "12.5", Json),
@@ -291,6 +328,11 @@ fn delivered_line(
 const REFUSED: &str = "check refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); run refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const DELIVERED: &str = "check ok; run exit 0 delivered JSON as Utf8";
 
+/// The line of a column delivered as `text`, which is not JSON, under the JSON override.
+fn verbatim(text: &str) -> String {
+    format!("check ok; run exit 0 DELIVERED non-JSON {text:?} as Utf8")
+}
+
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
     require_alive(eng.live());
@@ -303,14 +345,15 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             eng.col()
         );
         let want = match case.expect {
-            Json => DELIVERED,
-            _ => REFUSED,
+            Json => DELIVERED.to_string(),
+            Verbatim(text) | VerbatimOnBatch(text) => verbatim(text),
+            _ => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
             NeverJson => said.contains(&remedy) && said.contains("its text is never JSON"),
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
-            Refused => !said.contains(&remedy),
-            Json => true,
+            Refused | RefusedByType => !said.contains(&remedy),
+            Json | Verbatim(_) | VerbatimOnBatch(_) => true,
         };
         if line != want || !remedy_ok {
             bad.push(format!(
@@ -415,10 +458,14 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         let (line, said) = stream_outcome(case);
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
-            Json => (DELIVERED, true),
-            NeverJson | NeverJsonCdcSplit => (REFUSED, said.contains("its text is never JSON")),
+            Json | VerbatimOnBatch(_) => (DELIVERED.to_string(), true),
+            Verbatim(text) => (verbatim(text), true),
+            RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
+            NeverJson | NeverJsonCdcSplit => {
+                (REFUSED.to_string(), said.contains("its text is never JSON"))
+            }
             Refused if eng == Eng::Mysql => (
-                REFUSED,
+                REFUSED.to_string(),
                 !said.contains(&format!("declare `{}: text`", eng.col())),
             ),
             Refused => continue,

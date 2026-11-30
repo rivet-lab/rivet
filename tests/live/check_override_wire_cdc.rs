@@ -676,6 +676,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
                 false,
             ),
             ("INTERVAL", "'1 day'", "P1D", true),
+            ("XML", "'<a>1</a>'", "<a>1</a>", true),
         ],
         str::to_string,
     );
