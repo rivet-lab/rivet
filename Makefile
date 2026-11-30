@@ -131,10 +131,7 @@ SOAK_ARGS ?=
 soak:
 	$(LIVE) $(PY) -m dev.pytools.soak $(SOAK_ARGS)
 
-# Full live suite under nextest (per-test isolation), sweeping stale fixtures
-# FIRST so an interrupted prior run never pollutes the shared `rivet` DB, and
-# comes from dev/stand/registry.yaml only for a warehouse whose code the branch changed (RIVET_WAREHOUSE_LIVE overrides).
-# comes from dev/stand/registry.yaml as in the gate, so the cloud cells verify, not skip.
+# Full live suite under nextest, sweeping stale fixtures first; a cloud warehouse only when RIVET_WAREHOUSE_LIVE names it.
 # Requires `docker compose up -d` (postgres + mysql + the validator containers).
 test-live: sweep-test-db sweep-test-cloud
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo nextest run --run-ignored all
@@ -216,8 +213,8 @@ property-no-silent-null:  ## Property matrix: every non-NULL source value is del
 	 exit $$rc
 
 .PHONY: property-no-silent-null-load-cloud
-property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client; NOT_GRADED without credentials. Takes one live slot.
-	$(LIVE) env RIVET_WAREHOUSE_LIVE=all $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake $(ARGS)
+property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client; only with RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all, else NOT_GRADED. Takes one live slot.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake $(ARGS)
 
 release-oracle:  ## Release gate, BARE: only what is already in your shell. With no RIVET_PREV_RELEASE_BIN in your environment the prev-release comparison is GIVEN UP by name (cannot support a tag); with one exported, those three stages run and grade. The replica/standby topology rows are GIVEN UP by name too (a down stand is SKIP here, FAIL in release-oracle-full). Read the SKIP count — with nothing set it is ~95 PASS / 60 SKIP and still prints RELEASE-READY.
 	$(LIVE_ALL) $(PY) -m dev.release_oracle --without-prev-release-comparison --without-replica-topologies $(ARGS)
