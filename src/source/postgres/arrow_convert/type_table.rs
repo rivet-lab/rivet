@@ -182,7 +182,7 @@ fn table() -> Vec<Case> {
         case(
             "money (unmapped)",
             of(&Type::MONEY),
-            "unsupported(money) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(money) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "inet (unmapped)",

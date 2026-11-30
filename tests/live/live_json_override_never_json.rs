@@ -115,6 +115,7 @@ pub(crate) const CASES: &[Case] = &[
     c(Postgres, "tsquery", "TSQUERY", "'a & b'", NeverJson),
     c(Postgres, "pg_lsn", "PG_LSN", "'0/16B3748'", NeverJson),
     c(Postgres, "tid", "TID", "'(0,1)'", NeverJson),
+    c(Postgres, "money", "MONEY", "'1.50'", NeverJson),
     c(Postgres, "composite", "{T}", "ROW(1, 'x')::{T}", NeverJson),
     c(Postgres, "record", "INT", "1", NeverJson),
     c(

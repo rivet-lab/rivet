@@ -248,6 +248,7 @@ const NEVER_JSON_NATIVE: &[&str] = &[
     "record",
     "txid_snapshot",
     "pg_snapshot",
+    "money",
 ];
 
 /// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
@@ -985,7 +986,6 @@ mod tests {
             "xid",
             "bit",
             "char",
-            "money",
             "xml",
         ] {
             let src = unmapped(native);
