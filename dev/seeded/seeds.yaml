@@ -7778,7 +7778,7 @@ seeds:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
   - name: mssql-opaque-text-json-read
     class: "the SQL Server table lists `json` as a readable target of `xml`, a CLR UDT (`geometry`, `geography`, `hierarchyid`) and `sql_variant`, which share the string kind with `nvarchar`, so `check` and `run` accept a `columns: {c: json}` override whose text is XML, the hex of serialized bytes or the text of any base type, on batch and on both CDC legs, and write a Parquet JSON column no receiver can read"
-    history: "2026-11-30: a json override over SQL Server xml, geometry, geography, hierarchyid and sql_variant was accepted by check and run and delivered non-JSON text (xml `<a>1</a>`, a UDT as hex, a sql_variant date as `1999-01-02`); v0.33.0 refused the pair with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; the table now refuses it again by the native type"
+    history: "2026-11-30: a json override over SQL Server xml, geometry, geography, hierarchyid and sql_variant was accepted by check and run and delivered non-JSON text (xml `<a>1</a>`, a UDT as hex, a sql_variant date as `1999-01-02`); v0.33.0 refused only an xml column holding a non-NULL value and delivered the UDTs and sql_variant under json; the table now refuses all three by the native type, a new stop in 0.34"
     scope: source
     switch: mssql-opaque-text-json-read
     engines:
