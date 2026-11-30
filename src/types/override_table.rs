@@ -324,6 +324,35 @@ pub(crate) fn is_server_text_projection(engine: Engine, src: &RivetType, tgt: &R
         && kind_of(tgt) == Text
 }
 
+/// The first of `detected` that `overrides` declares text over a SQL Server date or uniqueidentifier, a pair the batch table refuses and a change stream would deliver in its own form.
+pub(crate) fn mssql_unread_text_declared<'a>(
+    detected: &'a [crate::types::TypeMapping],
+    overrides: &ColumnOverrides,
+) -> Option<&'a crate::types::TypeMapping> {
+    detected.iter().find(|m| {
+        matches!(kind_of(&m.rivet_type), Date | Uuid)
+            && overrides
+                .get(&m.column_name)
+                .is_some_and(|target| kind_of(target) == Text)
+            && !override_is_read(
+                Engine::Mssql,
+                &m.source_native_type,
+                &m.rivet_type,
+                &RivetType::Text,
+            )
+    })
+}
+
+/// The name a SQL Server date-time column has in a refusal: the wire label the catalog reports, spelled as the DDL type.
+pub(crate) fn mssql_native_label(wire: &str) -> &str {
+    match wire {
+        "datetimeoffsetn" => "datetimeoffset",
+        "datetimen" => "datetime or smalldatetime",
+        "datetime4" => "smalldatetime",
+        other => other,
+    }
+}
+
 /// Whether `overrides` declares any column text, the only declaration a server-rendered column can conflict with.
 pub(crate) fn declares_text(overrides: &ColumnOverrides) -> bool {
     overrides.values().any(|target| kind_of(target) == Text)

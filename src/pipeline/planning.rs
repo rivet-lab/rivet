@@ -139,12 +139,7 @@ fn refuse_mssql_datetime_text_declared(
         return Ok(());
     };
     let column = &declared.column_name;
-    let native = match declared.source_native_type.as_str() {
-        "datetimeoffsetn" => "datetimeoffset",
-        "datetimen" => "datetime or smalldatetime",
-        "datetime4" => "smalldatetime",
-        other => other,
-    };
+    let native = crate::types::override_table::mssql_native_label(&declared.source_native_type);
     let range_remedy = match declared.source_native_type.as_str() {
         "datetimen" | "datetime" | "datetime4" => String::new(),
         wire => format!(

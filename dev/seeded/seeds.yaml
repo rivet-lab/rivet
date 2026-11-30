@@ -7997,6 +7997,43 @@ seeds:
       oracle:
         na: "the guard is PostgreSQL only; an Oracle CDC baseline leg has no server text projection"
 
+  - name: cdc-stream-text-declaration-admitted
+    class: "a stream-only CDC export that declares text over a PostgreSQL date, time, timestamp, timestamptz or array column, or a SQL Server date, datetime2, datetimeoffset or uniqueidentifier column, runs where the same declaration is refused on the baseline leg, so the stream writes its own form of a cell the batch reader delivers as the server's text"
+    history: "2026-11-30 issue 1275: text over those columns was refused on the CDC snapshot leg and accepted stream-only"
+    scope: source
+    switch: cdc-stream-text-declaration-admitted
+    engines:
+      postgres:
+        cells:
+          - a_stream_only_text_over_a_server_text_column_is_refused_as_the_baseline_refuses_it_postgres
+          - "lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"
+      mysql:
+        na: "a MySQL date and datetime are read as text by batch and stream alike, so no declaration differs between the legs"
+      mssql:
+        cells: ["lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "an Oracle date and timestamp declared text are printed as the batch prints them by stamp_text, so no declaration differs between the legs"
+  - name: cdc-uuid-text-one-spelling
+    class: "a PostgreSQL uuid declared text is written by the change stream as the hex of its 16 bytes where the snapshot leg writes the canonical hyphenated text, so one `__changes` log holds two spellings of one value"
+    history: "2026-11-30 issue 1275: the stream wrote \\x550e8400e29b41d4a716446655440000 where the snapshot wrote 550e8400-e29b-41d4-a716-446655440000"
+    scope: source
+    switch: cdc-uuid-text-one-spelling
+    engines:
+      postgres:
+        cells:
+          - a_stream_only_text_uuid_is_the_servers_own_text_postgres
+          - a_baseline_and_a_stream_deliver_one_spelling_of_a_text_uuid_postgres
+          - "lib:a_postgres_uuid_in_a_text_column_prints_as_the_server_prints_it"
+      mysql:
+        na: "a MySQL uuid is CHAR(36) text already; the stream and the snapshot read the same string"
+      mssql:
+        na: "a uniqueidentifier declared text is refused on every leg by the override table, so no cell of it is written"
+      mongo:
+        na: "a BSON uuid rides the verbatim document blob, not a typed column"
+      oracle:
+        na: "Oracle has no UUID type; a RAW(16) column is binary and is not declared text by this path"
   - name: text-declared-temporal-cursor
     class: "an incremental cursor_column declared text over a date or timestamp lands as text, whose order is not its order in time, and the cursor admission lets it through"
     history: "2026-11-25 - verifier on the group C text remedy: the override table now reads a temporal column as text, so cursor_renders admitted a Utf8 cursor over it"

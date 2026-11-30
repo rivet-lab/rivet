@@ -62,6 +62,14 @@ fn both_check_spellings_accept(rig: &Rig, name: &str) {
     }
 }
 
+fn both_check_spellings_refuse(rig: &Rig, name: &str) {
+    assert_refused(&rig.cli(&["check", "--export", name]), WIRE);
+    assert_refused(
+        &rig.cli(&["check", "--export", name, "--type-report"]),
+        WIRE,
+    );
+}
+
 /// The run and both `check` spellings refuse `rig`'s export by `WIRE`; returns the run's stderr.
 fn refused_alike(rig: &Rig, name: &str) -> String {
     assert_eq!(
@@ -125,7 +133,8 @@ fn a_pending_baseline_declared_text_over_a_server_text_column_is_refused_and_its
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
-fn a_done_baseline_and_a_stream_only_export_declared_text_are_admitted_as_they_were_postgres() {
+fn a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres()
+ {
     let mut scn = scenario("vrt_cdc_done", "DATE", |r| r);
     put(&mut scn, "'2024-03-15'");
     scn.rig.run_ok();
@@ -136,7 +145,12 @@ fn a_done_baseline_and_a_stream_only_export_declared_text_are_admitted_as_they_w
     assert_eq!(parquet_column_values(&scn.rig, "v"), BTreeSet::from([want]));
     let name = scn.rig.export_name().to_string();
     scn.rig.amend_export_lines(&["columns:", "  v: \"text\""]);
+    both_check_spellings_refuse(&scn.rig, &name);
+    assert_refused(&scn.rig.run_args(&["--export", &name]), WIRE);
+    scn.rig.replace_export_line("columns:", "");
+    scn.rig.replace_export_line("  v:", "");
     both_check_spellings_accept(&scn.rig, &name);
+    scn.rig.run_ok();
     for (label, ddl, literal) in SERVER_TEXT {
         let mut only = CdcScenario::pg_with(
             &format!("vrt_cdc_only_{label}"),
@@ -145,7 +159,7 @@ fn a_done_baseline_and_a_stream_only_export_declared_text_are_admitted_as_they_w
         );
         put(&mut only, literal);
         let only_name = only.rig.export_name().to_string();
-        both_check_spellings_accept(&only.rig, &only_name);
+        both_check_spellings_refuse(&only.rig, &only_name);
     }
 }
 
