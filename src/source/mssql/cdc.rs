@@ -696,7 +696,7 @@ impl MssqlChangeStream {
                 max_lsn = Some(lsn.clone());
             }
             let Some(op) = map_op(op_code) else { continue };
-            if op == ChangeOp::Delete {
+            if op == ChangeOp::Delete && seeded!("cdc-legacy-lob-delete-null", false, true) {
                 refuse_legacy_lob_delete(r, &self.schema, &self.table)?;
             }
             let (before, after) = if op.values_live_in_before() {
