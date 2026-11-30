@@ -116,13 +116,7 @@ pub(crate) const CASES: &[Case] = &[
     c(Postgres, "pg_lsn", "PG_LSN", "'0/16B3748'", NeverJson),
     c(Postgres, "tid", "TID", "'(0,1)'", NeverJson),
     c(Postgres, "money", "MONEY", "'1.50'", NeverJson),
-    c(
-        Postgres,
-        "jsonpath",
-        "JSONPATH",
-        "'$.a'::jsonpath",
-        NeverJson,
-    ),
+    c(Postgres, "jsonpath", "JSONPATH", "'1'::jsonpath", Json),
     c(
         Postgres,
         "aclitem",
@@ -524,11 +518,10 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED, true),
             NeverJson | NeverJsonCdcSplit => (REFUSED, said.contains("its text is never JSON")),
-            Refused if eng == Eng::Mysql => (
+            Refused => (
                 REFUSED,
                 !said.contains(&format!("declare `{}: text`", eng.col())),
             ),
-            Refused => continue,
         };
         if line != want || !remedy_ok {
             bad.push(format!("{} | {line} | check said: {said}", case.label));

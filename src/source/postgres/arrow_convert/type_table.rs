@@ -357,7 +357,7 @@ fn table() -> Vec<Case> {
         case(
             "jsonpath (unmapped)",
             of(&Type::JSONPATH),
-            "unsupported(jsonpath) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+            "unsupported(jsonpath) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
         ),
         case(
             "aclitem (unmapped)",

@@ -249,12 +249,25 @@ const NEVER_JSON_NATIVE: &[&str] = &[
     "txid_snapshot",
     "pg_snapshot",
     "money",
-    "jsonpath",
     "aclitem",
     "pg_node_tree",
+    "gtsvector",
+    "pg_mcv_list",
+    "pg_brin_bloom_summary",
+    "pg_brin_minmax_multi_summary",
     "hstore",
+    "cube",
+    "isbn",
+    "isbn13",
+    "issn",
+    "ismn",
+    "ean13",
     "geometry",
     "geography",
+    "box2d",
+    "box3d",
+    "raster",
+    "sparsevec",
 ];
 
 /// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
@@ -263,7 +276,7 @@ pub(crate) const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreS
 /// The reason a PostgreSQL type with no Arrow mapping carries; the never-JSON names are read only under it.
 pub(crate) const PG_UNMAPPED_REASON: &str = "no Rivet mapping for this PostgreSQL type";
 
-/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is never JSON: a network address, a geometric or PostGIS value, `hstore`, a range, a text-search value, `money`, `jsonpath`, `aclitem`, `pg_node_tree`, a composite, a record, a snapshot.
+/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is never JSON: a network address, a geometric value, `int4range`, `int8range` or `daterange`, a text-search value, `money`, `aclitem`, `pg_node_tree`, a planner statistics type, `hstore`, `cube`, an ISBN or ISSN family type, a PostGIS or `sparsevec` value, a composite, a record, a snapshot.
 fn is_never_json_native(t: &RivetType) -> bool {
     matches!(t, RivetType::Unsupported { native_type, reason }
         if reason == PG_COMPOSITE_REASON
@@ -274,12 +287,6 @@ fn is_never_json_native(t: &RivetType) -> bool {
 /// Whether a column autodetected as `t` delivers text that is never JSON.
 pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t)) || is_never_json_native(t)
-}
-
-/// Whether a column mapping delivers text that is never JSON: a never-JSON type, or a MySQL `TIME` delivered as duration text.
-pub(crate) fn is_never_json_mapping(m: &super::TypeMapping) -> bool {
-    is_never_json_type(&m.rivet_type)
-        || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
 }
 
 /// Whether `engine` converts a column it autodetects as `src` (native type `native`) to the overridden `tgt`.
@@ -1008,6 +1015,7 @@ mod tests {
             RivetType::Binary,
         ];
         for native in [
+            "jsonpath",
             "numrange",
             "tsrange",
             "tstzrange",
