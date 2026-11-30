@@ -17,6 +17,7 @@ pub(crate) enum Expect {
     NeverJson,
     NeverJsonCdcSplit,
     Refused,
+    RefusedOnBatch,
     Json,
 }
 
@@ -148,9 +149,9 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Postgres, "numrange", "NUMRANGE", "'[1,5]'", Json),
-    c(Postgres, "int4", "INT", "7", Refused),
-    c(Postgres, "bool", "BOOLEAN", "true", Refused),
-    c(Postgres, "bytea", "BYTEA", "'\\x0102'", Refused),
+    c(Postgres, "int4", "INT", "7", RefusedOnBatch),
+    c(Postgres, "bool", "BOOLEAN", "true", RefusedOnBatch),
+    c(Postgres, "bytea", "BYTEA", "'\\x0102'", RefusedOnBatch),
     c(Postgres, "numeric", "NUMERIC(10,2)", "12.50", Json),
     c(Postgres, "text json", "TEXT", "'{\"a\":1}'", Json),
     c(Mysql, "date", "DATE", "'1999-01-02'", NeverJson),
@@ -191,11 +192,17 @@ pub(crate) const CASES: &[Case] = &[
     ),
     c(Mssql, "date", "DATE", "'1999-01-02'", Refused),
     c(Mssql, "time", "TIME", "'03:04:05'", Refused),
-    c(Mssql, "varbinary", "VARBINARY(8)", "0x01020304", Refused),
-    c(Mssql, "numeric", "NUMERIC(10,2)", "12.50", Refused),
-    c(Mssql, "bit", "BIT", "1", Refused),
-    c(Mssql, "money", "MONEY", "12.5", Refused),
-    c(Mssql, "int", "INT", "7", Refused),
+    c(
+        Mssql,
+        "varbinary",
+        "VARBINARY(8)",
+        "0x01020304",
+        RefusedOnBatch,
+    ),
+    c(Mssql, "numeric", "NUMERIC(10,2)", "12.50", RefusedOnBatch),
+    c(Mssql, "bit", "BIT", "1", RefusedOnBatch),
+    c(Mssql, "money", "MONEY", "12.5", RefusedOnBatch),
+    c(Mssql, "int", "INT", "7", RefusedOnBatch),
     c(Mssql, "varchar json", "VARCHAR(64)", "'{\"a\":1}'", Json),
     c(Oracle, "date", "DATE", "DATE '1999-01-02'", NeverJson),
     c(
@@ -408,7 +415,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         let remedy_ok = match case.expect {
             NeverJson => said.contains(&remedy) && said.contains("its text is never JSON"),
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
-            Refused => !said.contains(&remedy),
+            Refused | RefusedOnBatch => !said.contains(&remedy),
             Json => true,
         };
         if line != want || !remedy_ok {
@@ -509,16 +516,15 @@ fn stream_line(eng: Eng, rig: &Rig) -> (String, String) {
 fn stream_matrix(eng: Eng) -> Vec<String> {
     require_alive(eng.live());
     let mut bad = Vec::new();
-    for case in CASES
-        .iter()
-        .filter(|c| c.eng == eng && !c.ty.contains("{T}") && c.label != "record")
-    {
+    for case in CASES.iter().filter(|c| {
+        c.eng == eng && !c.ty.contains("{T}") && c.label != "record" && c.expect != RefusedOnBatch
+    }) {
         let (line, said) = stream_outcome(case);
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED, true),
             NeverJson | NeverJsonCdcSplit => (REFUSED, said.contains("its text is never JSON")),
-            Refused => (
+            Refused | RefusedOnBatch => (
                 REFUSED,
                 !said.contains(&format!("declare `{}: text`", eng.col())),
             ),

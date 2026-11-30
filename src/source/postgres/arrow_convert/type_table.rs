@@ -385,6 +385,76 @@ fn table() -> Vec<Case> {
             "unsupported(geography) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
+            "cube (unmapped)",
+            of(&extension("cube", 90104)),
+            "unsupported(cube) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "isbn (unmapped)",
+            of(&extension("isbn", 90105)),
+            "unsupported(isbn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "isbn13 (unmapped)",
+            of(&extension("isbn13", 90106)),
+            "unsupported(isbn13) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "issn (unmapped)",
+            of(&extension("issn", 90107)),
+            "unsupported(issn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "ismn (unmapped)",
+            of(&extension("ismn", 90108)),
+            "unsupported(ismn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "ean13 (unmapped)",
+            of(&extension("ean13", 90109)),
+            "unsupported(ean13) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "box2d (unmapped)",
+            of(&extension("box2d", 90110)),
+            "unsupported(box2d) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "box3d (unmapped)",
+            of(&extension("box3d", 90111)),
+            "unsupported(box3d) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "raster (unmapped)",
+            of(&extension("raster", 90112)),
+            "unsupported(raster) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "sparsevec (unmapped)",
+            of(&extension("sparsevec", 90113)),
+            "unsupported(sparsevec) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "gtsvector (unmapped)",
+            of(&extension("gtsvector", 90114)),
+            "unsupported(gtsvector) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_mcv_list (unmapped)",
+            of(&extension("pg_mcv_list", 90115)),
+            "unsupported(pg_mcv_list) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_brin_bloom_summary (unmapped)",
+            of(&extension("pg_brin_bloom_summary", 90116)),
+            "unsupported(pg_brin_bloom_summary) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_brin_minmax_multi_summary (unmapped)",
+            of(&extension("pg_brin_minmax_multi_summary", 90117)),
+            "unsupported(pg_brin_minmax_multi_summary) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
             "record (unmapped)",
             of(&Type::RECORD),
             "unsupported(record) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",

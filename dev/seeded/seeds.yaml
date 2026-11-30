@@ -7808,6 +7808,22 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-routes-json-text-columns
+    class: "a json override over a column whose text can be JSON (an integer, boolean, float, numeric) is routed from a stream-only CDC export to the batch table that refuses the pair, so a stream that delivered valid JSON stops with exit 1"
+    history: "2026-11-30: the first stream routing of #1274 sent every json override to the batch table; SQL Server int, bit, numeric, money and float and PostgreSQL int, boolean, real and numeric stopped on the stream where main delivered them"
+    scope: source
+    switch: json-override-routes-json-text-columns
+    engines:
+      postgres:
+        cells: [a_json_override_over_json_text_is_delivered_on_the_stream_postgres, "lib:a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json"]
+      mysql:
+        na: "the MySQL batch table reads int, decimal and double as json, so the seeded routing refuses nothing there"
+      mssql:
+        cells: [a_json_override_over_json_text_is_delivered_on_the_stream_mssql, "lib:a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json"]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "the Oracle batch table reads number and binary_double as json, so the seeded routing refuses nothing there"
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"

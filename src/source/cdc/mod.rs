@@ -1348,7 +1348,7 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// An integer override over a numeric, float or text column, a json override over any column, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1367,7 +1367,9 @@ pub(crate) fn refuse_by_override_table(
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
             ) || matches!(target, T::Json)
-                && seeded!("json-override-skips-cdc-routing", false, true)
+                && (crate::types::override_table::is_never_json_mapping(m)
+                    && seeded!("json-override-skips-cdc-routing", false, true)
+                    || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
@@ -3565,21 +3567,25 @@ mod override_table_tests {
         super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
-    /// A json override goes to the batch table over any column; a text override over a date or a MySQL TIME does not.
+    /// A json override goes to the batch table over a type whose text is never JSON and over a MySQL TIME, and over nothing else.
     #[test]
-    fn a_json_override_is_the_batch_tables_pair_over_any_column() {
+    fn a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json() {
         let time =
             column("time", RivetType::String).with_text(crate::types::TextForm::TimeBeyondDay);
         assert!(routed(column("date", RivetType::Date), RivetType::Json));
         assert!(routed(time.clone(), RivetType::Json));
-        assert!(routed(column("int", RivetType::Int32), RivetType::Json));
-        assert!(routed(column("bytea", RivetType::Binary), RivetType::Json));
-        assert!(routed(
-            column("varchar", RivetType::String),
-            RivetType::Json
-        ));
         assert!(!routed(column("date", RivetType::Date), RivetType::Text));
         assert!(!routed(time, RivetType::Text));
+        for can_be_json in [
+            column("int", RivetType::Int32),
+            column("bool", RivetType::Bool),
+            column("float", RivetType::Float64),
+            column("bytea", RivetType::Binary),
+            column("varchar", RivetType::String),
+        ] {
+            let name = can_be_json.column_name.clone();
+            assert!(!routed(can_be_json, RivetType::Json), "{name}");
+        }
     }
 }
 
