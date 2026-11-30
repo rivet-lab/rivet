@@ -232,7 +232,7 @@ fn a_complete_capture_instance_is_accepted_by_check_and_doctor_mssql() {
     );
     scn.rig.run_ok();
     assert_eq!(
-        dir_parquet_id_set(&scn.rig.out_dir()),
+        dir_parquet_id_set(&scn.rig.out_dir().join("snapshot")),
         BTreeSet::from([1]),
         "the complete instance's baseline holds the row"
     );
