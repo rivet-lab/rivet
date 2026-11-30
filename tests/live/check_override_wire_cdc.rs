@@ -617,14 +617,19 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
                     .amend_export_lines(&["columns:", &format!("  {column}: \"json\"")]);
             }
             let name = scn.rig.export_name().to_string();
-            let mut rig =
+            scn.rig =
                 a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(scn.rig));
-            let said = check_and_run_refuse_alike_of(&rig, &name, WIRE);
+            let said = check_and_run_refuse_alike_of(&scn.rig, &name, WIRE);
             let text = format!("declare `{column}: text` to deliver the column as text");
             assert_eq!(said.contains(&text), *remedy, "{ty}: {said}");
             assert!(said.contains("its text is never JSON"), "{ty}: {said}");
-            apply_the_remedy(&mut rig, column, *remedy);
-            rig.run_ok();
+            apply_the_remedy(&mut scn.rig, column, *remedy);
+            scn.rig.run_ok();
+            if *remedy && !anchored {
+                scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (2, {literal})"));
+                scn.settle();
+                scn.rig.run_ok();
+            }
             let spelled = |dir: std::path::PathBuf| -> BTreeSet<String> {
                 dir_parquet_display(&dir, column)
                     .into_iter()
@@ -632,8 +637,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
                     .collect()
             };
             let (baseline, stream) = (
-                spelled(rig.out_dir().join("snapshot")),
-                spelled(rig.out_dir()),
+                spelled(scn.rig.out_dir().join("snapshot")),
+                spelled(scn.rig.out_dir()),
             );
             let leg = if anchored { &stream } else { &baseline };
             assert!(
@@ -644,6 +649,12 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
                 baseline.is_empty() || stream.is_empty() || baseline == stream,
                 "{ty} (remedy text: {remedy}): one `__changes` log holds two spellings: baseline {baseline:?}, stream {stream:?}"
             );
+            if *remedy && !anchored {
+                assert!(
+                    !baseline.is_empty() && !stream.is_empty(),
+                    "{ty}: the text remedy must deliver both legs: baseline {baseline:?}, stream {stream:?}"
+                );
+            }
         }
     }
 }
@@ -696,6 +707,21 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
                 "550e8400e29b41d4a716446655440000",
                 false,
             ),
+            ("XML", "'<a>1</a>'", "<a>1</a>", true),
+            (
+                "GEOGRAPHY",
+                "geography::STGeomFromText('POINT(1 2)', 4326)",
+                "e6100000",
+                true,
+            ),
+            (
+                "GEOMETRY",
+                "geometry::STGeomFromText('POINT(1 2)', 0)",
+                "00000000",
+                true,
+            ),
+            ("HIERARCHYID", "hierarchyid::Parse('/1/')", "58", true),
+            ("SQL_VARIANT", "CAST(N'abc' AS SQL_VARIANT)", "abc", true),
         ],
         |t| format!("dbo.{t}"),
     );
