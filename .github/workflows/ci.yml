@@ -1252,6 +1252,12 @@ jobs:
           tool: cargo-nextest@0.9.138,uv
       - name: Offline suite, one hash partition
         run: cargo nextest run --all-targets --profile pr --partition hash:${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-times-${{ strategy.job-index }}
+          path: target/nextest/pr/junit.xml
+          if-no-files-found: warn
 
   test-gates:
     name: Tests (semantic gates)
