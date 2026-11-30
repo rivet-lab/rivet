@@ -1494,19 +1494,30 @@ mod tests {
         }
     }
 
-    /// A `string` override on an int column fails naming the column, never a stringified value.
+    /// A `string` override on a float column fails naming the column; on an int column it delivers the server's text.
     #[test]
-    fn a_string_override_on_an_int_column_is_refused() {
-        let rows = [Row::builder()
-            .column("n", ColumnType::Int4, ColumnData::I32(Some(7)))
-            .build()];
+    fn a_string_override_is_refused_on_a_float_column_and_read_on_an_int_column() {
         let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Utf8, true)]));
+        let float = [Row::builder()
+            .column("n", ColumnType::Float8, ColumnData::F64(Some(1.5)))
+            .build()];
         let err =
-            mssql_rows_to_record_batch(&schema, &rows, None, &ColumnOverrides::new()).unwrap_err();
+            mssql_rows_to_record_batch(&schema, &float, None, &ColumnOverrides::new()).unwrap_err();
         assert!(
             format!("{err:#}").contains("column `n` is declared text"),
             "{err:#}"
         );
+        let int = [Row::builder()
+            .column("n", ColumnType::Int4, ColumnData::I32(Some(7)))
+            .build()];
+        let batch =
+            mssql_rows_to_record_batch(&schema, &int, None, &ColumnOverrides::new()).unwrap();
+        let col = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "7");
     }
 
     /// Only sql_variant, CLR UDT and xml columns ride as text; a native text or int column does not.
