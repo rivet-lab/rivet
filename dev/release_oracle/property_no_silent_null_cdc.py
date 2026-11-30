@@ -185,14 +185,16 @@ def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
     prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
     if prev is None:
         raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: {p.out.strip()[:200]}")
-    if prev != "-1":
-        set_text_repl(engine, url, "-1")
     try:
-        yield
-    except BaseException:
         if prev != "-1":
-            with contextlib.suppress(TextReplError):
+            set_text_repl(engine, url, "-1")
+        yield
+    except BaseException as e:
+        if prev != "-1":
+            try:
                 set_text_repl(engine, url, prev)
+            except TextReplError as r:
+                e.add_note(f"restore failed, the stand stays at `{TEXT_REPL}` = -1: {r}")
         raise
     if prev != "-1":
         set_text_repl(engine, url, prev)
@@ -754,8 +756,26 @@ def self_test() -> None:
                     run_engine("mssql", Path("/x"))
                 except BaseException as e:
                     assert e is exc, f"the round's own {exc!r} is what escapes, got {e!r} (restore_ok={restore_ok})"
+                    assert any("stays at" in n for n in getattr(e, "__notes__", [])) is (not restore_ok), f"a failed restore is noted on the round's exception, a good one is not: {getattr(e, '__notes__', [])}"
                 else:
                     raise AssertionError(f"a round that raised {exc!r} must not end as a NOT_GRADED row (restore_ok={restore_ok})")
+        seen.clear()
+
+        def interrupted(engine: str, url: str, stmt: str) -> core.Proc:
+            if "sys.configurations" in stmt:
+                return nsn._proc(0, "65536\n")
+            seen.append(stmt)
+            if len(seen) == 1:
+                raise KeyboardInterrupt
+            return nsn._proc(0, "")
+
+        nsn.sql = interrupted
+        try:
+            with text_repl_unlimited("mssql", "u"):
+                raise AssertionError("an interrupt while the setting is raised must not reach the body")
+        except KeyboardInterrupt:
+            pass
+        assert len(seen) == 2 and seen[1].endswith("65536; RECONFIGURE"), f"an interrupt right after the raise still restores: {seen}"
     finally:
         nsn.sql = saved_sql
         globals()["run_round"], globals()["attributed"], nsn.reader_trusted = saved_round, saved_attr, saved_trust

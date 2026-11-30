@@ -30,7 +30,7 @@
 #                       batch does) or `refuse:CODE` (a registered code) with a dated `cdc_reason`; an edge's own
 #                       `cdc:` is a verdict of the grammar above (`form:` only there); a known defect of the CDC
 #                       path is the row's known_defect, which the parity test grades against today_delivery
-#          cdc_caveat   beside `cdc: exact`, which covers insert and update: "YYYY-MM-DD: the gap (known_red 'KEY')", KEY a known_red entry
+#          cdc_caveat   beside `cdc: exact`, which covers insert and update: "YYYY-MM-DD: the gap (known_red 'KEY')", KEY the exact `no_silent_null_cdc[<engine>]: SILENT_NULL` entry of known_red.py
 #          refuses      the verdict of the whole column, `refuse:CODE@extract` (the column is
 #                       refused by name today); on a row with `delivery` it needs `known_defect`
 #          render       optional, `{c}` standing for the column, over the engine's `renders:`
