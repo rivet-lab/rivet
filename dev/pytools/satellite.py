@@ -760,15 +760,15 @@ def retried(runs: list[tuple[str, str]]) -> tuple[str, str, list[str]]:
 
 
 def cloud_cell(run: Run, repo: Path, name: str) -> tuple[str, str, list[str]]:
-    """Run one existing live cell with the cloud env filled by warehouse_env only for a warehouse RIVET_WAREHOUSE_LIVE names; re-run once when it fails and keep the failure."""
-    _, cell = CLOUD_CELLS[name]
+    """Run one existing live cell with the warehouse env filled by warehouse_env; re-run once when it fails and keep the failure."""
+    warehouse, cell = CLOUD_CELLS[name]
     if not stand_pg_alive():
         return NOT_RUN, f"the stand postgres on 127.0.0.1:{STAND_PG_PORT} does not answer, the cell reads its source from it", []
     runs: list[tuple[str, str]] = []
     for attempt in (1, 2):
         skips = run.out / "logs" / f"{name}.skips"
         skips.unlink(missing_ok=True)
-        env = {**os.environ, "RIVET_SKIP_LOG": str(skips),
+        env = {**os.environ, "RIVET_WAREHOUSE_LIVE": warehouse, "RIVET_SKIP_LOG": str(skips),
                "CARGO_TARGET_DIR": str(repo / "target")}
         argv = ["uv", "run", "--frozen", "python", "-m", "dev.pytools.warehouse_env", "--", cargo_bin(), "nextest", "run", "--no-fail-fast",
                 "--test", "live_suite", "--run-ignored", "only", "-E", f"test(={cell})"]
@@ -780,7 +780,7 @@ def cloud_cell(run: Run, repo: Path, name: str) -> tuple[str, str, list[str]]:
 
 
 def run_mac(args: argparse.Namespace) -> int:
-    """The Mac profile: release-notes assembly, lychee, agnix, gitleaks, known-red expiry, a BigQuery and a Snowflake load (each only when RIVET_WAREHOUSE_LIVE names it)."""
+    """The Mac profile: release-notes assembly, lychee, agnix, gitleaks, known-red expiry, a BigQuery and a Snowflake load."""
     out, repo = Path(args.out).expanduser().resolve(), Path(args.repo).expanduser().resolve()
     run = Run("mac", args.sha, out)
     if run.step("checkout", lambda: head_is(repo, args.sha, run.log("checkout"))).status != PASS:
@@ -896,12 +896,6 @@ def self_test() -> int:
             mock.patch.object(sys.modules[__name__], "sh", lambda *a, **k: losing.pop(0)):
         status, line, attempts = cloud_cell(Run("mac", "abc1234", Path(tmp)), Path(tmp), "cloud-bigquery")
     assert (status, attempts) == (FLAKY, [FAIL, PASS]) and "BigQuery holds 9 rows" in line, (status, line, attempts)
-    seen: list[dict] = []
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(sys.modules[__name__], "stand_pg_alive", lambda: True), \
-            mock.patch.object(sys.modules[__name__], "sh", lambda *a, **k: (seen.append(k["env"]) or (0, "Summary [ 1s] 1 test run: 1 passed"))):
-        os.environ.pop("RIVET_WAREHOUSE_LIVE", None)
-        cloud_cell(Run("mac", "abc1234", Path(tmp)), Path(tmp), "cloud-snowflake")
-    assert seen and "RIVET_WAREHOUSE_LIVE" not in seen[0], "a cloud cell never names its own warehouse: only the operator's RIVET_WAREHOUSE_LIVE does"
     assert not losing, "the cell is re-run once after a FAIL"
     again = [(1, "thread 't' panicked at x: first loss"), (1, "thread 't' panicked at x: second loss")]
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys.modules[__name__], "stand_pg_alive", lambda: True), \

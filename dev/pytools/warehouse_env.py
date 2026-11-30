@@ -15,8 +15,14 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
-from . import registry, shell
+if __package__:
+    from . import registry, shell
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import registry  # type: ignore[no-redef]
+    import shell  # type: ignore[no-redef]
 
 WAREHOUSES = ("bigquery", "snowflake")
 

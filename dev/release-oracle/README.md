@@ -130,7 +130,7 @@ BQ_ORACLE_DATASET           …   # one dataset PER SOURCE is derived from this;
 RIVET_SF_CONNECTION         …   # Snowflake live cells; default dev/stand/registry.yaml's `snowflake:` block (with the other RIVET_SF_*), when that `snow` connection logs in and sees the schema (its account, user and key also become RIVET_SNOWFLAKE_ACCOUNT/USER/KEY/ROLE, the login rivet itself signs in with)
 ```
 
-BigQuery and Snowflake bill real money, so their live cells run only in the full and island release gates: outside them `RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all` is the only way to fill the cloud env (`BQ_ORACLE_*`, `RIVET_SF_*`), and no changed path wakes either; every other run uses the local oracles (DuckDB, ClickHouse).
+BigQuery and Snowflake bill real money, so their live cells run only in the full and island release gates: outside them `RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all` is the only way to fill the cloud env (`BQ_ORACLE_*`, `RIVET_SF_*`), and no changed path wakes either; every other run uses the local oracles (DuckDB, ClickHouse). Gate satellites (the full gate on the devbox, the island on Linux) are part of the gate and fill the env. Every file that can start a cloud run is registered in `dev/pytools/cloud_entries.py`, whose self-test (run by `python -m dev.release_oracle --self-test`) fails on an unregistered one, a registry fallback for a warehouse name and a Makefile cloud entry outside `warehouse_env`.
 
 `RIVET_PREV_RELEASE_BIN` must be a **downloaded release asset**
 (`gh release download vX.Y.Z --pattern "*-$(uname -m)-apple-darwin.tar.gz"`), never a

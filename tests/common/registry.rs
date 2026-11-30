@@ -76,18 +76,28 @@ pub fn stand_bq_e2e() -> &'static str {
     text(&["bigquery", "e2e"])
 }
 
-/// The BigQuery project and GCS bucket the live tests use: `BIGQUERY_TEST_PROJECT` / `RIVET_TEST_GCS_BUCKET` when set, else the registry's.
-pub fn warehouse() -> (String, String) {
-    let pick = |var: &str, path: &[&str]| {
-        std::env::var(var)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| text(path).to_string())
-    };
-    (
-        pick("BIGQUERY_TEST_PROJECT", &["bigquery", "project"]),
-        pick("RIVET_TEST_GCS_BUCKET", &["gcs", "bucket"]),
-    )
+/// The BigQuery project and GCS bucket the environment names (the release gate or RIVET_WAREHOUSE_LIVE fills them), else the variable that is unset.
+pub fn warehouse() -> Result<(String, String), &'static str> {
+    named_warehouse(|var| std::env::var(var).ok())
+}
+
+/// `warehouse` over any lookup: the registry never names a warehouse by itself.
+pub fn named_warehouse(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<(String, String), &'static str> {
+    let named = |var: &'static str| get(var).filter(|v| !v.is_empty()).ok_or(var);
+    Ok((
+        named("BIGQUERY_TEST_PROJECT")?,
+        named("RIVET_TEST_GCS_BUCKET")?,
+    ))
+}
+
+/// The registry's GCS bucket, the staging area of a cell whose own switch (`RIVET_SF_CONNECTION`) is set.
+pub fn staging_bucket() -> String {
+    std::env::var("RIVET_TEST_GCS_BUCKET")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| text(&["gcs", "bucket"]).to_string())
 }
 
 /// The BigQuery location every test dataset is created in.

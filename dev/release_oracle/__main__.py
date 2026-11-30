@@ -332,6 +332,13 @@ def _warehouse_lines_self_test() -> None:
                 assert _warehouse_lines(ns) == [want], f"`make {target}` (gate: {want}) fills the cloud env as a gate: {not want}"
 
 
+def _cloud_entries_self_test() -> None:
+    """The cloud env seam and the registry of cloud entry points pass their own self-tests in the CI step that runs this one."""
+    from ..pytools import cloud_entries, warehouse_env
+    assert warehouse_env.self_test() == 0, "warehouse_env --self-test fails"
+    assert cloud_entries.self_test() == 0, "cloud_entries --self-test fails"
+
+
 def _gate_kind_self_test() -> None:
     """Only `make release-oracle-full`'s and `make release-oracle-island`'s arguments make their record kind; each escape, a missing recall or a narrowed scope makes a run reduced."""
     import re
@@ -1047,6 +1054,7 @@ def _stages_self_test() -> None:
     _tree_identity_self_test()
     _gate_kind_self_test()
     _warehouse_lines_self_test()
+    _cloud_entries_self_test()
     _halves_self_test()
     _nightly_gate_stages_self_test()
     release_path.hygiene_self_test()
