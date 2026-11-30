@@ -514,11 +514,7 @@ pub fn check(
                     log::warn!("type report for '{}' failed: {:#}", export.name, e);
                     clean = false;
                     reports_failed += 1;
-                    if json_output
-                        && let Some(diag) = diag_by_export.get(export.name.as_str()).copied()
-                    {
-                        println!("{}", serde_json::to_string(diag)?);
-                    }
+                    print_unbuilt_diagnostic(&diag_by_export, &export.name)?;
                 }
             }
         }
@@ -591,6 +587,17 @@ fn refuse_unknown_target(export_name: &str, target: Option<&str>) -> Result<()> 
             export_name,
             crate::types::target::ExportTarget::valid_target_names()
         );
+    }
+    Ok(())
+}
+
+/// The JSON diagnostic of an export whose type report could not be built, when the run prints JSON.
+fn print_unbuilt_diagnostic(
+    by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+    name: &str,
+) -> Result<()> {
+    if let Some(diag) = by_export.get(name) {
+        println!("{}", serde_json::to_string(diag)?);
     }
     Ok(())
 }
