@@ -74,6 +74,8 @@ def self_test(require: bool = False) -> int:
     """A fake token and a fake private key fail in the staged and the tree mode; clean and allowlisted content passes."""
     assert command("staged", Path("/r"))[:4] == ["gitleaks", "git", "--staged", "--no-banner"]
     assert command("tree", Path("/r"))[:2] == ["gitleaks", "dir"] and command("tree", Path("/r"))[-1] == "."
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "secrets_scan.py tree --require" in ci, "ci.yml does not run the tree scan that make pr-ready runs"
     exe, why = lint_tools.verified("gitleaks")
     if exe is None:
         print(f"secrets_scan self-test: argv ok; fixtures NOT RUN ({why})")
