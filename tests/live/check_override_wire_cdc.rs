@@ -162,10 +162,13 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mysql() {
     ));
 }
 
-fn doctor_all_ok(rig: &Rig) -> serde_json::Value {
+fn doctor_json(rig: &Rig) -> serde_json::Value {
     let out = rig.cli(&["doctor", "--json"]);
-    let j: serde_json::Value = serde_json::from_slice(&out.stdout).expect("doctor --json parses");
-    j["all_ok"].clone()
+    serde_json::from_slice(&out.stdout).expect("doctor --json parses")
+}
+
+fn doctor_all_ok(rig: &Rig) -> serde_json::Value {
+    doctor_json(rig)["all_ok"].clone()
 }
 
 fn assert_doctor_refuses_and_nothing_was_delivered(rig: &Rig) {
@@ -236,6 +239,13 @@ fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, Ms
     for statement in alter {
         mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} {statement}"));
     }
+    let live = format!("SELECT CASE WHEN sys.fn_cdc_get_min_lsn('{ci}') IS NULL THEN 0 ELSE 1 END");
+    for _ in 0..120 {
+        if mssql_cdc_query_i64(&live) == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     let rig = Rig::mssql_cdc(&table, &ci).repoint(&format!("dbo.{table}"));
     (rig, guard)
 }
@@ -263,10 +273,10 @@ fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doct
     let rig = rig.cdc_line("initial: snapshot");
     let name = rig.export_name().to_string();
     both_check_spellings_accept(&rig, &name);
+    let doctor = doctor_json(&rig);
     assert_eq!(
-        doctor_all_ok(&rig),
-        true,
-        "doctor refused a drop the run accepts"
+        doctor["all_ok"], true,
+        "doctor refused a drop the run accepts: {doctor}"
     );
     rig.run_ok();
 }
