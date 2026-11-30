@@ -511,7 +511,7 @@ jobs:
           # scope never silently narrows if a module moves back.
           rc=0
           cargo mutants --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --copy-target=true -j 2 -- --lib --bins || rc=$?
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 -- --lib --bins || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"
