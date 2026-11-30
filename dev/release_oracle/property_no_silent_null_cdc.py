@@ -194,7 +194,7 @@ def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
             try:
                 set_text_repl(engine, url, prev)
             except TextReplError as r:
-                e.add_note(f"restore failed, the stand stays at `{TEXT_REPL}` = -1: {r}")
+                e.add_note(f"restore failed, the stand may still hold `{TEXT_REPL}` = -1: {str(r)[:100]}")
         raise
     if prev != "-1":
         set_text_repl(engine, url, prev)
@@ -599,7 +599,7 @@ def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]
                 results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
                 progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
     except TextReplError as e:
-        results.append(Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, str(e)[:300]))
+        results.append(Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, " ".join([str(e)[:150], *getattr(e, "__notes__", [])])[:300]))
     return results
 
 
@@ -736,7 +736,7 @@ def self_test() -> None:
                 return nsn._proc(0 if ok else 1, "" if ok else "Msg 15123 refused")
             return fake
 
-        for read_ok, set_ok, restore_ok, cells, why in ((False, True, True, 1, "could not be read"), (True, False, True, 1, "refused"), (True, True, False, None, "refused")):
+        for read_ok, set_ok, restore_ok, cells, why in ((False, True, True, 1, "could not be read"), (True, False, True, 1, "refused"), (True, True, False, None, "refused"), (True, False, False, 1, "may still hold")):
             seen.clear()
             nsn.sql = broken(read_ok, set_ok, restore_ok)
             rs = run_engine("mssql", Path("/x"))
@@ -756,7 +756,7 @@ def self_test() -> None:
                     run_engine("mssql", Path("/x"))
                 except BaseException as e:
                     assert e is exc, f"the round's own {exc!r} is what escapes, got {e!r} (restore_ok={restore_ok})"
-                    assert any("stays at" in n for n in getattr(e, "__notes__", [])) is (not restore_ok), f"a failed restore is noted on the round's exception, a good one is not: {getattr(e, '__notes__', [])}"
+                    assert any("may still hold" in n for n in getattr(e, "__notes__", [])) is (not restore_ok), f"a failed restore is noted on the round's exception, a good one is not: {getattr(e, '__notes__', [])}"
                 else:
                     raise AssertionError(f"a round that raised {exc!r} must not end as a NOT_GRADED row (restore_ok={restore_ok})")
         seen.clear()
