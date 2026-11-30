@@ -26,6 +26,7 @@ from .property_no_silent_null import CDC_DIFFERS, DELIVERED, EMPTY, IGNORED, NOT
 
 SCENARIO = "no_silent_null_cdc"
 TABLE = "pm_no_silent_null_c"
+TEXT_REPL = "max text repl size (B)"
 CDC_STAND = {
     "postgres": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
     "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
@@ -166,8 +167,34 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     if engine == "oracle":
         return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {t} TO c##rivetcdc"]
     if engine == "mssql":
-        return ["EXEC sys.sp_configure 'max text repl size (B)', -1; RECONFIGURE", f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
+        return [f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
+
+
+@contextlib.contextmanager
+def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
+    """SQL Server: lift `max text repl size` for the whole grid, then put the stand's own value back."""
+    if engine != "mssql":
+        yield
+        return
+    p = sql(engine, url, f"SET NOCOUNT ON; SELECT CONVERT(varchar(20), value_in_use) FROM sys.configurations WHERE name = '{TEXT_REPL}'")
+    prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
+    if prev is None:
+        raise RuntimeError(f"mssql `{TEXT_REPL}` could not be read: {p.out.strip()[:200]}")
+    if prev != "-1":
+        set_text_repl(engine, url, "-1")
+    try:
+        yield
+    finally:
+        if prev != "-1":
+            set_text_repl(engine, url, prev)
+
+
+def set_text_repl(engine: str, url: str, value: str) -> None:
+    """One `max text repl size` change, raised when the stand refuses it."""
+    p = sql(engine, url, f"EXEC sys.sp_configure '{TEXT_REPL}', {value}; RECONFIGURE")
+    if not p.ok:
+        raise RuntimeError(f"mssql refused `{TEXT_REPL}` = {value}: {p.out.strip()[:200]}")
 
 
 def wait_capture(engine: str, url: str, t: str) -> None:
@@ -556,9 +583,10 @@ def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]
     results: list[Result] = []
     plan = rounds(engine, cols)
     solo = itertools.count(len(plan))
-    for r, (group, units, image) in enumerate(plan):
-        results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
-        progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    with text_repl_unlimited(engine, CDC_STAND[engine]):
+        for r, (group, units, image) in enumerate(plan):
+            results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
+            progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
     return results
 
 
@@ -656,6 +684,35 @@ def self_test() -> None:
         nsn.read_parts = saved
     assert [r.klass for r in counted] == [""] * len(legs()), [(r.cell, r.klass, r.detail) for r in counted]
     assert {r.cell.split("/")[2] for r in miscounted if r.klass == NULLED} == {"cdc-insert", "cdc-update"}, [(r.cell, r.klass) for r in miscounted]
+    seen: list[str] = []
+    saved_sql = nsn.sql
+
+    def stand(prev: str):
+        def fake(engine: str, url: str, stmt: str) -> core.Proc:
+            seen.append(stmt)
+            return nsn._proc(0, f"{prev}\n" if "sys.configurations" in stmt else "")
+        return fake
+
+    nsn.sql = stand("65536")
+    try:
+        try:
+            with text_repl_unlimited("mssql", "u"):
+                seen.append("BODY")
+                raise ValueError
+        except ValueError:
+            pass
+        assert [x.split("'")[-1].split(";")[0] if "sp_configure" in x else x[:4] for x in seen[1:]] == [", -1", "BODY", ", 65536"], seen
+        seen.clear()
+        nsn.sql = stand("-1")
+        with text_repl_unlimited("mssql", "u"):
+            pass
+        assert len(seen) == 1 and "sys.configurations" in seen[0], "a stand already at -1 is neither changed nor restored"
+        seen.clear()
+        with text_repl_unlimited("postgres", "u"):
+            pass
+        assert not seen, "only SQL Server has the setting"
+    finally:
+        nsn.sql = saved_sql
     exact_c, gone_c = Col("e00", "INT", "Int32", "int", ("1",), cdc=te.EXACT_V), Col("g00", "XML", "Utf8", "text", ("'<a/>'",), cdc=te.parse_verdict("refuse:RIVET_X", te.EXTRACT))
     assert [[c.name for c in g] for g in groups([exact_c, gone_c, exact_c])] == [["e00", "e00"], ["g00"]], "a column the change stream refuses is its own round"
     batch_c = Col("b00", "NUMERIC", "Utf8", "text", ("'1'",), cdc=te.EXACT_V, refuses=te.parse_verdict("refuse:RIVET_X@extract", te.EXTRACT))

@@ -505,7 +505,7 @@ const KNOWN_DEFECTS: &[&str] = &[
 ]; // ratchet-pin: end
 
 /// The fields a ledger row may carry.
-const ROW_KEYS: [&str; 18] = [
+const ROW_KEYS: [&str; 19] = [
     "native_type",
     "sample",
     "delivery",
@@ -521,6 +521,7 @@ const ROW_KEYS: [&str; 18] = [
     "refuses",
     "cdc",
     "cdc_reason",
+    "cdc_caveat",
     "csv",
     "csv_reason",
     "live_unverified",
@@ -579,7 +580,7 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
     let mut bad = Vec::new();
     let reason = r["cdc_reason"].as_str();
     if r["delivery"].is_null() {
-        if !r["cdc"].is_null() || reason.is_some() {
+        if !r["cdc"].is_null() || reason.is_some() || !r["cdc_caveat"].is_null() {
             bad.push(format!(
                 "{at}: `cdc:` belongs to a row with `delivery`; a matrix-only row has no CDC parity"
             ));
@@ -591,6 +592,13 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
             "{at}: a row with `delivery` needs `cdc:`, `exact` (as batch) or `refuse:CODE` with a dated `cdc_reason:`"
         )];
     };
+    let caveat_ok = r["cdc_caveat"].is_null()
+        || (verdict == "exact" && r["cdc_caveat"].as_str().is_some_and(dated_reason));
+    if !caveat_ok {
+        bad.push(format!(
+            "{at}: `cdc_caveat:` is `\"YYYY-MM-DD: why\"` beside `cdc: exact`"
+        ));
+    }
     match verdict.strip_prefix("refuse:") {
         None if verdict == "exact" => {
             if reason.is_some() {
@@ -1299,6 +1307,32 @@ fn a_csv_text_row_without_its_decision_or_a_stray_one_is_refused() {
         assert!(
             bad.iter()
                 .any(|b| b.contains(&format!("rows[{row}]")) && b.contains(want)),
+            "{row}: {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn an_undated_or_stray_cdc_caveat_is_refused() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "mssql", "TEXT").insert("cdc_caveat".into(), "no date".into());
+    row_mut(&mut doc, "mssql", "NTEXT").insert(
+        "cdc_caveat".into(),
+        "2026-11-30: a dated caveat on an exact row is fine".into(),
+    );
+    let gone = row_mut(&mut doc, "mssql", "IMAGE");
+    gone.insert(
+        "cdc".into(),
+        "refuse:RIVET_SOURCE_VALUE_UNREPRESENTABLE".into(),
+    );
+    gone.insert("cdc_reason".into(), "2026-11-30: refused".into());
+    gone.insert("cdc_caveat".into(), "2026-11-30: beside a refusal".into());
+    let bad = row_violations(&doc);
+    for (row, want) in [("TEXT", true), ("IMAGE", true), ("NTEXT", false)] {
+        assert_eq!(
+            bad.iter()
+                .any(|b| b.contains(&format!("rows[{row}]")) && b.contains("cdc_caveat")),
+            want,
             "{row}: {bad:?}"
         );
     }

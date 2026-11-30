@@ -239,14 +239,14 @@ No cell is empty.
 | mssql | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `VARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `VARCHAR(MAX)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `TEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `TEXT` | `Utf8` | `exact`; not on every change: a delete delivers NULL, SQL Server holds no value for this column in a change-table delete row (known red no_silent_null_cdc[mssql] SILENT_NULL) | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NCHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(MAX)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `NTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NTEXT` | `Utf8` | `exact`; not on every change: a delete delivers NULL, SQL Server holds no value for this column in a change-table delete row (known red no_silent_null_cdc[mssql] SILENT_NULL) | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `BINARY(16)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | mssql | `VARBINARY(MAX)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
-| mssql | `IMAGE` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mssql | `IMAGE` | `Binary` | `exact`; not on every change: a delete delivers NULL, SQL Server holds no value for this column in a change-table delete row (known red no_silent_null_cdc[mssql] SILENT_NULL) | `Nullable(String)` | `BYTES` | `BINARY` |
 | mssql | `DATETIME2(0)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
 | mssql | `DATETIME2(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
 | mssql | `DATETIME2(6)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
