@@ -308,6 +308,36 @@ fn known_defect_sites(text: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// The call sites no `known` row names.
+fn unlisted_sites<'a>(
+    sites: &'a [(String, String, String)],
+    known: &[(&str, &str, &str)],
+) -> Vec<&'a (String, String, String)> {
+    sites
+        .iter()
+        .filter(|(f, c, r)| {
+            !known
+                .iter()
+                .any(|(kf, kc, kp)| kf == f && kc == c && r.starts_with(kp))
+        })
+        .collect()
+}
+
+/// The `known` rows no call site matches.
+fn dead_entries<'a>(
+    sites: &[(String, String, String)],
+    known: &'a [(&'a str, &'a str, &'a str)],
+) -> Vec<&'a (&'a str, &'a str, &'a str)> {
+    known
+        .iter()
+        .filter(|(kf, kc, kp)| {
+            !sites
+                .iter()
+                .any(|(f, c, r)| kf == f && kc == c && r.starts_with(kp))
+        })
+        .collect()
+}
+
 #[test]
 fn oracle_known_defects_are_a_named_set_that_only_shrinks() {
     let sites: Vec<(String, String, String)> = sources()
@@ -321,19 +351,32 @@ fn oracle_known_defects_are_a_named_set_that_only_shrinks() {
         "oracle_known_defect sites",
         "the marker moved",
     );
-    let unlisted: Vec<&(String, String, String)> = sites
-        .iter()
-        .filter(|(f, c, r)| {
-            !KNOWN_DEFECTS
-                .iter()
-                .any(|(kf, kc, kp)| kf == f && kc == c && r.starts_with(kp))
-        })
-        .collect();
+    let unlisted = unlisted_sites(&sites, KNOWN_DEFECTS);
+    let dead = dead_entries(&sites, KNOWN_DEFECTS);
     assert!(
-        unlisted.is_empty(),
-        "new `.oracle_known_defect` site(s) {unlisted:?}: a known product defect is added to \
-         KNOWN_DEFECTS in a reviewed diff, never silently"
+        unlisted.is_empty() && dead.is_empty(),
+        "`.oracle_known_defect` sites not in KNOWN_DEFECTS {unlisted:?}, dead KNOWN_DEFECTS entries {dead:?}: a known \
+         product defect is added in a reviewed diff, never silently, and a fixed one leaves the ledger"
     );
+}
+
+#[test]
+fn the_known_defect_ledger_check_sees_an_unlisted_site_and_a_dead_entry() {
+    let site = |f: &str| {
+        (
+            f.to_string(),
+            "class".to_string(),
+            "known defect: reason text".to_string(),
+        )
+    };
+    let known: &[(&str, &str, &str)] = &[("a_cell", "class", "known defect: reason")];
+    assert!(unlisted_sites(&[site("a_cell")], known).is_empty());
+    assert!(dead_entries(&[site("a_cell")], known).is_empty());
+    assert_eq!(
+        unlisted_sites(&[site("a_cell"), site("b_cell")], known).len(),
+        1
+    );
+    assert_eq!(dead_entries(&[site("b_cell")], known).len(), 1);
 }
 
 /// Hand-built spawns of the rivet binary in tests/live.
