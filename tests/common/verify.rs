@@ -977,12 +977,9 @@ impl Case {
             _ => None,
         }
         .map(|q| resolve_vars(&q, &self.params, envs));
-        let overrides: serde_json::Map<String, serde_json::Value> = e
-            .get("columns")
-            .and_then(Value::as_mapping)
+        let overrides: serde_json::Map<String, serde_json::Value> = columns_of(&self.cfg, e)?
             .into_iter()
-            .flatten()
-            .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str().into())))
+            .map(|(k, v)| (k, v.into()))
             .collect();
         let cursor_expr = (s(e, "incremental_cursor_mode") == Some("coalesce")).then(|| {
             format!(
@@ -1412,6 +1409,55 @@ fn resolve_placeholders(e: &mut Value, date: &str) {
                 .replace("{table}", &name);
         }
     }
+}
+
+/// The `columns:` an export's output is typed by: its own over its backfill recipes' (rivet's `effective_columns`) for a CDC stream.
+fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    if let (Some("cdc"), Some(table)) = (s(e, "mode"), s(e, "table")) {
+        let stream = e.get("__stream").unwrap_or(e);
+        let name = s(stream, "name").ok_or("a CDC export without a `name:`")?;
+        let raw = cfg
+            .get("exports")
+            .and_then(Value::as_sequence)
+            .map_or(&[][..], Vec::as_slice);
+        let exports: Vec<rivet::config::ExportConfig> = raw
+            .iter()
+            .filter_map(|x| serde_yaml_ng::from_value(x.clone()).ok())
+            .collect();
+        let mut mine = match exports.iter().find(|x| x.name == name) {
+            Some(m) => m.clone(),
+            None => {
+                let own = raw
+                    .iter()
+                    .find(|x| s(x, "name") == Some(name))
+                    .unwrap_or(stream);
+                return Err(
+                    match serde_yaml_ng::from_value::<rivet::config::ExportConfig>(own.clone()) {
+                        Err(why) => {
+                            format!("CDC export `{name}` does not parse as an export: {why}")
+                        }
+                        Ok(_) => format!("CDC export `{name}` is not in the config's exports"),
+                    },
+                );
+            }
+        };
+        mine.columns.clear();
+        let recipes = rivet::config::effective_columns(&mine, &exports);
+        out.extend(
+            rivet::types::overrides_for_unit(&recipes, Some(table))
+                .into_iter()
+                .map(|(k, v)| (k, Some(v))),
+        );
+    }
+    out.extend(
+        e.get("columns")
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.as_str()?.to_string(), v.as_str().map(String::from)))),
+    );
+    Ok(out)
 }
 
 /// A multi-table CDC capture as one export per table, each at its own `<destination>/<table>` sub-prefix and named `<export>/<table>`; any other export unchanged.
@@ -1944,6 +1990,43 @@ fn the_oracle_resolves_destination_placeholders_and_splits_a_capture_per_table()
     assert!(
         split_partition("o/x{partition}", &p).is_err(),
         "a token inside a component is not a hive directory"
+    );
+}
+
+#[test]
+fn a_cdc_stream_is_typed_by_its_backfill_recipes_columns_under_its_own() {
+    let cfg: Value = serde_yaml_ng::from_str(
+        "exports:\n\
+         - {name: base, mode: full, table: public.t, columns: {v: 'decimal(12,4)', w: text}, format: parquet, destination: {type: local, path: o}}\n\
+         - {name: base_u, mode: full, table: public.u, format: parquet, destination: {type: local, path: o}}\n\
+         - {name: s, mode: cdc, table: public.t, columns: {w: int8}, cdc: {backfill: auto}, format: parquet, destination: {type: local, path: o}}\n\
+         - {name: m, mode: cdc, tables: [public.t, public.u], cdc: {backfill: auto}, format: parquet, destination: {type: local, path: o}}\n",
+    )
+    .unwrap();
+    let exports = cfg["exports"].as_sequence().unwrap();
+    let typed = |e: &Value| -> std::collections::BTreeMap<String, Option<String>> {
+        columns_of(&cfg, e).unwrap().into_iter().collect()
+    };
+    let some = |k: &str, v: &str| (k.to_string(), Some(v.to_string()));
+    assert_eq!(
+        typed(&exports[0]),
+        [some("v", "decimal(12,4)"), some("w", "text")].into(),
+        "a batch export is typed by its own columns"
+    );
+    assert_eq!(
+        typed(&exports[2]),
+        [some("v", "decimal(12,4)"), some("w", "int8")].into(),
+        "the recipe's column reaches the stream and the stream's own wins"
+    );
+    let [t, u]: [Value; 2] = per_table(&exports[3]).try_into().unwrap();
+    assert_eq!(
+        typed(&t),
+        [some("v", "decimal(12,4)"), some("w", "text")].into()
+    );
+    assert!(
+        typed(&u).is_empty(),
+        "u's recipe declares nothing: {:?}",
+        typed(&u)
     );
 }
 
