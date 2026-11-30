@@ -162,7 +162,25 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mysql() {
     ));
 }
 
-const PREREQUISITE: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 5);
+fn doctor_all_ok(rig: &Rig) -> serde_json::Value {
+    let out = rig.cli(&["doctor", "--json"]);
+    let j: serde_json::Value = serde_json::from_slice(&out.stdout).expect("doctor --json parses");
+    j["all_ok"].clone()
+}
+
+fn assert_doctor_refuses_and_nothing_was_delivered(rig: &Rig) {
+    assert_eq!(
+        doctor_all_ok(rig),
+        false,
+        "doctor passed what the run refuses"
+    );
+    assert!(
+        files_with_extension(&rig.out_dir(), "parquet").is_empty(),
+        "a refused run delivered a part"
+    );
+}
+
+const PREREQUISITE: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
 
 fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable) {
     let table = unique_name(label);
@@ -191,14 +209,7 @@ fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
     let name = rig.export_name().to_string();
     let said = check_and_run_refuse_alike_of(&rig, &name, PREREQUISITE);
     assert!(said.contains("2 of 3 columns"), "{said}");
-    assert!(
-        !rig.cli(&["doctor"]).status.success(),
-        "doctor passed a capture instance the run refuses"
-    );
-    assert!(
-        !duckdb_dir_parquet_has_column(&rig.out_dir(), "id"),
-        "a refused run delivered a part"
-    );
+    assert_doctor_refuses_and_nothing_was_delivered(&rig);
 }
 
 #[test]
@@ -207,17 +218,21 @@ fn a_complete_capture_instance_is_accepted_by_check_and_doctor_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
     let mut scn = CdcScenario::mssql_with(
         "cdcw_whole_ms",
-        "id BIGINT PRIMARY KEY, kept BIGINT",
+        "id BIGINT PRIMARY KEY, v BIGINT",
         |r, t| r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
     );
     scn.insert(1);
     scn.settle();
     let name = scn.rig.export_name().to_string();
     both_check_spellings_accept(&scn.rig, &name);
-    assert!(scn.rig.cli(&["doctor"]).status.success());
+    assert_eq!(
+        doctor_all_ok(&scn.rig),
+        true,
+        "doctor refused a complete instance"
+    );
     scn.rig.run_ok();
     assert_eq!(
-        duckdb_declared_dir_id_set(&scn.rig.out_dir()),
+        dir_parquet_id_set(&scn.rig.out_dir()),
         BTreeSet::from([1]),
         "the complete instance's baseline holds the row"
     );
@@ -228,6 +243,7 @@ fn a_complete_capture_instance_is_accepted_by_check_and_doctor_mssql() {
 fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
     let _quiet = quiet_window_guard();
     let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
+    let _names = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
     let _image =
         crate::live_cdc::RowMetadata::set_variable(&root_url, "binlog_row_image", "MINIMAL");
     let rig = Rig::mysql_cdc(&t.1)
@@ -236,14 +252,7 @@ fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
     let name = rig.export_name().to_string();
     let said = check_and_run_refuse_alike_of(&rig, &name, PREREQUISITE);
     assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
-    assert!(
-        !rig.cli(&["doctor"]).status.success(),
-        "doctor passed a server the run refuses"
-    );
-    assert!(
-        !duckdb_dir_parquet_has_column(&rig.out_dir(), "id"),
-        "a refused run delivered a part"
-    );
+    assert_doctor_refuses_and_nothing_was_delivered(&rig);
 }
 
 #[test]

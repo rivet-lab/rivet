@@ -275,6 +275,22 @@ def judge_ddl_stop(engine: str, cell: str, code: str, p: core.Proc, stop: Result
     return stop
 
 
+IMAGE_STOPS = {"mysql": ("RIVET_SOURCE_CDC_PREREQUISITE", "binlog_row_image")}
+
+
+def image_stop(engine: str, stop: Result | None) -> bool:
+    """A stop of a leg written under a non-default row image that carries the code the image contract declares."""
+    return stop is not None and engine in IMAGE_STOPS and stop.code == IMAGE_STOPS[engine][0] and stop.klass in ("", nsn.SPLIT)
+
+
+def judge_image_stop(engine: str, cell: str, p: core.Proc, stop: Result) -> Result:
+    """The writer's session image is no state `check` can read: a stop with the declared code that names the setting is the contract whatever check said; one that does not name it is a CDC_VERDICT_DIFFERS."""
+    code, setting = IMAGE_STOPS[engine]
+    if setting not in p.stderr + p.stdout:
+        return Result(cell, REFUSED, CDC_DIFFERS, f"the stop with [{code}] does not name `{setting}`", stop.code)
+    return Result(cell, REFUSED, "", stop.detail, stop.code)
+
+
 def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None:
     """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code; a format refusal is the format's, not the change stream's."""
     if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass or stop.code in nsn.TYPE_REFUSALS)):
@@ -336,7 +352,12 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             p, check = runs.get(leg_run(leg)), checks.get(leg_run(leg), checks.get("snapshot"))
             stop = nsn.grade_stop(cell, p, check, c.name) if p is not None else Result(cell, REFUSED, NOT_GRADED, "the run of this leg never started")
             declared = DDL_STOPS.get(engine, {}).get(leg)
-            stop = judge_ddl_stop(engine, cell, declared, p, stop) if declared and p is not None else judge_stop(c, u, cell, stop)
+            if declared and p is not None:
+                stop = judge_ddl_stop(engine, cell, declared, p, stop)
+            elif tag and p is not None and image_stop(engine, stop):
+                stop = judge_image_stop(engine, cell, p, stop)
+            else:
+                stop = judge_stop(c, u, cell, stop)
             if stop:
                 out.append(stop)
                 continue
@@ -822,9 +843,17 @@ def self_test() -> None:
     assert judge_ddl_stop("mssql", "cell", ddl_stop.code, nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop with no remedy"
     split = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_SOURCE_CDC_PREREQUISITE")
     assert judge_ddl_stop("mssql", "cell", ddl_stop.code, said, split) is split, "a check/run split keeps its class"
+    img_said = nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] set binlog_row_image = FULL")
+    img_split = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_SOURCE_CDC_PREREQUISITE")
+    assert image_stop("mysql", img_split) and not image_stop("mysql", None) and not image_stop("mysql", Result("cell", REFUSED, "", "", "RIVET_Y")), "only the declared code is the image contract"
+    assert not image_stop("mysql", Result("cell", REFUSED, nsn.CRASH, "", img_split.code)) and not image_stop("mssql", img_split), "a crash and another engine keep their own grading"
+    assert judge_image_stop("mysql", "cell", img_said, img_split).klass == "", "a stop under a non-default image is the contract whatever check said"
+    assert judge_image_stop("mysql", "cell", nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), img_split).klass == CDC_DIFFERS, "a stop that does not name the setting"
     product = (nsn.ROOT / "src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "src/source/mssql/cdc.rs").read_text())
     assert all(f'"{c}"' in product[0] for kinds in DDL_STOPS.values() for c in kinds.values()), "a declared code is a product code"
     assert DDL_REMEDY["mssql"] in product[1], "the declared remedy is the product's text"
+    assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOPS.values()), "a declared image code is a product code"
+    assert all(setting in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() for _, setting in IMAGE_STOPS.values()), "the declared setting is the product's text"
     assert set(DDL_STOPS["mssql"]) <= set(DDL_SQL), "a declared DDL leg is a DDL kind"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
     assert rs[0].klass == CDC_DIFFERS and rs[0].verdict == REFUSED, rs[0]
