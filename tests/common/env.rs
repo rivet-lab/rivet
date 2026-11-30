@@ -246,6 +246,15 @@ pub fn clickhouse_http_addr() -> &'static str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.split(['/', '?']).next().unwrap_or(rest)
 }
+/// The ClickHouse HTTP address as the DuckDB container reaches it: the compose service for the shared stand, the host for another server.
+pub fn clickhouse_http_addr_from_duckdb() -> String {
+    let addr = clickhouse_http_addr();
+    match addr.rsplit_once(':') {
+        Some(("127.0.0.1" | "localhost", "8123")) => "clickhouse:8123".to_string(),
+        Some(("127.0.0.1" | "localhost", port)) => format!("host.docker.internal:{port}"),
+        _ => addr.to_string(),
+    }
+}
 pub const CLICKHOUSE_DB: &str = "rivet";
 /// ClickHouse whose server time zone is Asia/Tokyo (`clickhouse-tz`).
 pub const CLICKHOUSE_TZ_HTTP_URL: &str = "http://127.0.0.1:8125";

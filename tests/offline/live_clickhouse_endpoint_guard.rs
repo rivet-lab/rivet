@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-const ENDPOINT_SPELLINGS: &[&str] = &["127.0.0.1:8123", "localhost:8123"];
+const ENDPOINT_SPELLINGS: &[&str] = &["127.0.0.1:8123", "localhost:8123", "clickhouse:8123"];
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

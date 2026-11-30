@@ -376,8 +376,9 @@ fn clickhouse_relation(sql: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect();
+    let addr = clickhouse_http_addr_from_duckdb();
     format!(
-        "read_parquet('http://{CLICKHOUSE_USER}:{CLICKHOUSE_PASSWORD}@clickhouse:8123/\
+        "read_parquet('http://{CLICKHOUSE_USER}:{CLICKHOUSE_PASSWORD}@{addr}/\
          ?output_format_parquet_string_as_string=0&query={q}')"
     )
 }
