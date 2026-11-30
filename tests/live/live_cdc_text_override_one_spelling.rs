@@ -34,7 +34,7 @@ fn pg_oracle() -> postgres::Client {
     c
 }
 
-fn delivered_ids(rig: &Rig) -> usize {
+fn distinct_ids(rig: &Rig) -> usize {
     dir_parquet_display(&rig.out_dir(), "id")
         .into_iter()
         .collect::<BTreeSet<_>>()
@@ -68,7 +68,7 @@ fn a_stream_only_text_uuid_is_the_servers_own_text_postgres() {
     ));
     scn.rig.run_ok();
     assert_eq!(
-        delivered_ids(&scn.rig),
+        distinct_ids(&scn.rig),
         source_rows(&t),
         "the stream delivers the row"
     );
@@ -119,7 +119,7 @@ fn a_stream_only_text_over_a_server_text_column_is_refused_as_the_baseline_refus
         scn.rig.replace_export_line("  v:", "");
         scn.rig.run_ok();
         assert_eq!(
-            delivered_ids(&scn.rig),
+            distinct_ids(&scn.rig),
             1,
             "{label}: the remedy delivers the row"
         );
@@ -138,7 +138,7 @@ fn a_stream_only_text_over_a_column_the_server_does_not_render_is_admitted_as_it
         let t = scn.table.clone();
         scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, {literal})"));
         scn.rig.run_ok();
-        assert_eq!(delivered_ids(&scn.rig), source_rows(&t), "{label}");
+        assert_eq!(distinct_ids(&scn.rig), source_rows(&t), "{label}");
         let want: String = pg_oracle()
             .query_one(&format!("SELECT v::text FROM {t}"), &[])
             .unwrap()
@@ -163,7 +163,7 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_uuid_postgres() {
     ));
     scn.rig.run_ok();
     assert_eq!(
-        delivered_ids(&scn.rig),
+        distinct_ids(&scn.rig),
         source_rows(&t),
         "the baseline and the stream deliver both rows"
     );
@@ -197,7 +197,7 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_numeric_array_postgres
         "INSERT INTO {t} (id, v) VALUES (2, ARRAY[100.125,0])"
     ));
     scn.rig.run_ok();
-    assert_eq!(delivered_ids(&scn.rig), source_rows(&t));
+    assert_eq!(distinct_ids(&scn.rig), source_rows(&t));
     let want: BTreeSet<String> = pg_oracle()
         .query(&format!("SELECT v::text FROM {t}"), &[])
         .unwrap()
