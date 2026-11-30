@@ -801,6 +801,7 @@ fn a_json_override_over_an_xmltype_is_refused_on_batch_and_the_text_remedy_deliv
     let t = an_xmltype_table("cdcj_xb_or");
     let rig = |declared: &str| {
         readback_only(Rig::oracle_batch(t.name()))
+            .duckdb_oracle()
             .export_line(&format!("columns: {{V: {declared}}}"))
     };
     let json = rig("json");
@@ -819,6 +820,7 @@ fn a_json_override_over_an_xmltype_is_refused_on_batch_and_the_text_remedy_deliv
         delivered.iter().any(|v| v.contains(XMLTYPE_DOCUMENT)),
         "the text remedy ran green and delivered no {XMLTYPE_DOCUMENT}: {delivered:?}"
     );
+    assert_eq!(duckdb_parquet_rows(remedy.oracle_dir()), 1);
 }
 
 #[cfg(feature = "oracle")]
@@ -847,10 +849,17 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable_oracle() {
         assert_refused(&run, unsupported);
         let said = String::from_utf8_lossy(&run.stderr).into_owned();
         assert!(said.contains("V XMLTYPE"), "{tag}: {said}");
+        assert_eq!(
+            duckdb_parquet_rows(rig.oracle_dir()),
+            0,
+            "{tag}: a refused run delivered rows"
+        );
     };
     let mut snap = scenario("snapjson", Some("json"));
     let name = snap.rig.export_name().to_string();
-    snap.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(snap.rig));
+    snap.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(
+        readback_only(snap.rig).duckdb_oracle(),
+    );
     run_refuses(&snap.rig, &name, "snapshot, json");
     let checked = snap.rig.cli(&["check", "--export", &name]);
     assert_refused(&checked, WIRE);
@@ -863,6 +872,6 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable_oracle() {
                 .amend_export_lines(&["columns:", &format!("  V: \"{d}\"")]);
         }
         let name = scn.rig.export_name().to_string();
-        run_refuses(&readback_only(scn.rig), &name, tag);
+        run_refuses(&readback_only(scn.rig).duckdb_oracle(), &name, tag);
     }
 }
