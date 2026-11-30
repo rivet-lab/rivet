@@ -696,9 +696,7 @@ impl MssqlChangeStream {
                 max_lsn = Some(lsn.clone());
             }
             let Some(op) = map_op(op_code) else { continue };
-            if op == ChangeOp::Delete && seeded!("cdc-legacy-lob-delete-null", false, true) {
-                refuse_legacy_lob_delete(r, &self.schema, &self.table)?;
-            }
+            refuse_legacy_lob_delete(op, r, &self.schema, &self.table)?;
             let (before, after) = if op.values_live_in_before() {
                 (Some(values), None)
             } else {
@@ -879,7 +877,10 @@ fn drained_frontier(exhausted: bool, bound: Option<&str>, from: Option<&str>) ->
 }
 
 /// Refuse a delete row whose captured columns include `text`, `ntext` or `image`, which the change table holds as NULL on a delete.
-fn refuse_legacy_lob_delete(r: &Row, schema: &str, table: &str) -> Result<()> {
+fn refuse_legacy_lob_delete(op: ChangeOp, r: &Row, schema: &str, table: &str) -> Result<()> {
+    if op != ChangeOp::Delete || seeded!("cdc-legacy-lob-delete-null", true, false) {
+        return Ok(());
+    }
     let cols: Vec<String> = r
         .columns()
         .iter()
@@ -1611,12 +1612,15 @@ mod tests {
         };
         for lob in [ColumnType::Text, ColumnType::NText, ColumnType::Image] {
             let r = row(&[("id", ColumnType::Intn), ("body", lob)]);
-            let err = refuse_legacy_lob_delete(&r, "dbo", "t").unwrap_err();
+            let err = refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
                 Some("RIVET_SOURCE_CDC_PREREQUISITE")
             );
             assert!(err.to_string().contains("dbo.t") && err.to_string().contains("body"));
+            for op in [ChangeOp::Insert, ChangeOp::Update] {
+                assert!(refuse_legacy_lob_delete(op, &r, "dbo", "t").is_ok());
+            }
         }
         for kept in [
             ColumnType::BigVarChar,
@@ -1625,7 +1629,7 @@ mod tests {
             ColumnType::Xml,
         ] {
             let r = row(&[("id", ColumnType::Intn), ("body", kept)]);
-            assert!(refuse_legacy_lob_delete(&r, "dbo", "t").is_ok());
+            assert!(refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").is_ok());
         }
     }
 
