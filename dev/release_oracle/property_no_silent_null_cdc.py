@@ -189,9 +189,13 @@ def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
         set_text_repl(engine, url, "-1")
     try:
         yield
-    finally:
+    except BaseException:
         if prev != "-1":
-            set_text_repl(engine, url, prev)
+            with contextlib.suppress(TextReplError):
+                set_text_repl(engine, url, prev)
+        raise
+    if prev != "-1":
+        set_text_repl(engine, url, prev)
 
 
 def set_text_repl(engine: str, url: str, value: str) -> None:
@@ -737,6 +741,21 @@ def self_test() -> None:
             assert rs[-1].verdict == REFUSED and rs[-1].klass == NOT_GRADED and why in rs[-1].detail and rs[-1].cell == "mssql/*/cdc-*", (read_ok, set_ok, restore_ok, rs)
             assert cells is None or len(rs) == cells, "a stand that cannot be driven grades no round"
             assert cells == 1 or any(r.verdict == DELIVERED for r in rs), "a restore that fails keeps the graded rounds"
+        for exc in (RuntimeError("round"), KeyboardInterrupt()):
+            for restore_ok in (True, False):
+                seen.clear()
+                nsn.sql = broken(True, True, restore_ok)
+
+                def boom(*a, exc=exc):
+                    raise exc
+
+                globals()["run_round"] = boom
+                try:
+                    run_engine("mssql", Path("/x"))
+                except BaseException as e:
+                    assert e is exc, f"the round's own {exc!r} is what escapes, got {e!r} (restore_ok={restore_ok})"
+                else:
+                    raise AssertionError(f"a round that raised {exc!r} must not end as a NOT_GRADED row (restore_ok={restore_ok})")
     finally:
         nsn.sql = saved_sql
         globals()["run_round"], globals()["attributed"], nsn.reader_trusted = saved_round, saved_attr, saved_trust
