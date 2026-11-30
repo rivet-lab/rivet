@@ -425,7 +425,7 @@ fn init_clickhouse_flags_scaffold_the_load_block_and_require_each_other() {
         "url: http://ch.example:8123",
         "database: qa_raw",
         "user: qa_loader",
-        "password_env: CLICKHOUSE_PASSWORD.get()",
+        "password_env: CLICKHOUSE_PASSWORD",
     ] {
         assert!(yaml.contains(want), "missing `{want}` in:\n{yaml}");
     }
