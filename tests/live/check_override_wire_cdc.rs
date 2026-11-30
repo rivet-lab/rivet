@@ -195,6 +195,10 @@ fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
         !rig.cli(&["doctor"]).status.success(),
         "doctor passed a capture instance the run refuses"
     );
+    assert!(
+        !duckdb_dir_parquet_has_column(&rig.out_dir(), "id"),
+        "a refused run delivered a part"
+    );
 }
 
 #[test]
@@ -212,6 +216,11 @@ fn a_complete_capture_instance_is_accepted_by_check_and_doctor_mssql() {
     both_check_spellings_accept(&scn.rig, &name);
     assert!(scn.rig.cli(&["doctor"]).status.success());
     scn.rig.run_ok();
+    assert_eq!(
+        duckdb_declared_dir_id_set(&scn.rig.out_dir()),
+        BTreeSet::from([1]),
+        "the complete instance's baseline holds the row"
+    );
 }
 
 #[test]
@@ -230,6 +239,10 @@ fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
     assert!(
         !rig.cli(&["doctor"]).status.success(),
         "doctor passed a server the run refuses"
+    );
+    assert!(
+        !duckdb_dir_parquet_has_column(&rig.out_dir(), "id"),
+        "a refused run delivered a part"
     );
 }
 
