@@ -345,7 +345,7 @@ fn a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_
     }
 }
 
-/// Declared `text` over a typed column the stream spells otherwise is refused on the baseline by `check`, `check --type-report` and `doctor`.
+/// Declared `text` over a typed column the stream spells otherwise is refused on the baseline by `check`, `check --type-report`, `doctor` and the run of the export, which delivers no part.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline_postgres()
@@ -375,10 +375,10 @@ fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on
         );
         assert_refused(&scn.rig.cli(&["doctor"]), WIRE);
         assert_refused(&scn.rig.run_args(&["--export", &name]), WIRE);
-        assert_eq!(
-            files_with_extension(&scn.rig.out_dir(), "parquet").len(),
-            0,
-            "{label}: a refused baseline delivered a part"
-        );
+        let parts = files_under(&scn.rig.out_dir())
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+            .count();
+        assert_eq!(parts, 0, "{label}: a refused baseline delivered a part");
     }
 }
