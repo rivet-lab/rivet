@@ -4,24 +4,27 @@ use std::cell::RefCell;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 /// A listener on a fresh loopback port whose accepts give up once the thread that bound it has ended.
 pub(crate) struct Listener {
-    inner: TcpListener,
+    inner: Arc<TcpListener>,
     ended: Arc<AtomicBool>,
 }
 
 /// The listeners one thread bound, woken and ended when that thread ends.
-struct Bound(Vec<(SocketAddr, Arc<AtomicBool>)>);
+struct Bound(Vec<(Weak<TcpListener>, Arc<AtomicBool>)>);
 
 impl Drop for Bound {
     fn drop(&mut self) {
-        for (addr, ended) in self.0.drain(..) {
-            if Arc::strong_count(&ended) > 1 {
-                ended.store(true, Ordering::SeqCst);
+        for (listener, ended) in self.0.drain(..) {
+            let Some(open) = listener.upgrade() else {
+                continue;
+            };
+            ended.store(true, Ordering::SeqCst);
+            if let Ok(addr) = open.local_addr() {
                 let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
             }
         }
@@ -34,10 +37,14 @@ thread_local! {
 
 /// A listener on a free loopback port, ended with the calling thread.
 pub(crate) fn bind() -> Listener {
-    let inner = TcpListener::bind("127.0.0.1:0").expect("bind a loopback stub");
+    let inner = Arc::new(TcpListener::bind("127.0.0.1:0").expect("bind a loopback stub"));
     let ended = Arc::new(AtomicBool::new(false));
-    let addr = inner.local_addr().expect("the stub's address");
-    BOUND.with(|bound| bound.borrow_mut().0.push((addr, Arc::clone(&ended))));
+    BOUND.with(|bound| {
+        bound
+            .borrow_mut()
+            .0
+            .push((Arc::downgrade(&inner), Arc::clone(&ended)))
+    });
     Listener { inner, ended }
 }
 
@@ -79,7 +86,7 @@ mod tests {
     fn a_stub_ends_with_the_thread_that_bound_it() {
         let (done, finished) = mpsc::channel();
         let (bound, addr) = mpsc::channel();
-        std::thread::spawn(move || {
+        let binder = std::thread::spawn(move || {
             let listener = bind();
             let at = listener.local_addr().unwrap();
             std::thread::spawn(move || {
@@ -90,6 +97,7 @@ mod tests {
             bound.send(at).unwrap();
         });
         let at = addr.recv().unwrap();
+        binder.join().unwrap();
         finished
             .recv_timeout(Duration::from_secs(10))
             .expect("the accept loop ended with the thread that bound it");
@@ -106,9 +114,9 @@ mod tests {
         assert_eq!(server.join().unwrap(), Some(true));
     }
 
-    /// Every loopback listener a unit test binds comes from `bind`, so none outlives its test.
+    /// No file under src outside the seam names a socket type that binds, so every stub comes from `bind`.
     #[test]
-    fn no_unit_test_binds_a_listener_the_seam_does_not_end() {
+    fn no_file_outside_the_seam_names_a_socket_that_binds() {
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -122,7 +130,7 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut all = Vec::new();
         files(&src, &mut all);
-        let needle = ["TcpListener", "::bind("].concat();
+        let needles = ["TcpListener", "UdpSocket", "UnixListener"];
         let strays: Vec<String> = all
             .iter()
             .filter(|p| !p.ends_with("test_stub.rs"))
@@ -131,7 +139,7 @@ mod tests {
                     .unwrap()
                     .lines()
                     .enumerate()
-                    .filter(|(_, l)| l.contains(&needle) && !l.trim_start().starts_with("//"))
+                    .filter(|(_, l)| needles.iter().any(|n| l.contains(n)))
                     .map(|(n, _)| format!("{}:{}", p.display(), n + 1))
                     .collect::<Vec<_>>()
             })
