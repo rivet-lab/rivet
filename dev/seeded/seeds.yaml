@@ -8131,7 +8131,7 @@ seeds:
     engines:
       mssql:
         switch: cdc-legacy-lob-delete-null
-        cells: [mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code, mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_nothing, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
+        cells: [mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code, mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_nothing, mssql_cdc_legacy_lob_delete_refusal_remedy_delivers_the_deleted_values, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
       postgres:
         na: "a PostgreSQL delete event carries the old row from the WAL (replica identity full) or its key; the nightly grid holds no SILENT_NULL entry for it and no change-table type keeps a value out of a delete row"
       mysql:

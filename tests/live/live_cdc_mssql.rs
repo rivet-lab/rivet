@@ -2992,6 +2992,15 @@ fn mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_no
     std::fs::create_dir_all(&base).unwrap();
     mssql_cdc_rig(&table, &ci, &ckpt, &base).run_ok();
     let anchored = checkpoint_lsn(&ckpt);
+    assert_eq!(
+        duckdb_dir_scalar(
+            &base,
+            "count(*)",
+            Some("id = 1 AND t = 'a-t' AND nt = 'a-nt' AND hex(im) = 'AB01'")
+        ),
+        1,
+        "the baseline holds the row the later delete removes, with its legacy values"
+    );
 
     mssql_cdc_exec(&format!(
         "INSERT INTO dbo.{table} VALUES (2, 'b-t', N'b-nt', 0xAB02, 'b-vm', N'b-nvm', 0xCD02)"
@@ -3053,5 +3062,89 @@ fn mssql_cdc_delete_of_max_types_delivers_the_values_the_change_table_holds() {
         delivered_bytes(&b, "vbm").as_deref(),
         Some(&[0xCD, 0x01][..]),
         "varbinary(max) delete keeps its bytes"
+    );
+}
+
+/// The refusal's remedy, followed as printed, delivers the deleted row's `text`, `ntext` and `image` values, read back by DuckDB.
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
+fn mssql_cdc_legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let mut s = CdcScenario::mssql(
+        "cdc_lobfix",
+        "id INT PRIMARY KEY, t TEXT NULL, nt NTEXT NULL, im IMAGE NULL",
+    );
+    let table = s.table.clone();
+    s.sql(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, 'gone-t', N'gone-nt', 0xAB01), (2, 'kept-t', N'kept-nt', 0xAB02)"
+    ));
+    s.sql(&format!("DELETE FROM dbo.{table} WHERE id=1"));
+    s.settle();
+    let out = s.rig.run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for step in [
+        "legacy column(s) t, nt, im",
+        "Convert the column(s) to `varchar(max)`, `nvarchar(max)` or `varbinary(max)`",
+        "create a new capture instance over the table (`sp_cdc_enable_table` with a new `@capture_instance`)",
+        "point the export's `cdc.capture_instance` at it, and re-baseline",
+        REBASELINE_REMEDY,
+    ] {
+        assert!(said.contains(step), "the refusal says {step:?}:\n{said}");
+    }
+
+    for (col, ty) in [
+        ("t", "VARCHAR(MAX)"),
+        ("nt", "NVARCHAR(MAX)"),
+        ("im", "VARBINARY(MAX)"),
+    ] {
+        mssql_cdc_exec(&format!(
+            "ALTER TABLE dbo.{table} ALTER COLUMN {col} {ty} NULL"
+        ));
+    }
+    let ci2 = format!("dbo_{table}_v2");
+    mssql_cdc_exec(&format!(
+        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'{ci2}';"
+    ));
+    let _g2 = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci2.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @capture_instance=N'dbo_{table}';"
+    ));
+    s.rig
+        .replace_cdc_line("capture_instance:", &format!("capture_instance: {ci2}"));
+    follow_rebaseline_remedy(&mut s.rig, false);
+    let dest = s.rig.out_dir();
+    let kept = "id = 2 AND t = 'kept-t' AND nt = 'kept-nt' AND hex(im) = 'AB02'";
+    assert_eq!(
+        duckdb_dir_scalar(&dest.join("snapshot"), "count(*)", Some(kept)),
+        1,
+        "the remedy's baseline delivers the surviving row with its converted values"
+    );
+    assert_eq!(
+        duckdb_dir_scalar(&dest.join("snapshot"), "count(*)", None),
+        1,
+        "the baseline holds exactly the row the source holds"
+    );
+
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=2"));
+    wait_for_capture(&ci2, 1);
+    s.rig.run_ok();
+    assert_eq!(
+        duckdb_dir_scalar(
+            &dest,
+            "count(*)",
+            Some(&format!("__op = 'delete' AND {kept}"))
+        ),
+        1,
+        "the delete after the remedy carries every value the source held, none NULL"
     );
 }
