@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn a_loopback_or_https_webhook_is_attempted_and_a_failed_delivery_is_not_an_error() {
         let summary = stub_summary("failed", None);
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let url = format!("http://{}/services/T0/B0/X", listener.local_addr().unwrap());
         drop(listener);
         assert!(post_summary(&crate::secret::Secret::new(url), &summary).is_ok());
@@ -438,7 +438,7 @@ mod tests {
     /// `request` yields the raw request it read. It stops waiting after [`WEBHOOK_WAIT`],
     /// so a POST that never comes fails the test instead of hanging it.
     fn mock_webhook(status_line: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/hook", listener.local_addr().unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -540,7 +540,7 @@ mod tests {
     fn maybe_send_does_not_fire_when_no_trigger_matches() {
         // Start a receiver and immediately assert it is NOT contacted — the
         // join handle times out via a very short wait after maybe_send returns.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let addr = listener.local_addr().unwrap();
         let url = format!("http://{}/hook", addr);
         listener
