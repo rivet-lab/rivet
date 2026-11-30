@@ -509,6 +509,7 @@ pub fn check(
                         }
                     }
                 }
+                Err(e) if decided_by_check(&e) => return Err(e),
                 Err(e) => {
                     log::warn!("type report for '{}' failed: {:#}", export.name, e);
                     clean = false;
@@ -592,6 +593,16 @@ fn refuse_unknown_target(export_name: &str, target: Option<&str>) -> Result<()> 
         );
     }
     Ok(())
+}
+
+/// Whether a type report's failure is a decision on the config or the catalog, which check stops on as the run does.
+fn decided_by_check(err: &anyhow::Error) -> bool {
+    crate::error::code_of(err).is_some_and(|c| {
+        matches!(
+            c.kind,
+            crate::error::ErrorKind::Usage | crate::error::ErrorKind::Refusal
+        )
+    })
 }
 
 /// `--strict` fails when any export's type report could not be built.
@@ -756,6 +767,17 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
 
 #[cfg(test)]
 mod tests {
+
+    /// A coded usage or refusal stops check; an environment failure only warns.
+    #[test]
+    fn a_type_report_failure_stops_check_when_the_code_is_a_decision() {
+        use crate::error::{coded, codes};
+        let usage = coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no");
+        assert!(super::decided_by_check(&usage));
+        let env = coded(codes::SOURCE_CONNECT_FAILED, "down");
+        assert!(!super::decided_by_check(&env));
+        assert!(!super::decided_by_check(&anyhow::anyhow!("plain")));
+    }
 
     #[test]
     fn strict_fails_on_unbuilt_reports_only_under_strict() {

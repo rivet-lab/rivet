@@ -860,6 +860,10 @@ impl Source for OracleSource {
         )
     }
 
+    fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
+        cdc::refuse_unmineable_by(table, |sql| self.query_rows(sql))
+    }
+
     fn readable_columns(
         &mut self,
         table: &str,

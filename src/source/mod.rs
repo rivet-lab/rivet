@@ -333,6 +333,11 @@ pub trait Source: Send {
         )
     }
 
+    /// Refuse a table this source's change stream cannot capture whole; the default captures every table.
+    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// The columns of `table` this account may read and the `SELECT` naming only them; `None` without column grants.
     fn readable_columns(&mut self, _table: &str) -> Result<Option<cdc::ReadableColumns>> {
         Ok(None)

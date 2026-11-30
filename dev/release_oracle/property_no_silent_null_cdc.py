@@ -223,7 +223,7 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
 
 def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None:
     """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code; a format refusal is the format's, not the change stream's."""
-    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass or stop.code in nsn.TYPE_REFUSALS)):
+    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass not in ("", nsn.SPLIT) or stop.code in nsn.TYPE_REFUSALS)):
         return stop
     if c.cdc.kind == te.REFUSE:
         if stop is None:
@@ -671,6 +671,10 @@ def self_test() -> None:
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
+    split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
+    assert judge_stop(gone_c, none, "cell", split_x) is split_x, "a split on the ledger code stays the split"
+    assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS, "a split on another code than the ledger names is a verdict difference"
+    assert judge_stop(exact_c, none, "cell", split_x).klass == CDC_DIFFERS, "the ledger says exact, the split leg stopped"
     fmt = Result("cell", REFUSED, "", "", nsn.TYPE_REFUSALS[0])
     assert judge_stop(exact_c, none, "cell", fmt) is fmt and judge_stop(gone_c, none, "cell", fmt) is fmt, "a format refusal is no verdict on the change stream"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")

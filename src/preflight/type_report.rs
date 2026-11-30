@@ -206,6 +206,7 @@ pub fn collect_reports(
         .into_iter()
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
+            refuse_unstreamable_unit(src.as_mut(), stream, &unit)?;
             let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
             Ok(report_from_mappings(
                 export,
@@ -217,6 +218,18 @@ pub fn collect_reports(
             ))
         })
         .collect()
+}
+
+/// A CDC unit whose table the source's change stream cannot capture whole is refused as the run refuses it.
+fn refuse_unstreamable_unit(
+    src: &mut dyn crate::source::Source,
+    stream: bool,
+    unit: &ReportUnit,
+) -> Result<()> {
+    match unit.relation.as_deref() {
+        Some(relation) if stream => src.refuse_unstreamable(relation),
+        _ => Ok(()),
+    }
 }
 
 /// One resolver unit: the report's table, its probe query, and the relation that holds its primary key.
@@ -443,6 +456,7 @@ pub fn capture_load_units(
         .into_iter()
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
+            refuse_unstreamable_unit(src.as_mut(), stream, &unit)?;
             let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
             let primary_key = match unit.relation.as_deref() {
                 Some(relation) => src.primary_key(relation).unwrap_or_else(|e| {
@@ -942,6 +956,45 @@ mod tests {
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
         let stream = super::probe_mappings(&mut Unmapped, true, "q", &overrides).unwrap();
         assert_eq!(stream[0].refusal, None);
+    }
+
+    /// A CDC unit asks the source whether its change stream captures the table; a batch unit never does.
+    #[test]
+    fn only_a_stream_unit_is_asked_whether_the_source_captures_its_table() {
+        use crate::types::{ColumnOverrides, TypeMapping};
+        struct Refuses;
+        impl crate::source::Source for Refuses {
+            fn export(
+                &mut self,
+                _request: &crate::source::ExportRequest<'_>,
+                _sink: &mut dyn crate::source::BatchSink,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn type_mappings(
+                &mut self,
+                _query: &str,
+                _overrides: &ColumnOverrides,
+            ) -> anyhow::Result<Vec<TypeMapping>> {
+                Ok(Vec::new())
+            }
+            fn refuse_unstreamable(&mut self, table: &str) -> anyhow::Result<()> {
+                anyhow::bail!("{table} is not capturable")
+            }
+        }
+        let unit = |relation: Option<&str>| super::ReportUnit {
+            table: None,
+            query: "q".into(),
+            relation: relation.map(str::to_string),
+        };
+        let err =
+            super::refuse_unstreamable_unit(&mut Refuses, true, &unit(Some("T"))).unwrap_err();
+        assert!(err.to_string().contains("T is not capturable"), "{err}");
+        assert!(super::refuse_unstreamable_unit(&mut Refuses, false, &unit(Some("T"))).is_ok());
+        assert!(super::refuse_unstreamable_unit(&mut Refuses, true, &unit(None)).is_ok());
     }
 
     /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it; a text override passes.
