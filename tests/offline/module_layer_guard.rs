@@ -16,6 +16,10 @@ const LAYERS: &[(&str, &str)] = &[
         "test_budget",
         "wall-clock ceilings of unit tests, widened under coverage",
     ),
+    (
+        "test_stub",
+        "loopback stub listeners that end with the test thread that bound them",
+    ),
     ("scalar", "source scalar text parsed into typed bounds"),
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),

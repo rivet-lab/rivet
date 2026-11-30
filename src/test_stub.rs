@@ -136,9 +136,10 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect();
-        assert!(
-            strays.is_empty(),
-            "bind through crate::test_stub::bind: {strays:?}"
+        assert_eq!(
+            strays,
+            Vec::<String>::new(),
+            "bind through crate::test_stub::bind"
         );
     }
 }
