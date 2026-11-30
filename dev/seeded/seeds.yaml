@@ -7771,11 +7771,27 @@ seeds:
       mysql:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql]
       mssql:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql]
+        na: "the never-JSON list is PostgreSQL-only: a SQL Server type with no Arrow mapping is not classified, so the seed switch is unreachable there"
       mongo:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+        na: "the never-JSON list is PostgreSQL-only: an Oracle type with no Arrow mapping is not classified, so the seed switch is unreachable there"
+  - name: unmapped-never-json-read-as-json
+    class: "the override table lists `json` as a readable target of a PostgreSQL type with no Arrow mapping whose server text is never JSON (inet, cidr, macaddr, geometric types, ranges, tsvector), so `check` and `run` accept a `columns: {c: json}` override over it and write non-JSON text under a JSON column"
+    history: "2026-11-30: since #1144 delivers the 39 server-text types as text and the table read them as `string,json`, a json override over inet wrote `10.0.0.1` under an arrow.json column with check ok and exit 0 (v0.33.0 refused the type); the table now refuses the pair by code"
+    scope: source
+    switch: unmapped-never-json-read-as-json
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        na: "no MySQL type with no Arrow mapping delivers text other than GEOMETRY, whose override is refused by the spatial rule"
+      mssql:
+        na: "the never-JSON list is PostgreSQL-only: a SQL Server type with no Arrow mapping is not classified, so the seed switch is unreachable there"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        na: "the never-JSON list is PostgreSQL-only: an Oracle type with no Arrow mapping is not classified, so the seed switch is unreachable there"
   - name: json-override-skips-cdc-routing
     class: "a json override over a never-JSON column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so check and the stream deliver non-JSON text under a JSON column"
     history: "2026-11-28: on PostgreSQL the stream delivered a uuid, an interval, a date and timestamps under json after the snapshot leg refused them; on MySQL the stream delivered date, datetime, timestamp and time"

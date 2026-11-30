@@ -225,9 +225,37 @@ fn is_never_json(s: Kind) -> bool {
     )
 }
 
+const NEVER_JSON_NATIVE: &[&str] = &[
+    "inet",
+    "cidr",
+    "macaddr",
+    "macaddr8",
+    "timetz",
+    "point",
+    "line",
+    "lseg",
+    "box",
+    "path",
+    "polygon",
+    "circle",
+    "int4range",
+    "int8range",
+    "daterange",
+    "tsvector",
+    "tsquery",
+    "pg_lsn",
+    "tid",
+];
+
+/// Whether `t` is a type no Rivet mapping covers whose server text is never JSON: a network address, a geometric value, a range, a text-search value.
+fn is_never_json_native(t: &RivetType) -> bool {
+    matches!(t, RivetType::Unsupported { native_type, .. } if NEVER_JSON_NATIVE.contains(&native_type.as_str()))
+        && seeded!("unmapped-never-json-read-as-json", false, true)
+}
+
 /// Whether a column autodetected as `t` delivers text that is never JSON.
 pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
-    is_never_json(kind_of(t))
+    is_never_json(kind_of(t)) || is_never_json_native(t)
 }
 
 /// Whether a column mapping delivers text that is never JSON: a never-JSON type, or a MySQL `TIME` delivered as duration text.
@@ -248,6 +276,9 @@ pub(crate) fn override_is_read(
     let spatial = engine == Engine::Mysql
         && native == Native::Spatial
         && seeded!("mysql-spatial-override-raw-bytes", false, true);
+    if t == Json && is_never_json_native(src) {
+        return false;
+    }
     if src == tgt
         || s == Unsupported && engine != Engine::Postgres && !spatial
         || s == t && !matches!(s, Dec)
@@ -881,6 +912,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn unmapped(native: &str) -> RivetType {
+        RivetType::Unsupported {
+            native_type: native.into(),
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_unmapped_type_whose_text_is_never_json_is_not_read_as_json_on_every_engine() {
+        for e in [
+            Engine::Postgres,
+            Engine::Mysql,
+            Engine::Mssql,
+            Engine::Oracle,
+            Engine::Mongo,
+        ] {
+            for native in NEVER_JSON_NATIVE {
+                let src = unmapped(native);
+                assert!(
+                    !override_is_read(e, native, &src, &RivetType::Json),
+                    "{e:?} {native} -> json"
+                );
+                assert!(is_never_json_type(&src), "{native}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmapped_type_whose_text_can_be_json_keeps_every_pair_it_read() {
+        let pairs = [
+            RivetType::Text,
+            RivetType::String,
+            RivetType::Json,
+            RivetType::Binary,
+        ];
+        for native in [
+            "numrange",
+            "tsrange",
+            "int4multirange",
+            "xid",
+            "bit",
+            "char",
+            "money",
+            "xml",
+        ] {
+            let src = unmapped(native);
+            assert!(!is_never_json_type(&src), "{native}");
+            for t in &pairs {
+                let want = matches!(t, RivetType::Text | RivetType::String | RivetType::Json);
+                assert_eq!(
+                    override_is_read(Engine::Postgres, native, &src, t),
+                    want,
+                    "{native} -> {}",
+                    t.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmapped_never_json_type_still_reads_as_text_and_its_json_refusal_names_that_remedy() {
+        let inet = unmapped("inet");
+        assert!(override_is_read(
+            Engine::Postgres,
+            "inet",
+            &inet,
+            &RivetType::Text
+        ));
+        assert!(override_is_read(
+            Engine::Postgres,
+            "inet",
+            &inet,
+            &RivetType::String
+        ));
+        assert!(!override_is_read(
+            Engine::Postgres,
+            "inet",
+            &inet,
+            &RivetType::Uuid
+        ));
+        assert_eq!(
+            refusal_message(Engine::Postgres, "v", "inet", &inet, &RivetType::Json),
+            "column `v` is inet (read as unsupported(inet)) and `columns:` declares it json — Postgres does not convert that pair, and its text is never JSON. Instead: declare `v: text` to deliver the column as text, or remove the override."
+        );
     }
 
     #[test]
