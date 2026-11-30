@@ -7848,7 +7848,7 @@ seeds:
       mysql:
         na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
       mssql:
-        cells: ["lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+        cells: [a_json_override_over_a_binary_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
       mongo:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:

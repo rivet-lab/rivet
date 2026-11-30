@@ -506,6 +506,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
     make: impl Fn(&str, &str, bool) -> CdcScenario,
     column: &str,
     types: &[(&str, &str, &str, bool)],
+    text_is_never_json: bool,
     qualified: impl Fn(&str) -> String,
 ) {
     for (i, (ty, literal, needle, remedy)) in types.iter().enumerate() {
@@ -529,7 +530,11 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
             let said = check_and_run_refuse_alike_of(&scn.rig, &name, WIRE);
             let text = format!("declare `{column}: text` to deliver the column as text");
             assert_eq!(said.contains(&text), *remedy, "{ty}: {said}");
-            assert!(said.contains("its text is never JSON"), "{ty}: {said}");
+            assert_eq!(
+                said.contains("its text is never JSON"),
+                text_is_never_json,
+                "{ty}: {said}"
+            );
             apply_the_remedy(&mut scn.rig, column, *remedy);
             scn.rig.run_ok();
             if *remedy && !anchored {
@@ -630,6 +635,36 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
             ("HIERARCHYID", "hierarchyid::Parse('/1/')", "58", true),
             ("SQL_VARIANT", "CAST(N'abc' AS SQL_VARIANT)", "abc", true),
         ],
+        true,
+        |t| format!("dbo.{t}"),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_json_override_over_a_binary_column_is_refused_alike_on_every_leg_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
+        |tag, ty, snap| {
+            CdcScenario::mssql_with(
+                &format!("cdcj_{tag}_msb"),
+                &format!("id BIGINT PRIMARY KEY, v {ty}"),
+                move |r, t| {
+                    let r = r.repoint(&format!("dbo.{t}"));
+                    if snap {
+                        declare(r.cdc_line("initial: snapshot"), "v", "json")
+                    } else {
+                        r
+                    }
+                },
+            )
+        },
+        "v",
+        &[
+            ("VARBINARY(8)", "0x01020304", "01020304", false),
+            ("BINARY(4)", "0x0A0B0C0D", "0a0b0c0d", false),
+        ],
+        false,
         |t| format!("dbo.{t}"),
     );
 }
@@ -663,6 +698,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
             ),
             ("TIME", "'03:04:05'", "03:04:05", false),
         ],
+        true,
         str::to_string,
     );
 }
@@ -704,6 +740,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
             ("INTERVAL", "'1 day'", "P1D", true),
             ("XML", "'<a>1</a>'", "<a>1</a>", true),
         ],
+        true,
         str::to_string,
     );
 }
@@ -737,6 +774,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
                 true,
             ),
         ],
+        true,
         str::to_string,
     );
 }
