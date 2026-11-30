@@ -456,7 +456,6 @@ pub fn capture_load_units(
         .into_iter()
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-            refuse_unstreamable_unit(src.as_mut(), stream, &unit)?;
             let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
             let primary_key = match unit.relation.as_deref() {
                 Some(relation) => src.primary_key(relation).unwrap_or_else(|e| {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import contextlib
+import functools
 import itertools
 import json
 import os
@@ -221,9 +222,23 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
     return counts
 
 
+@functools.cache
+def ledger_cdc_refusals() -> frozenset[str]:
+    """The codes some CDC-stand engine's ledger row names as its `cdc: refuse:` verdict."""
+    named = yaml.safe_load(nsn.LEDGER.read_text())["engines"]
+    return frozenset(c.cdc.code for e in CDC_STAND if e in named for c in nsn.columns(e) if c.cdc is not None and c.cdc.kind == te.REFUSE)
+
+
+def not_a_stream_verdict(stop: Result) -> bool:
+    """A stop that is no verdict on the table: a format refusal, a class graded elsewhere, or a check and run split on a code no ledger row names (a server prerequisite, a value refusal)."""
+    if stop.code in nsn.TYPE_REFUSALS:
+        return True
+    return stop.code not in ledger_cdc_refusals() if stop.klass == nsn.SPLIT else bool(stop.klass)
+
+
 def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None:
     """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code; a format refusal is the format's, not the change stream's."""
-    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass not in ("", nsn.SPLIT) or stop.code in nsn.TYPE_REFUSALS)):
+    if u.target != "none" or c.cdc is None or (stop is not None and not_a_stream_verdict(stop)):
         return stop
     if c.cdc.kind == te.REFUSE:
         if stop is None:
@@ -671,10 +686,17 @@ def self_test() -> None:
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
-    split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
-    assert judge_stop(gone_c, none, "cell", split_x) is split_x, "a split on the ledger code stays the split"
-    assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS, "a split on another code than the ledger names is a verdict difference"
-    assert judge_stop(exact_c, none, "cell", split_x).klass == CDC_DIFFERS, "the ledger says exact, the split leg stopped"
+    named = next(iter(ledger_cdc_refusals()))
+    ledger_c = Col("g01", "XML", "Utf8", "text", ("'<a/>'",), cdc=te.parse_verdict(f"refuse:{named}", te.EXTRACT))
+    def split(code: str) -> Result:
+        return Result("cell", REFUSED, nsn.SPLIT, "", code)
+
+    on_ledger = split(named)
+    assert judge_stop(ledger_c, none, "cell", on_ledger) is on_ledger, "a split on the ledger code stays the split"
+    assert judge_stop(exact_c, none, "cell", on_ledger).klass == CDC_DIFFERS, "the ledger says exact, the leg split on a code a ledger row names"
+    for env in ("RIVET_SOURCE_CDC_PREREQUISITE", "RIVET_SOURCE_VALUE_UNREPRESENTABLE", "RIVET_X"):
+        s = split(env)
+        assert judge_stop(exact_c, none, "cell", s) is s and judge_stop(ledger_c, none, "cell", s) is s, f"a split on [{env}], which no ledger row names, stays the split"
     fmt = Result("cell", REFUSED, "", "", nsn.TYPE_REFUSALS[0])
     assert judge_stop(exact_c, none, "cell", fmt) is fmt and judge_stop(gone_c, none, "cell", fmt) is fmt, "a format refusal is no verdict on the change stream"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")

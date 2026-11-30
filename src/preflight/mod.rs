@@ -509,7 +509,7 @@ pub fn check(
                         }
                     }
                 }
-                Err(e) if decided_by_check(&e) => return Err(e),
+                Err(e) if stream_table_refused(&e) => return Err(e),
                 Err(e) => {
                     log::warn!("type report for '{}' failed: {:#}", export.name, e);
                     clean = false;
@@ -602,14 +602,9 @@ fn print_unbuilt_diagnostic(
     Ok(())
 }
 
-/// Whether a type report's failure is a decision on the config or the catalog, which check stops on as the run does.
-fn decided_by_check(err: &anyhow::Error) -> bool {
-    crate::error::code_of(err).is_some_and(|c| {
-        matches!(
-            c.kind,
-            crate::error::ErrorKind::Usage | crate::error::ErrorKind::Refusal
-        )
-    })
+/// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
+fn stream_table_refused(err: &anyhow::Error) -> bool {
+    crate::error::code_of(err) == Some(crate::error::codes::SOURCE_CDC_TABLE_UNSUPPORTED)
 }
 
 /// `--strict` fails when any export's type report could not be built.
@@ -777,13 +772,21 @@ mod tests {
 
     /// A coded usage or refusal stops check; an environment failure only warns.
     #[test]
-    fn a_type_report_failure_stops_check_when_the_code_is_a_decision() {
+    fn a_type_report_failure_stops_check_only_for_the_stream_table_refusal() {
         use crate::error::{coded, codes};
-        let usage = coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no");
-        assert!(super::decided_by_check(&usage));
-        let env = coded(codes::SOURCE_CONNECT_FAILED, "down");
-        assert!(!super::decided_by_check(&env));
-        assert!(!super::decided_by_check(&anyhow::anyhow!("plain")));
+        let refused = coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no");
+        assert!(super::stream_table_refused(&refused));
+        for other in [
+            codes::SOURCE_COLUMNS_UNREADABLE,
+            codes::SOURCE_CONNECT_FAILED,
+        ] {
+            assert!(
+                !super::stream_table_refused(&coded(other, "other")),
+                "{}",
+                other.id
+            );
+        }
+        assert!(!super::stream_table_refused(&anyhow::anyhow!("plain")));
     }
 
     #[test]
