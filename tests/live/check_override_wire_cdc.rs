@@ -603,6 +603,21 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
                 "550e8400e29b41d4a716446655440000",
                 false,
             ),
+            ("XML", "'<a>1</a>'", "<a>1</a>", true),
+            (
+                "GEOGRAPHY",
+                "geography::STGeomFromText('POINT(1 2)', 4326)",
+                "e6100000",
+                true,
+            ),
+            (
+                "GEOMETRY",
+                "geometry::STGeomFromText('POINT(1 2)', 0)",
+                "00000000",
+                true,
+            ),
+            ("HIERARCHYID", "hierarchyid::Parse('/1/')", "58", true),
+            ("SQL_VARIANT", "CAST(N'abc' AS SQL_VARIANT)", "abc", true),
         ],
         |t| format!("dbo.{t}"),
     );

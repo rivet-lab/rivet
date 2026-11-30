@@ -7776,6 +7776,22 @@ seeds:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+  - name: mssql-opaque-text-json-read
+    class: "the SQL Server table lists `json` as a readable target of `xml`, a CLR UDT (`geometry`, `geography`, `hierarchyid`) and `sql_variant`, which share the string kind with `nvarchar`, so `check` and `run` accept a `columns: {c: json}` override whose text is XML, the hex of serialized bytes or the text of any base type, on batch and on both CDC legs, and write a Parquet JSON column no receiver can read"
+    history: "2026-11-30: a json override over SQL Server xml, geometry, geography, hierarchyid and sql_variant was accepted by check and run and delivered non-JSON text (xml `<a>1</a>`, a UDT as hex, a sql_variant date as `1999-01-02`); v0.33.0 refused the pair with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; the table now refuses it again by the native type"
+    scope: source
+    switch: mssql-opaque-text-json-read
+    engines:
+      postgres:
+        na: "the switch sits in the SQL Server reader of the override table; PostgreSQL xml and hstore are read by the PostgreSQL reader"
+      mysql:
+        na: "the switch sits in the SQL Server reader of the override table"
+      mssql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql]
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        na: "the switch sits in the SQL Server reader of the override table"
   - name: json-override-skips-cdc-routing
     class: "a json override over a never-JSON column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so check and the stream deliver non-JSON text under a JSON column"
     history: "2026-11-28: on PostgreSQL the stream delivered a uuid, an interval, a date and timestamps under json after the snapshot leg refused them; on MySQL the stream delivered date, datetime, timestamp and time"

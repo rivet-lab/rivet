@@ -109,6 +109,7 @@ enum Native {
     Money,
     Number,
     Spatial,
+    OpaqueText,
     Plain,
 }
 
@@ -122,6 +123,8 @@ fn native_class(native: &str) -> Native {
         Native::Number
     } else if n == "geometry" {
         Native::Spatial
+    } else if matches!(n.as_str(), "xml" | "udt" | "ssvariant") {
+        Native::OpaqueText
     } else {
         Native::Plain
     }
@@ -176,6 +179,11 @@ fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
         Dec => &[Dec],
         I16 | I32 => &[Dec],
         I64 => &[I64, Dec],
+        Text if native == Native::OpaqueText
+            && seeded!("mssql-opaque-text-json-read", false, true) =>
+        {
+            &[Text, Uuid]
+        }
         Text => &[Text, Json, Uuid],
         Naive if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS_NS,
         Utc if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS,
@@ -230,9 +238,20 @@ pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t))
 }
 
-/// Whether a column mapping delivers text that is never JSON: a never-JSON type, or a MySQL `TIME` delivered as duration text.
+/// Whether a SQL Server column of native type `native` delivers text that is never JSON: `xml`, a CLR UDT as hex of its bytes, or a `sql_variant` of any base type.
+fn is_opaque_text_native(native: &str) -> bool {
+    native_class(native) == Native::OpaqueText
+}
+
+/// Whether a column of `engine` read as `t` under native type `native` delivers text that is never JSON.
+fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
+    is_never_json_type(t) || engine == Engine::Mssql && is_opaque_text_native(native)
+}
+
+/// Whether a column mapping delivers text that is never JSON: a never-JSON type, a SQL Server `xml`, UDT or `sql_variant`, or a MySQL `TIME` delivered as duration text.
 pub(crate) fn is_never_json_mapping(m: &super::TypeMapping) -> bool {
     is_never_json_type(&m.rivet_type)
+        || is_opaque_text_native(&m.source_native_type)
         || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
 }
 
@@ -382,7 +401,7 @@ pub fn refusal_message(
                 .to_string()
         }
         RivetType::Json
-            if is_never_json_type(detected)
+            if is_never_json_column(engine, native, detected)
                 && override_is_read(engine, native, detected, &RivetType::Text)
                 && seeded!(
                     "json-override-text-remedy-ignores-cdc-leg",
@@ -394,14 +413,16 @@ pub fn refusal_message(
             "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
         )
         }
-        RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
+        RivetType::Json if is_never_json_column(engine, native, detected) => {
+            "Instead: remove the override.".to_string()
+        }
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
     };
     let consequence = if spatial {
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
-    } else if matches!(target, RivetType::Json) && is_never_json_type(detected) {
+    } else if matches!(target, RivetType::Json) && is_never_json_column(engine, native, detected) {
         "and its text is never JSON"
     } else {
         "and writing it as NULL would lose every value"
@@ -878,6 +899,51 @@ mod tests {
                     !override_is_read(e, "native", src, &RivetType::Json),
                     "{e:?} {} -> json",
                     src.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sql_server_refuses_json_over_xml_a_clr_udt_and_a_sql_variant_and_names_the_text_remedy() {
+        for native in ["xml", "udt", "ssvariant", "XML", "Udt"] {
+            let src = RivetType::String;
+            assert!(
+                !override_is_read(Engine::Mssql, native, &src, &RivetType::Json),
+                "{native} json"
+            );
+            let said = refusal_message(Engine::Mssql, "v", native, &src, &RivetType::Json);
+            assert!(said.contains("and its text is never JSON"), "{said}");
+            assert!(
+                said.contains("declare `v: text` to deliver the column as text"),
+                "{said}"
+            );
+            for tgt in [RivetType::String, RivetType::Text, RivetType::Uuid] {
+                assert!(
+                    override_is_read(Engine::Mssql, native, &src, &tgt),
+                    "{native} {}",
+                    tgt.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_json_override_over_text_that_can_hold_json_is_read_where_main_read_it() {
+        for native in [
+            "nvarchar", "varchar", "nchar", "char", "text", "ntext", "xmlx", "udtx",
+        ] {
+            assert!(
+                override_is_read(Engine::Mssql, native, &RivetType::String, &RivetType::Json),
+                "{native}"
+            );
+        }
+        for engine in [Engine::Postgres, Engine::Mysql, Engine::Oracle] {
+            for native in ["xml", "udt", "ssvariant"] {
+                assert_eq!(
+                    override_is_read(engine, native, &RivetType::String, &RivetType::Json),
+                    override_is_read(engine, "text", &RivetType::String, &RivetType::Json),
+                    "{engine:?} {native}"
                 );
             }
         }
