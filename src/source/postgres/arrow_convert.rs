@@ -1638,6 +1638,7 @@ mod server_text_projection_tests {
             Type::INT2,
             Type::INT4,
             Type::INT8,
+            Type::OID,
         ] {
             assert!(pg_text_projected(&t, "c", &text, None), "{t} declared text");
             assert!(!pg_text_projected(&t, "c", &none, None), "{t} undeclared");

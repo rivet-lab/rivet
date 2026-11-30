@@ -168,7 +168,7 @@ scenarios:
     oracle:   { na: "Oracle has no UUID type (SYS_GUID() is RAW(16) - type_binary)" }
 
   - id: type_typed_column_as_text
-    what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, money or smallmoney column declared `text`: the baseline leg and the stream write the server's own text of the value, compared with the server's text read back through a second client; a PostgreSQL bytea, real or double precision and a SQL Server bit, float, real, time, binary, varbinary or image are refused on the baseline by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"
+    what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text`: the baseline leg and the stream write the server's own text of the value, compared with the server's text read back through a second client; a PostgreSQL bytea, real or double precision and a SQL Server bit, float, real, time, binary, varbinary or image are refused on the baseline by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"
     postgres: { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column_postgres, oracle: independent }
     mysql:    { na: "MySQL admitted text over a number on every leg before this class; not changed" }
     mssql:    { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column, oracle: independent }

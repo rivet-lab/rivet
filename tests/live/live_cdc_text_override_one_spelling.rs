@@ -4,6 +4,7 @@
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_cdc_text_override_one_spelling::/)'
 //! ```
 
+use crate::check_override_wire_cdc::a_refused_baseline_may_leave_its_schema_and_checkpoint;
 use crate::common::*;
 use std::collections::BTreeSet;
 
@@ -358,6 +359,7 @@ fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on
         let t = scn.table.clone();
         scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, {literal})"));
         let name = scn.rig.export_name().to_string();
+        scn.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(scn.rig);
         let check = scn.rig.cli(&["check", "--export", &name]);
         assert_refused(&check, WIRE);
         let said = String::from_utf8_lossy(&check.stderr).into_owned();
@@ -372,5 +374,11 @@ fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on
             WIRE,
         );
         assert_refused(&scn.rig.cli(&["doctor"]), WIRE);
+        assert_refused(&scn.rig.run_args(&["--export", &name]), WIRE);
+        assert_eq!(
+            files_with_extension(&scn.rig.out_dir(), "parquet").len(),
+            0,
+            "{label}: a refused baseline delivered a part"
+        );
     }
 }

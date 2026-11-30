@@ -635,6 +635,11 @@ const CDC_TYPED_TEXT: &[(&str, &[&str], &str)] = &[
         SERVER_TEXT,
     ),
     (
+        "NUMERIC(18,4)",
+        &["12.5", "-0.0001", "99999999999999.9999"],
+        SERVER_TEXT,
+    ),
+    (
         "MONEY",
         &["12.34", "-0.0001", "922337203685477.5807"],
         "CONVERT(NVARCHAR(4000), v, 2)",

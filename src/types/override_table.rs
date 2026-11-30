@@ -629,6 +629,8 @@ mod tests {
             (Engine::Postgres, "int2", RivetType::Int16),
             (Engine::Postgres, "int4", RivetType::Int32),
             (Engine::Postgres, "int8", RivetType::Int64),
+            (Engine::Postgres, "oid", RivetType::Int64),
+            (Engine::Postgres, "rivet_posint", RivetType::Int32),
             (Engine::Mssql, "bigint", RivetType::Int64),
             (Engine::Mssql, "int", RivetType::Int32),
             (Engine::Mssql, "smallint", RivetType::Int16),
