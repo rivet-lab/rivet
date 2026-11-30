@@ -238,7 +238,7 @@ pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t))
 }
 
-/// Whether a native type is `xml`, a CLR UDT (hex of its bytes) or `sql_variant` (whole: it holds any base type), none of which delivers JSON.
+/// Whether a native type is `xml`, a CLR UDT (hex of its bytes) or `sql_variant` (whole: it holds any base type), refused by type, whatever the value.
 fn is_opaque_text_native(native: &str) -> bool {
     native_class(native) == Native::OpaqueText
 }
@@ -413,9 +413,7 @@ pub fn refusal_message(
             "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
         )
         }
-        RivetType::Json if is_never_json_column(native, detected) => {
-            "Instead: remove the override.".to_string()
-        }
+        RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
