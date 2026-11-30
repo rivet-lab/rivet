@@ -222,11 +222,16 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
     return counts
 
 
+def refusals_in(engines: dict) -> frozenset[str]:
+    """The codes the delivering rows of every CDC-stand engine in `engines` name as their `cdc: refuse:` verdict."""
+    verdicts = (te.row_cdc(r) for e in CDC_STAND if e in engines for r in engines[e]["rows"] if r.get("delivery"))
+    return frozenset(v.code for v in verdicts if v.kind == te.REFUSE)
+
+
 @functools.cache
 def ledger_cdc_refusals() -> frozenset[str]:
-    """The codes some CDC-stand engine's ledger row names as its `cdc: refuse:` verdict."""
-    named = yaml.safe_load(nsn.LEDGER.read_text())["engines"]
-    return frozenset(c.cdc.code for e in CDC_STAND if e in named for c in nsn.columns(e) if c.cdc is not None and c.cdc.kind == te.REFUSE)
+    """The codes some CDC-stand engine's row in the type capability ledger names as its `cdc: refuse:` verdict."""
+    return refusals_in(yaml.safe_load(nsn.LEDGER.read_text())["engines"])
 
 
 def not_a_stream_verdict(stop: Result) -> bool:
@@ -245,6 +250,8 @@ def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None
             return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg delivered")
         if stop.code != c.cdc.code:
             return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg stopped with [{stop.code}]", stop.code)
+        if stop.klass == nsn.SPLIT:
+            return Result(cell, REFUSED, CDC_DIFFERS, f"check exit 0 where run refused the ledger code [{stop.code}]", stop.code)
         return stop
     if stop is not None and not (c.refuses is not None and stop.code == c.refuses.code):
         return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: exact`, the leg stopped with [{stop.code}]: {stop.detail}"[:300], stop.code)
@@ -686,13 +693,25 @@ def self_test() -> None:
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
+    def row(verdict: str, delivery: str = "Utf8") -> dict:
+        return {"native_type": "T", "delivery": delivery, "cdc": verdict}
+
+    synthetic = {
+        "mysql": {"rows": [row("exact"), row("refuse:RIVET_SOURCE_COLUMNS_UNREADABLE")]},
+        "postgres": {"rows": [row("refuse:RIVET_SOURCE_CDC_PREREQUISITE", delivery=""), row("exact")]},
+        "oracle": {"rows": [row("refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED")]},
+        "clickhouse": {"rows": [row("refuse:RIVET_X_NOT_A_CDC_STAND")]},
+    }
+    assert refusals_in(synthetic) == {"RIVET_SOURCE_COLUMNS_UNREADABLE", "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED"}, "the refuse codes come from the delivering rows of every CDC-stand engine, whichever engine and code"
+    assert refusals_in({"oracle": synthetic["oracle"]}) == {"RIVET_SOURCE_CDC_TABLE_UNSUPPORTED"} and refusals_in({}) == frozenset()
+    assert ledger_cdc_refusals() == refusals_in(yaml.safe_load(nsn.LEDGER.read_text())["engines"]), "the live set is the ledger's, read once more"
     named = next(iter(ledger_cdc_refusals()))
     ledger_c = Col("g01", "XML", "Utf8", "text", ("'<a/>'",), cdc=te.parse_verdict(f"refuse:{named}", te.EXTRACT))
     def split(code: str) -> Result:
         return Result("cell", REFUSED, nsn.SPLIT, "", code)
 
     on_ledger = split(named)
-    assert judge_stop(ledger_c, none, "cell", on_ledger) is on_ledger, "a split on the ledger code stays the split"
+    assert judge_stop(ledger_c, none, "cell", on_ledger).klass == CDC_DIFFERS, "check exit 0 where run refused the ledger code is a verdict difference"
     assert judge_stop(exact_c, none, "cell", on_ledger).klass == CDC_DIFFERS, "the ledger says exact, the leg split on a code a ledger row names"
     for env in ("RIVET_SOURCE_CDC_PREREQUISITE", "RIVET_SOURCE_VALUE_UNREPRESENTABLE", "RIVET_X"):
         s = split(env)

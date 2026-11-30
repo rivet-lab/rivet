@@ -200,14 +200,32 @@ pub fn collect_reports(
     let tls = config.source.tls.as_ref();
     let units = resolved_units(config, export, url, tls, config_dir, params, on_unresolved)?;
     let mut src = connect_source(config, url, tls)?;
-    let stream = is_stream(export);
+    reports_through(
+        src.as_mut(),
+        export,
+        units,
+        column_overrides,
+        policy,
+        target,
+    )
+}
 
+/// The reports of `units` read through `src`; a stream unit whose table the change stream cannot capture is refused before its probe.
+fn reports_through(
+    src: &mut dyn crate::source::Source,
+    export: &ExportConfig,
+    units: Vec<ReportUnit>,
+    column_overrides: &ColumnOverrides,
+    policy: &TypePolicy,
+    target: Option<ExportTarget>,
+) -> Result<Vec<ExportTypeReport>> {
+    let stream = is_stream(export);
     units
         .into_iter()
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-            refuse_unstreamable_unit(src.as_mut(), stream, &unit)?;
-            let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
+            refuse_unstreamable_unit(src, stream, &unit)?;
+            let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
             Ok(report_from_mappings(
                 export,
                 unit.table,
@@ -984,16 +1002,30 @@ mod tests {
                 anyhow::bail!("{table} is not capturable")
             }
         }
-        let unit = |relation: Option<&str>| super::ReportUnit {
-            table: None,
-            query: "q".into(),
-            relation: relation.map(str::to_string),
+        let units = |relation: Option<&str>| {
+            vec![super::ReportUnit {
+                table: None,
+                query: "q".into(),
+                relation: relation.map(str::to_string),
+            }]
         };
-        let err =
-            super::refuse_unstreamable_unit(&mut Refuses, true, &unit(Some("T"))).unwrap_err();
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let read = |export: &ExportConfig, relation: Option<&str>| {
+            super::reports_through(
+                &mut Refuses,
+                export,
+                units(relation),
+                &ColumnOverrides::new(),
+                &crate::types::policy::TypePolicy::default(),
+                None,
+            )
+            .map(|reports| reports.len())
+        };
+        let (batch, stream) = (&config.exports[0], &config.exports[1]);
+        let err = read(stream, Some("T")).unwrap_err();
         assert!(err.to_string().contains("T is not capturable"), "{err}");
-        assert!(super::refuse_unstreamable_unit(&mut Refuses, false, &unit(Some("T"))).is_ok());
-        assert!(super::refuse_unstreamable_unit(&mut Refuses, true, &unit(None)).is_ok());
+        assert_eq!(read(batch, Some("T")).unwrap(), 1);
+        assert_eq!(read(stream, None).unwrap(), 1);
     }
 
     /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it; a text override passes.

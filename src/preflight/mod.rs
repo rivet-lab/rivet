@@ -509,12 +509,10 @@ pub fn check(
                         }
                     }
                 }
-                Err(e) if stream_table_refused(&e) => return Err(e),
                 Err(e) => {
-                    log::warn!("type report for '{}' failed: {:#}", export.name, e);
+                    warn_unbuilt_report(e, &export.name, &diag_by_export)?;
                     clean = false;
                     reports_failed += 1;
-                    print_unbuilt_diagnostic(&diag_by_export, &export.name)?;
                 }
             }
         }
@@ -600,6 +598,19 @@ fn print_unbuilt_diagnostic(
         println!("{}", serde_json::to_string(diag)?);
     }
     Ok(())
+}
+
+/// A type report that could not be built is a warning with its JSON diagnostic; the stream-table refusal is the check's own stop.
+fn warn_unbuilt_report(
+    err: anyhow::Error,
+    name: &str,
+    by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+) -> Result<()> {
+    if stream_table_refused(&err) {
+        return Err(err);
+    }
+    log::warn!("type report for '{name}' failed: {err:#}");
+    print_unbuilt_diagnostic(by_export, name)
 }
 
 /// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
@@ -770,23 +781,24 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
 #[cfg(test)]
 mod tests {
 
-    /// A coded usage or refusal stops check; an environment failure only warns.
+    /// Only the stream-table refusal stops check; any other type-report failure, coded usage included, warns.
     #[test]
     fn a_type_report_failure_stops_check_only_for_the_stream_table_refusal() {
         use crate::error::{coded, codes};
-        let refused = coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no");
-        assert!(super::stream_table_refused(&refused));
+        let by_export = std::collections::HashMap::new();
+        let settle = |e: anyhow::Error| super::warn_unbuilt_report(e, "x", &by_export);
+        let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&stopped),
+            Some(codes::SOURCE_CDC_TABLE_UNSUPPORTED)
+        );
         for other in [
             codes::SOURCE_COLUMNS_UNREADABLE,
             codes::SOURCE_CONNECT_FAILED,
         ] {
-            assert!(
-                !super::stream_table_refused(&coded(other, "other")),
-                "{}",
-                other.id
-            );
+            assert!(settle(coded(other, "other")).is_ok(), "{}", other.id);
         }
-        assert!(!super::stream_table_refused(&anyhow::anyhow!("plain")));
+        assert!(settle(anyhow::anyhow!("plain")).is_ok());
     }
 
     #[test]
