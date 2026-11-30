@@ -347,7 +347,17 @@ fn table() -> Vec<Case> {
         case(
             "composite rivet_pair",
             of(&composite),
-            "unsupported(rivet_pair) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(rivet_pair) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "record (unmapped)",
+            of(&Type::RECORD),
+            "unsupported(record) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "txid_snapshot (unmapped)",
+            of(&Type::TXID_SNAPSHOT),
+            "unsupported(txid_snapshot) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "bool[]",

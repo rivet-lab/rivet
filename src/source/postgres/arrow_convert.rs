@@ -294,6 +294,10 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
             Kind::Array(elem_type) => RivetType::List {
                 inner: Box::new(pg_type_to_rivet(elem_type)),
             },
+            Kind::Composite(_) => RivetType::Unsupported {
+                native_type: t.name().to_string(),
+                reason: crate::types::override_table::PG_COMPOSITE_REASON.into(),
+            },
             _ => RivetType::Unsupported {
                 native_type: t.name().to_string(),
                 reason: "no Rivet mapping for this PostgreSQL type".into(),

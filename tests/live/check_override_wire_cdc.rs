@@ -644,6 +644,9 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres() {
+    let pair = unique_name("cdcj_pair");
+    let _pair = CdcPgType::create(&pair);
+    let row = format!("ROW(1, 'x')::{pair}");
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
         |tag, ty, snap| {
             CdcScenario::pg_with(
@@ -676,9 +679,34 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
                 false,
             ),
             ("INTERVAL", "'1 day'", "P1D", true),
+            ("INET", "'10.0.0.1'", "10.0.0.1", true),
+            ("POINT", "'(1,2)'", "(1,2)", true),
+            ("INT4RANGE", "'[1,5)'", "[1,5)", true),
+            ("TSVECTOR", "'a b'", "'a'", true),
+            (pair.as_str(), row.as_str(), "(1,x)", true),
         ],
         str::to_string,
     );
+}
+
+struct CdcPgType(String);
+
+impl CdcPgType {
+    fn create(name: &str) -> Self {
+        let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+            .expect("connect the cdc stand");
+        pg.batch_execute(&format!("CREATE TYPE {name} AS (a INT, b TEXT)"))
+            .expect("create the composite");
+        Self(name.to_string())
+    }
+}
+
+impl Drop for CdcPgType {
+    fn drop(&mut self) {
+        if let Ok(mut pg) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+            let _ = pg.batch_execute(&format!("DROP TYPE IF EXISTS {} CASCADE", self.0));
+        }
+    }
 }
 
 #[cfg(feature = "oracle")]

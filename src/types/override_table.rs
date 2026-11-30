@@ -245,11 +245,18 @@ const NEVER_JSON_NATIVE: &[&str] = &[
     "tsquery",
     "pg_lsn",
     "tid",
+    "record",
+    "txid_snapshot",
+    "pg_snapshot",
 ];
 
-/// Whether `t` is a type no Rivet mapping covers whose server text is never JSON: a network address, a geometric value, a range, a text-search value.
+/// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
+pub(crate) const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreSQL composite type";
+
+/// Whether `t` is a type no Rivet mapping covers whose server text is never JSON: a network address, a geometric value, a range, a text-search value, a composite, a record, a snapshot.
 fn is_never_json_native(t: &RivetType) -> bool {
-    matches!(t, RivetType::Unsupported { native_type, .. } if NEVER_JSON_NATIVE.contains(&native_type.as_str()))
+    matches!(t, RivetType::Unsupported { native_type, reason }
+        if reason == PG_COMPOSITE_REASON || NEVER_JSON_NATIVE.contains(&native_type.as_str()))
         && seeded!("unmapped-never-json-read-as-json", false, true)
 }
 
@@ -939,6 +946,28 @@ mod tests {
                 assert!(is_never_json_type(&src), "{native}");
             }
         }
+    }
+
+    #[test]
+    fn a_composite_is_never_json_whatever_it_is_named() {
+        let pair = RivetType::Unsupported {
+            native_type: "my_pair".into(),
+            reason: PG_COMPOSITE_REASON.into(),
+        };
+        assert!(is_never_json_type(&pair));
+        assert!(!override_is_read(
+            Engine::Postgres,
+            "my_pair",
+            &pair,
+            &RivetType::Json
+        ));
+        assert!(override_is_read(
+            Engine::Postgres,
+            "my_pair",
+            &pair,
+            &RivetType::Text
+        ));
+        assert!(!is_never_json_type(&unmapped("my_pair")));
     }
 
     #[test]

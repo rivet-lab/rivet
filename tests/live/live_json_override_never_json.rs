@@ -115,6 +115,22 @@ pub(crate) const CASES: &[Case] = &[
     c(Postgres, "tsquery", "TSQUERY", "'a & b'", NeverJson),
     c(Postgres, "pg_lsn", "PG_LSN", "'0/16B3748'", NeverJson),
     c(Postgres, "tid", "TID", "'(0,1)'", NeverJson),
+    c(Postgres, "composite", "{T}", "ROW(1, 'x')::{T}", NeverJson),
+    c(Postgres, "record", "INT", "1", NeverJson),
+    c(
+        Postgres,
+        "txid_snapshot",
+        "TXID_SNAPSHOT",
+        "txid_current_snapshot()",
+        NeverJson,
+    ),
+    c(
+        Postgres,
+        "pg_snapshot",
+        "PG_SNAPSHOT",
+        "pg_current_snapshot()",
+        NeverJson,
+    ),
     c(Postgres, "numrange", "NUMRANGE", "'[1,5]'", Json),
     c(Postgres, "int4", "INT", "7", Refused),
     c(Postgres, "bool", "BOOLEAN", "true", Refused),
@@ -201,6 +217,14 @@ pub(crate) const CASES: &[Case] = &[
     c(Oracle, "varchar2 json", "VARCHAR2(64)", "'{\"a\":1}'", Json),
 ];
 
+struct PgType(String);
+
+impl Drop for PgType {
+    fn drop(&mut self) {
+        let _ = pg_connect().batch_execute(&format!("DROP TYPE IF EXISTS {} CASCADE", self.0));
+    }
+}
+
 impl Eng {
     fn col(self) -> &'static str {
         match self {
@@ -242,6 +266,8 @@ impl Eng {
             return Ok((t.name().to_string(), Box::new(t)));
         }
         let table = unique_name("jon_x");
+        let pair = format!("{table}_t");
+        let (ty, value) = (ty.replace("{T}", &pair), value.replace("{T}", &pair));
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
         let dml = format!("INSERT INTO {table} (id, v) VALUES (1, {value}), (2, NULL)");
         let guard: Box<dyn std::any::Any> = match self {
@@ -255,10 +281,16 @@ impl Eng {
             }
             Eng::Postgres => {
                 let mut c = pg_connect();
+                let mut kept = Vec::new();
+                if ty.contains(&pair) {
+                    c.batch_execute(&format!("CREATE TYPE {pair} AS (a INT, b TEXT)"))
+                        .map_err(|e| e.to_string())?;
+                    kept.push(PgType(pair.clone()));
+                }
                 c.batch_execute(&ddl).map_err(|e| e.to_string())?;
                 let g = PgTable::adopt(table.clone());
                 c.batch_execute(&dml).map_err(|e| e.to_string())?;
-                Box::new(g)
+                Box::new((g, kept))
             }
             _ => {
                 mssql_exec_once(&ddl)?;
@@ -293,8 +325,15 @@ pub(crate) fn outcome(case: &Case) -> (String, String) {
             );
         }
     };
-    let rig =
-        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: json}}", eng.col()));
+    let base = eng.rig(&table);
+    let base = if case.label == "record" {
+        base.query(&format!(
+            "SELECT id, CASE WHEN id = 1 THEN ROW(1, 'x') END AS v FROM {table}"
+        ))
+    } else {
+        base
+    };
+    let rig = readback_only(base).export_line(&format!("columns: {{{}: json}}", eng.col()));
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr).replace('\n', " ");
     let ran = rig.run();
@@ -425,11 +464,10 @@ fn stream_outcome(case: &Case) -> (String, String) {
             pg.batch_execute(&ddl).expect("create");
             let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
             let _slot = Slot::new(slot.clone());
-            let rig = readback_only(Rig::pg_cdc(&table, &slot))
-                .cdc_line("initial: snapshot")
-                .export_line(&over);
-            let _ = rig.run();
+            let mut rig = readback_only(Rig::pg_cdc(&table, &slot));
+            rig.run_ok();
             pg.batch_execute(&dml).expect("insert");
+            rig.amend_export_lines(&["columns:", &format!("  {}: \"json\"", case.eng.col())]);
             stream_line(case.eng, &rig)
         }
         _ => {
@@ -455,7 +493,10 @@ fn stream_line(eng: Eng, rig: &Rig) -> (String, String) {
 fn stream_matrix(eng: Eng) -> Vec<String> {
     require_alive(eng.live());
     let mut bad = Vec::new();
-    for case in CASES.iter().filter(|c| c.eng == eng) {
+    for case in CASES
+        .iter()
+        .filter(|c| c.eng == eng && !c.ty.contains("{T}") && c.label != "record")
+    {
         let (line, said) = stream_outcome(case);
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
