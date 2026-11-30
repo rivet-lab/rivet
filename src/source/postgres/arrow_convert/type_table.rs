@@ -465,6 +465,11 @@ fn table() -> Vec<Case> {
             "unsupported(txid_snapshot) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
+            "pg_snapshot (unmapped)",
+            of(&Type::PG_SNAPSHOT),
+            "unsupported(pg_snapshot) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
             "bool[]",
             of(&Type::BOOL_ARRAY),
             "list<bool> | List(Boolean) | native | compatible | reads string,list<int32>",
