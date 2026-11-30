@@ -11,6 +11,7 @@ use super::chunking_matrix_guard::{enum_variants, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "src/types/delivery.rs";
+const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
 /// The `render.canon` values the parity driver implements, read from the driver's own canon module.
 #[allow(dead_code)]
 #[path = "../common/canon.rs"]
@@ -575,6 +576,18 @@ fn edge_violations(at: &str, r: &Value) -> Vec<String> {
     bad
 }
 
+/// Whether the `known_red '<key>'` a `cdc_caveat` names opens an entry of the known-red ledger.
+fn caveat_names_known_red(w: &str) -> bool {
+    let key = w
+        .split_once("known_red '")
+        .and_then(|(_, t)| t.split_once('\''))
+        .map(|(k, _)| k)
+        .unwrap_or("");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(KNOWN_RED);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {KNOWN_RED}: {e}"));
+    !key.is_empty() && text.contains(&format!("KnownRed(\"{key}"))
+}
+
 /// Every error in a row's `cdc:` verdict: a delivering row has one, `exact` or a registered `refuse:CODE` with a dated `cdc_reason`; the grammar of the rest is `dev/release_oracle/type_edges.py`'s.
 fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
     let mut bad = Vec::new();
@@ -582,7 +595,7 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
     if r["delivery"].is_null() {
         if !r["cdc"].is_null() || reason.is_some() || !r["cdc_caveat"].is_null() {
             bad.push(format!(
-                "{at}: `cdc:` belongs to a row with `delivery`; a matrix-only row has no CDC parity"
+                "{at}: `cdc:`, `cdc_reason:` and `cdc_caveat:` belong to a row with `delivery`; a matrix-only row has no CDC parity"
             ));
         }
         return bad;
@@ -593,10 +606,13 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
         )];
     };
     let caveat_ok = r["cdc_caveat"].is_null()
-        || (verdict == "exact" && r["cdc_caveat"].as_str().is_some_and(dated_reason));
+        || (verdict == "exact"
+            && r["cdc_caveat"]
+                .as_str()
+                .is_some_and(|w| dated_reason(w) && caveat_names_known_red(w)));
     if !caveat_ok {
         bad.push(format!(
-            "{at}: `cdc_caveat:` is `\"YYYY-MM-DD: why\"` beside `cdc: exact`"
+            "{at}: `cdc_caveat:` is `\"YYYY-MM-DD: why (known_red 'KEY')\"` beside `cdc: exact`, KEY opening an entry of {KNOWN_RED}"
         ));
     }
     match verdict.strip_prefix("refuse:") {
@@ -1315,20 +1331,38 @@ fn a_csv_text_row_without_its_decision_or_a_stray_one_is_refused() {
 #[test]
 fn an_undated_or_stray_cdc_caveat_is_refused() {
     let mut doc = ledger();
+    let named =
+        "2026-11-30: a delete delivers NULL (known_red 'no_silent_null_cdc[mssql]: SILENT_NULL')";
     row_mut(&mut doc, "mssql", "TEXT").insert("cdc_caveat".into(), "no date".into());
-    row_mut(&mut doc, "mssql", "NTEXT").insert(
+    row_mut(&mut doc, "mssql", "NTEXT").insert("cdc_caveat".into(), named.into());
+    row_mut(&mut doc, "mssql", "CHAR(10)").insert(
         "cdc_caveat".into(),
-        "2026-11-30: a dated caveat on an exact row is fine".into(),
+        "2026-11-30: dated, names no ledger entry".into(),
     );
+    row_mut(&mut doc, "mssql", "VARCHAR(20)").insert(
+        "cdc_caveat".into(),
+        "2026-11-30: gone (known_red 'no_silent_null_cdc[mssql]: NO_SUCH_CLASS')".into(),
+    );
+    let matrix_only = row_mut(&mut doc, "mysql", "FLOAT");
+    matrix_only.remove("delivery");
+    matrix_only.remove("cdc");
+    matrix_only.insert("cdc_caveat".into(), named.into());
     let gone = row_mut(&mut doc, "mssql", "IMAGE");
     gone.insert(
         "cdc".into(),
         "refuse:RIVET_SOURCE_VALUE_UNREPRESENTABLE".into(),
     );
     gone.insert("cdc_reason".into(), "2026-11-30: refused".into());
-    gone.insert("cdc_caveat".into(), "2026-11-30: beside a refusal".into());
+    gone.insert("cdc_caveat".into(), named.into());
     let bad = row_violations(&doc);
-    for (row, want) in [("TEXT", true), ("IMAGE", true), ("NTEXT", false)] {
+    for (row, want) in [
+        ("TEXT", true),
+        ("IMAGE", true),
+        ("NTEXT", false),
+        ("CHAR(10)", true),
+        ("VARCHAR(20)", true),
+        ("FLOAT", true),
+    ] {
         assert_eq!(
             bad.iter()
                 .any(|b| b.contains(&format!("rows[{row}]")) && b.contains("cdc_caveat")),

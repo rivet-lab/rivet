@@ -171,6 +171,10 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     return []
 
 
+class TextReplError(RuntimeError):
+    """The stand's `max text repl size` could not be read or changed."""
+
+
 @contextlib.contextmanager
 def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
     """SQL Server: lift `max text repl size` for the whole grid, then put the stand's own value back."""
@@ -180,7 +184,7 @@ def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
     p = sql(engine, url, f"SET NOCOUNT ON; SELECT CONVERT(varchar(20), value_in_use) FROM sys.configurations WHERE name = '{TEXT_REPL}'")
     prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
     if prev is None:
-        raise RuntimeError(f"mssql `{TEXT_REPL}` could not be read: {p.out.strip()[:200]}")
+        raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: {p.out.strip()[:200]}")
     if prev != "-1":
         set_text_repl(engine, url, "-1")
     try:
@@ -194,7 +198,7 @@ def set_text_repl(engine: str, url: str, value: str) -> None:
     """One `max text repl size` change, raised when the stand refuses it."""
     p = sql(engine, url, f"EXEC sys.sp_configure '{TEXT_REPL}', {value}; RECONFIGURE")
     if not p.ok:
-        raise RuntimeError(f"mssql refused `{TEXT_REPL}` = {value}: {p.out.strip()[:200]}")
+        raise TextReplError(f"mssql refused `{TEXT_REPL}` = {value}: {p.out.strip()[:200]}")
 
 
 def wait_capture(engine: str, url: str, t: str) -> None:
@@ -567,7 +571,7 @@ def grade_mongo_leg(cell: str, p: core.Proc, check: core.Proc, rows: list[dict],
 
 
 def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]:
-    """Every round of one engine; a Mongo stand that is down is NOT_GRADED with its reason."""
+    """Every round of one engine; a Mongo stand that is down, or an mssql stand whose text setting cannot be driven, is NOT_GRADED with its reason."""
     untrusted = nsn.reader_trusted(nsn.READER)
     if untrusted:
         return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, untrusted)]
@@ -583,10 +587,13 @@ def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]
     results: list[Result] = []
     plan = rounds(engine, cols)
     solo = itertools.count(len(plan))
-    with text_repl_unlimited(engine, CDC_STAND[engine]):
-        for r, (group, units, image) in enumerate(plan):
-            results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
-            progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    try:
+        with text_repl_unlimited(engine, CDC_STAND[engine]):
+            for r, (group, units, image) in enumerate(plan):
+                results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
+                progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    except TextReplError as e:
+        results.append(Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, str(e)[:300]))
     return results
 
 
@@ -694,6 +701,7 @@ def self_test() -> None:
         return fake
 
     nsn.sql = stand("65536")
+    saved_round, saved_attr, saved_trust = globals()["run_round"], globals()["attributed"], nsn.reader_trusted
     try:
         try:
             with text_repl_unlimited("mssql", "u"):
@@ -711,8 +719,27 @@ def self_test() -> None:
         with text_repl_unlimited("postgres", "u"):
             pass
         assert not seen, "only SQL Server has the setting"
+        globals()["run_round"], globals()["attributed"], nsn.reader_trusted = (lambda *a: []), (lambda *a: [Result("mssql/c->t/cdc-insert/parquet", DELIVERED, "")]), (lambda reader: "")
+
+        def broken(read_ok: bool, set_ok: bool, restore_ok: bool):
+            def fake(engine: str, url: str, stmt: str) -> core.Proc:
+                if "sys.configurations" in stmt:
+                    return nsn._proc(0, "65536\n") if read_ok else nsn._proc(1, "Login failed for user")
+                ok = restore_ok if seen else set_ok
+                seen.append(stmt)
+                return nsn._proc(0 if ok else 1, "" if ok else "Msg 15123 refused")
+            return fake
+
+        for read_ok, set_ok, restore_ok, cells, why in ((False, True, True, 1, "could not be read"), (True, False, True, 1, "refused"), (True, True, False, None, "refused")):
+            seen.clear()
+            nsn.sql = broken(read_ok, set_ok, restore_ok)
+            rs = run_engine("mssql", Path("/x"))
+            assert rs[-1].verdict == REFUSED and rs[-1].klass == NOT_GRADED and why in rs[-1].detail and rs[-1].cell == "mssql/*/cdc-*", (read_ok, set_ok, restore_ok, rs)
+            assert cells is None or len(rs) == cells, "a stand that cannot be driven grades no round"
+            assert cells == 1 or any(r.verdict == DELIVERED for r in rs), "a restore that fails keeps the graded rounds"
     finally:
         nsn.sql = saved_sql
+        globals()["run_round"], globals()["attributed"], nsn.reader_trusted = saved_round, saved_attr, saved_trust
     exact_c, gone_c = Col("e00", "INT", "Int32", "int", ("1",), cdc=te.EXACT_V), Col("g00", "XML", "Utf8", "text", ("'<a/>'",), cdc=te.parse_verdict("refuse:RIVET_X", te.EXTRACT))
     assert [[c.name for c in g] for g in groups([exact_c, gone_c, exact_c])] == [["e00", "e00"], ["g00"]], "a column the change stream refuses is its own round"
     batch_c = Col("b00", "NUMERIC", "Utf8", "text", ("'1'",), cdc=te.EXACT_V, refuses=te.parse_verdict("refuse:RIVET_X@extract", te.EXTRACT))
