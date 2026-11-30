@@ -2870,6 +2870,35 @@ fn delivered_cell(batch: &arrow::record_batch::RecordBatch, col: &str) -> Option
     (!c.is_null(0)).then(|| arrow::util::display::array_value_to_string(c, 0).unwrap())
 }
 
+/// The delivered bytes of binary `col` in row 0 of `batch`, `None` for a NULL.
+fn delivered_bytes(batch: &arrow::record_batch::RecordBatch, col: &str) -> Option<Vec<u8>> {
+    use arrow::array::{Array, AsArray};
+    let c = batch
+        .column_by_name(col)
+        .unwrap_or_else(|| panic!("{col} column"));
+    (!c.is_null(0)).then(|| match c.data_type() {
+        arrow::datatypes::DataType::Binary => c.as_binary::<i32>().value(0).to_vec(),
+        arrow::datatypes::DataType::LargeBinary => c.as_binary::<i64>().value(0).to_vec(),
+        other => panic!("{col} is not a binary column: {other:?}"),
+    })
+}
+
+/// The LSN a CDC checkpoint file holds.
+fn checkpoint_lsn(ckpt: &std::path::Path) -> String {
+    let j: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ckpt).unwrap()).unwrap();
+    j["lsn"].as_str().unwrap().to_ascii_lowercase()
+}
+
+/// The `.parquet` parts directly under `dir`.
+fn parquet_parts(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "parquet"))
+        .count()
+}
+
 /// Create a captured table `cols`, returning its name, capture instance and drop guard.
 fn captured_table(label: &str, cols: &str) -> (String, String, MssqlCdcTable) {
     let table = unique_name(label);
@@ -2901,9 +2930,14 @@ fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
     let b = read_one_batch(&ins);
     assert_eq!(delivered_cell(&b, "t").as_deref(), Some("old-t"));
     assert_eq!(delivered_cell(&b, "nt").as_deref(), Some("old-nt"));
-    assert!(
-        delivered_cell(&b, "im").is_some(),
-        "insert delivers the image"
+    assert_eq!(
+        delivered_bytes(&b, "im").as_deref(),
+        Some(&[0xAB, 0x01][..]),
+        "insert delivers the image bytes"
+    );
+    assert_eq!(
+        delivered_bytes(&b, "vbm").as_deref(),
+        Some(&[0xCD, 0x01][..])
     );
 
     mssql_cdc_exec(&format!(
@@ -2916,9 +2950,10 @@ fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
     let b = read_one_batch(&upd);
     assert_eq!(delivered_cell(&b, "t").as_deref(), Some("new-t"));
     assert_eq!(delivered_cell(&b, "nt").as_deref(), Some("new-nt"));
-    assert!(
-        delivered_cell(&b, "im").is_some(),
-        "update delivers the image"
+    assert_eq!(
+        delivered_bytes(&b, "im").as_deref(),
+        Some(&[0xAB, 0x02][..]),
+        "update delivers the image bytes"
     );
 
     let stalled = stall_capture_job();
@@ -2939,6 +2974,54 @@ fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
     std::fs::create_dir_all(&del).unwrap();
     let out = mssql_cdc_rig(&table, &ci, &ckpt, &del).run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+}
+
+/// A drain that reads an insert and then a legacy-LOB delete refuses, keeping the checkpoint and writing no part.
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_nothing() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let (table, ci, _guard) = captured_table("rivet_cdc_lobdrain", LEGACY_LOB_COLS);
+    let ckpt = d.path().join("cdc.ckpt");
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, 'a-t', N'a-nt', 0xAB01, 'a-vm', N'a-nvm', 0xCD01)"
+    ));
+    wait_for_capture(&ci, 1);
+    let base = d.path().join("base");
+    std::fs::create_dir_all(&base).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &base).run_ok();
+    let anchored = checkpoint_lsn(&ckpt);
+
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (2, 'b-t', N'b-nt', 0xAB02, 'b-vm', N'b-nvm', 0xCD02)"
+    ));
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
+    wait_for_capture(&ci, 3);
+    let drain = d.path().join("drain");
+    std::fs::create_dir_all(&drain).unwrap();
+    let out = mssql_cdc_rig(&table, &ci, &ckpt, &drain).run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert_eq!(
+        checkpoint_lsn(&ckpt),
+        anchored,
+        "the checkpoint stays before the drain that met the delete"
+    );
+    assert_eq!(
+        parquet_parts(&drain),
+        0,
+        "the insert read before the delete is not written as a part"
+    );
+
+    let again = d.path().join("again");
+    std::fs::create_dir_all(&again).unwrap();
+    let out = mssql_cdc_rig(&table, &ci, &ckpt, &again).run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    assert_eq!(
+        checkpoint_lsn(&ckpt),
+        anchored,
+        "the refusal repeats from the same place"
+    );
 }
 
 #[test]
@@ -2966,8 +3049,9 @@ fn mssql_cdc_delete_of_max_types_delivers_the_values_the_change_table_holds() {
     let b = read_one_batch(&del);
     assert_eq!(delivered_cell(&b, "vm").as_deref(), Some("gone-vm"));
     assert_eq!(delivered_cell(&b, "nvm").as_deref(), Some("gone-nvm"));
-    assert!(
-        delivered_cell(&b, "vbm").is_some(),
+    assert_eq!(
+        delivered_bytes(&b, "vbm").as_deref(),
+        Some(&[0xCD, 0x01][..]),
         "varbinary(max) delete keeps its bytes"
     );
 }
