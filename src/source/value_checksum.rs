@@ -563,7 +563,7 @@ pub fn validate_manifest_checksums(
 }
 
 /// The unit manifests whose value-integrity [`validate_manifest_checksums`] must check.
-fn split_unit_manifests(
+pub(crate) fn split_unit_manifests(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
     canonical: crate::manifest::RunManifest,
@@ -595,12 +595,12 @@ fn split_unit_manifests(
     Ok(out)
 }
 
-/// Re-read ONE manifest's parts and check per-part row counts + per-column checksums against what THAT manifest recorded.
-fn validate_one_manifest_checksums(
+/// Every committed part of `manifest` copied to a temp file, in manifest order.
+pub(crate) fn materialize_committed_parts(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
     manifest: &crate::manifest::RunManifest,
-) -> Result<Option<ReadbackFault>> {
+) -> Result<Vec<tempfile::NamedTempFile>> {
     use std::io::Write;
 
     use crate::manifest::join_key;
@@ -616,6 +616,16 @@ fn validate_one_manifest_checksums(
         tmp.flush()?;
         tmps.push(tmp);
     }
+    Ok(tmps)
+}
+
+/// Re-read ONE manifest's parts and check per-part row counts + per-column checksums against what THAT manifest recorded.
+fn validate_one_manifest_checksums(
+    dest: &dyn crate::destination::Destination,
+    prefix: &str,
+    manifest: &crate::manifest::RunManifest,
+) -> Result<Option<ReadbackFault>> {
+    let tmps = materialize_committed_parts(dest, prefix, manifest)?;
     let paths: Vec<std::path::PathBuf> = tmps.iter().map(|t| t.path().to_path_buf()).collect();
 
     if let Some(detail) = part_row_count_mismatch(manifest, &paths)? {

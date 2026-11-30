@@ -1,6 +1,23 @@
 
 seeds:
 
+  - name: validate-source-readback-ignores-columns
+    class: "`rivet validate --depth source` compares the delivered row count with the source's but not each column's non-NULL count, so a value the source holds that the files lack (a cell written NULL) is graded clean, exit 0"
+    history: "issue #914: `validate` graded an override against rivet's own fingerprints, never an independent read of the destination values; RED on main 2026-11-30 (the delivered files held NULL where the source held a value and validate exited 0)"
+    scope: source
+    switch: validate-source-readback-ignores-columns
+    engines:
+      postgres:
+        cells: [validate_source_finds_a_value_the_files_lack_postgres, "lib:a_nulled_value_is_named_with_both_counts"]
+      mysql:
+        cells: [validate_source_finds_a_value_the_files_lack_mysql, "lib:a_nulled_value_is_named_with_both_counts"]
+      mssql:
+        cells: [validate_source_finds_a_value_the_files_lack_mssql, "lib:a_nulled_value_is_named_with_both_counts"]
+      oracle:
+        cells: [validate_source_finds_a_value_the_files_lack_oracle, "lib:a_nulled_value_is_named_with_both_counts"]
+      mongo:
+        na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"

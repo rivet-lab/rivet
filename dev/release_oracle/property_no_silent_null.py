@@ -1081,15 +1081,15 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
         r = grade_run(engine, cell, p, check, fid, d / f"out-{fmt}", fmt, col, n_rows, target, list(col.lits), want, expect=expect)
         out.append(r)
         if r.klass in (NULLED, WRONG):
-            out.append(integrity(cell, rivet(["validate", "-c", str(cfg), "--depth", "full"], env, d), r))
+            out.append(integrity(cell, rivet(["validate", "-c", str(cfg), "--depth", "source"], env, d), r))
     shutil.rmtree(d, ignore_errors=True)
     return out
 
 
 def integrity(cell: str, v: core.Proc, harmed: Result) -> Result:
-    """The verdict of `rivet validate --depth full` over a run whose values the second reader found changed: exit 0 is an integrity check blind to the harm."""
+    """The verdict of `rivet validate --depth source` over a run whose values the second reader found changed: exit 0 is an integrity check blind to the harm."""
     if v.returncode == 0:
-        return Result(f"{cell}/integrity", DELIVERED, BLIND, f"validate --depth full exit 0 over a {harmed.klass} cell: {harmed.detail}"[:300])
+        return Result(f"{cell}/integrity", DELIVERED, BLIND, f"validate --depth source exit 0 over a {harmed.klass} cell: {harmed.detail}"[:300])
     return Result(f"{cell}/integrity", REFUSED, "", f"validate exit {v.returncode}", (CODE.search(v.stderr + v.stdout) or [None, ""])[1])
 
 

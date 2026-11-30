@@ -58,6 +58,14 @@ claims:
     note: "Form A shares the writer's own rendering, so the pair detects an Arrow-build fault and cannot detect a shared misreading of the source. Its accessors gained their first unit tests on 2026-08-02."
     type_coverage: "every RivetType via `rivet_type_matrix`, same export as Form B (they are compared to each other at the end of every run, so a type absent from one is absent from both)."
 
+  - id: delivered_counts_vs_source
+    what: "the delivered Parquet's row count and each column's non-NULL count, read back against the source."
+    verified_by: "`rivet validate --depth source` asks the SOURCE server for `COUNT(*)` and `COUNT(col)` over the export's query and compares them with the Arrow reader's count of the committed parts, after the cells the run recorded as written NULL."
+    independence: independent
+    negative_proof: "dev/release_oracle/property_no_silent_null.py runs it over every NULLED or WRONG cell (INTEGRITY_BLIND when exit 0); tests/live/live_validate_source.rs updates the source after a run and requires exit 3 with RIVET_VERIFY_SOURCE_READBACK on PostgreSQL, MySQL, SQL Server and Oracle. The seed validate-source-readback-ignores-columns re-introduces the blind spot."
+    evidence: "the SOURCE SERVER's own count is the other party; rivet only compares. Opt-in (`--depth source`), a SQL source's `mode: full` Parquet export only; the default `full` still grades the files alone."
+    note: "gap: it counts values, it does not compare them, so a non-NULL value delivered as another non-NULL value is not seen; a source that changed since the run reads as a disagreement; a column type the server will not COUNT stops the read-back with a pointer to `--depth full`; ClickHouse and BigQuery loads, Snowflake and MongoDB are not covered."
+
   - id: checksum_render
     what: "which fold produced `column_checksums` (`xxh3-64-sum-v2`; absent ⇒ the v1 XOR)."
     verified_by: "the corruption cells assert the marker is present before corrupting anything — without it a reader silently falls back to the annihilating fold."

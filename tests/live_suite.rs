@@ -349,6 +349,8 @@ mod live_temp_spill;
 mod live_three_cycles;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
+#[path = "live/live_validate_source.rs"]
+mod live_validate_source;
 #[path = "live/live_value_refusal_text_remedy.rs"]
 mod live_value_refusal_text_remedy;
 #[path = "live/live_value_refusal_text_remedy_cdc.rs"]

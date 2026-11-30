@@ -100,13 +100,7 @@ pub fn run_validate_command(
     let mut hard_failures: Vec<String> = Vec::new();
 
     for export in &exports {
-        let ctx = target.placeholder_context(&export.name);
-        let mut expanded_dest =
-            crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-        if let Some(p) = &target.prefix_override {
-            expanded_dest.path = Some(p.clone());
-            expanded_dest.prefix = Some(p.clone());
-        }
+        let expanded_dest = expanded_destination(export, &target);
         let multiplex = export.multiplex_tables();
         let has_snapshot = export.mode == crate::config::ExportMode::Cdc
             && export.cdc.as_ref().is_some_and(|c| c.has_baseline());
@@ -150,6 +144,17 @@ pub fn run_validate_command(
         }
     }
 
+    if target.depth.reads_source() {
+        grade_against_source(
+            &config,
+            config_dir,
+            &exports,
+            &target,
+            &mut all_results,
+            &mut hard_failures,
+        );
+    }
+
     settle_recorded_deliveries(config_path, &mut all_results)?;
 
     match format {
@@ -188,6 +193,69 @@ pub fn run_validate_command(
         );
     }
     Ok(())
+}
+
+/// The export's destination with its placeholders and any `--prefix` applied.
+fn expanded_destination(
+    export: &ExportConfig,
+    target: &ValidateTarget,
+) -> crate::config::DestinationConfig {
+    let ctx = target.placeholder_context(&export.name);
+    let mut dest =
+        crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
+    if let Some(p) = &target.prefix_override {
+        dest.path = Some(p.clone());
+        dest.prefix = Some(p.clone());
+    }
+    dest
+}
+
+/// `--depth source`: read each passed export's delivery back against the source's own counts, or say why it cannot be.
+fn grade_against_source(
+    config: &Config,
+    config_dir: &Path,
+    exports: &[ExportConfig],
+    target: &ValidateTarget,
+    results: &mut [ExportVerdict],
+    hard_failures: &mut Vec<String>,
+) {
+    use crate::pipeline::validate_manifest::Failure;
+    use crate::pipeline::validate_source::{grade_export, not_applicable};
+    for export in exports {
+        if let Some(reason) = not_applicable(export, config.source.source_type) {
+            let nested = format!("{}/", export.name);
+            for r in results
+                .iter_mut()
+                .filter(|r| r.name == export.name || r.name.starts_with(&nested))
+            {
+                r.verification
+                    .failures
+                    .push(Failure::SourceReadbackNotAvailable {
+                        reason: reason.clone(),
+                    });
+            }
+            continue;
+        }
+        let Some(r) = results.iter_mut().find(|r| {
+            r.name == export.name && r.verification.manifest_found && r.verification.passed
+        }) else {
+            continue;
+        };
+        let graded = crate::destination::create_destination(&expanded_destination(export, target))
+            .and_then(|dest| grade_export(export, &config.source, config_dir, &*dest));
+        match graded {
+            Ok(found) if found.is_empty() => {}
+            Ok(found) => {
+                r.verification.passed = false;
+                r.verification.failures.extend(found);
+            }
+            Err(e) => hard_failures.push(format!(
+                "export '{}': the source read-back could not complete: {e:#}; \
+                 `rivet validate --depth full` grades the delivered files without the source",
+                export.name
+            )),
+        }
+    }
 }
 
 /// Turn each bare absent-manifest verdict of a batch export into a lost delivery when the state records a successful run of the export at that destination.

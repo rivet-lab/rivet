@@ -1394,6 +1394,10 @@ mod tests {
             ValidateDepth::Sample
         );
         assert_eq!(validate_depth(&["--depth", "full"]), ValidateDepth::Full);
+        assert_eq!(
+            validate_depth(&["--depth", "source"]),
+            ValidateDepth::Source
+        );
     }
 
     #[test]
@@ -1425,7 +1429,10 @@ pub struct ValidateArgs {
     /// How deep to verify: "light" (manifest + _SUCCESS only, no prefix
     /// listing), "sample" (light + part reconcile + untracked surplus), or
     /// "full" (sample + the value-checksum re-read of every part; CSV parts
-    /// carry no value checksum, so for CSV only each part's row count is re-counted).
+    /// carry no value checksum, so for CSV only each part's row count is re-counted),
+    /// or "source" (full + the delivered parts' row and non-NULL counts per column
+    /// against counts the source server computes over the export's query; a full-mode
+    /// SQL export in Parquet only, one scan of the query per column).
     ///
     /// `full` is the default and matches the pre-graded behaviour. Use
     /// `light` for a fast "is this a complete, marked run?" poll, or
