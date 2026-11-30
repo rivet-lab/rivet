@@ -1228,6 +1228,8 @@ jobs:
           python3 dev/pytools/secrets_scan.py --self-test --require
       - name: Every pr-tier tool over the tree
         run: python3 dev/pytools/lint_tools.py tier pr
+      - name: The secrets scan over every tracked file, as make pr-ready runs it
+        run: python3 dev/pytools/secrets_scan.py tree --require
 
   test:
     name: Tests (shard ${{ matrix.part }})
