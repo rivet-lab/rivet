@@ -209,7 +209,7 @@ scenarios:
 
   - id: type_network
     what: "PostgreSQL inet/cidr through CDC as the server's own address text"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent, known_defect: ["INET", "CIDR"] }
+    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
     mysql:    { na: "MySQL has no network address type" }
     mssql:    { na: "SQL Server has no network address type" }
     mongo:    { na: "no network address type" }
