@@ -343,6 +343,34 @@ pub(crate) fn plan_run(
     Ok(planned)
 }
 
+/// The admission verdict of each CDC export that has no baseline leg left to plan, read as the stream reads its `columns:`.
+pub(crate) fn stream_only_verdicts(
+    config: &Config,
+    config_dir: &Path,
+) -> Vec<(String, Result<()>)> {
+    let mut verdicts = Vec::new();
+    for export in config.exports.iter().filter(|e| e.mode == ExportMode::Cdc) {
+        let legs = match super::cdc_job::pending_snapshot_legs(config, export) {
+            Ok(legs) => legs,
+            Err(e) => {
+                verdicts.push((export.name.clone(), Err(e)));
+                continue;
+            }
+        };
+        if !legs.is_empty() {
+            continue;
+        }
+        let verdict = crate::plan::parse_column_overrides_pub(&export.columns, &export.name)
+            .and_then(|overrides| {
+                crate::preflight::type_report::refuse_override_wire_mismatch(
+                    config, export, &overrides, config_dir, None,
+                )
+            });
+        verdicts.push((export.name.clone(), verdict));
+    }
+    verdicts
+}
+
 /// The refusal `rivet plan` raises for an export that cannot be sealed: a plan holding the `{partition}` token.
 pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
     unexpanded_partition_error(plan).map_or(Ok(()), Err)

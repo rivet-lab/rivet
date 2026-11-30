@@ -58,12 +58,12 @@ fn load_report(json: bool, summary_output: Option<String>) -> load::result::Repo
     }
 }
 
-/// What `run` would plan for each batch export of `config`, as the verdicts `doctor` reports.
+/// What `run` would plan for each batch export and the stream of each CDC export of `config`, as the verdicts `doctor` reports.
 fn doctor_run_plan(
     config: &crate::config::Config,
     dir: &std::path::Path,
 ) -> Result<Vec<(String, Result<()>)>> {
-    Ok(crate::pipeline::planning::plan_run(
+    let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
         config,
         dir,
         None,
@@ -73,7 +73,9 @@ fn doctor_run_plan(
     )?
     .into_iter()
     .map(|(name, verdict)| (name, verdict.map(|_| ())))
-    .collect())
+    .collect();
+    verdicts.extend(crate::pipeline::planning::stream_only_verdicts(config, dir));
+    Ok(verdicts)
 }
 
 /// Validate and execute the parsed CLI.

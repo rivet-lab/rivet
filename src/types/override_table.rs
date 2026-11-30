@@ -369,9 +369,9 @@ pub(crate) fn refuse_cdc_text_declaration(
     detected: &[crate::types::TypeMapping],
     overrides: &ColumnOverrides,
 ) -> Result<()> {
-    let declared = match (engine, leg) {
-        (Engine::Postgres, _) => server_text_declared(engine, detected, overrides),
-        (Engine::Mssql, CdcLeg::Baseline(_)) => mssql_datetime_text_declared(detected, overrides),
+    let declared = match engine {
+        Engine::Postgres => server_text_declared(engine, detected, overrides),
+        Engine::Mssql => mssql_datetime_text_declared(detected, overrides),
         _ => None,
     };
     if let Some(m) = declared {
@@ -402,22 +402,16 @@ fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::Type
         Engine::Mssql => mssql_native_label(&m.source_native_type),
         _ => m.source_native_type.as_str(),
     };
-    let (who, then) = match leg {
-        CdcLeg::Baseline(parent) => (
-            format!(
-                "export '{parent}': column '{column}' is declared text over a `{native}` column, which the baseline leg would deliver"
-            ),
-            "the baseline and the stream both",
+    let who = match leg {
+        CdcLeg::Baseline(parent) => format!(
+            "export '{parent}': column '{column}' is declared text over a `{native}` column, which the baseline leg would deliver"
         ),
-        CdcLeg::Stream => (
-            format!(
-                "cdc: column '{column}' is declared text over a `{native}` column, which a batch export delivers"
-            ),
-            "the stream",
+        CdcLeg::Stream => format!(
+            "cdc: column '{column}' is declared text over a `{native}` column, which a batch export delivers"
         ),
     };
-    let range = match (engine, leg, m.source_native_type.as_str()) {
-        (Engine::Mssql, CdcLeg::Baseline(_), wire @ ("datetime2" | "datetimeoffsetn")) => format!(
+    let range = match (engine, m.source_native_type.as_str()) {
+        (Engine::Mssql, wire @ ("datetime2" | "datetimeoffsetn")) => format!(
             "; if the column holds a value outside {}, declare `{column}: {}` instead, which delivers the full range at microseconds on both",
             crate::types::NANOSECOND_RANGE,
             if wire == "datetimeoffsetn" {
@@ -429,7 +423,7 @@ fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::Type
         _ => String::new(),
     };
     format!(
-        "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and {then} deliver the `{native}` column's own type{range}."
+        "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and the baseline and the stream both deliver the `{native}` column's own type{range}."
     )
 }
 

@@ -110,6 +110,7 @@ fn a_stream_only_text_over_a_server_text_column_is_refused_as_the_baseline_refus
             &scn.rig.cli(&["check", "--export", &name, "--type-report"]),
             WIRE,
         );
+        assert_refused(&scn.rig.cli(&["doctor"]), WIRE);
         assert_eq!(
             files_with_extension(&scn.rig.out_dir(), "parquet").len(),
             0,

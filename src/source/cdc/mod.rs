@@ -3615,6 +3615,10 @@ mod override_table_tests {
             unit: TimeUnit::Microsecond,
             timezone: zone.map(Into::into),
         };
+        let stamp_ns = |zone: Option<&str>| T::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            timezone: zone.map(Into::into),
+        };
         let list = |inner: T| T::List {
             inner: Box::new(inner),
         };
@@ -3626,6 +3630,11 @@ mod override_table_tests {
             (CdcEngine::Postgres, "_int4", list(T::Int32)),
             (CdcEngine::Mssql, "date", T::Date),
             (CdcEngine::Mssql, "guid", T::Uuid),
+            (CdcEngine::Mssql, "datetime2", stamp(None)),
+            (CdcEngine::Mssql, "datetime2", stamp_ns(None)),
+            (CdcEngine::Mssql, "datetimen", stamp(None)),
+            (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
+            (CdcEngine::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
         ] {
             let said = stream_text_refused(engine, column(native, t))
                 .unwrap_or_else(|| panic!("{engine:?} {native} was admitted"));
@@ -3637,6 +3646,21 @@ mod override_table_tests {
                 && said.contains("no row was delivered. Remove `v` from `columns:`"),
             "{said}"
         );
+        for (native, t, range) in [
+            ("datetime2", stamp_ns(None), "timestamp"),
+            ("datetimeoffsetn", stamp_ns(Some("UTC")), "timestamp_tz"),
+        ] {
+            let said = stream_text_refused(CdcEngine::Mssql, column(native, t)).unwrap();
+            assert!(
+                said.contains("and the baseline and the stream both deliver the `")
+                    && said.contains(&format!(
+                        "; if the column holds a value outside 1677-09-21..2262-04-11, declare `v: {range}` instead, which delivers the full range at microseconds on both."
+                    )),
+                "{said}"
+            );
+        }
+        let said = stream_text_refused(CdcEngine::Mssql, column("datetimen", stamp(None))).unwrap();
+        assert!(!said.contains("1677-09-21"), "{said}");
         for (engine, native, t) in [
             (CdcEngine::Postgres, "uuid", T::Uuid),
             (CdcEngine::Postgres, "varchar", T::String),
@@ -3650,9 +3674,6 @@ mod override_table_tests {
                     reason: String::new(),
                 }),
             ),
-            (CdcEngine::Mssql, "datetime2", stamp(None)),
-            (CdcEngine::Mssql, "datetimen", stamp(None)),
-            (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
             (CdcEngine::Mssql, "nvarchar", T::String),
             (CdcEngine::Mssql, "intn", T::Int32),
             (CdcEngine::Mysql, "date", T::Date),
