@@ -296,6 +296,14 @@ scenarios:
     mongo:    { test: doctor_is_not_green_where_the_cdc_run_refuses_a_standalone_mongo }
     oracle:   { test: doctor_is_not_green_where_the_cdc_run_refuses_a_table_without_all_column_logging_oracle }
 
+  - id: check_doctor_run_refuse_a_partial_cdc_row_image
+    what: "`check`, `doctor` and `run` refuse a CDC export whose source writes a partial row image, with RIVET_SOURCE_CDC_PREREQUISITE (exit 5) and the same text, before the first write: a server at `binlog_row_image` MINIMAL or NOBLOB (MySQL), a capture instance that does not carry every column of the table (SQL Server); one function (CdcEngine::refuse_unmet_prerequisites) asked by plan_run for check and doctor and by the run before its baseline"
+    postgres: { na: "logical decoding sends the whole row; the prerequisites it asks (wal_level, a standby drain) are graded by doctor_cdc_prerequisite" }
+    mysql:    { test: a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql }
+    mssql:    { test: a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql }
+    mongo:    { na: "a MongoDB change event has no row-image setting" }
+    oracle:   { na: "the redo image is decided by supplemental logging, asked by oracle::cdc::prerequisites and graded by doctor_cdc_prerequisite" }
+
   - id: mongo_page_size_remedy
     what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan"
     postgres: { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }

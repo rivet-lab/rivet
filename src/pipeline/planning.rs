@@ -335,7 +335,7 @@ fn plan_and_admit(
     })
 }
 
-/// Every selected batch export, and with `cdc_baseline` every pending baseline leg of a selected CDC export, planned and admitted as `run` would, in run order, stopping before the first write.
+/// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub(crate) fn plan_run(
     config: &Config,
     config_dir: &Path,
@@ -360,6 +360,12 @@ pub(crate) fn plan_run(
             continue;
         }
         if !cdc_baseline || seeded!("check-skips-cdc-baseline-leg", true, false) {
+            continue;
+        }
+        if !seeded!("doctor-green-where-the-run-refuses", true, false)
+            && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(config, export)
+        {
+            planned.push((export.name.clone(), Err(e)));
             continue;
         }
         match super::cdc_job::pending_snapshot_legs(config, export) {
@@ -1193,5 +1199,55 @@ mod tests {
         )
         .expect_err("a datetime2 declared text, read on a connection of the guard's own");
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+    }
+
+    /// `check` and `doctor` ask a stream-only CDC export the prerequisites `run` asks; a source that asks none adds no verdict.
+    #[test]
+    fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
+        let cdc_config = |source_type: &str| {
+            let scheme = if source_type == "mongo" {
+                "mongodb"
+            } else {
+                source_type
+            };
+            Config::from_yaml(&format!(
+                "source: {{ type: {source_type}, url: \"{scheme}://u:p@127.0.0.1:1/db\" }}\n\
+                 exports:\n  - name: e\n    table: t\n    mode: cdc\n    format: parquet\n\
+                 \x20   cdc: {{ checkpoint: ./t.ckpt, capture_instance: dbo_t }}\n\
+                 \x20   destination: {{ type: local, path: ./out }}\n"
+            ))
+            .expect("the fixture config loads")
+        };
+        let plan = |config: &Config, baseline: bool| {
+            plan_run(
+                config,
+                Path::new("."),
+                None,
+                None,
+                PlanFlags::default(),
+                baseline,
+            )
+            .expect("the selection resolves")
+        };
+        for source_type in ["postgres", "mysql", "mssql"] {
+            let config = cdc_config(source_type);
+            let asked = plan(&config, true);
+            assert_eq!(asked.len(), 1, "{source_type}: {}", asked.len());
+            assert_eq!(asked[0].0, "e");
+            let said = format!(
+                "{:#}",
+                asked[0]
+                    .1
+                    .as_ref()
+                    .err()
+                    .expect("the source is unreachable")
+            );
+            assert!(said.contains("127.0.0.1"), "{source_type}: {said}");
+            assert!(
+                plan(&config, false).is_empty(),
+                "{source_type}: plan reads no CDC export"
+            );
+        }
+        assert!(plan(&cdc_config("mongo"), true).is_empty());
     }
 }

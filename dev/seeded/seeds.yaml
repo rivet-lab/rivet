@@ -2383,7 +2383,7 @@ seeds:
         cells: [oracle_cdc_lost_checkpoint_is_refused_not_reanchored]
 
   - name: doctor-green-where-the-run-refuses
-    class: doctor grades a CDC export with its own probes and never asks the prerequisites the run refuses by
+    class: check and doctor grade a CDC export without asking the capture prerequisites the run refuses by
     history: "CLI sweep (advice parity) and devbox row 330: `doctor` reported all checks passed for `wal_level=replica` and for a replica with `log_replica_updates = OFF`, which `run` refuses; on main and on v0.31.0"
     scope: source
     switch: doctor-green-where-the-run-refuses
@@ -2391,9 +2391,9 @@ seeds:
       postgres:
         cells: [doctor_is_not_green_where_the_cdc_run_refuses_wal_level_postgres]
       mysql:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_a_replica_that_does_not_relog_mysql]
+        cells: [doctor_is_not_green_where_the_cdc_run_refuses_a_replica_that_does_not_relog_mysql, a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql]
       mssql:
-        na: "CdcEngine::refuse_unmet_prerequisites asks nothing on SQL Server; doctor's verdict there is mssql_verdicts' own (the capture instance, the Agent, retention)"
+        cells: [a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql]
       mongo:
         na: "CdcEngine::refuse_unmet_prerequisites asks nothing on MongoDB; doctor's verdict there is mongo_capability_verdicts' own (the replica-set requirement)"
       oracle:

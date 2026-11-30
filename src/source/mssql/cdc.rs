@@ -108,6 +108,88 @@ pub(crate) fn row_image_verdict(
     }
 }
 
+/// The first column of a query's rows as text; `None` when the query fails.
+fn first_column_on(
+    rt: &tokio::runtime::Runtime,
+    client: &mut Client<Compat<TcpStream>>,
+    sql: String,
+) -> Option<Vec<String>> {
+    let rows = rt
+        .block_on(async { client.simple_query(sql).await?.into_first_result().await })
+        .ok()?;
+    Some(
+        rows.iter()
+            .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
+            .collect(),
+    )
+}
+
+/// The row-image verdict of a capture instance on a held connection, counting columns only when `count_columns`.
+fn row_image_on(
+    rt: &tokio::runtime::Runtime,
+    client: &mut Client<Compat<TcpStream>>,
+    capture_instance: &str,
+    readable: Option<usize>,
+    count_columns: bool,
+) -> crate::source::cdc::RowImage {
+    let named = if count_columns {
+        let sql = row_image_sql(capture_instance, readable);
+        match first_column_on(rt, client, sql) {
+            Some(named) => named,
+            None => return crate::source::cdc::RowImage::Whole,
+        }
+    } else {
+        Vec::new()
+    };
+    let lossy =
+        first_column_on(rt, client, lossy_columns_sql(capture_instance)).unwrap_or_default();
+    row_image_verdict(&named, &lossy, readable.is_some())
+}
+
+/// Refuse a capture instance whose image the run's open refuses, asked on its own connection before any baseline is written.
+pub(crate) fn refuse_partial_row_image(
+    url: &str,
+    capture_instance: &str,
+    tls: Option<&TlsConfig>,
+    columns_from_grants: bool,
+) -> Result<()> {
+    require_tls_or_loopback(url, tls)?;
+    let p = crate::source::mssql::parse_mssql_url(url)?;
+    let cfg = MssqlCdcConfig {
+        host: p.host,
+        port: p.port,
+        database: p.database,
+        user: p.user,
+        password: p.password,
+        capture_instance: capture_instance.to_string(),
+        from_lsn: None,
+        checkpoint_identity: None,
+    };
+    let rt = crate::source::driver_runtime(
+        "mssql cdc",
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+    )?;
+    let mut client = rt.block_on(connect(&cfg, tls))?;
+    let image = row_image_on(
+        &rt,
+        &mut client,
+        capture_instance,
+        None,
+        !columns_from_grants,
+    );
+    match image {
+        crate::source::cdc::RowImage::Partial { why } => {
+            Err(crate::source::cdc::open_partial_image_refusal(
+                crate::source::cdc::CdcEngine::Mssql,
+                &why,
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Build one poll's T-SQL.
 struct Poll<'a> {
     /// The capture instance whose change function is read.
@@ -771,33 +853,13 @@ impl ChangeStream for MssqlChangeStream {
             return RowImage::Whole;
         }
         let readable = self.readable_count();
-        let sql = row_image_sql(&self.capture_instance, readable);
-        let Self { rt, client, .. } = self;
-        let rows = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
-        let Ok(rows) = rows else {
-            return RowImage::Whole;
-        };
-        let named: Vec<String> = rows
-            .iter()
-            .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
-            .collect();
-        let lossy_sql = lossy_columns_sql(&self.capture_instance);
-        let Self { rt, client, .. } = self;
-        let lossy = rt
-            .block_on(async {
-                client
-                    .simple_query(lossy_sql)
-                    .await?
-                    .into_first_result()
-                    .await
-            })
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        row_image_verdict(&named, &lossy, readable.is_some())
+        let Self {
+            rt,
+            client,
+            capture_instance,
+            ..
+        } = self;
+        row_image_on(rt, client, capture_instance, readable, true)
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {

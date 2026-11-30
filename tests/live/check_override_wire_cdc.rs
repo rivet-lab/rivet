@@ -162,6 +162,77 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mysql() {
     ));
 }
 
+const PREREQUISITE: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 5);
+
+fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable) {
+    let table = unique_name(label);
+    let ci = format!("dbo_{table}");
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, kept BIGINT, left_out BIGINT)"
+    ));
+    let guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'{ci}', @captured_column_list=N'id,kept'"
+    ));
+    let rig = Rig::mssql_cdc(&table, &ci).repoint(&format!("dbo.{table}"));
+    (rig, guard)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
+    let rig = rig.cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    let said = check_and_run_refuse_alike_of(&rig, &name, PREREQUISITE);
+    assert!(said.contains("2 of 3 columns"), "{said}");
+    assert!(
+        !rig.cli(&["doctor"]).status.success(),
+        "doctor passed a capture instance the run refuses"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_complete_capture_instance_is_accepted_by_check_and_doctor_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let mut scn = CdcScenario::mssql_with(
+        "cdcw_whole_ms",
+        "id BIGINT PRIMARY KEY, kept BIGINT",
+        |r, t| r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
+    );
+    scn.insert(1);
+    scn.settle();
+    let name = scn.rig.export_name().to_string();
+    both_check_spellings_accept(&scn.rig, &name);
+    assert!(scn.rig.cli(&["doctor"]).status.success());
+    scn.rig.run_ok();
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
+fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
+    let _quiet = quiet_window_guard();
+    let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
+    let _image =
+        crate::live_cdc::RowMetadata::set_variable(&root_url, "binlog_row_image", "MINIMAL");
+    let rig = Rig::mysql_cdc(&t.1)
+        .source_url(&root_url)
+        .cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    let said = check_and_run_refuse_alike_of(&rig, &name, PREREQUISITE);
+    assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
+    assert!(
+        !rig.cli(&["doctor"]).status.success(),
+        "doctor passed a server the run refuses"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose mssql (CDC)"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_mssql() {

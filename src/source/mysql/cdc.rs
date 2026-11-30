@@ -325,7 +325,7 @@ impl MysqlChangeStream {
         Ok(())
     }
 
-    /// The open's refusals (row metadata, compression, replica re-log, routing), asked before any anchor or snapshot part is written.
+    /// The open's refusals (row metadata, compression, replica re-log, routing, row image), asked before any anchor or snapshot part is written.
     pub(crate) fn refuse_unmet_prerequisites(
         url: &str,
         tls: Option<&TlsConfig>,
@@ -334,6 +334,12 @@ impl MysqlChangeStream {
     ) -> Result<()> {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables)?;
+        if let super::super::cdc::RowImage::Partial { why } = Self::row_image_on(&mut conn) {
+            return Err(crate::source::cdc::open_partial_image_refusal(
+                crate::source::cdc::CdcEngine::Mysql,
+                &why,
+            ));
+        }
         if columns_from_grants {
             return Ok(());
         }

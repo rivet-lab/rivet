@@ -824,6 +824,7 @@ impl CdcEngine {
         tls: Option<&crate::config::TlsConfig>,
         tables: &[String],
         drain: DrainMode,
+        capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match self {
@@ -854,7 +855,16 @@ impl CdcEngine {
                 crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
                     .map(|_| ())
             }
-            Self::Mssql | Self::Mongo => Ok(()),
+            Self::Mssql => match capture_instance {
+                Some(ci) => crate::source::mssql::cdc::refuse_partial_row_image(
+                    url,
+                    ci,
+                    tls,
+                    columns_from_grants,
+                ),
+                None => Ok(()),
+            },
+            Self::Mongo => Ok(()),
         }
     }
 
@@ -3593,7 +3603,7 @@ mod grants_prerequisite_tests {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
         let said = CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, true)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, true)
             .unwrap_err();
         assert!(
             format!("{said:#}")
@@ -3602,7 +3612,7 @@ mod grants_prerequisite_tests {
             "{said:#}"
         );
         CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, false)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, false)
             .unwrap();
     }
 }
