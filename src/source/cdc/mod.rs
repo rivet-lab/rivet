@@ -1374,7 +1374,7 @@ pub(crate) fn refuse_stream_text_declaration(
             table::server_text_declared(table::Engine::Postgres, detected, overrides)
         }
         CdcEngine::Mssql => table::mssql_datetime_text_declared(detected, overrides),
-        _ => None,
+        CdcEngine::Mysql | CdcEngine::Mongo | CdcEngine::Oracle => None,
     };
     if let Some(m) = declared {
         let native = match engine {

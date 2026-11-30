@@ -1330,30 +1330,18 @@ pub(crate) fn stamp_text(
                 )
             )
         }
-        (CdcEngine::Postgres, DataType::Utf8 | DataType::LargeUtf8, RivetValue::Bytes(b))
-            if b.len() == 16 =>
-        {
-            seeded!(
-                "cdc-uuid-text-one-spelling",
-                RivetValue::Bytes(b.clone()),
-                RivetValue::Bytes(uuid_text(&b).into_bytes())
-            )
+        (CdcEngine::Postgres, DataType::Utf8 | DataType::LargeUtf8, RivetValue::Bytes(b)) => {
+            match <[u8; 16]>::try_from(b.as_slice()) {
+                Ok(u) => seeded!(
+                    "cdc-uuid-text-one-spelling",
+                    RivetValue::Bytes(b),
+                    RivetValue::Bytes(crate::types::uuid36(&u).into_bytes())
+                ),
+                Err(_) => RivetValue::Bytes(b),
+            }
         }
         (_, _, v) => v,
     }
-}
-
-/// The canonical lowercase hyphenated text of 16 uuid bytes, the form a PostgreSQL uuid has as server text.
-fn uuid_text(b: &[u8]) -> String {
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
 }
 
 /// The zone flag of a column delivered as `iso_timestamp_nanos` text, or `None` for any other column.
