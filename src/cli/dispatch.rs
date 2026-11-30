@@ -1414,7 +1414,7 @@ mod subcommand_error_tests {
         assert!(cdc.is_err(), "cdc over an unknown scheme succeeded");
     }
 
-    /// `check` hands the preflight the strategy of every batch plan that built, and none for a CDC stream.
+    /// `check` hands the preflight the strategy of every batch plan that built, and a CDC stream is asked its prerequisites, which an unreachable source refuses.
     #[test]
     fn check_plans_each_batch_export_once_and_names_its_strategy() {
         let dir = tempfile::tempdir().unwrap();
@@ -1434,7 +1434,8 @@ mod subcommand_error_tests {
         let path = cfg.to_str().unwrap();
         let plans = super::batch_plans(path, None, None, false).unwrap();
         let names: Vec<&str> = plans.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["ranged", "whole"]);
+        assert_eq!(names, ["ranged", "whole", "stream"]);
+        assert!(plans[2].1.is_err());
         let strategies = super::planned_strategies(&plans);
         assert!(matches!(
             strategies.get("ranged"),
@@ -1444,13 +1445,14 @@ mod subcommand_error_tests {
             strategies.get("whole"),
             Some(crate::plan::ExtractionStrategy::Snapshot)
         ));
-        assert!(super::report_plan_compatibility(plans, false).is_ok());
+        let refused = super::report_plan_compatibility(plans, false).unwrap_err();
+        assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let one = super::batch_plans(path, Some("whole"), None, false).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].0, "whole");
     }
 
-    /// A whole-config `check` plans the exports a run runs and the pending baseline leg of a CDC export, and leaves a backfill recipe out.
+    /// A whole-config `check` plans the exports a run runs and asks a CDC export its prerequisites, and leaves a backfill recipe out.
     #[test]
     fn check_leaves_a_backfill_recipe_out_of_a_whole_config_and_keeps_it_when_named() {
         let dir = tempfile::tempdir().unwrap();
@@ -1473,13 +1475,14 @@ mod subcommand_error_tests {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
         let whole = super::batch_plans(path, None, None, false).unwrap();
-        assert_eq!(names(&whole), ["whole", "stream__snapshot_t"]);
-        assert!(super::report_plan_compatibility(whole, false).is_ok());
+        assert_eq!(names(&whole), ["whole", "stream"]);
+        let refused = super::report_plan_compatibility(whole, false).unwrap_err();
+        assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let named = super::batch_plans(path, Some("base"), None, false).unwrap();
         assert_eq!(names(&named), ["base"]);
     }
 
-    /// `check` plans the pending baseline leg of a CDC export; `plan`, a done baseline and a stream-only export have none.
+    /// `check` asks a CDC export its prerequisites before its pending baseline leg, whatever the baseline; `plan` asks neither.
     #[test]
     fn check_plans_the_pending_baseline_leg_of_a_cdc_export_and_only_that() {
         let dir = tempfile::tempdir().unwrap();
@@ -1502,7 +1505,7 @@ mod subcommand_error_tests {
         };
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
         let plans = super::batch_plans(&pending, None, None, false).unwrap();
-        assert_eq!(names(&plans), ["s__snapshot_t"]);
+        assert_eq!(names(&plans), ["s"]);
         let config = crate::config::Config::load_with_params(&pending, None).unwrap();
         let none = crate::pipeline::planning::plan_run(
             &config,
@@ -1515,19 +1518,13 @@ mod subcommand_error_tests {
         .unwrap();
         assert!(none.is_empty());
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
-        assert!(
-            super::batch_plans(&stream_only, None, None, false)
-                .unwrap()
-                .is_empty()
-        );
+        let asked = super::batch_plans(&stream_only, None, None, false).unwrap();
+        assert_eq!(names(&asked), ["s"]);
         std::fs::create_dir_all(dir.path().join("out/snapshot")).unwrap();
         std::fs::write(dir.path().join("out/snapshot/_SUCCESS"), b"{}").unwrap();
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
-        assert!(
-            super::batch_plans(&done, None, None, false)
-                .unwrap()
-                .is_empty()
-        );
+        let asked = super::batch_plans(&done, None, None, false).unwrap();
+        assert_eq!(names(&asked), ["s"]);
     }
 
     /// `rivet check` ends in an error for a config the planner refuses, before any connection is made.
