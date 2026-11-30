@@ -300,7 +300,7 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
             },
             _ => RivetType::Unsupported {
                 native_type: t.name().to_string(),
-                reason: "no Rivet mapping for this PostgreSQL type".into(),
+                reason: crate::types::override_table::PG_UNMAPPED_REASON.into(),
             },
         },
     }
@@ -492,7 +492,7 @@ pub(super) fn pg_columns_to_schema(
             None => {
                 let reason = match &mapping.rivet_type {
                     RivetType::Unsupported { reason, .. } => reason.as_str(),
-                    _ => "no Rivet mapping for this PostgreSQL type",
+                    _ => crate::types::override_table::PG_UNMAPPED_REASON,
                 };
                 errors.push(format!(
                     "  • {} (PG type '{}'): {reason}",

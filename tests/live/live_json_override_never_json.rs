@@ -116,6 +116,27 @@ pub(crate) const CASES: &[Case] = &[
     c(Postgres, "pg_lsn", "PG_LSN", "'0/16B3748'", NeverJson),
     c(Postgres, "tid", "TID", "'(0,1)'", NeverJson),
     c(Postgres, "money", "MONEY", "'1.50'", NeverJson),
+    c(
+        Postgres,
+        "jsonpath",
+        "JSONPATH",
+        "'$.a'::jsonpath",
+        NeverJson,
+    ),
+    c(
+        Postgres,
+        "aclitem",
+        "ACLITEM",
+        "'rivet=r/rivet'::aclitem",
+        NeverJson,
+    ),
+    c(
+        Postgres,
+        "pg_node_tree",
+        "PG_NODE_TREE",
+        "(SELECT ev_action FROM pg_rewrite LIMIT 1)",
+        NeverJson,
+    ),
     c(Postgres, "composite", "{T}", "ROW(1, 'x')::{T}", NeverJson),
     c(Postgres, "record", "INT", "1", NeverJson),
     c(

@@ -39,6 +39,11 @@ fn enum_types() -> (Type, Type) {
     (e, arr)
 }
 
+/// An extension type with no Arrow mapping, named `name`.
+fn extension(name: &str, oid: u32) -> Type {
+    Type::new(name.into(), oid, Kind::Simple, "public".into())
+}
+
 /// One row per native type the PostgreSQL mapper decides on, with the override pairs the table reads.
 fn table() -> Vec<Case> {
     let (e, earr) = enum_types();
@@ -348,6 +353,36 @@ fn table() -> Vec<Case> {
             "composite rivet_pair",
             of(&composite),
             "unsupported(rivet_pair) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "jsonpath (unmapped)",
+            of(&Type::JSONPATH),
+            "unsupported(jsonpath) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "aclitem (unmapped)",
+            of(&Type::ACLITEM),
+            "unsupported(aclitem) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_node_tree (unmapped)",
+            of(&Type::PG_NODE_TREE),
+            "unsupported(pg_node_tree) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "hstore (extension)",
+            of(&extension("hstore", 90_101)),
+            "unsupported(hstore) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "geometry (extension)",
+            of(&extension("geometry", 90_102)),
+            "unsupported(geometry) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "geography (extension)",
+            of(&extension("geography", 90_103)),
+            "unsupported(geography) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "record (unmapped)",

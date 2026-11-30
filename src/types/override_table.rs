@@ -249,15 +249,25 @@ const NEVER_JSON_NATIVE: &[&str] = &[
     "txid_snapshot",
     "pg_snapshot",
     "money",
+    "jsonpath",
+    "aclitem",
+    "pg_node_tree",
+    "hstore",
+    "geometry",
+    "geography",
 ];
 
 /// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
 pub(crate) const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreSQL composite type";
 
-/// Whether `t` is a type no Rivet mapping covers whose server text is never JSON: a network address, a geometric value, a range, a text-search value, a composite, a record, a snapshot.
+/// The reason a PostgreSQL type with no Arrow mapping carries; the never-JSON names are read only under it.
+pub(crate) const PG_UNMAPPED_REASON: &str = "no Rivet mapping for this PostgreSQL type";
+
+/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is never JSON: a network address, a geometric or PostGIS value, `hstore`, a range, a text-search value, `money`, `jsonpath`, `aclitem`, `pg_node_tree`, a composite, a record, a snapshot.
 fn is_never_json_native(t: &RivetType) -> bool {
     matches!(t, RivetType::Unsupported { native_type, reason }
-        if reason == PG_COMPOSITE_REASON || NEVER_JSON_NATIVE.contains(&native_type.as_str()))
+        if reason == PG_COMPOSITE_REASON
+            || reason == PG_UNMAPPED_REASON && NEVER_JSON_NATIVE.contains(&native_type.as_str()))
         && seeded!("unmapped-never-json-read-as-json", false, true)
 }
 
@@ -925,7 +935,7 @@ mod tests {
     fn unmapped(native: &str) -> RivetType {
         RivetType::Unsupported {
             native_type: native.into(),
-            reason: String::new(),
+            reason: PG_UNMAPPED_REASON.into(),
         }
     }
 
@@ -945,6 +955,24 @@ mod tests {
                     "{e:?} {native} -> json"
                 );
                 assert!(is_never_json_type(&src), "{native}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_never_json_name_under_another_engines_reason_is_not_classified() {
+        for reason in [
+            "no Rivet mapping for this MySQL type",
+            "no Rivet mapping for this SQL Server type",
+            "no mapping",
+            "",
+        ] {
+            for native in NEVER_JSON_NATIVE {
+                let src = RivetType::Unsupported {
+                    native_type: (*native).into(),
+                    reason: reason.into(),
+                };
+                assert!(!is_never_json_type(&src), "{native} under `{reason}`");
             }
         }
     }
@@ -982,11 +1010,16 @@ mod tests {
         for native in [
             "numrange",
             "tsrange",
+            "tstzrange",
             "int4multirange",
             "xid",
+            "xid8",
             "bit",
             "char",
             "xml",
+            "regtype",
+            "unknown",
+            "numeric",
         ] {
             let src = unmapped(native);
             assert!(!is_never_json_type(&src), "{native}");
