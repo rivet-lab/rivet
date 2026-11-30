@@ -814,7 +814,8 @@ fn known_defect_rows_only_shrink() {
 
 #[test]
 fn the_ledger_marks_no_known_defect() {
-    assert!(KNOWN_DEFECTS.is_empty() && marked(&ledger()).is_empty());
+    assert_eq!(KNOWN_DEFECTS.len(), 0);
+    assert_eq!(marked(&ledger()), BTreeSet::new());
 }
 
 /// The rows `ledger_with_marked_inet` marks, as `KNOWN_DEFECTS` would spell them.
