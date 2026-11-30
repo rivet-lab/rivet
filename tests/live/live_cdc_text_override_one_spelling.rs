@@ -21,12 +21,11 @@ const PG_STREAM_REFUSED: &[(&str, &str, &str)] = &[
 const PG_STREAM_ADMITTED: &[(&str, &str, &str)] = &[
     ("numeric", "NUMERIC(10,2)", "12.50"),
     ("varchar", "VARCHAR(20)", "'abc'"),
+    ("numeric_array", "NUMERIC(10,2)[]", "ARRAY[1.5,2.25]"),
 ];
 
 fn declared_text(rig: Rig) -> Rig {
-    rig.duckdb_oracle()
-        .export_line("columns:")
-        .export_line("  v: \"text\"")
+    rig.export_line("columns:").export_line("  v: \"text\"")
 }
 
 fn pg_oracle() -> postgres::Client {
@@ -36,7 +35,18 @@ fn pg_oracle() -> postgres::Client {
 }
 
 fn delivered_ids(rig: &Rig) -> usize {
-    dir_parquet_display(&rig.out_dir(), "id").len()
+    dir_parquet_display(&rig.out_dir(), "id")
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+fn source_rows(table: &str) -> usize {
+    let n: i64 = pg_oracle()
+        .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+        .unwrap()
+        .get(0);
+    n as usize
 }
 
 fn delivered(rig: &Rig) -> BTreeSet<String> {
@@ -57,8 +67,11 @@ fn a_stream_only_text_uuid_is_the_servers_own_text_postgres() {
         "INSERT INTO {t} (id, v) VALUES (1, '{UUID_TEXT}')"
     ));
     scn.rig.run_ok();
-    scn.rig
-        .assert_complete("id", 1, "the stream delivers the row");
+    assert_eq!(
+        delivered_ids(&scn.rig),
+        source_rows(&t),
+        "the stream delivers the row"
+    );
     let want: String = pg_oracle()
         .query_one(&format!("SELECT v::text FROM {t}"), &[])
         .unwrap()
@@ -125,7 +138,7 @@ fn a_stream_only_text_over_a_column_the_server_does_not_render_is_admitted_as_it
         let t = scn.table.clone();
         scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, {literal})"));
         scn.rig.run_ok();
-        scn.rig.assert_complete("id", 1, label);
+        assert_eq!(delivered_ids(&scn.rig), source_rows(&t), "{label}");
         let want: String = pg_oracle()
             .query_one(&format!("SELECT v::text FROM {t}"), &[])
             .unwrap()
@@ -149,12 +162,42 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_uuid_postgres() {
         "INSERT INTO {t} (id, v) VALUES (2, '123e4567-e89b-12d3-a456-426614174000')"
     ));
     scn.rig.run_ok();
-    duckdb_assert_at_least_once(
-        scn.rig.oracle_dir(),
-        "id",
-        2,
-        "the baseline and the stream deliver both rows",
+    assert_eq!(
+        delivered_ids(&scn.rig),
+        source_rows(&t),
+        "the baseline and the stream deliver both rows"
     );
+    let want: BTreeSet<String> = pg_oracle()
+        .query(&format!("SELECT v::text FROM {t}"), &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        delivered(&scn.rig),
+        want,
+        "one spelling per value across both legs"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_numeric_array_postgres() {
+    let mut scn = CdcScenario::pg_with(
+        "cts_both_numarr",
+        "id BIGINT PRIMARY KEY, v NUMERIC(10,2)[]",
+        |r, _| declared_text(r.cdc_line("initial: snapshot")),
+    );
+    let t = scn.table.clone();
+    scn.sql(&format!(
+        "INSERT INTO {t} (id, v) VALUES (1, ARRAY[1.5,2.25])"
+    ));
+    scn.rig.run_ok();
+    scn.sql(&format!(
+        "INSERT INTO {t} (id, v) VALUES (2, ARRAY[100.125,0])"
+    ));
+    scn.rig.run_ok();
+    assert_eq!(delivered_ids(&scn.rig), source_rows(&t));
     let want: BTreeSet<String> = pg_oracle()
         .query(&format!("SELECT v::text FROM {t}"), &[])
         .unwrap()

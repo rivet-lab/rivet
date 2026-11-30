@@ -7998,7 +7998,7 @@ seeds:
         na: "the guard is PostgreSQL only; an Oracle CDC baseline leg has no server text projection"
 
   - name: cdc-stream-text-declaration-admitted
-    class: "a stream-only CDC export that declares text over a PostgreSQL date, time, timestamp, timestamptz or array column, or a SQL Server date, datetime2, datetimeoffset or uniqueidentifier column, runs where the same declaration is refused on the baseline leg, so the stream writes its own form of a cell the batch reader delivers as the server's text"
+    class: "a stream-only CDC export that declares text over a PostgreSQL date, time, timestamp, timestamptz or non-numeric array column, or a SQL Server date or uniqueidentifier column, runs where the same declaration is refused on the baseline leg, so the stream writes its own form of a cell the batch reader delivers as the server's text"
     history: "2026-11-30 issue 1275: text over those columns was refused on the CDC snapshot leg and accepted stream-only"
     scope: source
     switch: cdc-stream-text-declaration-admitted

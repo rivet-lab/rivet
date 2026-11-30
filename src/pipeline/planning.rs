@@ -133,33 +133,11 @@ fn refuse_mssql_datetime_text_declared(
     let Some(parent) = mssql_cdc_baseline_parent(snapshot_parent, source_type, overrides) else {
         return Ok(());
     };
-    let Some(declared) =
-        crate::types::override_table::mssql_datetime_text_declared(detected, overrides)
-    else {
-        return Ok(());
-    };
-    let column = &declared.column_name;
-    let native = crate::types::override_table::mssql_native_label(&declared.source_native_type);
-    let range_remedy = match declared.source_native_type.as_str() {
-        "datetimen" | "datetime" | "datetime4" => String::new(),
-        wire => format!(
-            "; if the column holds a value outside {}, declare `{column}: {}` instead, which \
-             delivers the full range at microseconds on both",
-            crate::types::NANOSECOND_RANGE,
-            if wire == "datetimeoffsetn" {
-                "timestamp_tz"
-            } else {
-                "timestamp"
-            }
-        ),
-    };
-    crate::rivet_bail!(
-        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-        "export '{parent}': column '{column}' is declared text over a `{native}` column, which the \
-         baseline leg would deliver as the server's own text while the change stream renders the \
-         same cell in its own form, so one `__changes` log would hold two spellings of it; no row \
-         was delivered. Remove `{column}` from `columns:` and the baseline and the stream both \
-         deliver the `{native}` column's own type{range_remedy}."
+    crate::types::override_table::refuse_cdc_text_declaration(
+        crate::types::override_table::Engine::Mssql,
+        crate::types::override_table::CdcLeg::Baseline(parent),
+        detected,
+        overrides,
     )
 }
 
@@ -171,7 +149,9 @@ fn refuse_text_the_stream_renders_otherwise(
     probe: Option<&mut dyn Source>,
     connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
 ) -> Result<()> {
-    use crate::types::override_table::{Engine, declares_text, server_text_declared};
+    use crate::types::override_table::{
+        CdcLeg, Engine, declares_text, refuse_cdc_text_declaration,
+    };
     let Some(parent) = export.snapshot_parent.as_deref() else {
         return Ok(());
     };
@@ -188,18 +168,11 @@ fn refuse_text_the_stream_renders_otherwise(
     else {
         return Ok(());
     };
-    let Some(declared) = server_text_declared(Engine::Postgres, &detected, &plan.column_overrides)
-    else {
-        return Ok(());
-    };
-    let (column, native) = (&declared.column_name, &declared.source_native_type);
-    crate::rivet_bail!(
-        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-        "export '{parent}': column '{column}' is declared text over a `{native}` column, which the \
-         baseline leg would deliver as the server's own text while the change stream renders the \
-         same cell in its own form, so one `__changes` log would hold two spellings of it; no row \
-         was delivered. Remove `{column}` from `columns:`: the baseline and the stream then \
-         both deliver the `{native}` column's own type."
+    refuse_cdc_text_declaration(
+        Engine::Postgres,
+        CdcLeg::Baseline(parent),
+        &detected,
+        &plan.column_overrides,
     )
 }
 

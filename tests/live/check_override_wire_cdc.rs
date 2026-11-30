@@ -672,8 +672,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
             (
                 "UUID",
                 "'550e8400-e29b-41d4-a716-446655440000'",
-                "550e8400e29b41d4a716446655440000",
-                false,
+                "550e8400-e29b-41d4-a716-446655440000",
+                true,
             ),
             ("INTERVAL", "'1 day'", "P1D", true),
         ],

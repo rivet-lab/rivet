@@ -301,7 +301,6 @@ fn is_mssql_datetime(src: &RivetType) -> bool {
 pub(crate) fn text_differs_between_the_cdc_legs(engine: Engine, src: &RivetType) -> bool {
     engine == Engine::Mssql && is_mssql_datetime(src)
         || is_server_text_projection(engine, src, &RivetType::Text)
-        || engine == Engine::Postgres && kind_of(src) == Uuid
 }
 
 /// The first of `detected` that `overrides` declares text over a SQL Server date-time, which the batch reader delivers as the server's own text and a CDC change stream renders in its own form.
@@ -321,7 +320,20 @@ pub(crate) fn mssql_datetime_text_declared<'a>(
 pub(crate) fn is_server_text_projection(engine: Engine, src: &RivetType, tgt: &RivetType) -> bool {
     engine == Engine::Postgres
         && matches!(kind_of(src), Date | Time | Naive | Utc | List)
+        && !is_numeric_list(src)
         && kind_of(tgt) == Text
+}
+
+/// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
+fn is_numeric_list(src: &RivetType) -> bool {
+    match src {
+        RivetType::List { inner } => match &**inner {
+            RivetType::Decimal { .. } => true,
+            RivetType::Unsupported { native_type, .. } => native_type == "numeric",
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// The first of `detected` that `overrides` declares text over a SQL Server date or uniqueidentifier, a pair the batch table refuses and a change stream would deliver in its own form.
@@ -341,6 +353,84 @@ pub(crate) fn mssql_unread_text_declared<'a>(
                 &RivetType::Text,
             )
     })
+}
+
+/// The CDC leg that raises a text-declaration refusal: the baseline leg of the named export, or the change stream.
+#[derive(Clone, Copy)]
+pub(crate) enum CdcLeg<'a> {
+    Baseline(&'a str),
+    Stream,
+}
+
+/// The coded refusal when `overrides` declares text over a column of `detected` that the two CDC legs of `engine` spell differently; the one text the baseline guards and the stream share.
+pub(crate) fn refuse_cdc_text_declaration(
+    engine: Engine,
+    leg: CdcLeg<'_>,
+    detected: &[crate::types::TypeMapping],
+    overrides: &ColumnOverrides,
+) -> Result<()> {
+    let declared = match (engine, leg) {
+        (Engine::Postgres, _) => server_text_declared(engine, detected, overrides),
+        (Engine::Mssql, CdcLeg::Baseline(_)) => mssql_datetime_text_declared(detected, overrides),
+        _ => None,
+    };
+    if let Some(m) = declared {
+        return Err(crate::error::coded(
+            codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+            two_spellings_message(engine, leg, m),
+        ));
+    }
+    match (engine, leg, mssql_unread_text_declared(detected, overrides)) {
+        (Engine::Mssql, CdcLeg::Stream, Some(m)) => Err(crate::error::coded(
+            codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+            refusal_message(
+                Engine::Mssql,
+                &m.column_name,
+                &m.source_native_type,
+                &m.rivet_type,
+                &RivetType::Text,
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The refusal text for a text declaration over a column the two CDC legs write in two spellings: the column, its native type, the leg and the remedy.
+fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::TypeMapping) -> String {
+    let column = &m.column_name;
+    let native = match engine {
+        Engine::Mssql => mssql_native_label(&m.source_native_type),
+        _ => m.source_native_type.as_str(),
+    };
+    let (who, then) = match leg {
+        CdcLeg::Baseline(parent) => (
+            format!(
+                "export '{parent}': column '{column}' is declared text over a `{native}` column, which the baseline leg would deliver"
+            ),
+            "the baseline and the stream both",
+        ),
+        CdcLeg::Stream => (
+            format!(
+                "cdc: column '{column}' is declared text over a `{native}` column, which a batch export delivers"
+            ),
+            "the stream",
+        ),
+    };
+    let range = match (engine, leg, m.source_native_type.as_str()) {
+        (Engine::Mssql, CdcLeg::Baseline(_), wire @ ("datetime2" | "datetimeoffsetn")) => format!(
+            "; if the column holds a value outside {}, declare `{column}: {}` instead, which delivers the full range at microseconds on both",
+            crate::types::NANOSECOND_RANGE,
+            if wire == "datetimeoffsetn" {
+                "timestamp_tz"
+            } else {
+                "timestamp"
+            }
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and {then} deliver the `{native}` column's own type{range}."
+    )
 }
 
 /// The name a SQL Server date-time column has in a refusal: the wire label the catalog reports, spelled as the DDL type.
@@ -954,7 +1044,7 @@ mod tests {
         ] {
             assert!(!named(Engine::Mssql, native, &src), "mssql {native}");
         }
-        assert!(!named(Engine::Postgres, "uuid", &RivetType::Uuid));
+        assert!(named(Engine::Postgres, "uuid", &RivetType::Uuid));
         assert!(named(Engine::Postgres, "interval", &RivetType::Interval));
         assert!(named(Engine::Mysql, "datetime", &us_stamp()));
         assert!(named(Engine::Oracle, "TIMESTAMP", &us_stamp()));
@@ -963,7 +1053,6 @@ mod tests {
     #[test]
     fn a_json_refusal_over_a_never_json_type_without_the_text_remedy_says_remove_the_override() {
         for (engine, native, src) in [
-            (Engine::Postgres, "uuid", RivetType::Uuid),
             (Engine::Postgres, "date", RivetType::Date),
             (Engine::Mssql, "datetime2", us_stamp()),
             (

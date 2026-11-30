@@ -151,11 +151,19 @@ scenarios:
     mongo:    { na: "a BSON uuid rides the verbatim document blob, not a typed column" }
     oracle:   { na: "Oracle has no UUID type (SYS_GUID() is RAW(16) — type_binary)" }
 
+  - id: type_numeric_array_as_text
+    what: "a PostgreSQL numeric[] column declared `text`: the baseline leg and the stream write the server's own text of the array (`{1.50,2.25}`), so one `__changes` log holds one spelling and the declaration is admitted on every leg"
+    postgres: { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_numeric_array_postgres, oracle: independent }
+    mysql:    { na: "MySQL has no array type" }
+    mssql:    { na: "SQL Server has no array type" }
+    mongo:    { na: "a BSON array rides the verbatim document blob, not a typed column" }
+    oracle:   { na: "Oracle has no array column type that CDC captures" }
+
   - id: type_uuid_as_text
     what: "a PostgreSQL uuid column declared `text`: the baseline leg and the stream write the server's canonical lowercase hyphenated text, never the stream's hex of the 16 bytes; a SQL Server uniqueidentifier declared `text` is refused on every leg by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"
     postgres: { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_uuid_postgres, oracle: independent }
     mysql:    { na: "a MySQL uuid is CHAR(36) text already, so a text declaration is the column's own type" }
-    mssql:    { test: a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses, oracle: independent }
+    mssql:    { test: a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses, oracle: fail_loud }
     mongo:    { na: "a BSON uuid rides the verbatim document blob, not a typed column" }
     oracle:   { na: "Oracle has no UUID type (SYS_GUID() is RAW(16) - type_binary)" }
 

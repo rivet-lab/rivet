@@ -1369,43 +1369,12 @@ pub(crate) fn refuse_stream_text_declaration(
     {
         return Ok(());
     }
-    let declared = match engine {
-        CdcEngine::Postgres => {
-            table::server_text_declared(table::Engine::Postgres, detected, overrides)
-        }
-        CdcEngine::Mssql => table::mssql_datetime_text_declared(detected, overrides),
-        CdcEngine::Mysql | CdcEngine::Mongo | CdcEngine::Oracle => None,
+    let engine = match engine {
+        CdcEngine::Postgres => table::Engine::Postgres,
+        CdcEngine::Mssql => table::Engine::Mssql,
+        CdcEngine::Mysql | CdcEngine::Mongo | CdcEngine::Oracle => return Ok(()),
     };
-    if let Some(m) = declared {
-        let native = match engine {
-            CdcEngine::Mssql => table::mssql_native_label(&m.source_native_type),
-            _ => m.source_native_type.as_str(),
-        };
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-            "cdc: column '{col}' is declared text over a `{native}` column, which a batch export \
-             delivers as the server's own text while the change stream renders the same cell in \
-             its own form, so one `__changes` log would hold two spellings of it; no row was \
-             delivered. Remove `{col}` from `columns:` and the stream delivers the `{native}` \
-             column's own type.",
-            col = m.column_name
-        );
-    }
-    if engine == CdcEngine::Mssql
-        && let Some(m) = table::mssql_unread_text_declared(detected, overrides)
-    {
-        return Err(crate::error::coded(
-            crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-            table::refusal_message(
-                table::Engine::Mssql,
-                &m.column_name,
-                &m.source_native_type,
-                &m.rivet_type,
-                &crate::types::RivetType::Text,
-            ),
-        ));
-    }
-    Ok(())
+    table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -3646,12 +3615,15 @@ mod override_table_tests {
             unit: TimeUnit::Microsecond,
             timezone: zone.map(Into::into),
         };
+        let list = |inner: T| T::List {
+            inner: Box::new(inner),
+        };
+        let numeric = |precision, scale| T::Decimal { precision, scale };
         for (engine, native, t) in [
             (CdcEngine::Postgres, "date", T::Date),
             (CdcEngine::Postgres, "timestamp", stamp(None)),
             (CdcEngine::Postgres, "timestamptz", stamp(Some("UTC"))),
-            (CdcEngine::Mssql, "datetimen", stamp(None)),
-            (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
+            (CdcEngine::Postgres, "_int4", list(T::Int32)),
             (CdcEngine::Mssql, "date", T::Date),
             (CdcEngine::Mssql, "guid", T::Uuid),
         ] {
@@ -3668,14 +3640,19 @@ mod override_table_tests {
         for (engine, native, t) in [
             (CdcEngine::Postgres, "uuid", T::Uuid),
             (CdcEngine::Postgres, "varchar", T::String),
+            (CdcEngine::Postgres, "numeric", numeric(10, 2)),
+            (CdcEngine::Postgres, "_numeric", list(numeric(10, 2))),
             (
                 CdcEngine::Postgres,
-                "numeric",
-                T::Decimal {
-                    precision: 10,
-                    scale: 2,
-                },
+                "_numeric",
+                list(T::Unsupported {
+                    native_type: "numeric".into(),
+                    reason: String::new(),
+                }),
             ),
+            (CdcEngine::Mssql, "datetime2", stamp(None)),
+            (CdcEngine::Mssql, "datetimen", stamp(None)),
+            (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
             (CdcEngine::Mssql, "nvarchar", T::String),
             (CdcEngine::Mssql, "intn", T::Int32),
             (CdcEngine::Mysql, "date", T::Date),
