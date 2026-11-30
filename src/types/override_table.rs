@@ -157,7 +157,8 @@ fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
 
 fn postgres_reads(src: Kind, tgt: Kind) -> bool {
     let allowed: &[Kind] = match src {
-        I16 | I32 | I64 => &[I16, I32, I64, Dec],
+        I16 | I32 | I64 => &[I16, I32, I64, Dec, Text],
+        Bool => &[Text],
         Dec => &[Dec, Text, Json],
         Text | Json | Enum => TEXTS,
         Uuid => &[Uuid, Text],
@@ -172,10 +173,10 @@ fn postgres_reads(src: Kind, tgt: Kind) -> bool {
 
 fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
     let allowed: &[Kind] = match src {
-        Dec if native == Native::Money => &[Dec, F64],
-        Dec => &[Dec],
-        I16 | I32 => &[Dec],
-        I64 => &[I64, Dec],
+        Dec if native == Native::Money => &[Dec, F64, Text],
+        Dec => &[Dec, Text],
+        I16 | I32 => &[Dec, Text],
+        I64 => &[I64, Dec, Text],
         Text => &[Text, Json, Uuid],
         Naive if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS_NS,
         Utc if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS,
@@ -262,6 +263,15 @@ pub(crate) fn override_is_read(
         return true;
     }
     if !decimal_fits(engine, tgt) || narrows(src, t) {
+        return false;
+    }
+    if t == Text
+        && matches!(
+            (engine, s),
+            (Engine::Postgres, Bool | I16 | I32 | I64) | (Engine::Mssql, I16 | I32 | I64 | Dec)
+        )
+        && seeded!("text-over-a-typed-column-refused", true, false)
+    {
         return false;
     }
     match engine {
@@ -608,6 +618,204 @@ mod tests {
         ));
     }
 
+    fn decimal(precision: u8, scale: i8) -> RivetType {
+        RivetType::Decimal { precision, scale }
+    }
+
+    #[test]
+    fn text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes() {
+        let admitted = [
+            (Engine::Postgres, "bool", RivetType::Bool),
+            (Engine::Postgres, "int2", RivetType::Int16),
+            (Engine::Postgres, "int4", RivetType::Int32),
+            (Engine::Postgres, "int8", RivetType::Int64),
+            (Engine::Mssql, "bigint", RivetType::Int64),
+            (Engine::Mssql, "int", RivetType::Int32),
+            (Engine::Mssql, "smallint", RivetType::Int16),
+            (Engine::Mssql, "tinyint", RivetType::Int16),
+            (Engine::Mssql, "decimal", decimal(18, 4)),
+            (Engine::Mssql, "money", decimal(19, 4)),
+            (Engine::Mssql, "smallmoney", decimal(10, 4)),
+        ];
+        for (engine, native, src) in admitted {
+            for tgt in [RivetType::String, RivetType::Text] {
+                assert!(
+                    override_is_read(engine, native, &src, &tgt),
+                    "{engine:?} {native} {tgt:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_still_refused_over_the_columns_the_stream_spells_otherwise_and_the_neighbours_keep_their_verdict()
+     {
+        let time = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        let refused = [
+            (Engine::Postgres, "bytea", RivetType::Binary),
+            (Engine::Postgres, "float4", RivetType::Float32),
+            (Engine::Postgres, "float8", RivetType::Float64),
+            (Engine::Mssql, "bitn", RivetType::Bool),
+            (Engine::Mssql, "float8", RivetType::Float64),
+            (Engine::Mssql, "float4", RivetType::Float32),
+            (Engine::Mssql, "timen", time),
+            (Engine::Mssql, "bigbinary", RivetType::Binary),
+            (Engine::Mssql, "bigvarbin", RivetType::Binary),
+            (Engine::Mssql, "image", RivetType::Binary),
+        ];
+        for (engine, native, src) in refused {
+            assert!(
+                !override_is_read(engine, native, &src, &RivetType::String),
+                "{engine:?} {native}"
+            );
+        }
+        let neighbours = [
+            (
+                Engine::Postgres,
+                "int4",
+                RivetType::Int32,
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "int4",
+                RivetType::Int32,
+                RivetType::Float64,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "int4",
+                RivetType::Int32,
+                RivetType::Int64,
+                true,
+            ),
+            (
+                Engine::Postgres,
+                "bool",
+                RivetType::Bool,
+                RivetType::Int64,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "bool",
+                RivetType::Bool,
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "numeric",
+                decimal(18, 4),
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Postgres,
+                "numeric",
+                decimal(18, 4),
+                RivetType::Json,
+                true,
+            ),
+            (
+                Engine::Mssql,
+                "int",
+                RivetType::Int32,
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Mssql,
+                "int",
+                RivetType::Int32,
+                RivetType::Int64,
+                false,
+            ),
+            (Engine::Mssql, "int", RivetType::Int32, decimal(18, 4), true),
+            (
+                Engine::Mssql,
+                "bigint",
+                RivetType::Int64,
+                decimal(18, 4),
+                true,
+            ),
+            (
+                Engine::Mssql,
+                "decimal",
+                decimal(18, 4),
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Mssql,
+                "decimal",
+                decimal(18, 4),
+                RivetType::Float64,
+                false,
+            ),
+            (
+                Engine::Mssql,
+                "money",
+                decimal(19, 4),
+                RivetType::Float64,
+                true,
+            ),
+            (
+                Engine::Mssql,
+                "bitn",
+                RivetType::Bool,
+                RivetType::Int64,
+                false,
+            ),
+            (
+                Engine::Mysql,
+                "int",
+                RivetType::Int32,
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Mysql,
+                "decimal",
+                decimal(18, 4),
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Mysql,
+                "double",
+                RivetType::Float64,
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Oracle,
+                "number",
+                decimal(18, 4),
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Oracle,
+                "binary_double",
+                RivetType::Float64,
+                RivetType::String,
+                true,
+            ),
+        ];
+        for (engine, native, src, tgt, read) in neighbours {
+            assert_eq!(
+                override_is_read(engine, native, &src, &tgt),
+                read,
+                "{engine:?} {native} -> {tgt:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_text_remedy_names_the_column_and_the_override() {
         assert_eq!(
@@ -870,7 +1078,7 @@ mod tests {
             Engine::Mssql,
             "int",
             &RivetType::Int32,
-            &RivetType::Text
+            &RivetType::Json
         ));
         assert!(!override_is_read(
             Engine::Oracle,

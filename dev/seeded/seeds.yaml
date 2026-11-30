@@ -8037,6 +8037,28 @@ seeds:
         na: "a BSON uuid rides the verbatim document blob, not a typed column"
       oracle:
         na: "Oracle has no UUID type; a RAW(16) column is binary and is not declared text by this path"
+  - name: text-over-a-typed-column-refused
+    class: "a PostgreSQL boolean, smallint, integer or bigint, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH on a batch export and a CDC baseline leg, where the same declaration runs stream-only, so the baseline and the stream cannot be given one spelling of the column"
+    history: "2026-11-30 issue 1275 finding F2: the override table admitted text over those columns for no engine leg but the stream-only path, so a typed column declared text had no remedy on a batch export or a baseline"
+    scope: source
+    switch: text-over-a-typed-column-refused
+    engines:
+      postgres:
+        cells:
+          - a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column_postgres
+          - a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_text_postgres
+          - "lib:text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes"
+      mssql:
+        cells:
+          - a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column
+          - a_numeric_column_declared_text_is_delivered_as_the_servers_text
+          - "lib:text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes"
+      mysql:
+        na: "the MySQL table (mysql_reads) already reads a text override over every number and a bit"
+      mongo:
+        na: "a document source takes no per-column text override"
+      oracle:
+        na: "the Oracle table (oracle_reads) already reads a text override over a NUMBER and a float"
   - name: text-declared-temporal-cursor
     class: "an incremental cursor_column declared text over a date or timestamp lands as text, whose order is not its order in time, and the cursor admission lets it through"
     history: "2026-11-25 - verifier on the group C text remedy: the override table now reads a temporal column as text, so cursor_renders admitted a Utf8 cursor over it"

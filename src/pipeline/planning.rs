@@ -343,32 +343,21 @@ pub(crate) fn plan_run(
     Ok(planned)
 }
 
-/// The admission verdict of each CDC export that has no baseline leg left to plan, read as the stream reads its `columns:`.
-pub(crate) fn stream_only_verdicts(
+/// The stream-side verdict of each CDC export, with any baseline leg it still has pending: the refusal `check` raises and `run` raises when its stream opens.
+pub(crate) fn stream_verdicts(
     config: &Config,
-    config_dir: &Path,
+    refuse: impl Fn(&ExportConfig, &crate::types::ColumnOverrides) -> Result<()>,
 ) -> Vec<(String, Result<()>)> {
-    let mut verdicts = Vec::new();
-    for export in config.exports.iter().filter(|e| e.mode == ExportMode::Cdc) {
-        let legs = match super::cdc_job::pending_snapshot_legs(config, export) {
-            Ok(legs) => legs,
-            Err(e) => {
-                verdicts.push((export.name.clone(), Err(e)));
-                continue;
-            }
-        };
-        if !legs.is_empty() {
-            continue;
-        }
-        let verdict = crate::plan::parse_column_overrides_pub(&export.columns, &export.name)
-            .and_then(|overrides| {
-                crate::preflight::type_report::refuse_override_wire_mismatch(
-                    config, export, &overrides, config_dir, None,
-                )
-            });
-        verdicts.push((export.name.clone(), verdict));
-    }
-    verdicts
+    config
+        .exports
+        .iter()
+        .filter(|e| e.mode == ExportMode::Cdc)
+        .map(|export| {
+            let verdict = crate::plan::parse_column_overrides_pub(&export.columns, &export.name)
+                .and_then(|overrides| refuse(export, &overrides));
+            (export.name.clone(), verdict)
+        })
+        .collect()
 }
 
 /// The refusal `rivet plan` raises for an export that cannot be sealed: a plan holding the `{partition}` token.
@@ -1015,7 +1004,7 @@ mod tests {
         }
     }
 
-    /// Every neighbour of that refusal is admitted: a batch export, a stream-only export, text over a text column, a nanosecond declaration, no declaration and another source.
+    /// Every neighbour of that refusal is admitted: a batch export, text over a text column, a nanosecond declaration, no declaration and another source.
     #[test]
     fn a_cdc_baseline_text_refusal_admits_its_neighbours() {
         use crate::config::SourceType::{Mssql, Mysql, Postgres};
@@ -1054,6 +1043,58 @@ mod tests {
         assert!(admit(Some("p"), Mysql, &dt(), text()), "mysql");
         assert!(admit(Some("p"), Mssql, &[], text()), "no catalog column");
         assert!(!admit(Some("p"), Mssql, &dt(), text()), "the refused pair");
+    }
+
+    /// The stream verdict reaches every CDC export whatever baseline legs it has pending, a table of a multi-table export with its baseline done included, and no batch export.
+    #[test]
+    fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let config = Config::from_yaml(&format!(
+            "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+             exports:\n\
+             \x20 - name: multi\n    tables: [a, b]\n    mode: cdc\n    format: parquet\n\
+             \x20   cdc: {{ initial: snapshot, checkpoint: ./c.ckpt }}\n\
+             \x20   columns: {{ v: text }}\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n\
+             \x20 - name: single\n    table: t\n    mode: cdc\n    format: parquet\n\
+             \x20   cdc: {{ slot: s, checkpoint: ./d.ckpt }}\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n\
+             \x20 - name: batch\n    table: t\n    mode: full\n    format: parquet\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n"
+        ))
+        .unwrap();
+        let marker = out.join("a/snapshot/_SUCCESS");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"").unwrap();
+        let pending: Vec<String> =
+            super::super::cdc_job::pending_snapshot_legs(&config, &config.exports[0])
+                .unwrap()
+                .into_iter()
+                .map(|l| l.snapshot_label.unwrap())
+                .collect();
+        assert_eq!(pending, ["b"], "a's baseline is done, b's is pending");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let verdicts = stream_verdicts(&config, |export, overrides| {
+            seen.borrow_mut()
+                .push((export.name.clone(), overrides.len()));
+            match export.name.as_str() {
+                "multi" => Err(crate::error::coded(
+                    crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+                    "a.v is refused".to_string(),
+                )),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(
+            *seen.borrow(),
+            [("multi".to_string(), 1), ("single".to_string(), 0)]
+        );
+        let names: Vec<_> = verdicts
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.is_ok()))
+            .collect();
+        assert_eq!(names, [("multi", false), ("single", true)]);
     }
 
     /// A source that counts the catalog reads it answers.

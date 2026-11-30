@@ -911,8 +911,8 @@ fn oracle_class_census_is_pinned() {
 // 2026-11-15: +1 independent - the flat Mongo `_id` label of a CDC part, the delivered `_id` set counted by DuckDB.
 // 2026-11-18: +6 independent (#712) - the PostgreSQL column-grants cells read the slot back through `confirmed_flush_lsn`.
 // 126 -> 129 (2026-11-25): the PostgreSQL CDC text-declaration cells compare the delivered ids and strings with the row count and the `v::text` a second client reads (`query_one`).
-// 129 -> 131 (2026-11-30, #1275): the PostgreSQL stream-only text-uuid cell and the stream-only admitted-as-before cell, whose `query_one` reads the source's own `v::text` inline in the cell.
-const PIN_INDEPENDENT: usize = 131; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 129 -> 135 (2026-11-30, #1275): six PostgreSQL text-declaration cells whose `query_one` reads the source's own `v::text` inline in the cell: the stream-only text-uuid and admitted-as-before cells, the two-leg uuid and numeric-array cells, the two-leg typed-column cell and its batch twin.
+const PIN_INDEPENDENT: usize = 135; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -988,8 +988,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 117 -> 122 (2026-11-19, #713): five SQL Server column-grants cells whose oracle is a coded refusal, the server's own refusal text, or an unmoved checkpoint.
 // 122 -> 121 (2026-11-20, MYSQL_TIME_RANGE_REFUSED): the MySQL TIME refusal-text capture cell now compares the stream text with the source, so it left the presence bucket.
 // 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
-// 118 -> 121 (2026-11-30, #1275): the stream-only refusal cell (a coded refusal and an empty destination) and the two two-leg text cells (uuid, numeric array), whose source read sits in a helper outside the counted chunk.
-const PIN_PRESENCE: usize = 121; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 118 -> 120 (2026-11-30, #1275): the stream-only refusal cell and the typed-column refusal cell, whose oracle is a coded refusal from `check`, `check --type-report` and `doctor` and an empty destination.
+const PIN_PRESENCE: usize = 120; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely

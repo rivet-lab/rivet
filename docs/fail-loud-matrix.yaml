@@ -73,12 +73,28 @@ scenarios:
     oracle:   { test: oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it }
 
   - id: override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline
-    what: "a PostgreSQL date, time, timestamp, timestamptz or array column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
+    what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
     postgres: { test: a_pending_baseline_declared_text_over_a_server_text_column_is_refused_and_its_remedy_delivers_postgres }
     mysql:    { na: "the server-text projection of a declared text column is a PostgreSQL batch path (col::text); MySQL reads its temporal values through its own converter on every leg" }
     mssql:    { na: "SQL Server refuses a datetime2 under a text override on a CDC baseline and on a stream-only export (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg), so no server text reaches a baseline" }
     mongo:    { na: "a document source takes no per-column text override" }
     oracle:   { na: "the Oracle baseline and the stream render a date through one stamp (oracle_cdc_timestamp9_is_delivered_as_batch_delivers_it); there is no server-text projection" }
+
+  - id: override_text_over_a_typed_column_is_admitted_where_one_spelling_is_proven
+    what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30"
+    postgres: { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column_postgres }
+    mysql:    { na: "the MySQL override table is not changed by this class; it admitted text over a number on every leg already" }
+    mssql:    { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column }
+    mongo:    { na: "a document source takes no per-column text override" }
+    oracle:   { na: "the Oracle override table is not changed by this class; it admitted text over a NUMBER on every leg already" }
+
+  - id: override_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline
+    what: "a PostgreSQL bytea, real or double precision column, or a SQL Server bit, float, real, time, binary, varbinary or image column, declared `text` under `columns:` on a batch export or a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) naming the column, the wire type and the remedy, because the change stream renders these cells in its own form (bytes as UTF-8 or `\\x` hex, a float through Rust's shortest decimal, a bit as true/false, a time with nine fraction digits) while the server's text is another; a stream-only export is admitted as before and keeps the stream's own form"
+    postgres: { test: a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline_postgres }
+    mysql:    { na: "the MySQL override table is not changed by this class" }
+    mssql:    { test: a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline }
+    mongo:    { na: "a document source takes no per-column text override" }
+    oracle:   { na: "the Oracle override table is not changed by this class" }
 
   - id: override_text_baseline_check_that_could_not_run_warns
     what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN"

@@ -74,7 +74,14 @@ fn doctor_run_plan(
     .into_iter()
     .map(|(name, verdict)| (name, verdict.map(|_| ())))
     .collect();
-    verdicts.extend(crate::pipeline::planning::stream_only_verdicts(config, dir));
+    verdicts.extend(crate::pipeline::planning::stream_verdicts(
+        config,
+        |export, overrides| {
+            crate::preflight::type_report::refuse_override_wire_mismatch(
+                config, export, overrides, dir, None,
+            )
+        },
+    ));
     Ok(verdicts)
 }
 

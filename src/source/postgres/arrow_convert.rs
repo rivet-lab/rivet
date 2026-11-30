@@ -377,6 +377,10 @@ fn pg_text_declared(t: &Type, name: &str, column_overrides: &ColumnOverrides) ->
             | RivetType::Time { .. }
             | RivetType::Timestamp { .. }
             | RivetType::List { .. }
+            | RivetType::Bool
+            | RivetType::Int16
+            | RivetType::Int32
+            | RivetType::Int64
     );
     seeded!("value-refusal-text-remedy", false, declared)
 }

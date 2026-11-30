@@ -167,6 +167,14 @@ scenarios:
     mongo:    { na: "a BSON uuid rides the verbatim document blob, not a typed column" }
     oracle:   { na: "Oracle has no UUID type (SYS_GUID() is RAW(16) - type_binary)" }
 
+  - id: type_typed_column_as_text
+    what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, money or smallmoney column declared `text`: the baseline leg and the stream write the server's own text of the value, compared with the server's text read back through a second client; a PostgreSQL bytea, real or double precision and a SQL Server bit, float, real, time, binary, varbinary or image are refused on the baseline by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"
+    postgres: { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column_postgres, oracle: independent }
+    mysql:    { na: "MySQL admitted text over a number on every leg before this class; not changed" }
+    mssql:    { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column, oracle: independent }
+    mongo:    { na: "a BSON number rides the verbatim document blob, not a typed column" }
+    oracle:   { na: "Oracle admitted text over a NUMBER on every leg before this class; not changed" }
+
   - id: type_enum
     what: "enum label (not the wire index) through CDC — incl. a CROSS-DATABASE MySQL capture enriched from the table's own schema (finding #3)"
     postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }

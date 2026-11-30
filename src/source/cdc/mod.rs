@@ -3602,9 +3602,10 @@ mod override_table_tests {
     }
 
     fn stream_text_refused(engine: CdcEngine, m: TypeMapping) -> Option<String> {
-        super::refuse_stream_text_declaration(engine, &[m], &declared(RivetType::Text))
-            .err()
-            .map(|e| format!("{e:#}"))
+        let err = super::refuse_stream_text_declaration(engine, &[m], &declared(RivetType::Text))
+            .err()?;
+        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+        Some(format!("{err:#}"))
     }
 
     /// A stream export declaring text over a column the batch reader delivers as the server's text is refused by code with the baseline's remedy, and a column the stream renders as the batch does is not.
@@ -3633,6 +3634,7 @@ mod override_table_tests {
             (CdcEngine::Mssql, "datetime2", stamp(None)),
             (CdcEngine::Mssql, "datetime2", stamp_ns(None)),
             (CdcEngine::Mssql, "datetimen", stamp(None)),
+            (CdcEngine::Mssql, "datetime4", stamp(None)),
             (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
             (CdcEngine::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
         ] {

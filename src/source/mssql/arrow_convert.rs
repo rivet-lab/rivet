@@ -57,6 +57,15 @@ fn utf8_is_rendered(ct: ColumnType) -> bool {
                 | ColumnType::Datetimen
                 | ColumnType::Datetime2
                 | ColumnType::DatetimeOffsetn
+                | ColumnType::Int1
+                | ColumnType::Int2
+                | ColumnType::Int4
+                | ColumnType::Int8
+                | ColumnType::Intn
+                | ColumnType::Decimaln
+                | ColumnType::Numericn
+                | ColumnType::Money
+                | ColumnType::Money4
         )
 }
 
