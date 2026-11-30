@@ -2858,3 +2858,104 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_a_cdc_ba
         "batch delivers the server's own text"
     );
 }
+
+const LEGACY_LOB_COLS: &str = "id INT PRIMARY KEY, t TEXT, nt NTEXT, im IMAGE, \
+     vm VARCHAR(MAX), nvm NVARCHAR(MAX), vbm VARBINARY(MAX)";
+
+/// The delivered cell of `col` in row 0 of `batch`, `None` for a NULL.
+fn delivered_cell(batch: &arrow::record_batch::RecordBatch, col: &str) -> Option<String> {
+    let c = batch
+        .column_by_name(col)
+        .unwrap_or_else(|| panic!("{col} column"));
+    (!c.is_null(0)).then(|| arrow::util::display::array_value_to_string(c, 0).unwrap())
+}
+
+/// Create a captured table `cols`, returning its name, capture instance and drop guard.
+fn captured_table(label: &str, cols: &str) -> (String, String, MssqlCdcTable) {
+    let table = unique_name(label);
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!("CREATE TABLE dbo.{table}({cols})"));
+    enable_cdc(&table, &ci);
+    let guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    (table, ci, guard)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let (table, ci, _guard) = captured_table("rivet_cdc_lobdel", LEGACY_LOB_COLS);
+    let ckpt = d.path().join("cdc.ckpt");
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, 'old-t', N'old-nt', 0xAB01, 'old-vm', N'old-nvm', 0xCD01)"
+    ));
+    wait_for_capture(&ci, 1);
+    let ins = d.path().join("ins");
+    std::fs::create_dir_all(&ins).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &ins).run_ok();
+    let b = read_one_batch(&ins);
+    assert_eq!(delivered_cell(&b, "t").as_deref(), Some("old-t"));
+    assert_eq!(delivered_cell(&b, "nt").as_deref(), Some("old-nt"));
+    assert!(
+        delivered_cell(&b, "im").is_some(),
+        "insert delivers the image"
+    );
+
+    mssql_cdc_exec(&format!(
+        "UPDATE dbo.{table} SET t='new-t', nt=N'new-nt', im=0xAB02 WHERE id=1"
+    ));
+    wait_for_capture(&ci, 3);
+    let upd = d.path().join("upd");
+    std::fs::create_dir_all(&upd).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &upd).run_ok();
+    let b = read_one_batch(&upd);
+    assert_eq!(delivered_cell(&b, "t").as_deref(), Some("new-t"));
+    assert_eq!(delivered_cell(&b, "nt").as_deref(), Some("new-nt"));
+    assert!(
+        delivered_cell(&b, "im").is_some(),
+        "update delivers the image"
+    );
+
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
+    wait_for_capture(&ci, 4);
+    let del = d.path().join("del");
+    std::fs::create_dir_all(&del).unwrap();
+    let out = mssql_cdc_rig(&table, &ci, &ckpt, &del).run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_delete_of_max_types_delivers_the_values_the_change_table_holds() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let (table, ci, _guard) = captured_table(
+        "rivet_cdc_maxdel",
+        "id INT PRIMARY KEY, vm VARCHAR(MAX), nvm NVARCHAR(MAX), vbm VARBINARY(MAX)",
+    );
+    let ckpt = d.path().join("cdc.ckpt");
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, 'gone-vm', N'gone-nvm', 0xCD01)"
+    ));
+    wait_for_capture(&ci, 1);
+    let ins = d.path().join("ins");
+    std::fs::create_dir_all(&ins).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &ins).run_ok();
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
+    wait_for_capture(&ci, 2);
+    let del = d.path().join("del");
+    std::fs::create_dir_all(&del).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &del).run_ok();
+    let b = read_one_batch(&del);
+    assert_eq!(delivered_cell(&b, "vm").as_deref(), Some("gone-vm"));
+    assert_eq!(delivered_cell(&b, "nvm").as_deref(), Some("gone-nvm"));
+    assert!(
+        delivered_cell(&b, "vbm").is_some(),
+        "varbinary(max) delete keeps its bytes"
+    );
+}
