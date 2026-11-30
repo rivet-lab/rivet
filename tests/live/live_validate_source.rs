@@ -20,7 +20,6 @@ fn a_value_the_files_lack_is_found_in_the_source(engine: SqlEngine) {
     let (table, _guard) = seeded(engine, "vsrc");
     let rig = engine.rig(&table);
     rig.run_ok();
-    let label = engine.col("label");
 
     let (code, text) = validate(&rig, "source");
     assert_eq!(
@@ -30,7 +29,7 @@ fn a_value_the_files_lack_is_found_in_the_source(engine: SqlEngine) {
     );
 
     engine.exec(&format!(
-        "UPDATE {table} SET {label} = {} WHERE id = 4",
+        "UPDATE {table} SET label = {} WHERE id = 4",
         engine.text_literal(Some("late"))
     ));
 
