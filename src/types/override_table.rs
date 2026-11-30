@@ -238,17 +238,17 @@ pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t))
 }
 
-/// Whether a SQL Server column of native type `native` delivers text that is never JSON: `xml`, a CLR UDT as hex of its bytes, or a `sql_variant` of any base type.
+/// Whether a native type is `xml`, a CLR UDT (hex of its bytes) or `sql_variant` (whole: it holds any base type), none of which delivers JSON.
 fn is_opaque_text_native(native: &str) -> bool {
     native_class(native) == Native::OpaqueText
 }
 
-/// Whether a column of `engine` read as `t` under native type `native` delivers text that is never JSON.
-fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
-    is_never_json_type(t) || engine == Engine::Mssql && is_opaque_text_native(native)
+/// Whether a column read as `t` under native type `native` delivers text that is never JSON.
+fn is_never_json_column(native: &str, t: &RivetType) -> bool {
+    is_never_json_type(t) || is_opaque_text_native(native)
 }
 
-/// Whether a column mapping delivers text that is never JSON: a never-JSON type, a SQL Server `xml`, UDT or `sql_variant`, or a MySQL `TIME` delivered as duration text.
+/// Whether a column mapping delivers text that is never JSON: a never-JSON type, an `xml`, UDT or `sql_variant`, or a MySQL `TIME` delivered as duration text.
 pub(crate) fn is_never_json_mapping(m: &super::TypeMapping) -> bool {
     is_never_json_type(&m.rivet_type)
         || is_opaque_text_native(&m.source_native_type)
@@ -401,7 +401,7 @@ pub fn refusal_message(
                 .to_string()
         }
         RivetType::Json
-            if is_never_json_column(engine, native, detected)
+            if is_never_json_column(native, detected)
                 && override_is_read(engine, native, detected, &RivetType::Text)
                 && seeded!(
                     "json-override-text-remedy-ignores-cdc-leg",
@@ -413,7 +413,7 @@ pub fn refusal_message(
             "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
         )
         }
-        RivetType::Json if is_never_json_column(engine, native, detected) => {
+        RivetType::Json if is_never_json_column(native, detected) => {
             "Instead: remove the override.".to_string()
         }
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
@@ -422,7 +422,7 @@ pub fn refusal_message(
     };
     let consequence = if spatial {
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
-    } else if matches!(target, RivetType::Json) && is_never_json_column(engine, native, detected) {
+    } else if matches!(target, RivetType::Json) && is_never_json_column(native, detected) {
         "and its text is never JSON"
     } else {
         "and writing it as NULL would lose every value"
