@@ -2241,7 +2241,7 @@ mod tests {
     fn an_echoed_basic_credential_is_not_printed() {
         use base64::Engine as _;
         use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2303,7 +2303,7 @@ mod tests {
     #[test]
     fn an_answered_statement_is_journaled_under_its_query_id() {
         use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for (n, stream) in listener.incoming().take(2).enumerate() {
