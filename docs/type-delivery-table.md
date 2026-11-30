@@ -257,7 +257,7 @@ No cell is empty.
 | oracle | `INTEGER` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
 | oracle | `SMALLINT` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
 | oracle | `DECIMAL(20,5)` | `Decimal128(20, 5)` | `exact` | `Nullable(Decimal(20, 5))` | `NUMERIC` | `NUMBER(20,5)` |
-| oracle | `NUMBER(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `NUMBER(38,38)` |
+| oracle | `NUMBER(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | oracle | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `CHAR(2000)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VARCHAR2(4000)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
