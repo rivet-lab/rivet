@@ -35,10 +35,10 @@ fn no_live_file_spells_the_shared_clickhouse_endpoint_but_the_env_seam() {
             }
         }
     }
-    assert!(
-        hits.is_empty(),
-        "a live file pins the shared ClickHouse endpoint; read `clickhouse_http_addr()` or `CLICKHOUSE_HTTP_URL` from tests/common/env.rs:\n{}",
-        hits.join("\n")
+    assert_eq!(
+        hits,
+        Vec::<String>::new(),
+        "a live file pins the shared ClickHouse endpoint; read `clickhouse_http_addr()` or `CLICKHOUSE_HTTP_URL` from tests/common/env.rs"
     );
 }
 

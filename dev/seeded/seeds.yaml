@@ -7814,7 +7814,7 @@ seeds:
       postgres:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
       mysql:
-        na: "MySQL has no xml type"
+        na: "MySQL has no xml type, so there is no xml read for the seeded rule to open"
       mssql:
         na: "SQL Server xml is refused by its own table row before this rule, so the seeded rule changes nothing there"
       mongo:
