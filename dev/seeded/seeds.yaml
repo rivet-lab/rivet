@@ -7695,6 +7695,19 @@ seeds:
       clickhouse:
         cells: ["lib:a_secret_is_masked_in_output_by_construction"]
 
+  - name: secret-base64-not-registered
+    class: "a credential is masked in its raw and percent-encoded forms only, so a Basic Authorization header a ClickHouse endpoint echoes in its 401 body (base64 of user:password) reaches stderr and --summary-output verbatim"
+    history: "nightly gate run 46193138754 on dc9f0ced, 2026-11-29: no_secret_in_output postgres/load staged-hostile RED LEAK plain:b64+0 on url-userinfo, url-query-password and password-env, accepted as a known leak since 2026-11-26"
+    scope: target
+    switch: secret-base64-not-registered
+    engines:
+      bigquery:
+        na: "BigQuery authenticates with a Bearer token, which the raw registered form already masks (a_secret_is_masked_in_output_by_construction); no request carries a base64 pair"
+      snowflake:
+        na: "Snowflake authenticates with a Bearer JWT, which the raw registered form already masks (a_secret_is_masked_in_output_by_construction); no request carries a base64 pair"
+      clickhouse:
+        cells: ["lib:an_echoed_basic_credential_is_not_printed", "lib:a_registered_value_is_masked_in_its_base64_at_every_alignment"]
+
   - name: registered-anchor-masked
     class: "a registered credential equal to a scanner anchor (a URL scheme such as `postgres`, a key such as `signature` or `db.password`) is masked before the URL, keyword and query scanners run, so the anchor becomes `***` (or, for a percent-encoded key or a value straddling the anchor, is cut) and the scanner leaves ANOTHER credential after it in clear"
     history: "independent verifier on PR 1146 head cd495ddb, 2026-11-21: registered `postgres` printed `***://rivet:StatePw1146x@db...` where main printed `postgres://REDACTED@...`; same for `signature` and `db.password`"

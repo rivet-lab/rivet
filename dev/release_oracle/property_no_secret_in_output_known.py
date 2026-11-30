@@ -5,11 +5,6 @@ from __future__ import annotations
 import datetime as _dt
 from dataclasses import dataclass
 
-try:
-    from .known_red import _EXPIRES
-except ImportError:  # pragma: no cover
-    from known_red import _EXPIRES  # type: ignore
-
 ANY = ("*",)
 
 
@@ -33,12 +28,7 @@ class KnownLeak:
         return all(f == ANY or v in f for f, v in pairs)
 
 
-KNOWN_LEAKS: tuple[KnownLeak, ...] = (
-    KnownLeak("2026-11-26: ClickHouse load leg, a server that echoes the Authorization header in its 401 body gets the Basic credential printed verbatim in stderr and the summary file because trim_ch_error (src/load/clickhouse.rs) copies the warehouse body unmasked; "
-              "open, closes when load masks server error text (see #1146)",
-              _EXPIRES, commands=("load",), engines=("postgres",), slots=("load",), spellings=("url-userinfo", "url-query-password", "password-env"),
-              sinks=("stderr", "file"), paths=("staged-hostile",)),
-)
+KNOWN_LEAKS: tuple[KnownLeak, ...] = ()
 
 
 def match(cell: dict[str, str], sink_kinds: set[str], today: _dt.date | None = None) -> tuple[list[KnownLeak], bool]:
