@@ -866,6 +866,10 @@ mod duckdb {
 mod snowflake {
     use super::*;
 
+    /// Snowflake NUMBER precision and scale limits.
+    const NUMBER_MAX_P: u8 = 38;
+    const NUMBER_MAX_S: i8 = 37;
+
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
         native(input.rivet_type).into_spec(input)
     }
@@ -896,14 +900,21 @@ mod snowflake {
                             "Snowflake NUMBER has no negative scale; decimal({precision},{scale}) loads via cast"
                         ),
                     )
-                } else if *precision > 38 {
-                    // Snowflake NUMBER maxes at precision 38 — NUMBER(50,10) is not a
-                    // valid type. Never claim Ok for something the warehouse rejects;
-                    // past 38 is a Fail, the same discipline BigQuery applies past its
-                    // BIGNUMERIC ceiling.
+                } else if *precision > NUMBER_MAX_P {
                     Resolved::fail(format!(
-                        "decimal({precision},{scale}) exceeds Snowflake NUMBER (max precision 38); \
+                        "decimal({precision},{scale}) exceeds Snowflake NUMBER (max precision {NUMBER_MAX_P}); \
                          narrow the source precision, or load as FLOAT via a declared schema (lossy)"
+                    ))
+                } else if *scale
+                    > seeded!(
+                        "snowflake-decimal-scale-past-37-built",
+                        i8::MAX,
+                        NUMBER_MAX_S
+                    )
+                {
+                    Resolved::fail(format!(
+                        "decimal({precision},{scale}) exceeds Snowflake NUMBER (max scale {NUMBER_MAX_S}); \
+                         narrow the source scale, or declare the column `text` under the export's `columns:` (lossless)"
                     ))
                 } else {
                     Resolved::ok(SfType::NumberPs(*precision, *scale))
@@ -1899,6 +1910,68 @@ mod tests {
             .status,
             TargetStatus::Ok
         );
+    }
+
+    /// Snowflake NUMBER holds scale 0..=37 at precision <= 38: scale 37 builds, scale 38 is refused.
+    #[test]
+    fn snowflake_decimal_scale_past_37_fails() {
+        let dec = |precision, scale| sf(&RivetType::Decimal { precision, scale });
+        let ok = dec(38, 37);
+        assert_eq!(ok.status, TargetStatus::Ok);
+        assert_eq!(ok.target_type, "NUMBER(38,37)");
+        let past = dec(38, 38);
+        assert_eq!(past.status, TargetStatus::Fail);
+        assert_eq!(past.target_type, TargetType::Unmapped);
+        let note = past.note.unwrap();
+        assert!(
+            note.contains("decimal(38,38)") && note.contains("max scale 37"),
+            "{note}"
+        );
+        assert_eq!(dec(37, 37).target_type, "NUMBER(37,37)");
+        assert_eq!(dec(30, 38).status, TargetStatus::Fail);
+        assert_eq!(dec(50, 40).status, TargetStatus::Fail);
+    }
+
+    /// Every decimal Snowflake built before the scale ceiling still builds as it did; the other targets are not reached.
+    #[test]
+    fn decimals_below_the_snowflake_scale_ceiling_resolve_as_before() {
+        for precision in 1..=38u8 {
+            for scale in 0..=precision.min(37) as i8 {
+                let rt = RivetType::Decimal { precision, scale };
+                let s = sf(&rt);
+                assert_eq!(s.status, TargetStatus::Ok, "decimal({precision},{scale})");
+                assert_eq!(
+                    s.target_type,
+                    format!("NUMBER({precision},{scale})").as_str()
+                );
+                assert_eq!(s.autoload_type, s.target_type);
+                assert!(s.note.is_none() && s.cast_sql.is_none());
+            }
+        }
+        let neg = sf(&RivetType::Decimal {
+            precision: 10,
+            scale: -3,
+        });
+        assert_eq!(neg.status, TargetStatus::Warn);
+        assert_eq!(neg.target_type, "NUMBER");
+        let wide = RivetType::Decimal {
+            precision: 38,
+            scale: 38,
+        };
+        assert_eq!(bq(&wide).target_type, "BIGNUMERIC");
+        assert_eq!(duck(&wide).target_type, "DECIMAL(38,38)");
+        assert_eq!(ch(&wide).target_type, "Decimal(38, 38)");
+        for target in [
+            ExportTarget::BigQuery,
+            ExportTarget::DuckDb,
+            ExportTarget::ClickHouse,
+        ] {
+            assert_eq!(
+                target.resolve_column(input(&wide)).status,
+                TargetStatus::Ok,
+                "{target:?}"
+            );
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import itertools
 import json
 import os
@@ -25,16 +26,18 @@ from .property_no_silent_null import CDC_DIFFERS, DELIVERED, EMPTY, IGNORED, NOT
 
 SCENARIO = "no_silent_null_cdc"
 TABLE = "pm_no_silent_null_c"
+TEXT_REPL = "max text repl size (B)"
 CDC_STAND = {
     "postgres": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
     "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
     "mssql": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
     "oracle": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
-    "mongo": None,
+    "mongo": "mongodb://127.0.0.1:27018/rivet?directConnection=true",
 }
 DML_STAND = {"oracle": nsn.STAND["oracle"]}
 STAND_DROPPED = re.compile(r"DPY-600[05]|Listener refused|Login timeout|Lost connection|Can't connect", re.I)
-MONGO_NOT_GRADED = "MongoDB CDC delivers each change as the one `document` blob the batch grid grades; there is no typed column to cross"
+MONGO_LEGS = (("snapshot", ""), ("update", "update"), ("delete", "delete"), ("insert", "insert"))
+MONGO_TOUCH = {"nsn_touched": 1}
 GROUP = 8
 UNITS_PER_ROUND = {"postgres": 8}
 WORKERS = 6
@@ -166,6 +169,42 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     if engine == "mssql":
         return [f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
+
+
+class TextReplError(RuntimeError):
+    """The stand's `max text repl size` could not be read or changed."""
+
+
+@contextlib.contextmanager
+def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
+    """SQL Server: lift `max text repl size` for the whole grid, then put the stand's own value back."""
+    if engine != "mssql":
+        yield
+        return
+    p = sql(engine, url, f"SET NOCOUNT ON; SELECT CONVERT(varchar(20), value_in_use) FROM sys.configurations WHERE name = '{TEXT_REPL}'")
+    prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
+    if prev is None:
+        raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: {p.out.strip()[:200]}")
+    try:
+        if prev != "-1":
+            set_text_repl(engine, url, "-1")
+        yield
+    except BaseException as e:
+        if prev != "-1":
+            try:
+                set_text_repl(engine, url, prev)
+            except TextReplError as r:
+                e.add_note(f"restore failed, the stand may still hold `{TEXT_REPL}` = -1: {str(r)[:100]}")
+        raise
+    if prev != "-1":
+        set_text_repl(engine, url, prev)
+
+
+def set_text_repl(engine: str, url: str, value: str) -> None:
+    """One `max text repl size` change, raised when the stand refuses it."""
+    p = sql(engine, url, f"EXEC sys.sp_configure '{TEXT_REPL}', {value}; RECONFIGURE")
+    if not p.ok:
+        raise TextReplError(f"mssql refused `{TEXT_REPL}` = {value}: {p.out.strip()[:200]}")
 
 
 def wait_capture(engine: str, url: str, t: str) -> None:
@@ -435,20 +474,132 @@ def attributed(engine: str, r: int, group: list[Col], units: list[Unit], image: 
     return [x for c in group for x in run_round(engine, next(solo), [c], solo_units(units, c), image, work)]
 
 
+def mongo_leg_bad(op: str, rows: list[dict], n: int) -> list[tuple[str, str]]:
+    """(class, detail) of one Mongo change-stream leg among all delivered rows: n changes of kind `op`, each `_id` once and carrying its own document, every `document` graded as batch grades it, an update's document carrying the write."""
+    from . import type_matrix as tm
+
+    mine = [r for r in rows if (r.get("__op") or "") == op]
+    if len(mine) != n:
+        return [(EMPTY, f"{len(mine)} of {n} `{op or 'snapshot'}` changes delivered")]
+    bad: list[tuple[str, str]] = []
+    n_of = {str(d["_id"]): d["n"] for d in (*tm.mongo_grid()[0], *tm.mongo_long()[0])}
+    if len({r.get("_id") for r in mine}) != n:
+        bad.append((WRONG, "an `_id` was delivered twice or not at all"))
+    for r in mine if op != "delete" else []:
+        try:
+            doc = json.loads(r["document"]) if isinstance(r.get("document"), str) else None
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict) or "n" not in doc:
+            bad.append((NULLED, f"change {r.get('_id')} delivered a NULL, unreadable or n-less document"))
+            continue
+        if type(doc["n"]) is not int:
+            bad.append((WRONG, f"change {r.get('_id')} delivered `n` as {doc['n']!r}, not the plain number batch delivers"))
+            continue
+        if n_of.get(str(r.get("_id"))) != doc["n"]:
+            bad.append((WRONG, f"change {r.get('_id')} delivered the document of `n` {doc['n']}, not the grid's document for that `_id`"))
+            continue
+        if op == "update" and any(type(doc.get(k)) is not int or doc[k] != v for k, v in MONGO_TOUCH.items()):
+            bad.append((WRONG, f"change {r.get('_id')} is an update whose document does not carry the write {MONGO_TOUCH}"))
+        bad += tm.mongo_grid_verdict(r["document"], doc["n"], stream=True)
+    return bad
+
+
+def mongo_cdc_config(d: Path, fmt: str) -> str:
+    """The Mongo change-stream export of the grid collection, its checkpoint and output beside the config."""
+    exp = {"name": "nsn", "table": nsn.TABLE, "mode": "cdc", "format": fmt,
+           "cdc": {"initial": "snapshot", "until_current": True, "checkpoint": str(d / "cdc.ckpt")},
+           "destination": {"type": "local", "path": str(d / "out")}}
+    return yaml.safe_dump({"source": {"type": "mongo", "url_env": "RIVET_NSN_URL"}, "exports": [exp]}, sort_keys=False)
+
+
+def mongo_write(url: str, leg: str, docs: list[dict]) -> None:
+    """The write a Mongo leg reads back: update every document, delete every document, insert `docs` (the snapshot leg adds the long ones to the seeded grid)."""
+    from pymongo import MongoClient
+
+    with MongoClient(url, serverSelectionTimeoutMS=5000) as client:
+        coll = client.get_default_database()[nsn.TABLE]
+        if leg == "update":
+            coll.update_many({}, {"$set": MONGO_TOUCH})
+        elif leg == "delete":
+            coll.delete_many({})
+        elif leg in ("snapshot", "insert") and docs:
+            coll.insert_many(docs)
+
+
+def run_mongo(work: Path, url: str) -> list[Result]:
+    """The grid collection through the change stream: the snapshot, then an update, a delete and an insert of every document; each format's whole output is read once by the second reader and graded by change kind."""
+    from . import type_matrix as tm
+
+    longs = tm.mongo_long()[0]
+    docs = [*tm.mongo_grid()[0], *longs]
+    n = nsn.mongo_seed(url) + len(longs)
+    mongo_write(url, "snapshot", longs)
+    env = {"RIVET_NSN_URL": url}
+    fmts = nsn.axes()["formats"]
+    dirs, checks, runs = {}, {}, {}
+    for fmt in fmts:
+        dirs[fmt] = work / fmt
+        shutil.rmtree(dirs[fmt], ignore_errors=True)
+        dirs[fmt].mkdir(parents=True)
+        (dirs[fmt] / f"{fmt}.yaml").write_text(mongo_cdc_config(dirs[fmt], fmt))
+        checks[fmt] = nsn.rivet(["check", "-c", str(dirs[fmt] / f"{fmt}.yaml"), "--type-report", "--json"], env, dirs[fmt])
+    for leg, _ in MONGO_LEGS:
+        mongo_write(url, leg, docs if leg == "insert" else [])
+        for fmt in fmts:
+            runs[fmt, leg] = nsn.rivet(["run", "-c", str(dirs[fmt] / f"{fmt}.yaml")], env, dirs[fmt])
+    out: list[Result] = []
+    for fmt in fmts:
+        try:
+            got, err = nsn.READER(dirs[fmt] / "out", fmt, ""), ""
+        except Exception as e:
+            got, err = None, f"the second reader failed: {type(e).__name__}: {e}"[:300]
+        rows = [] if got is None else got[1]
+        for leg, op in MONGO_LEGS:
+            out.append(grade_mongo_leg(f"mongo/document->none/cdc-{leg}/{fmt}", runs[fmt, leg], checks[fmt], rows, err, op, n))
+        if stray := len(rows) - sum(len([r for r in rows if (r.get("__op") or "") == op]) for _, op in MONGO_LEGS):
+            out.append(Result(f"mongo/document->none/cdc-stray/{fmt}", DELIVERED, WRONG, f"{stray} changes of a kind no leg wrote"))
+    return out
+
+
+def grade_mongo_leg(cell: str, p: core.Proc, check: core.Proc, rows: list[dict], err: str, op: str, n: int) -> Result:
+    """One Mongo change-stream leg: a coded refusal, or `n` changes of kind `op` whose documents the second reader finds whole."""
+    stop = nsn.grade_stop(cell, p, check, "document")
+    if stop:
+        return stop
+    if err:
+        return Result(cell, DELIVERED, NOT_GRADED, err)
+    bad = mongo_leg_bad(op, rows, n)
+    if bad:
+        klass = EMPTY if any(k == EMPTY for k, _ in bad) else NULLED if any(k == NULLED for k, _ in bad) else WRONG
+        return Result(cell, DELIVERED, klass, f"{len(bad)} faults: {[d for _, d in bad][:3]}")
+    return Result(cell, DELIVERED, "")
+
+
 def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]:
-    """Every round of one engine; MongoDB is NOT_GRADED with its reason."""
-    if CDC_STAND[engine] is None:
-        return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, MONGO_NOT_GRADED)]
+    """Every round of one engine; a Mongo stand that is down, or an mssql stand whose text setting cannot be driven, is NOT_GRADED with its reason."""
     untrusted = nsn.reader_trusted(nsn.READER)
     if untrusted:
         return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, untrusted)]
+    if engine == "mongo":
+        try:
+            return run_mongo(work, CDC_STAND[engine])
+        except Exception as e:
+            return [Result("mongo/*/cdc-*", REFUSED, NOT_GRADED, f"the Mongo replica set could not be driven: {type(e).__name__}: {e}"[:300])]
+        finally:
+            with contextlib.suppress(Exception):
+                mongo_write(CDC_STAND[engine], "delete", [])
     cols = nsn.columns(engine)
     results: list[Result] = []
     plan = rounds(engine, cols)
     solo = itertools.count(len(plan))
-    for r, (group, units, image) in enumerate(plan):
-        results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
-        progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    try:
+        with text_repl_unlimited(engine, CDC_STAND[engine]):
+            for r, (group, units, image) in enumerate(plan):
+                results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
+                progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    except TextReplError as e:
+        results.append(Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, " ".join([str(e)[:150], *getattr(e, "__notes__", [])])[:300]))
     return results
 
 
@@ -461,6 +612,42 @@ def verify_no_silent_null_cdc(led: Ledger) -> None:
         nsn.record(led, engine, results, scenario=SCENARIO, cause=SkipCause.ENV if CDC_STAND.get(engine) else SkipCause.REDUCED,
                    target=CDC_STAND.get(engine) or engine)
         led.ok(f"{engine}: {len(results)} cdc cells in {time.time() - t0:.0f}s")
+
+
+def mongo_self_test() -> bool:
+    """Grade the Mongo leg grader: a faithful change passes, a lost field, a wrong op, a missing change, a repeated or foreign `_id`, a mistyped `n` and an update that did not land fail; False when bson is not installed."""
+    exp = yaml.safe_load(mongo_cdc_config(Path("/x"), "csv"))["exports"][0]
+    assert exp["mode"] == "cdc" and exp["cdc"]["checkpoint"] == "/x/cdc.ckpt" and exp["destination"]["path"] == "/x/out", exp
+    try:
+        from bson import json_util
+    except ImportError:
+        return False
+    from . import type_matrix as tm
+
+    docs = tm.mongo_grid()[0]
+    wired = lambda d: json_util.dumps(d, json_options=json_util.RELAXED_JSON_OPTIONS)
+    rows = [{"_id": str(d["_id"]), "__op": "insert", "document": wired(d)} for d in docs]
+    assert mongo_leg_bad("insert", rows, len(docs)) == [], "a faithful change stream owes nothing"
+    assert mongo_leg_bad("update", rows, len(docs))[0][0] == EMPTY, "the changes of another kind are no change of this one"
+    assert mongo_leg_bad("insert", rows[1:], len(docs))[0][0] == EMPTY, "a missing change is EMPTY"
+    assert mongo_leg_bad("insert", [rows[0], *rows[:-1]], len(docs)), "a repeated `_id` is wrong"
+    first = docs[0]
+    lost_name = sorted(k for k in first if k.startswith("c"))[0]
+    dropped = [{**rows[0], "document": wired({k: v for k, v in first.items() if k != lost_name})}, *rows[1:]]
+    assert any(k == NULLED for k, _ in mongo_leg_bad("insert", dropped, len(docs))), "a field the stream dropped is NULLED"
+    assert any(k == NULLED for k, _ in mongo_leg_bad("insert", [{**rows[0], "document": None}, *rows[1:]], len(docs))), "a NULL document is NULLED"
+    for odd in ({"$numberInt": "1"}, 987654, 1.0, True):
+        moved = [{**rows[0], "document": wired({**first, "n": odd})}, *rows[1:]]
+        assert any(k == WRONG for k, _ in mongo_leg_bad("insert", moved, len(docs))), f"an `n` of {odd!r} is no document the grid wrote"
+    swapped = [{**rows[0], "document": rows[1]["document"]}, *rows[1:]]
+    assert any(k == WRONG and "not the grid's document" in d for k, d in mongo_leg_bad("insert", swapped, len(docs))), "a document delivered under another document's `_id` is wrong"
+    landed = [{**r, "__op": "update", "document": wired({**d, **MONGO_TOUCH})} for r, d in zip(rows, docs)]
+    assert mongo_leg_bad("update", landed, len(docs)) == [], "an update that landed owes nothing"
+    stale = [{**r, "__op": "update"} for r in rows]
+    assert any(k == WRONG and "does not carry the write" in d for k, d in mongo_leg_bad("update", stale, len(docs))), "an update whose document is the pre-image did not land"
+    gone = [{"_id": r["_id"], "__op": "delete", "document": None} for r in rows]
+    assert mongo_leg_bad("delete", gone, len(docs)) == [], "a delete carries no document to grade"
+    return True
 
 
 def self_test() -> None:
@@ -510,6 +697,88 @@ def self_test() -> None:
         nsn.read_parts = saved
     assert [r.klass for r in counted] == [""] * len(legs()), [(r.cell, r.klass, r.detail) for r in counted]
     assert {r.cell.split("/")[2] for r in miscounted if r.klass == NULLED} == {"cdc-insert", "cdc-update"}, [(r.cell, r.klass) for r in miscounted]
+    seen: list[str] = []
+    saved_sql = nsn.sql
+
+    def stand(prev: str):
+        def fake(engine: str, url: str, stmt: str) -> core.Proc:
+            seen.append(stmt)
+            return nsn._proc(0, f"{prev}\n" if "sys.configurations" in stmt else "")
+        return fake
+
+    nsn.sql = stand("65536")
+    saved_round, saved_attr, saved_trust = globals()["run_round"], globals()["attributed"], nsn.reader_trusted
+    try:
+        try:
+            with text_repl_unlimited("mssql", "u"):
+                seen.append("BODY")
+                raise ValueError
+        except ValueError:
+            pass
+        assert [x.split("'")[-1].split(";")[0] if "sp_configure" in x else x[:4] for x in seen[1:]] == [", -1", "BODY", ", 65536"], seen
+        seen.clear()
+        nsn.sql = stand("-1")
+        with text_repl_unlimited("mssql", "u"):
+            pass
+        assert len(seen) == 1 and "sys.configurations" in seen[0], "a stand already at -1 is neither changed nor restored"
+        seen.clear()
+        with text_repl_unlimited("postgres", "u"):
+            pass
+        assert not seen, "only SQL Server has the setting"
+        globals()["run_round"], globals()["attributed"], nsn.reader_trusted = (lambda *a: []), (lambda *a: [Result("mssql/c->t/cdc-insert/parquet", DELIVERED, "")]), (lambda reader: "")
+
+        def broken(read_ok: bool, set_ok: bool, restore_ok: bool):
+            def fake(engine: str, url: str, stmt: str) -> core.Proc:
+                if "sys.configurations" in stmt:
+                    return nsn._proc(0, "65536\n") if read_ok else nsn._proc(1, "Login failed for user")
+                ok = restore_ok if seen else set_ok
+                seen.append(stmt)
+                return nsn._proc(0 if ok else 1, "" if ok else "Msg 15123 refused")
+            return fake
+
+        for read_ok, set_ok, restore_ok, cells, why in ((False, True, True, 1, "could not be read"), (True, False, True, 1, "refused"), (True, True, False, None, "refused"), (True, False, False, 1, "may still hold")):
+            seen.clear()
+            nsn.sql = broken(read_ok, set_ok, restore_ok)
+            rs = run_engine("mssql", Path("/x"))
+            assert rs[-1].verdict == REFUSED and rs[-1].klass == NOT_GRADED and why in rs[-1].detail and rs[-1].cell == "mssql/*/cdc-*", (read_ok, set_ok, restore_ok, rs)
+            assert cells is None or len(rs) == cells, "a stand that cannot be driven grades no round"
+            assert cells == 1 or any(r.verdict == DELIVERED for r in rs), "a restore that fails keeps the graded rounds"
+        for exc in (RuntimeError("round"), KeyboardInterrupt()):
+            for restore_ok in (True, False):
+                seen.clear()
+                nsn.sql = broken(True, True, restore_ok)
+
+                def boom(*a, exc=exc):
+                    raise exc
+
+                globals()["run_round"] = boom
+                try:
+                    run_engine("mssql", Path("/x"))
+                except BaseException as e:
+                    assert e is exc, f"the round's own {exc!r} is what escapes, got {e!r} (restore_ok={restore_ok})"
+                    assert any("may still hold" in n for n in getattr(e, "__notes__", [])) is (not restore_ok), f"a failed restore is noted on the round's exception, a good one is not: {getattr(e, '__notes__', [])}"
+                else:
+                    raise AssertionError(f"a round that raised {exc!r} must not end as a NOT_GRADED row (restore_ok={restore_ok})")
+        seen.clear()
+
+        def interrupted(engine: str, url: str, stmt: str) -> core.Proc:
+            if "sys.configurations" in stmt:
+                return nsn._proc(0, "65536\n")
+            seen.append(stmt)
+            if len(seen) == 1:
+                raise KeyboardInterrupt
+            return nsn._proc(0, "")
+
+        nsn.sql = interrupted
+        try:
+            with text_repl_unlimited("mssql", "u"):
+                raise AssertionError("an interrupt while the setting is raised must not reach the body")
+        except KeyboardInterrupt:
+            pass
+        assert len(seen) == 2 and seen[1].endswith("65536; RECONFIGURE"), f"an interrupt right after the raise still restores: {seen}"
+    finally:
+        nsn.sql = saved_sql
+        globals()["run_round"], globals()["attributed"], nsn.reader_trusted = saved_round, saved_attr, saved_trust
     exact_c, gone_c = Col("e00", "INT", "Int32", "int", ("1",), cdc=te.EXACT_V), Col("g00", "XML", "Utf8", "text", ("'<a/>'",), cdc=te.parse_verdict("refuse:RIVET_X", te.EXTRACT))
     assert [[c.name for c in g] for g in groups([exact_c, gone_c, exact_c])] == [["e00", "e00"], ["g00"]], "a column the change stream refuses is its own round"
     batch_c = Col("b00", "NUMERIC", "Utf8", "text", ("'1'",), cdc=te.EXACT_V, refuses=te.parse_verdict("refuse:RIVET_X@extract", te.EXTRACT))
@@ -608,8 +877,9 @@ def self_test() -> None:
             raise AssertionError("a change row that never lands is a refusal, not a graded run")
     finally:
         cdc._wait_mssql_captured, globals()["sql"] = real_wait, real_sql
+    mongo_ran = mongo_self_test()
     shutil.rmtree(d, ignore_errors=True)
-    print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}")
+    print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}; mongo grader {'ran' if mongo_ran else 'NOT RUN (no pymongo)'}")
 
 
 def main() -> int:
@@ -633,6 +903,7 @@ def main() -> int:
         results += rs
         for k, g in nsn.summary(name, rs).items():
             print(f"{name:9} {k or 'ok':18} {len(g)}")
+        print("\n".join(nsn.known_red_lines(name, rs, SCENARIO)))
     lines = [nsn.verdict_line(r).replace(nsn.SCENARIO, SCENARIO, 1) for r in sorted(results, key=lambda r: r.cell)]
     print("\n".join([*lines, nsn.summary_line(results).replace(nsn.SCENARIO, SCENARIO, 1)]))
     if ns.out:

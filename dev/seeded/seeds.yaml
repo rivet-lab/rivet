@@ -7432,6 +7432,21 @@ seeds:
       clickhouse:
         na: "the seed edits the BigQuery arm of src/types/target.rs, which only a BigQuery load resolves; ClickHouse resolves its own column types (DateTime64(9, UTC) holds the nanosecond zoned timestamp)"
 
+  - name: snowflake-decimal-scale-past-37-built
+    class: "a decimal whose scale is past 37 (decimal(38,38) from PostgreSQL numeric(38,38), SQL Server decimal(38,38), Oracle NUMBER(38,38)) is resolved to NUMBER(38,38) for Snowflake, whose scale tops at 37, so the load fails in the warehouse with RIVET_LOAD_WAREHOUSE_REJECTED instead of being refused before any write as RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED"
+    history: "2026-11-29 - open-defect cell in the type-parity ledger (PR #1281): the Snowflake resolver built NUMBER(38,38); the verifier's mutant (fail when scale > 37) turned the cell green; owner approved the fix 2026-11-29"
+    scope: target
+    switch: snowflake-decimal-scale-past-37-built
+    engines:
+      snowflake:
+        cells:
+          - "lib:snowflake_decimal_scale_past_37_fails"
+          - "lib:a_snowflake_decimal_past_scale_37_is_refused_before_any_write"
+      bigquery:
+        na: "the seed edits the Snowflake arm of src/types/target.rs, which only a Snowflake load resolves; BigQuery resolves its own decimals (BIGNUMERIC holds scale 38)"
+      clickhouse:
+        na: "the seed edits the Snowflake arm of src/types/target.rs, which only a Snowflake load resolves; ClickHouse Decimal(38, 38) is valid"
+
   - name: mssql-time7-lands-at-microseconds
     class: "a SQL Server time(7) (the bare `time` default) is delivered as Time64(µs) and its 100ns digit is dropped, on batch and CDC, exit 0"
     history: "type matrix class MSSQL_SCALE_SEVEN_TRUNC (known_red 2026-11-16, 68 pairs across ClickHouse, BigQuery and Snowflake); the twin of fine-timestamp-lands-at-microseconds (datetime2(7), #1083); owner decision 2026-11-20: fix, deliver Time64(ns)"

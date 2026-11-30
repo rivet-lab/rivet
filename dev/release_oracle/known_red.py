@@ -64,6 +64,9 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 39 source->override pairs #6671688b",
              "2026-11-29: CDC leg: check exits 0 and run refuses RIVET_SOURCE_CDC_PREREQUISITE on the added and type_changed legs, a prerequisite the stream reads from the server at run time; value refusals are the run's decision (ADR-0040 I3) and no longer red; measured 2026-11-29 on the live stand with the release binary of this branch (dbf7191f), 128 cells, 39 pairs, no other code; closes with #912 (check decides the prerequisite); re-review 2026-12-15",
              _EXPIRES),
+    KnownRed("no_silent_null_cdc[mssql]: SILENT_NULL over 3 source->override pairs #1d290db3",
+             "2026-11-29: CDC leg: SQL Server documents that the change table holds NULL for the legacy LOB columns TEXT, NTEXT and IMAGE in delete rows (__$operation 1) and in update-before rows (__$operation 3); rivet reads fn_cdc_get_all_changes with the row filter all, which returns an update only as its after image (operation 4), so the update-before rows never reach the stream and only a delete delivers NULL, for a value the source held (measured on the live stand with the release binary of 388d352a1: the 3 pairs, 6 cdc-delete cells in csv and parquet, the insert, update and after-image cells deliver the value); the ledger rows of TEXT, NTEXT and IMAGE declare cdc: exact for the insert and update parity the live parity test grades, which never deletes a row; this delete is graded by the CDC grid and this entry alone, because a known_defect row is a type target (KNOWN_DEFECTS only shrinks, the CDC fidelity matrix must name it by name, and the parity test fails a known_defect row it sees pass, with a seed that never deletes); the three rows carry cdc_caveat instead, which docs/type-delivery-table.md prints; open, closes when the stream refuses or declares these columns by code on a delete; re-review 2026-12-15",
+             _EXPIRES),
     KnownRed("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 45 source->override pairs #6929a6b6",
              "2026-11-29: CDC leg: check exits 0 and run refuses RIVET_SOURCE_CDC_PREREQUISITE on the MINIMAL and NOBLOB row-image legs, a prerequisite the stream reads from the server at run time; value refusals are the run's decision (ADR-0040 I3) and no longer red; measured 2026-11-29 on the live stand with the release binary of this branch (dbf7191f), 366 cells, 45 pairs, no other code; closes with #912 (check decides the prerequisite); re-review 2026-12-15",
              _EXPIRES),
@@ -209,6 +212,7 @@ def self_test() -> int:
     assert match(mssql_cdc.format(39, "6671688b"), day)[1], "the measured mssql CDC key is accepted"
     for pairs, digest in ((40, "6671688b"), (39, "deadbeef"), (40, "deadbeef")):
         assert match(mssql_cdc.format(pairs, digest), day)[0] is None, f"the mssql CDC entry is exact: {pairs} pairs #{digest} is a new red"
+    assert match("no_silent_null_cdc[mssql]: SILENT_NULL over 3 source->override pairs #1d290db3", day)[1] and match("no_silent_null_cdc[mssql]: SILENT_NULL over 4 source->override pairs #1d290db3", day)[0] is None, "the LOB delete entry is exact"
     assert exact.by_class is False and not any(k.by_class and " over " not in k.match for k in KNOWN_RED)
     own = nightly_key("refusal_names_true_cause", "source", "named")
     nightly = KnownRed(own, "2026-11-19: x", _EXPIRES)
