@@ -102,7 +102,7 @@ const FORM: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_');
 
-/// The forms of `value` that are masked: the raw text, its percent-encoding (every non-alphanumeric byte, the URL userinfo set rivet writes, form encoding with `+` for a space), each in upper-case and lower-case hex; none for a value shorter than [`MIN_MASKED_LEN`] bytes or equal to `password` in any case, the word rivet's own remedy hints print.
+/// The forms of `value` that are masked: the raw text, its percent-encoding (every non-alphanumeric byte, the URL userinfo set rivet writes, form encoding with `+` for a space), each in upper-case and lower-case hex, and its base64 at each byte alignment; none for a value shorter than [`MIN_MASKED_LEN`] bytes or equal to `password` in any case, the word rivet's own remedy hints print.
 fn registered_forms(value: &str) -> Vec<String> {
     if value.len() < MIN_MASKED_LEN || value.eq_ignore_ascii_case("password") {
         return Vec::new();
@@ -123,7 +123,38 @@ fn registered_forms(value: &str) -> Vec<String> {
             }
         }
     }
+    for run in seeded!(
+        "secret-base64-not-registered",
+        Vec::new(),
+        base64_runs(value)
+    ) {
+        if !forms.contains(&run) {
+            forms.push(run);
+        }
+    }
     forms
+}
+
+/// The base64 text `value` leaves inside a longer stream (a Basic `Authorization` header) at each of the three byte alignments, standard and URL-safe: the characters no neighbouring byte can change.
+fn base64_runs(value: &str) -> Vec<String> {
+    use base64::Engine as _;
+    let mut runs = Vec::new();
+    for (lead, skip) in [(0usize, 0usize), (1, 2), (2, 3)] {
+        let mut bytes = vec![0u8; lead];
+        bytes.extend_from_slice(value.as_bytes());
+        let mut text = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&bytes);
+        if bytes.len() % 3 != 0 {
+            text.pop();
+        }
+        let run = text.split_off(skip);
+        let url_safe = run.replace('+', "-").replace('/', "_");
+        for run in [run, url_safe] {
+            if run.len() >= MIN_MASKED_LEN && !runs.contains(&run) {
+                runs.push(run);
+            }
+        }
+    }
+    runs
 }
 
 /// Register a credential value so [`redact_secrets`] masks its raw and percent-encoded forms.
@@ -2500,6 +2531,68 @@ mod tests {
         let more = letters_in(&out, "K") > letters_in(&scanned, "K").min(letters_in(&plain, "K"))
             || letters_in(&out, letters) > letters_in(&plain, letters);
         (held || more).then(|| format!("{out:?} (plain {plain:?}, scanners {scanned:?})"))
+    }
+
+    /// A registered value is masked in the base64 text it leaves in a stream at each of the three byte alignments, standard and URL-safe alphabets.
+    #[test]
+    fn a_registered_value_is_masked_in_its_base64_at_every_alignment() {
+        use base64::Engine as _;
+        let value = "Cq0b1c9d4e5f6a7b@:/?#&\u{c9}zZk8f7e6d5c4b3a29";
+        mask_value_in_output(value);
+        for lead in ["", "x", "xy", "rivet:", "ab:"] {
+            for engine in [
+                &base64::engine::general_purpose::STANDARD,
+                &base64::engine::general_purpose::URL_SAFE,
+            ] {
+                let header = engine.encode(format!("{lead}{value}"));
+                let shown = redact_secrets(&format!("authorization: Basic {header} | next"));
+                for run in header.as_bytes()[4..header.len() - 4].windows(16) {
+                    let run = std::str::from_utf8(run).unwrap();
+                    assert!(
+                        !shown.contains(run),
+                        "lead {lead:?}: {run} survives in {shown}"
+                    );
+                }
+                assert!(shown.ends_with(" | next"), "{shown}");
+            }
+        }
+    }
+
+    /// The base64 run of a registered value masks exactly the characters its own bytes decide, whatever precedes and follows it in the stream.
+    #[test]
+    fn a_registered_values_base64_masks_exactly_the_characters_its_bytes_decide() {
+        use base64::Engine as _;
+        let value = "Vn7d2e4f6a8b1c3e@:/?#&\u{c9}x9y8z7w6";
+        mask_value_in_output(value);
+        for engine in [
+            &base64::engine::general_purpose::STANDARD_NO_PAD,
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        ] {
+            for lead in 0..3usize {
+                for suffix in ["", ":", ":z", ":zq"] {
+                    let stream = format!("{}{value}{suffix}", &"Qr"[..lead]);
+                    let text = engine.encode(&stream);
+                    let first = (8 * lead).div_ceil(6);
+                    let last = 8 * (lead + value.len()) / 6;
+                    let want = format!("got {}***{} end", &text[..first], &text[last..]);
+                    assert_eq!(
+                        redact_secrets(&format!("got {text} end")),
+                        want,
+                        "lead {lead}, suffix {suffix:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `base64_runs` returns each distinct run once and none shorter than a registrable value.
+    #[test]
+    fn base64_runs_are_distinct_and_never_shorter_than_the_minimum() {
+        assert!(base64_runs("abcd").is_empty());
+        assert_eq!(base64_runs("Zk3Qm9Xr2LpT").len(), 3);
+        let both = base64_runs("????>>>>????");
+        assert_eq!(both.len(), 6, "{both:?}");
+        assert!(both.iter().all(|run| run.len() >= MIN_MASKED_LEN));
     }
 
     /// Every text of up to five tokens, with each of three registered values among them, hides all that the scanners and a plain replace hid.
