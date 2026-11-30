@@ -11,6 +11,8 @@ use super::chunking_matrix_guard::{enum_variants, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "src/types/delivery.rs";
+/// The SQL Server types the DuckDB scanner cannot read: the oracle's source read closes the connection unless the row renders them server-side.
+const SCANNER_BLIND_MSSQL: [&str; 4] = ["SQL_VARIANT", "HIERARCHYID", "GEOMETRY", "GEOGRAPHY"];
 const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
 /// The `render.canon` values the parity driver implements, read from the driver's own canon module.
 #[allow(dead_code)]
@@ -170,6 +172,15 @@ fn row_violations(doc: &Value) -> Vec<String> {
                     "{at}: delivery `{d}` is no Arrow type, canonical extension or TextForm \
                      label (a refused type declares its ADR target with known_defect and \
                      refuses; a row with `edges` and no delivery is matrix-only)"
+                ));
+            }
+            if engine == "mssql"
+                && SCANNER_BLIND_MSSQL.contains(&native.as_str())
+                && !matrix_only
+                && r["render"]["server"].as_str().is_none()
+            {
+                bad.push(format!(
+                    "{at}: the DuckDB scanner cannot read this type; the row needs `render.server`"
                 ));
             }
             bad.extend(edge_violations(&at, r));
@@ -1151,6 +1162,18 @@ fn duck_arrow_is_for_a_decimal256_delivery_only() {
         .collect();
     assert_eq!(bad.len(), 2, "{bad:?}");
     assert!(bad[0].starts_with("engines.mysql:") && bad[1].starts_with("engines.postgres:"));
+}
+
+#[test]
+fn a_scanner_blind_mssql_row_without_a_server_render_is_refused() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "mssql", "SQL_VARIANT").remove("render");
+    let bad: Vec<String> = row_violations(&doc)
+        .into_iter()
+        .filter(|b| b.contains("cannot read this type"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert!(bad[0].starts_with("engines.mssql.rows[SQL_VARIANT]:"));
 }
 
 #[test]
