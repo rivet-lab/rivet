@@ -329,7 +329,7 @@ pub(crate) mod wire_recorder {
 
     /// Accept one client and answer it until it leaves, a read times out, or a prepared statement arrives with no `answer` to give.
     fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let url = format!(
             "postgresql://u@127.0.0.1:{}/db",
             listener.local_addr().unwrap().port()
@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn an_enforced_tls_block_asks_the_server_for_tls_first() {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {

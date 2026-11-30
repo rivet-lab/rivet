@@ -1,7 +1,7 @@
 //! A scripted in-process MongoDB server: the offline stand for the reads that name a collection by its listing.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 
 use mongodb::bson::{Binary, Bson, Document, doc, spec::BinarySubtype};
@@ -139,7 +139,7 @@ fn serve(mut client: TcpStream, shelf: Arc<Mutex<Shelf>>) {
 impl FakeMongo {
     /// A server listing one collection under `uuid` that finds `docs`.
     pub fn serving(uuid: &[u8], docs: Vec<Document>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the fake server");
+        let listener = crate::test_stub::bind();
         let port = listener.local_addr().expect("fake server address").port();
         let shelf = Arc::new(Mutex::new(Shelf {
             uuid: Some(uuid.to_vec()),
