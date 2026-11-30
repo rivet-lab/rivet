@@ -2925,7 +2925,9 @@ fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
     mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
     let early = d.path().join("early");
     std::fs::create_dir_all(&early).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &early).run_ok();
+    mssql_cdc_rig(&table, &ci, &ckpt, &early)
+        .no_oracle("the capture job is stalled, so the destination still holds the row the source just deleted")
+        .run_ok();
     assert_eq!(
         manifest_rows(&early),
         0,
