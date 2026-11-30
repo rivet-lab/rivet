@@ -1364,9 +1364,7 @@ pub(crate) fn refuse_stream_text_declaration(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::override_table as table;
-    if !table::declares_text(overrides)
-        || seeded!("cdc-stream-text-declaration-admitted", true, false)
-    {
+    if seeded!("cdc-stream-text-declaration-admitted", true, false) {
         return Ok(());
     }
     let engine = match engine {

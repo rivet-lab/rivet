@@ -284,13 +284,15 @@ pub(crate) fn override_is_read(
     if !decimal_fits(engine, tgt) || narrows(src, t) {
         return false;
     }
-    if t == Text
-        && matches!(
-            (engine, s),
-            (Engine::Postgres, Bool | I16 | I32 | I64) | (Engine::Mssql, I16 | I32 | I64 | Dec)
-        )
-        && seeded!("text-over-a-typed-column-refused", true, false)
-    {
+    if seeded!(
+        "text-over-a-typed-column-refused",
+        t == Text
+            && matches!(
+                (engine, s),
+                (Engine::Postgres, Bool | I16 | I32 | I64) | (Engine::Mssql, I16 | I32 | I64 | Dec)
+            ),
+        false
+    ) {
         return false;
     }
     match engine {
@@ -583,6 +585,65 @@ mod tests {
 
     fn one(column: &str, t: RivetType) -> ColumnOverrides {
         ColumnOverrides::from([(column.to_string(), t)])
+    }
+
+    fn mapping(column: &str, native: &str, t: RivetType) -> crate::types::TypeMapping {
+        crate::types::TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(column, native, true),
+            t,
+        )
+    }
+
+    /// `mssql_unread_text_declared` names a date or uniqueidentifier column declared text, and no column on any other side of its three operands.
+    #[test]
+    fn mssql_unread_text_declared_is_a_date_or_uuid_declared_text_and_nothing_else() {
+        let date = mapping("d", "date", RivetType::Date);
+        let guid = mapping("g", "guid", RivetType::Uuid);
+        let float = mapping("f", "float8", RivetType::Float64);
+        let int = mapping("i", "intn", RivetType::Int32);
+        let named = |detected: &[crate::types::TypeMapping], declared: ColumnOverrides| {
+            mssql_unread_text_declared(detected, &declared).map(|m| m.column_name.clone())
+        };
+        assert_eq!(
+            named(std::slice::from_ref(&date), one("d", RivetType::Text)),
+            Some("d".to_string())
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&guid), one("g", RivetType::String)),
+            Some("g".to_string())
+        );
+        assert_eq!(
+            named(&[float.clone(), date.clone()], one("d", RivetType::Text)),
+            Some("d".to_string())
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&date), ColumnOverrides::new()),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&date), one("d", RivetType::Int64)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&guid), one("d", RivetType::Text)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&float), one("f", RivetType::Text)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&float), ColumnOverrides::new()),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&int), one("i", RivetType::Text)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&int), ColumnOverrides::new()),
+            None
+        );
     }
 
     #[test]
