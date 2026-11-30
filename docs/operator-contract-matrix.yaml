@@ -304,6 +304,14 @@ scenarios:
     mongo:    { na: "a MongoDB change event has no row-image setting" }
     oracle:   { na: "the redo image is decided by supplemental logging, asked by oracle::cdc::prerequisites and graded by doctor_cdc_prerequisite" }
 
+  - id: check_doctor_run_refuse_a_capture_instance_that_misses_a_column_by_name
+    what: "a SQL Server capture instance is judged against the table by column NAME: a column added after another was dropped leaves the counts equal and the new column uncaptured, and `check`, `doctor` and `run` refuse it with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) like any partial instance, while a drop alone is accepted"
+    postgres: { na: "logical decoding sends the whole row; there is no capture instance" }
+    mysql:    { na: "the binlog row image is a server setting, not a per-table column list" }
+    mssql:    { test: a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql }
+    mongo:    { na: "a MongoDB change event has no capture instance" }
+    oracle:   { na: "supplemental logging is declared per table, not as a column list the table can drift from" }
+
   - id: mongo_page_size_remedy
     what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan"
     postgres: { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }

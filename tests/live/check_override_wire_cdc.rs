@@ -3,7 +3,7 @@
 //! The first run of an export with `initial: snapshot` writes its baseline through a synthesized `mode: full` leg
 //! that the stream's own admission never sees; `check` and `doctor` admit that leg too while it is pending.
 
-use crate::check_override_wire::{check_and_run_refuse_alike_by, check_and_run_refuse_alike_of};
+use crate::check_override_wire::check_and_run_refuse_alike_by;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 use std::collections::BTreeSet;
@@ -182,6 +182,13 @@ fn assert_doctor_refuses_and_nothing_was_delivered(rig: &Rig) {
 
 const PREREQUISITE: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
 
+fn prerequisite_refused_alike(rig: &Rig, name: &str) -> String {
+    let run = rig.run_args(&["--export", name]);
+    assert_refused(&run, PREREQUISITE);
+    assert_refused(&rig.cli(&["check", "--export", name]), PREREQUISITE);
+    String::from_utf8_lossy(&run.stderr).into_owned()
+}
+
 fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable) {
     let table = unique_name(label);
     let ci = format!("dbo_{table}");
@@ -207,9 +214,61 @@ fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
     let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
     let rig = rig.cdc_line("initial: snapshot");
     let name = rig.export_name().to_string();
-    let said = check_and_run_refuse_alike_of(&rig, &name, PREREQUISITE);
+    let said = prerequisite_refused_alike(&rig, &name);
     assert!(said.contains("2 of 3 columns"), "{said}");
     assert_doctor_refuses_and_nothing_was_delivered(&rig);
+}
+
+fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, MssqlCdcTable) {
+    let table = unique_name(label);
+    let ci = format!("dbo_{table}");
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, kept BIGINT, gone BIGINT)"
+    ));
+    let guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'{ci}'"
+    ));
+    for statement in alter {
+        mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} {statement}"));
+    }
+    let rig = Rig::mssql_cdc(&table, &ci).repoint(&format!("dbo.{table}"));
+    (rig, guard)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let (rig, _table) = a_full_capture_instance_then_altered(
+        "cdcw_swap_ms",
+        &["DROP COLUMN gone", "ADD fresh BIGINT NULL"],
+    );
+    let rig = rig.cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    let said = prerequisite_refused_alike(&rig, &name);
+    assert!(said.contains("2 of 3 columns"), "{said}");
+    assert_doctor_refuses_and_nothing_was_delivered(&rig);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let (rig, _table) = a_full_capture_instance_then_altered("cdcw_drop_ms", &["DROP COLUMN gone"]);
+    let rig = rig.cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    both_check_spellings_accept(&rig, &name);
+    assert_eq!(
+        doctor_all_ok(&rig),
+        true,
+        "doctor refused a drop the run accepts"
+    );
+    rig.run_ok();
 }
 
 #[test]
@@ -250,7 +309,7 @@ fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
         .source_url(&root_url)
         .cdc_line("initial: snapshot");
     let name = rig.export_name().to_string();
-    let said = check_and_run_refuse_alike_of(&rig, &name, PREREQUISITE);
+    let said = prerequisite_refused_alike(&rig, &name);
     assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
     assert_doctor_refuses_and_nothing_was_delivered(&rig);
 }
@@ -619,7 +678,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
             let name = scn.rig.export_name().to_string();
             scn.rig =
                 a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(scn.rig));
-            let said = check_and_run_refuse_alike_of(&scn.rig, &name, WIRE);
+            let said =
+                crate::check_override_wire::check_and_run_refuse_alike_of(&scn.rig, &name, WIRE);
             let text = format!("declare `{column}: text` to deliver the column as text");
             assert_eq!(said.contains(&text), *remedy, "{ty}: {said}");
             assert!(said.contains("its text is never JSON"), "{ty}: {said}");

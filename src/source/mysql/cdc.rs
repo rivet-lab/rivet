@@ -334,12 +334,10 @@ impl MysqlChangeStream {
     ) -> Result<()> {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables)?;
-        if let super::super::cdc::RowImage::Partial { why } = Self::row_image_on(&mut conn) {
-            return Err(crate::source::cdc::open_partial_image_refusal(
-                crate::source::cdc::CdcEngine::Mysql,
-                &why,
-            ));
-        }
+        crate::source::cdc::refuse_a_partial_image(
+            crate::source::cdc::CdcEngine::Mysql,
+            Self::row_image_on(&mut conn),
+        )?;
         if columns_from_grants {
             return Ok(());
         }

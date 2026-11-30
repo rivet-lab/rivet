@@ -2399,6 +2399,23 @@ seeds:
       oracle:
         na: "oracle_checks already reports the same prerequisites (container, table vetting, supplemental logging) through oracle::cdc::prerequisites, so the cell stays red-proof without this check"
 
+  - name: mssql-row-image-counts-columns
+    class: a capture instance is judged whole by the number of columns it carries against the number the table holds, so a column added after another was dropped leaves the counts equal and its changes missing the new column
+    history: "2026-11-30 - found while closing #1273: row_image_sql counted cdc.captured_columns rows (a dropped column stays there) against sys.columns, so DROP COLUMN gone + ADD COLUMN fresh on a full instance read as 3/3 and the run delivered rows whose `fresh` was never captured; the query now counts the table's columns the instance carries by name"
+    scope: source
+    switch: mssql-row-image-counts-columns
+    engines:
+      postgres:
+        na: "logical decoding sends the whole row; there is no capture instance to drift from the table"
+      mysql:
+        na: "the MySQL binlog row image is a server setting, not a column list kept per table"
+      mssql:
+        cells: ["lib:the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name", a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql]
+      mongo:
+        na: "a MongoDB change event carries the whole document; there is no capture instance"
+      oracle:
+        na: "Oracle supplemental logging is declared per table, not as a column list the table can drift from"
+
   - name: stdout-drain-never-acks
     class: the `rivet cdc` stdout driver prints and checkpoints but never acks the source, so a consuming anchor never moves
     history: "CLI sweep 16: three `rivet cdc` runs to stdout over three changes emitted [3, 3, 3] on PostgreSQL, with or without `--checkpoint`; on main and on v0.31.0"

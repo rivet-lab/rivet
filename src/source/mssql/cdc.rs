@@ -18,20 +18,25 @@ use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Positio
 use crate::source::require_tls_or_loopback;
 use crate::types::hex_bytes;
 
-/// The query for the captured vs expected column count of the capture instance rivet reads, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
+/// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
 fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> String {
     let all = match readable {
         Some(n) => n.to_string(),
         None => "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id)".into(),
     };
+    let carried = seeded!(
+        "mssql-row-image-counts-columns",
+        "(SELECT COUNT(*) FROM cdc.captured_columns cc WHERE cc.object_id = ct.object_id)",
+        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id \
+          AND sc.name IN (SELECT cc.column_name FROM cdc.captured_columns cc \
+                          WHERE cc.object_id = ct.object_id))"
+    );
     format!(
-        "SELECT t.name + ':' + CAST(COUNT(cc.column_name) AS varchar(12)) + '/' + \
+        "SELECT t.name + ':' + CAST({carried} AS varchar(12)) + '/' + \
                 CAST({all} AS varchar(12)) \
          FROM cdc.change_tables ct \
          JOIN sys.tables t ON t.object_id = ct.source_object_id \
-         JOIN cdc.captured_columns cc ON cc.object_id = ct.object_id \
-         WHERE ct.capture_instance = '{ci}' \
-         GROUP BY t.name, t.object_id",
+         WHERE ct.capture_instance = '{ci}'",
         ci = capture_instance.replace('\'', "''"),
     )
 }
@@ -172,22 +177,16 @@ pub(crate) fn refuse_partial_row_image(
             .build(),
     )?;
     let mut client = rt.block_on(connect(&cfg, tls))?;
-    let image = row_image_on(
-        &rt,
-        &mut client,
-        capture_instance,
-        None,
-        !columns_from_grants,
-    );
-    match image {
-        crate::source::cdc::RowImage::Partial { why } => {
-            Err(crate::source::cdc::open_partial_image_refusal(
-                crate::source::cdc::CdcEngine::Mssql,
-                &why,
-            ))
-        }
-        _ => Ok(()),
-    }
+    crate::source::cdc::refuse_a_partial_image(
+        crate::source::cdc::CdcEngine::Mssql,
+        row_image_on(
+            &rt,
+            &mut client,
+            capture_instance,
+            None,
+            !columns_from_grants,
+        ),
+    )
 }
 
 /// Build one poll's T-SQL.
@@ -1561,7 +1560,7 @@ mod tests {
     fn the_row_image_query_names_the_capture_instance_and_escapes_it() {
         let sql = row_image_sql("dbo_orders", None);
         assert!(
-            sql.contains("WHERE ct.capture_instance = 'dbo_orders' GROUP BY t.name, t.object_id"),
+            sql.contains("WHERE ct.capture_instance = 'dbo_orders'"),
             "{sql}"
         );
         assert!(
@@ -1573,13 +1572,26 @@ mod tests {
     /// The denominator is the table's column count, or the readable count under `columns_from: grants`.
     #[test]
     fn the_row_image_query_counts_against_the_table_or_the_readable_columns() {
-        assert!(
-            row_image_sql("ci", None)
-                .contains("CAST((SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id) AS varchar(12))")
-        );
+        let table = "'/' + CAST((SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id) AS varchar(12))";
+        assert!(row_image_sql("ci", None).contains(table));
         let grants = row_image_sql("ci", Some(2));
         assert!(grants.contains("'/' + CAST(2 AS varchar(12))"), "{grants}");
-        assert!(!grants.contains("sys.columns"), "{grants}");
+        assert!(!grants.contains(table), "{grants}");
+    }
+
+    /// The numerator counts the table's columns the instance carries by NAME, so a column added after a dropped one cannot pass for it.
+    #[test]
+    fn the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name() {
+        for sql in [row_image_sql("ci", None), row_image_sql("ci", Some(2))] {
+            assert!(
+                sql.contains(
+                    "AND sc.name IN (SELECT cc.column_name FROM cdc.captured_columns cc \
+                          WHERE cc.object_id = ct.object_id)"
+                ),
+                "{sql}"
+            );
+            assert!(!sql.contains("GROUP BY"), "{sql}");
+        }
     }
 
     /// Under `columns_from: grants` a capture of exactly the readable columns is whole and any other count is partial.
