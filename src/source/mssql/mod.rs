@@ -503,6 +503,10 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
 }
 
 impl Source for MssqlSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Mssql)
+    }
+
     fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection> {
         introspect_mssql_on(self, qualified_table)
     }

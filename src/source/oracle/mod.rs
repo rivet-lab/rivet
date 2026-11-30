@@ -701,6 +701,10 @@ fn result_columns<M: Clone>(
 }
 
 impl Source for OracleSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Oracle)
+    }
+
     fn introspect_for_chunking(
         &mut self,
         qualified_table: &str,

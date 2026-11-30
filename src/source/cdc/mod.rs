@@ -1348,6 +1348,21 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
+/// The override table's engine for `src`, `None` for a source that is no engine.
+fn override_engine(
+    src: &dyn crate::source::Source,
+) -> Option<crate::types::override_table::Engine> {
+    use crate::config::SourceType as S;
+    use crate::types::override_table::Engine as E;
+    src.source_type().map(|t| match t {
+        S::Postgres => E::Postgres,
+        S::Mysql => E::Mysql,
+        S::Mssql => E::Mssql,
+        S::Oracle => E::Oracle,
+        S::Mongo => E::Mongo,
+    })
+}
+
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
@@ -1356,6 +1371,7 @@ pub(crate) fn refuse_by_override_table(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::RivetType as T;
+    let engine = override_engine(src);
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
@@ -1367,7 +1383,7 @@ pub(crate) fn refuse_by_override_table(
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
             ) || matches!(target, T::Json)
-                && crate::types::override_table::is_never_json_mapping(m)
+                && crate::types::override_table::is_never_json_mapping(engine, m)
                 && seeded!("json-override-skips-cdc-routing", false, true)
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true))
@@ -3594,6 +3610,60 @@ mod override_table_tests {
                 !routed(column(native, RivetType::String), RivetType::Text),
                 "{native}"
             );
+        }
+    }
+
+    /// A json override over raw bytes or a bit goes to the batch table for MySQL and Oracle, which deliver them as bytes, and for no other source.
+    #[test]
+    fn a_json_override_over_bytes_is_the_batch_tables_pair_for_mysql_and_oracle_only() {
+        use crate::config::SourceType as S;
+        let routed_on = |engine: Option<S>, m: TypeMapping| {
+            let mut src = OfEngine(engine, TableSource(vec![m.clone()]));
+            super::refuse_by_override_table(&mut src, "q", &[m], &declared(RivetType::Json))
+                .is_err()
+        };
+        for (engine, native, t, want) in [
+            (Some(S::Mysql), "varbinary", RivetType::Binary, true),
+            (Some(S::Mysql), "bit", RivetType::Bool, true),
+            (Some(S::Oracle), "RAW", RivetType::Binary, true),
+            (Some(S::Mssql), "varbinary", RivetType::Binary, false),
+            (Some(S::Mssql), "bit", RivetType::Bool, false),
+            (Some(S::Postgres), "bytea", RivetType::Binary, false),
+            (None, "varbinary", RivetType::Binary, false),
+        ] {
+            assert_eq!(
+                routed_on(engine, column(native, t)),
+                want,
+                "{engine:?} {native}"
+            );
+        }
+    }
+
+    struct OfEngine(Option<crate::config::SourceType>, TableSource);
+
+    impl crate::source::Source for OfEngine {
+        fn source_type(&self) -> Option<crate::config::SourceType> {
+            self.0
+        }
+
+        fn export(
+            &mut self,
+            _request: &crate::source::ExportRequest<'_>,
+            _sink: &mut dyn crate::source::BatchSink,
+        ) -> crate::error::Result<()> {
+            unreachable!("a plan-time read exports nothing")
+        }
+
+        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
+            unreachable!("a plan-time read reads no scalar")
+        }
+
+        fn type_mappings(
+            &mut self,
+            query: &str,
+            overrides: &ColumnOverrides,
+        ) -> crate::error::Result<Vec<TypeMapping>> {
+            self.1.type_mappings(query, overrides)
         }
     }
 }

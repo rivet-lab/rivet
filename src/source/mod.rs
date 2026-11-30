@@ -300,6 +300,11 @@ impl<'a> ExportRequest<'a> {
 pub(crate) const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
 
 pub trait Source: Send {
+    /// The engine this source reads, which the override table is keyed by; `None` for a source that is no engine.
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        None
+    }
+
     /// Execute `request.query` and stream batches into `sink`.
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
 

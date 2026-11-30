@@ -594,6 +594,10 @@ fn pg_run_export(
 }
 
 impl super::Source for PostgresSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Postgres)
+    }
+
     fn introspect_for_chunking(
         &mut self,
         qualified_table: &str,

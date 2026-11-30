@@ -662,6 +662,11 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
                 true,
             ),
             ("TIME", "'03:04:05'", "03:04:05", false),
+            ("BIT(1)", "b'1'", "true", false),
+            ("BIT(8)", "b'00000101'", "5", false),
+            ("BINARY(4)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
+            ("VARBINARY(8)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
+            ("BLOB", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
         ],
         str::to_string,
     );
@@ -735,6 +740,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
                 "1999-01-02",
                 true,
             ),
+            ("RAW(8)", "HEXTORAW('0102')", "0102", false),
         ],
         str::to_string,
     );
