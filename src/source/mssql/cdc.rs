@@ -9,7 +9,9 @@ use tiberius::{Client, ColumnData, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::Compat;
 
-use super::arrow_convert::{cell_text, numeric_to_decimal_string, renders_as_text};
+use super::arrow_convert::{
+    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text,
+};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -775,6 +777,7 @@ impl MssqlChangeStream {
                 max_lsn = Some(lsn.clone());
             }
             let Some(op) = map_op(op_code) else { continue };
+            refuse_legacy_lob_delete(op, r, &self.schema, &self.table)?;
             let (before, after) = if op.values_live_in_before() {
                 (Some(values), None)
             } else {
@@ -932,6 +935,23 @@ impl ChangeStream for MssqlChangeStream {
 fn drained_frontier(exhausted: bool, bound: Option<&str>, from: Option<&str>) -> Option<String> {
     let (b, f) = (bound?.to_ascii_lowercase(), from?.to_ascii_lowercase());
     (exhausted && b.len() == f.len() && b > f).then_some(b)
+}
+
+/// Refuse a delete row whose captured columns include `text`, `ntext` or `image`, which the change table holds as NULL on a delete.
+fn refuse_legacy_lob_delete(op: ChangeOp, r: &Row, schema: &str, table: &str) -> Result<()> {
+    if op != ChangeOp::Delete || seeded!("cdc-legacy-lob-delete-null", true, false) {
+        return Ok(());
+    }
+    let cols: Vec<String> = r
+        .columns()
+        .iter()
+        .filter(|c| !c.name().starts_with("__$") && has_no_delete_image(c.column_type()))
+        .map(|c| c.name().to_string())
+        .collect();
+    if cols.is_empty() {
+        return Ok(());
+    }
+    Err(crate::source::cdc::lob_delete_refusal(schema, table, &cols))
 }
 
 /// `__$operation` → canonical op.
@@ -1651,6 +1671,53 @@ mod tests {
             }
             other => panic!("partial capture must refuse, got {other:?}"),
         }
+    }
+
+    /// A delete row refuses by code only when it carries a legacy LOB column; the meta columns never count.
+    #[test]
+    fn a_delete_row_with_a_legacy_lob_column_is_refused_by_code() {
+        use tiberius::ColumnType;
+        let row = |cols: &[(&str, ColumnType)]| {
+            let mut b = Row::builder();
+            for (n, t) in cols {
+                b = b.column(*n, *t, ColumnData::I32(None));
+            }
+            b.build()
+        };
+        for lob in [ColumnType::Text, ColumnType::NText, ColumnType::Image] {
+            let r = row(&[("id", ColumnType::Intn), ("body", lob)]);
+            let err = refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").unwrap_err();
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            );
+            assert!(err.to_string().contains("dbo.t") && err.to_string().contains("body"));
+            for op in [ChangeOp::Insert, ChangeOp::Update] {
+                assert!(refuse_legacy_lob_delete(op, &r, "dbo", "t").is_ok());
+            }
+        }
+        for kept in [
+            ColumnType::BigVarChar,
+            ColumnType::NVarchar,
+            ColumnType::BigVarBin,
+            ColumnType::Xml,
+        ] {
+            let r = row(&[("id", ColumnType::Intn), ("body", kept)]);
+            assert!(refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").is_ok());
+        }
+        let mixed = row(&[
+            ("id", ColumnType::Intn),
+            ("t", ColumnType::Text),
+            ("v", ColumnType::BigVarChar),
+            ("nt", ColumnType::NText),
+            ("x", ColumnType::Xml),
+            ("im", ColumnType::Image),
+        ]);
+        let err = refuse_legacy_lob_delete(ChangeOp::Delete, &mixed, "dbo", "t").unwrap_err();
+        assert!(
+            err.to_string().contains("legacy column(s) t, nt, im:"),
+            "{err}"
+        );
     }
 
     /// Every `__$operation` code, both directions.

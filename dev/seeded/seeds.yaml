@@ -5814,7 +5814,7 @@ seeds:
       mysql:
         cells: [check_refuses_a_text_value_declared_uuid_mysql, a_lossy_scale_override_is_refused_by_check_like_the_run_mysql]
       mssql:
-        na: "2026-11-20 measured: the single-site defect left check_refuses_an_int_column_declared_string_mssql green; check shares the run's planning function since #1041; closes if check_override_wire gains a value-decided SQL Server cell"
+        na: "2026-11-20 measured: the single-site defect left check_refuses_an_int_column_declared_string_mssql (now check_refuses_a_float_column_declared_string_mssql) green; check shares the run's planning function since #1041; closes if check_override_wire gains a value-decided SQL Server cell"
       oracle:
         cells: [check_refuses_a_timestamp_with_a_time_declared_date_oracle]
       mongo:
@@ -5964,7 +5964,7 @@ seeds:
       mongo:
         na: "a document source has no declared column wire type and no builder takes a nanosecond override"
   - name: mssql-offset-nanos-refusal-advises-text
-    class: "the SQL Server nanosecond refusal over a `datetimeoffset` is worded as the `datetime2` one, which does not say that a stream-only CDC export drops the offset and that `timestamp_tz` drops the sub-microsecond part silently"
+    class: "the SQL Server nanosecond refusal over a `datetimeoffset` is worded as the `datetime2` one, which does not say that `timestamp_tz` drops the sub-microsecond part silently"
     history: "2026-11-28: the refusal text of the `datetime2` column was reused for `datetimeoffset`; on a stream-only export 2300-01-01 00:00:00.0000001 +02:00 arrives as 2299-12-31 22:00:00.000000100 under text and 2299-12-31T22:00:00Z under timestamp_tz"
     scope: source
     engines:
@@ -6155,7 +6155,7 @@ seeds:
       postgres:
         na: "the PostgreSQL stream text stays chrono form while batch delivers the server's text, an open defect graded by open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream"
       mssql:
-        na: "a datetime2 declared text is delivered as the server's text by batch and refused by code on a CDC baseline (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_a_cdc_baseline), so the stream's own text never meets it in one log"
+        na: "a datetime2 declared text is delivered as the server's text by batch and refused by code on a CDC baseline (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg), so the stream's own text never meets it in one log"
       mongo:
         na: "a document source reads its document as plain text and refuses any other column retype, so no per-column text override over a date exists"
   - name: pg-temporal-uuid-bytea-array-refused
@@ -7872,6 +7872,38 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-over-xml-read
+    class: "the override table lets a `columns: {c: json}` override read a PostgreSQL xml or an Oracle XMLTYPE column, so check and run accept it and write the document text, which is not JSON, under a Parquet JSON column"
+    history: "2026-11-30: a json override over PostgreSQL xml and Oracle XMLTYPE passed check and run and delivered the document text under a JSON column on batch (#1276); SQL Server xml was already refused by the table"
+    scope: source
+    switch: json-override-over-xml-read
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        na: "MySQL has no xml type, so there is no xml read for the seeded rule to open"
+      mssql:
+        na: "SQL Server xml is refused by its own table row before this rule, so the seeded rule changes nothing there"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
+  - name: json-override-skips-bytes-routing
+    class: "a json override over a PostgreSQL bytea column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
+    history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
+    scope: source
+    switch: json-override-skips-bytes-routing
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+      mysql:
+        na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
+      mssql:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "Oracle reads RAW and BLOB under json, so the routed pair is delivered and the unrouted one is the same"
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
@@ -8067,7 +8099,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_pending_baseline_declared_text_over_a_server_text_column_is_refused_and_its_remedy_delivers_postgres
+          - a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres
       mysql:
         na: "a MySQL baseline leg reads date and time as text already; the PostgreSQL text projection the guard names does not run"
       mssql:
@@ -8077,6 +8109,67 @@ seeds:
       oracle:
         na: "the guard is PostgreSQL only; an Oracle CDC baseline leg has no server text projection"
 
+  - name: cdc-stream-text-declaration-admitted
+    class: "a stream-only CDC export that declares text over a PostgreSQL date, time, timestamp, timestamptz or non-numeric array column, or a SQL Server date, uniqueidentifier, datetime, datetime2, datetimeoffset or smalldatetime column, runs where the same declaration is refused on the baseline leg, so the stream writes its own form of a cell the batch reader delivers as the server's text"
+    history: "2026-11-30 issue 1275: text over those columns was refused on the CDC snapshot leg and accepted stream-only"
+    scope: source
+    switch: cdc-stream-text-declaration-admitted
+    engines:
+      postgres:
+        cells:
+          - a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres
+          - "lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"
+      mysql:
+        na: "a MySQL date and datetime are read as text by batch and stream alike, so no declaration differs between the legs"
+      mssql:
+        cells:
+          - a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers
+          - mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg
+          - "lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "an Oracle date and timestamp declared text are printed as the batch prints them by stamp_text, so no declaration differs between the legs"
+  - name: cdc-uuid-text-one-spelling
+    class: "a PostgreSQL uuid declared text is written by the change stream as the hex of its 16 bytes where the snapshot leg writes the canonical hyphenated text, so one `__changes` log holds two spellings of one value"
+    history: "2026-11-30 issue 1275: the stream wrote \\x550e8400e29b41d4a716446655440000 where the snapshot wrote 550e8400-e29b-41d4-a716-446655440000"
+    scope: source
+    switch: cdc-uuid-text-one-spelling
+    engines:
+      postgres:
+        cells:
+          - a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres
+          - "lib:a_postgres_uuid_in_a_text_column_prints_as_the_server_prints_it"
+      mysql:
+        na: "a MySQL uuid is CHAR(36) text already; the stream and the snapshot read the same string"
+      mssql:
+        na: "a uniqueidentifier declared text is refused on every leg by the override table, so no cell of it is written"
+      mongo:
+        na: "a BSON uuid rides the verbatim document blob, not a typed column"
+      oracle:
+        na: "Oracle has no UUID type; a RAW(16) column is binary and is not declared text by this path"
+  - name: text-over-a-typed-column-refused
+    class: "a PostgreSQL boolean, smallint, integer or bigint, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH on a batch export and a CDC baseline leg, where the same declaration runs stream-only, so the baseline and the stream cannot be given one spelling of the column"
+    history: "2026-11-30 issue 1275 finding F2: the override table admitted text over those columns for no engine leg but the stream-only path, so a typed column declared text had no remedy on a batch export or a baseline"
+    scope: source
+    switch: text-over-a-typed-column-refused
+    engines:
+      postgres:
+        cells:
+          - a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres
+          - a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_text_postgres
+          - "lib:text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes"
+      mssql:
+        cells:
+          - a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column
+          - a_numeric_column_declared_text_is_delivered_as_the_servers_text
+          - "lib:text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes"
+      mysql:
+        na: "the MySQL table (mysql_reads) already reads a text override over every number and a bit"
+      mongo:
+        na: "a document source takes no per-column text override"
+      oracle:
+        na: "the Oracle table (oracle_reads) already reads a text override over a NUMBER and a float"
   - name: text-declared-temporal-cursor
     class: "an incremental cursor_column declared text over a date or timestamp lands as text, whose order is not its order in time, and the cursor admission lets it through"
     history: "2026-11-25 - verifier on the group C text remedy: the override table now reads a temporal column as text, so cursor_renders admitted a Utf8 cursor over it"
@@ -8174,3 +8267,20 @@ seeds:
         na: "a MongoDB field is read into its one `document` column; no server_text label migrates"
       oracle:
         na: "no Oracle server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+
+  - name: cdc-legacy-lob-delete-null
+    class: "a SQL Server CDC delete over a table with a `text`, `ntext` or `image` column is delivered with NULL in those cells, exit 0, for a value the source held: the change table keeps no value for these types on a delete row"
+    history: "found by the no_silent_null_cdc grid (SILENT_NULL x3 pairs, mssql); RED from this patch: the delete run exits 0 where RIVET_SOURCE_CDC_PREREQUISITE (exit 1) is the contract"
+    scope: source
+    engines:
+      mssql:
+        switch: cdc-legacy-lob-delete-null
+        cells: [mssql_cdc_update_and_delete_carry_full_types, mssql_cdc_column_added_via_new_capture_instance_is_captured, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
+      postgres:
+        na: "a PostgreSQL delete event carries the old row from the WAL (replica identity full) or its key; the nightly grid holds no SILENT_NULL entry for it and no change-table type keeps a value out of a delete row"
+      mysql:
+        na: "a MySQL delete carries the full before image from the binlog (or is refused as partial by code, partial_image_refusal); there is no change-table type that drops a value on a delete"
+      mongo:
+        na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete"
+      oracle:
+        na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"

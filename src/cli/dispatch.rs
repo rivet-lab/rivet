@@ -58,12 +58,12 @@ fn load_report(json: bool, summary_output: Option<String>) -> load::result::Repo
     }
 }
 
-/// What `run` would plan for each batch export of `config`, as the verdicts `doctor` reports.
+/// What `run` would plan for each batch export and the stream of each CDC export of `config`, as the verdicts `doctor` reports.
 fn doctor_run_plan(
     config: &crate::config::Config,
     dir: &std::path::Path,
 ) -> Result<Vec<(String, Result<()>)>> {
-    Ok(crate::pipeline::planning::plan_run(
+    let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
         config,
         dir,
         None,
@@ -73,7 +73,16 @@ fn doctor_run_plan(
     )?
     .into_iter()
     .map(|(name, verdict)| (name, verdict.map(|_| ())))
-    .collect())
+    .collect();
+    verdicts.extend(crate::pipeline::planning::stream_verdicts(
+        config,
+        |export, overrides| {
+            crate::preflight::type_report::refuse_override_wire_mismatch(
+                config, export, overrides, dir, None,
+            )
+        },
+    ));
+    Ok(verdicts)
 }
 
 /// Validate and execute the parsed CLI.
@@ -1688,5 +1697,31 @@ mod load_report_tests {
         );
         let r = super::load_report(false, None);
         assert!(!r.json && r.summary_output.is_none());
+    }
+}
+
+#[cfg(test)]
+mod doctor_run_plan_tests {
+    /// `doctor` plans each batch export, then each CDC stream, in config order, each under its own export name.
+    #[test]
+    fn doctor_plans_a_batch_export_then_a_cdc_stream_each_under_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let config = crate::config::Config::from_yaml(&format!(
+            "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+             exports:\n\
+             \x20 - name: nightly\n    table: t\n    mode: full\n    format: parquet\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n\
+             \x20 - name: feed\n    table: t\n    mode: cdc\n    format: parquet\n\
+             \x20   cdc: {{ slot: s, checkpoint: ./c.ckpt }}\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n"
+        ))
+        .unwrap();
+        let verdicts = super::doctor_run_plan(&config, dir.path()).unwrap();
+        let seen: Vec<_> = verdicts
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.is_ok()))
+            .collect();
+        assert_eq!(seen, [("nightly", true), ("feed", true)]);
     }
 }

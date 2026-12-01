@@ -377,6 +377,10 @@ fn pg_text_declared(t: &Type, name: &str, column_overrides: &ColumnOverrides) ->
             | RivetType::Time { .. }
             | RivetType::Timestamp { .. }
             | RivetType::List { .. }
+            | RivetType::Bool
+            | RivetType::Int16
+            | RivetType::Int32
+            | RivetType::Int64
     );
     seeded!("value-refusal-text-remedy", false, declared)
 }
@@ -1616,7 +1620,7 @@ mod server_text_projection_tests {
         ));
     }
 
-    /// A date, time, timestamp or array declared text is read as the server's text; nothing else moves, and an undeclared one keeps its wire read.
+    /// A date, time, timestamp, array, boolean or integer declared text is read as the server's text; nothing else moves, and an undeclared one keeps its wire read.
     #[test]
     fn a_temporal_or_array_declared_text_is_projected_and_nothing_else_is() {
         let text: ColumnOverrides = [("c".to_string(), RivetType::String)].into();
@@ -1630,6 +1634,11 @@ mod server_text_projection_tests {
             Type::INT4_ARRAY,
             Type::TEXT_ARRAY,
             Type::DATE_ARRAY,
+            Type::BOOL,
+            Type::INT2,
+            Type::INT4,
+            Type::INT8,
+            Type::OID,
         ] {
             assert!(pg_text_projected(&t, "c", &text, None), "{t} declared text");
             assert!(!pg_text_projected(&t, "c", &none, None), "{t} undeclared");
@@ -1640,12 +1649,11 @@ mod server_text_projection_tests {
             );
         }
         for t in [
-            Type::INT4,
             Type::TEXT,
             Type::UUID,
             Type::BYTEA,
             Type::JSONB,
-            Type::BOOL,
+            Type::FLOAT8,
         ] {
             assert!(
                 !pg_text_projected(&t, "c", &text, None),

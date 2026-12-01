@@ -73,33 +73,19 @@ fn clickhouse_validates_postgres_type_matrix_parquet() {
         ("c_real", "Nullable(Float32)"),
         ("c_double", "Nullable(Float64)"),
         ("c_date", "Nullable(Date32)"),
-        ("created_at", "Nullable(DateTime64(6))"),
         ("created_at_tz", "Nullable(DateTime64(6, 'UTC'))"),
         ("raw_bytes", "Nullable(String)"),
-        // ClickHouse 24.8 does not yet recognise `LogicalType::Uuid` in
-        // Parquet — it autoloads our 16-byte field as `FixedString(16)`.
-        // The bytes are correct (verified by `toUUID(uid)` parsing below)
-        // and ClickHouse 25.x reads native `LogicalType::Uuid` as `UUID`
-        // directly; when this stack image bumps, the assertion changes.
-        ("uid", "Nullable(FixedString(16))"),
-        // ClickHouse's stable JSON type also landed later; on 24.8 our
-        // `LogicalType::Json` columns still arrive as `String`. The
-        // Parquet footer is unchanged across reader versions.
-        ("attrs", "Nullable(String)"),
-        ("attrs_json", "Nullable(String)"),
         ("c_bool", "Nullable(Bool)"),
         ("tags", "Array(Nullable(String))"),
         ("nums", "Array(Nullable(Int32))"),
     ];
-    for (col, want) in expected {
-        let got = actual
-            .get(col)
-            .unwrap_or_else(|| panic!("clickhouse did not see column `{col}`: {actual:?}"));
-        assert_eq!(
-            got, want,
-            "clickhouse autoload type for `{col}`: expected {want}, got {got}"
-        );
-    }
+    let versioned = [
+        ("created_at", Autoload::NaiveTimestamp(6)),
+        ("uid", Autoload::Uuid),
+        ("attrs", Autoload::Json),
+        ("attrs_json", Autoload::Json),
+    ];
+    assert_autoload_types(&actual, &expected, &versioned);
 
     // 2) Decimal sums: same constants as the in-process roundtrip + DuckDB.
     let sums = ch_one(&format!(
@@ -112,31 +98,25 @@ fn clickhouse_validates_postgres_type_matrix_parquet() {
     assert_eq!(sums["s_amount"].as_str().unwrap(), "99999999990024");
     assert_eq!(sums["s_fee"].as_str().unwrap(), "10000003");
 
-    // 3) JSON validity + UUID parsability across every row. `toUUID` raises
-    //    on malformed input, so a successful count proves all 4 strings
-    //    parse cleanly as UUIDs. (ClickHouse serialises UInt64 / Int64 as
-    //    quoted strings in JSONEachRow by default — hence `as_str`.)
-    // ClickHouse 24.8 surfaces our native-UUID column as `FixedString(16)`
-    // (see DESCRIBE pin above); `toUUID` only accepts text-shaped UUIDs in
-    // this version, so we go through `lower(hex(uid))` to get the 32-hex
-    // form and assert each row parses back. Bytes are unchanged.
+    // 3) JSON validity and UUID parsing across every row.
+    let uid_text = clickhouse_uuid_text_sql("uid");
+    let json_as_text = clickhouse_json_as_text_settings();
     let basics = ch_one(&format!(
         "SELECT sum(isValidJSON(attrs)) AS attrs_ok,
                 sum(isValidJSON(attrs_json)) AS attrs_json_ok,
-                count(toUUID(
-                    concat(
-                        substring(lower(hex(uid)), 1, 8),  '-',
-                        substring(lower(hex(uid)), 9, 4),  '-',
-                        substring(lower(hex(uid)), 13, 4), '-',
-                        substring(lower(hex(uid)), 17, 4), '-',
-                        substring(lower(hex(uid)), 21, 12)
-                    )
-                )) AS uid_ok
-         FROM file('{glob}', 'Parquet')"
+                count(toUUID({uid_text})) AS uid_ok
+         FROM file('{glob}', 'Parquet'){json_as_text}"
     ));
     assert_eq!(basics["attrs_ok"].as_str().unwrap(), "4");
     assert_eq!(basics["attrs_json_ok"].as_str().unwrap(), "4");
     assert_eq!(basics["uid_ok"].as_str().unwrap(), "4");
+    let uid = ch_one(&format!(
+        "SELECT {uid_text} AS u FROM file('{glob}', 'Parquet') WHERE id = 1"
+    ));
+    assert_eq!(
+        uid["u"].as_str().unwrap(),
+        "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380011"
+    );
 
     // 4) tz vs naive timestamp wall clock on id=1.
     let ts = ch_one(&format!(
@@ -208,18 +188,13 @@ fn clickhouse_validates_mysql_type_matrix_parquet() {
         ("year_col", "Nullable(Int16)"),
         ("c_bit1", "Nullable(Bool)"),
         ("c_bit8", "Nullable(Int64)"),
-        ("created_at_dt", "Nullable(DateTime64(6))"),
         ("created_at_ts", "Nullable(DateTime64(6, 'UTC'))"),
     ];
-    for (col, want) in expected {
-        let got = actual
-            .get(col)
-            .unwrap_or_else(|| panic!("clickhouse did not see column `{col}`: {actual:?}"));
-        assert_eq!(
-            got, want,
-            "clickhouse autoload type for `{col}`: expected {want}, got {got}"
-        );
-    }
+    let versioned = [
+        ("created_at_dt", Autoload::NaiveTimestamp(6)),
+        ("extras", Autoload::Json),
+    ];
+    assert_autoload_types(&actual, &expected, &versioned);
 
     // 2) UNSIGNED edge values round-trip across the wire — including the
     //    `BIGINT UNSIGNED` max (2^64 − 1), the case where naive Int64
@@ -246,10 +221,11 @@ fn clickhouse_validates_mysql_type_matrix_parquet() {
     assert_eq!(sums["s_fee"].as_str().unwrap(), "10000003");
 
     // 4) JSON validity + UUID parsing across every row.
+    let json_as_text = clickhouse_json_as_text_settings();
     let basics = ch_one(&format!(
         "SELECT sum(isValidJSON(extras)) AS json_ok,
                 count(toUUID(uid)) AS uid_ok
-         FROM file('{glob}', 'Parquet')"
+         FROM file('{glob}', 'Parquet'){json_as_text}"
     ));
     assert_eq!(basics["json_ok"].as_str().unwrap(), "4");
     assert_eq!(basics["uid_ok"].as_str().unwrap(), "4");
@@ -288,8 +264,7 @@ fn clickhouse_validates_mssql_type_matrix_parquet() {
     let glob = format!("{rel}/*.parquet");
 
     // 1) ClickHouse autoload types. tinyint widens to Int16, bit → Bool,
-    //    decimal scale survives, uniqueidentifier lands as FixedString(16)
-    //    (CH 24.x reads the arrow.uuid logical type as 16 raw bytes).
+    //    decimal scale survives.
     let described = clickhouse_run_sql_json(&format!("DESCRIBE TABLE file('{glob}', 'Parquet')"));
     let actual = clickhouse_parse_describe(described);
     let expected = [
@@ -305,23 +280,17 @@ fn clickhouse_validates_mssql_type_matrix_parquet() {
         ("c_real", "Nullable(Float32)"),
         ("c_float", "Nullable(Float64)"),
         ("c_date", "Nullable(Date32)"),
-        ("created_at", "Nullable(DateTime64(9))"),
         ("created_at_tz", "Nullable(DateTime64(9, 'UTC'))"),
         ("label", "Nullable(String)"),
         ("c_varchar", "Nullable(String)"),
         ("raw_bytes", "Nullable(String)"),
-        ("uid", "Nullable(FixedString(16))"),
         ("c_nvarchar", "Nullable(String)"),
     ];
-    for (col, want) in expected {
-        let got = actual
-            .get(col)
-            .unwrap_or_else(|| panic!("clickhouse did not see column `{col}`: {actual:?}"));
-        assert_eq!(
-            got, want,
-            "clickhouse autoload type for `{col}`: expected {want}, got {got}"
-        );
-    }
+    let versioned = [
+        ("created_at", Autoload::NaiveTimestamp(9)),
+        ("uid", Autoload::Uuid),
+    ];
+    assert_autoload_types(&actual, &expected, &versioned);
 
     // 2) Aggregates: 3 rows, signed bigint sums to zero, decimal scale preserved.
     let agg = ch_one(&format!(
@@ -379,4 +348,52 @@ fn clickhouse_validates_mssql_type_matrix_parquet() {
         "1",
         "datetimeoffset NULL must stay NULL"
     );
+}
+
+// ─── Version-aware autoload table ──────────────────────────────────────────
+
+#[test]
+fn contract_clickhouse_autoload_types_flip_at_the_measured_versions() {
+    let at = |a, v: &str| autoload_type(a, parse_server_version(v));
+    let naive = Autoload::NaiveTimestamp(9);
+    assert_eq!(at(naive, "26.2.9.1"), "Nullable(DateTime64(9))");
+    assert_eq!(at(naive, "26.3.76.2"), "Nullable(DateTime64(9, 'UTC'))");
+    assert_eq!(at(Autoload::Uuid, "26.3.76.2"), "Nullable(FixedString(16))");
+    assert_eq!(at(Autoload::Uuid, "26.8.43.13"), "Nullable(UUID)");
+    assert_eq!(at(Autoload::Uuid, "26.10.18.3"), "Nullable(UUID)");
+    assert_eq!(at(Autoload::Json, "24.8.14.39"), "Nullable(String)");
+    assert_eq!(at(Autoload::Json, "25.7.1.1"), "Nullable(String)");
+    assert_eq!(at(Autoload::Json, "25.8.33.6"), "Nullable(JSON)");
+}
+
+#[test]
+fn contract_clickhouse_version_answer_of_another_shape_is_refused() {
+    for bad in ["", "26", "latest", "x.8.1"] {
+        assert!(
+            std::panic::catch_unwind(|| parse_server_version(bad)).is_err(),
+            "`{bad}` must not parse"
+        );
+    }
+}
+
+#[test]
+fn contract_clickhouse_describe_check_names_every_column_that_differs() {
+    let actual: std::collections::HashMap<String, String> = [
+        ("a", "Nullable(Int64)"),
+        ("t", "Nullable(DateTime64(6))"),
+        ("u", "Nullable(FixedString(16))"),
+    ]
+    .map(|(c, t)| (c.to_string(), t.to_string()))
+    .into();
+    let at = |v: (u32, u32), fixed: &[(&str, &str)], versioned: &[(&str, Autoload)]| {
+        std::panic::catch_unwind(|| assert_autoload_types_at(v, &actual, fixed, versioned))
+    };
+    let fixed = [("a", "Nullable(Int64)")];
+    let versioned = [("t", Autoload::NaiveTimestamp(6)), ("u", Autoload::Uuid)];
+    assert!(at((24, 8), &fixed, &versioned).is_ok());
+    let wrong_version = at((26, 8), &fixed, &versioned).unwrap_err();
+    let text = wrong_version.downcast_ref::<String>().unwrap();
+    assert!(text.contains("`t`") && text.contains("`u`"), "{text}");
+    assert!(at((24, 8), &[("a", "Nullable(Int32)")], &[]).is_err());
+    assert!(at((24, 8), &[("gone", "Nullable(Int64)")], &[]).is_err());
 }

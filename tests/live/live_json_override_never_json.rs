@@ -15,9 +15,13 @@ pub(crate) enum Eng {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Expect {
     NeverJson,
+    NeverJsonThenTextDelivers(&'static str),
     NeverJsonCdcSplit,
     Refused,
+    RefusedByType,
     Json,
+    Verbatim(&'static str),
+    VerbatimOnBatch(&'static str),
 }
 
 pub(crate) struct Case {
@@ -53,7 +57,7 @@ pub(crate) const CASES: &[Case] = &[
         "uuid",
         "UUID",
         "'550e8400-e29b-41d4-a716-446655440000'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(Postgres, "interval", "INTERVAL", "'1 day'", NeverJson),
     c(Postgres, "date", "DATE", "'1999-01-02'", NeverJsonCdcSplit),
@@ -74,7 +78,8 @@ pub(crate) const CASES: &[Case] = &[
     c(Postgres, "time", "TIME", "'03:04:05'", NeverJsonCdcSplit),
     c(Postgres, "int4", "INT", "7", Refused),
     c(Postgres, "bool", "BOOLEAN", "true", Refused),
-    c(Postgres, "bytea", "BYTEA", "'\\x0102'", Refused),
+    c(Postgres, "bytea", "BYTEA", "'\\x0102'", RefusedByType),
+    c(Postgres, "xml", "XML", "'<a>1</a>'", NeverJson),
     c(Postgres, "numeric", "NUMERIC(10,2)", "12.50", Json),
     c(Postgres, "text json", "TEXT", "'{\"a\":1}'", Json),
     c(Mysql, "date", "DATE", "'1999-01-02'", NeverJson),
@@ -93,6 +98,18 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Mysql, "time", "TIME", "'03:04:05'", Refused),
+    c(Mysql, "enum", "ENUM('a','b')", "'a'", Verbatim("a")),
+    c(Mysql, "set", "SET('a','b')", "'a,b'", Verbatim("a,b")),
+    c(
+        Mysql,
+        "binary",
+        "BINARY(4)",
+        "X'01020304'",
+        Verbatim("\u{1}\u{2}\u{3}\u{4}"),
+    ),
+    c(Mysql, "bit", "BIT(8)", "b'101'", VerbatimOnBatch("\u{5}")),
+    c(Mysql, "char", "CHAR(8)", "'abc'", Verbatim("abc")),
+    c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
     c(Mysql, "blob json", "BLOB", "X'7B2261223A317D'", Json),
     c(Mysql, "tinyint1", "TINYINT(1)", "1", Json),
@@ -217,6 +234,27 @@ pub(crate) const CASES: &[Case] = &[
         "INTERVAL '1 02:03:04' DAY TO SECOND",
         NeverJson,
     ),
+    c(
+        Oracle,
+        "raw",
+        "RAW(16)",
+        "HEXTORAW('0102')",
+        Verbatim("0102"),
+    ),
+    c(
+        Oracle,
+        "blob",
+        "BLOB",
+        "UTL_RAW.CAST_TO_RAW('{\"a\":1}')",
+        Verbatim("7B2261223A317D"),
+    ),
+    c(
+        Oracle,
+        "xmltype",
+        "XMLTYPE",
+        "XMLTYPE('<a>1</a>')",
+        NeverJsonThenTextDelivers("<a>1</a>"),
+    ),
     c(Oracle, "number", "NUMBER(10,2)", "12.5", Json),
     c(Oracle, "integer", "NUMBER(10)", "7", Json),
     c(Oracle, "binary_double", "BINARY_DOUBLE", "1.5", Json),
@@ -295,11 +333,17 @@ impl Eng {
 }
 
 fn said_code(out: &std::process::Output) -> String {
-    let said = String::from_utf8_lossy(&out.stderr);
-    let code = said
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .skip_while(|w| *w != "Error")
-        .find(|w| w.starts_with("RIVET_"))
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let code = stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("Error: ["))
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(code, _)| code)
+        .filter(|c| {
+            c.starts_with("RIVET_")
+                && c.chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        })
         .unwrap_or("uncoded");
     format!("{code} (exit {})", out.status.code().unwrap_or(-1))
 }
@@ -355,8 +399,14 @@ fn delivered_line(
     format!("{check}; run exit 0 {verdict} as {ty:?}")
 }
 
+const WIRE_REFUSED: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const REFUSED: &str = "check refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); run refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const DELIVERED: &str = "check ok; run exit 0 delivered JSON as Utf8";
+
+/// The line of a column delivered as `text`, which is not JSON, under the JSON override.
+fn verbatim(text: &str) -> String {
+    format!("check ok; run exit 0 DELIVERED non-JSON {text:?} as Utf8")
+}
 
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
@@ -370,23 +420,85 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             eng.col()
         );
         let want = match case.expect {
-            Json => DELIVERED,
-            _ => REFUSED,
+            Json => DELIVERED.to_string(),
+            Verbatim(text) | VerbatimOnBatch(text) => verbatim(text),
+            _ => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
-            NeverJson => said.contains(&remedy) && said.contains("its text is never JSON"),
+            NeverJson | NeverJsonThenTextDelivers(_) => {
+                said.contains(&remedy) && said.contains("its text is never JSON")
+            }
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
-            Refused => !said.contains(&remedy),
-            Json => true,
+            Refused | RefusedByType => !said.contains(&remedy),
+            Json | Verbatim(_) | VerbatimOnBatch(_) => true,
         };
-        if line != want || !remedy_ok {
+        let undelivered = match case.expect {
+            NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
+            _ => None,
+        };
+        if line != want || !remedy_ok || undelivered.is_some() {
             bad.push(format!(
-                "{} | {:?}: {line} | check said: {said}",
+                "{} | {:?}: {line} | check said: {said} | {undelivered:?}",
                 case.label, case.expect
             ));
         }
     }
     bad
+}
+
+/// `check --type-report` and the run refuse the json declaration of `rig` by code, the run's own text names the cause and the remedy, and no part is left.
+fn the_json_declaration_is_refused_on_every_spelling(rig: &Rig, eng: Eng) -> Vec<String> {
+    let name = rig.export_name().to_string();
+    let mut bad = Vec::new();
+    let reported = rig.cli(&["check", "--export", &name, "--type-report"]);
+    let ran = rig.run_args(&["--export", &name]);
+    for (spelling, out) in [("check --type-report", &reported), ("run", &ran)] {
+        if said_code(out) != WIRE_REFUSED {
+            bad.push(format!("{spelling} ended {}", said_code(out)));
+        }
+    }
+    let said = String::from_utf8_lossy(&ran.stderr).replace('\n', " ");
+    let remedy = format!(
+        "declare `{}: text` to deliver the column as text",
+        eng.col()
+    );
+    for want in ["its text is never JSON", remedy.as_str()] {
+        if !said.contains(want) {
+            bad.push(format!("the run's stderr lacks {want:?}: {said}"));
+        }
+    }
+    if !files_with_extension(&rig.out_dir(), "parquet").is_empty() {
+        bad.push("the refused run left a part".to_string());
+    }
+    bad
+}
+
+/// `case` declared `json` is refused on every spelling, and declared `text` it delivers the document `doc` once, beside the source's NULL row.
+fn the_text_remedy_delivers(case: &Case, doc: &str) -> Result<(), String> {
+    let eng = case.eng;
+    let (table, _guard) = eng.table(case.ty, case.lit)?;
+    let declared = |ty: &str| {
+        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: {ty}}}", eng.col()))
+    };
+    let mut bad = the_json_declaration_is_refused_on_every_spelling(&declared("json"), eng);
+    let rig = declared("text");
+    let ran = rig.run();
+    if ran.status.success() {
+        let got = dir_parquet_display(&rig.out_dir(), eng.col());
+        let held: Vec<&String> = got.iter().flatten().collect();
+        if got.len() != 2 || held.len() != 1 || !held[0].contains(doc) {
+            bad.push(format!(
+                "the text remedy delivered {got:?}, not one {doc} and one NULL"
+            ));
+        }
+    } else {
+        bad.push(format!("the text remedy was refused {}", said_code(&ran)));
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad.join(" | "))
+    }
 }
 
 #[test]
@@ -482,10 +594,14 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         let (line, said) = stream_outcome(case);
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
-            Json => (DELIVERED, true),
-            NeverJson | NeverJsonCdcSplit => (REFUSED, said.contains("its text is never JSON")),
+            Json | VerbatimOnBatch(_) => (DELIVERED.to_string(), true),
+            Verbatim(text) => (verbatim(text), true),
+            RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
+            NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
+                (REFUSED.to_string(), said.contains("its text is never JSON"))
+            }
             Refused if eng == Eng::Mysql => (
-                REFUSED,
+                REFUSED.to_string(),
                 !said.contains(&format!("declare `{}: text`", eng.col())),
             ),
             Refused => continue,

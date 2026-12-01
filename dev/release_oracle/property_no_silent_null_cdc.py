@@ -253,8 +253,7 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
     return counts
 
 
-DDL_STOPS = {"mssql": {"added": "RIVET_SOURCE_CDC_PREREQUISITE", "type_changed": "RIVET_SOURCE_CDC_PREREQUISITE"}}
-DDL_REMEDY = {"mssql": "Re-enable the table with the full column list"}
+DDL_STOP = {"mssql": ("RIVET_SOURCE_CDC_PREREQUISITE", "Re-enable the table with the full column list")}
 IMAGE_STOP = {"mysql": ("RIVET_SOURCE_CDC_PREREQUISITE", "binlog_row_image = FULL")}
 
 
@@ -272,11 +271,11 @@ def judge_declared_stop(cell: str, code: str, remedy: str, p: core.Proc, stop: R
 
 
 def declared_stop(engine: str, leg: str, tag: str) -> tuple[str, str] | None:
-    """The (code, remedy) the contract declares for a leg: every leg of a round under a non-default row image, and the DDL legs an engine refuses."""
+    """The (code, remedy) the contract declares for a leg: every leg of a round under a non-default row image, and every DDL leg from `added` on, which run on one table that keeps `nsn_add` while an instance lacks it."""
     if tag and engine in IMAGE_STOP:
         return IMAGE_STOP[engine]
-    code = DDL_STOPS.get(engine, {}).get(leg)
-    return (code, DDL_REMEDY[engine]) if code else None
+    kinds = ddl_kinds()
+    return DDL_STOP.get(engine) if leg in kinds[kinds.index("added"):] else None
 
 
 @contextlib.contextmanager
@@ -303,15 +302,19 @@ def set_row_image(engine: str, url: str, value: str) -> None:
         raise RuntimeError(f"mysql refused `binlog_row_image` = {value}: {p.out.strip()[:200]}")
 
 
-def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None:
-    """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code; a format refusal is the format's, not the change stream's."""
-    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass or stop.code in nsn.TYPE_REFUSALS)):
+def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None, leg: str = "snapshot") -> Result | None:
+    """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code, and a `cdc_delete` code stops every leg of the stream run, which carries the delete; a format refusal is the format's, not the change stream's."""
+    if u.target != "none" or c.cdc is None:
         return stop
-    if c.cdc.kind == te.REFUSE:
+    want = te.Verdict(te.REFUSE, code=c.cdc_delete) if c.cdc_delete and leg != "snapshot" else c.cdc
+    split = want.kind == te.REFUSE and stop is not None and stop.klass == nsn.SPLIT and stop.verdict == REFUSED
+    if stop is not None and ((stop.klass and not split) or stop.code in nsn.TYPE_REFUSALS):
+        return stop
+    if want.kind == te.REFUSE:
         if stop is None:
-            return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg delivered")
-        if stop.code != c.cdc.code:
-            return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg stopped with [{stop.code}]", stop.code)
+            return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg delivered")
+        if stop.code != want.code:
+            return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg stopped with [{stop.code}]", stop.code)
         return stop
     if stop is not None and not (c.refuses is not None and stop.code == c.refuses.code):
         return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: exact`, the leg stopped with [{stop.code}]: {stop.detail}"[:300], stop.code)
@@ -367,7 +370,7 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             if declared and p is not None:
                 stop = judge_declared_stop(cell, *declared, p, stop)
             else:
-                stop = judge_stop(c, u, cell, stop)
+                stop = judge_stop(c, u, cell, stop, leg)
             if stop:
                 out.append(stop)
                 continue
@@ -466,8 +469,8 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
 
 
 def stops_alone(c: Col) -> bool:
-    """Whether the ledger says a run holding column c stops: the change stream refuses it (`cdc: refuse:CODE`) or its snapshot export is refused as batch refuses it (`refuses`)."""
-    return c.refuses is not None or (c.cdc is not None and c.cdc.kind == te.REFUSE)
+    """Whether the ledger says a run holding column c stops: the change stream refuses it (`cdc: refuse:CODE`, or `cdc_delete` on the stream run's delete) or its snapshot export is refused as batch refuses it (`refuses`)."""
+    return c.refuses is not None or bool(c.cdc_delete) or (c.cdc is not None and c.cdc.kind == te.REFUSE)
 
 
 def groups(cols: list[Col]) -> list[list[Col]]:
@@ -841,13 +844,23 @@ def self_test() -> None:
     assert judge_stop(batch_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "batch's refusal names another code"
     assert judge_stop(gone_c, none, "cell", None).klass == CDC_DIFFERS, "the ledger says refuse, the leg delivered"
     assert judge_stop(gone_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "the ledger names another code"
+    lob_c = Col("l00", "TEXT", "Utf8", "text", ("'a'",), cdc=te.EXACT_V, cdc_delete="RIVET_X")
+    assert [[c.name for c in g] for g in groups([exact_c, lob_c, exact_c])] == [["e00", "e00"], ["l00"]], "a column whose delete refuses is its own round"
+    assert judge_stop(lob_c, none, "cell", None, "snapshot") is None and judge_stop(lob_c, none, "cell", stop, "snapshot").klass == CDC_DIFFERS, "the snapshot leg of a cdc_delete column is exact"
+    assert all(judge_stop(lob_c, none, "cell", stop, leg) is stop for leg in ("insert", "update", "delete")), "the stream run carries the delete, so its legs stop with the code"
+    assert all(judge_stop(lob_c, none, "cell", None, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a delete that delivers where the ledger says it refuses"
+    assert judge_stop(lob_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y"), "delete").klass == CDC_DIFFERS, "the delete refuses with another code"
+    split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
+    assert all(judge_stop(lob_c, none, "cell", split_x, leg) is split_x for leg in ("insert", "update", "delete")), "a check/run split with the ledger's code stays the accepted split"
+    assert all(judge_stop(lob_c, none, "cell", split_y, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a split with another code than the ledger's is no longer absorbed by the split class"
+    assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS and judge_stop(exact_c, none, "cell", split_y) is split_y, "an exact column's split is unchanged"
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
     fmt = Result("cell", REFUSED, "", "", nsn.TYPE_REFUSALS[0])
     assert judge_stop(exact_c, none, "cell", fmt) is fmt and judge_stop(gone_c, none, "cell", fmt) is fmt, "a format refusal is no verdict on the change stream"
     ddl_stop = Result("cell", REFUSED, "", "", "RIVET_SOURCE_CDC_PREREQUISITE")
-    said = nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] " + DDL_REMEDY["mssql"])
+    said = nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] " + DDL_STOP["mssql"][1])
     code, remedy = declared_stop("mssql", "added", "")
     assert judge_declared_stop("cell", code, remedy, said, ddl_stop) is ddl_stop, "the declared stop with its remedy is the contract"
     assert judge_declared_stop("cell", code, remedy, said, None).klass == CDC_DIFFERS, "a delivery where the contract stops"
@@ -862,11 +875,12 @@ def self_test() -> None:
     assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, split) is split, "a check that read FULL where the run refuses stays a split"
     assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop that does not name the setting"
     product = (nsn.ROOT / "src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "src/source/mssql/cdc.rs").read_text())
-    assert all(f'"{c}"' in product[0] for kinds in DDL_STOPS.values() for c in kinds.values()), "a declared code is a product code"
-    assert DDL_REMEDY["mssql"] in product[1], "the declared remedy is the product's text"
+    assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
+    assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
     assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
     assert all("binlog_row_image" in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
-    assert set(DDL_STOPS["mssql"]) <= set(DDL_SQL), "a declared DDL leg is a DDL kind"
+    assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
+    assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
     assert rs[0].klass == CDC_DIFFERS and rs[0].verdict == REFUSED, rs[0]
     rs = grade_unit("mysql", none, [gone_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
@@ -893,9 +907,9 @@ def self_test() -> None:
         rows = [{"id": i, "__op": op or None, "t00": delivered} for leg in legs() for op, i, _ in expected(leg, 1)]
         nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "t00": "TIMESTAMP" if target == "timestamp" else "TIMESTAMP WITH TIME ZONE", "__op": "VARCHAR"}, rows, 1)
         try:
-            stops = DDL_STOPS["mssql"]
-            runs = {k: nsn._proc(5, f"[{stops[k]}] {DDL_REMEDY['mssql']}") if k in stops else ok for k in ("snapshot", "stream", *ddl_kinds())}
-            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, runs, {"snapshot": report(fidelity)} | {k: nsn._proc(1, f"[{stops[k]}]") for k in stops}, d, "")
+            stops = {k: DDL_STOP["mssql"] for k in ddl_kinds() if declared_stop("mssql", k, "")}
+            runs = {k: nsn._proc(5, f"[{stops[k][0]}] {stops[k][1]}") if k in stops else ok for k in ("snapshot", "stream", *ddl_kinds())}
+            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, runs, {"snapshot": report(fidelity)} | {k: nsn._proc(1, f"[{stops[k][0]}]") for k in stops}, d, "")
         finally:
             nsn.read_parts = saved
 
