@@ -4,6 +4,7 @@ use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, ExportMode, SourceTyp
 use crate::error::Result;
 
 use super::doctor::DoctorCheck;
+use crate::source::mssql::InstanceState;
 
 /// A slot pinning more retained WAL than this fails the check.
 const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
@@ -509,10 +510,8 @@ fn norm_lsn(s: &str) -> String {
 
 struct MssqlHealth {
     cdc_enabled: bool,
-    /// The capture instance's min LSN (hex) — `None` ⇒ instance unknown.
-    instance_min_lsn: Option<String>,
-    /// Whether `cdc.change_tables` holds the instance.
-    instance_exists: bool,
+    /// What the catalog and the login's rights say of the capture instance.
+    instance: InstanceState,
     /// `None` ⇒ could not verify (no VIEW SERVER STATE).
     agent_running: Option<bool>,
 }
@@ -545,8 +544,8 @@ fn mssql_verdicts(
         ));
         return out;
     };
-    match &health.instance_min_lsn {
-        None if health.instance_exists => out.push(check(
+    match &health.instance {
+        InstanceState::Unscanned => out.push(check(
             format!("CDC capture instance '{ci}' (export '{export}')"),
             false,
             Some(
@@ -561,13 +560,29 @@ fn mssql_verdicts(
                     .into(),
             ),
         )),
-        None => out.push(check(
+        InstanceState::Unreadable => out.push(check(
+            format!("CDC capture instance '{ci}' (export '{export}')"),
+            false,
+            Some(
+                "the capture instance exists but this login cannot read it: it is outside the \
+                 instance's gating role (cdc.change_tables.role_name) or may not SELECT every \
+                 column the instance captures, so sys.fn_cdc_get_min_lsn answers NULL"
+                    .into(),
+            ),
+            Some(
+                "add the login to the gating role and grant SELECT on every captured column, or \
+                 enable an instance over exactly the columns it may SELECT \
+                 (sys.sp_cdc_enable_table @captured_column_list)"
+                    .into(),
+            ),
+        )),
+        InstanceState::Missing => out.push(check(
             format!("CDC capture instance '{ci}' (export '{export}')"),
             false,
             Some("cdc.change_tables has no capture instance with this name".into()),
             Some("EXEC sys.sp_cdc_enable_table @capture_instance=… for the table".into()),
         )),
-        Some(min) => {
+        InstanceState::Floor(min) => {
             out.push(check(
                 format!("CDC capture instance '{ci}' (export '{export}')"),
                 true,
@@ -592,7 +607,7 @@ fn mssql_verdicts(
                     None,
                 )),
                 Some(Some(ckpt)) => {
-                    if norm_lsn(&ckpt) < norm_lsn(min) {
+                    if norm_lsn(&ckpt) < norm_lsn(min.as_str()) {
                         out.push(check(
                             format!("CDC checkpoint (export '{export}')"),
                             false,
@@ -670,8 +685,7 @@ fn mssql_checks(
         };
         let mssql_health = MssqlHealth {
             cdc_enabled: health.cdc_enabled,
-            instance_min_lsn: health.instance_min_lsn,
-            instance_exists: health.instance_exists,
+            instance: health.instance,
             agent_running: health.agent_running,
         };
         if let Some(why) = ckpt_error {
@@ -1163,8 +1177,7 @@ mod tests {
     fn healthy() -> MssqlHealth {
         MssqlHealth {
             cdc_enabled: true,
-            instance_min_lsn: Some("0x00000028000009F00005".into()),
-            instance_exists: true,
+            instance: InstanceState::Floor("0x00000028000009F00005".into()),
             agent_running: Some(true),
         }
     }
@@ -1173,8 +1186,7 @@ mod tests {
     fn mssql_cdc_disabled_fails_with_enable_hint() {
         let h = MssqlHealth {
             cdc_enabled: false,
-            instance_min_lsn: None,
-            instance_exists: false,
+            instance: InstanceState::Missing,
             agent_running: None,
         };
         let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
@@ -1186,7 +1198,7 @@ mod tests {
     #[test]
     fn mssql_an_instance_with_no_readable_floor_is_not_called_missing() {
         let mut h = healthy();
-        h.instance_min_lsn = None;
+        h.instance = InstanceState::Unscanned;
         let held = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         let held = held
             .iter()
@@ -1201,7 +1213,7 @@ mod tests {
         assert!(!said.contains("does not exist"), "{said}");
         assert!(held.hint.as_ref().unwrap().contains("sp_cdc_start_job"));
 
-        h.instance_exists = false;
+        h.instance = InstanceState::Missing;
         let absent = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         let absent = absent
             .iter()
@@ -1221,6 +1233,27 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains("sp_cdc_enable_table")
+        );
+    }
+
+    #[test]
+    fn mssql_an_unreadable_instance_names_the_permission_not_the_capture_job() {
+        let mut h = healthy();
+        h.instance = InstanceState::Unreadable;
+        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
+        let c = out
+            .iter()
+            .find(|c| c.name.contains("capture instance"))
+            .unwrap();
+        assert!(!c.ok);
+        let said = c.detail.as_ref().unwrap();
+        assert!(said.contains("cannot read it"), "{said}");
+        assert!(!said.contains("capture job"), "{said}");
+        let remedy = c.hint.as_ref().unwrap();
+        assert!(
+            remedy.contains("SELECT on every captured column")
+                && remedy.contains("@captured_column_list"),
+            "{remedy}"
         );
     }
 

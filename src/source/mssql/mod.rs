@@ -969,9 +969,9 @@ impl MssqlSource {
                 .await?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
 
-            let (min, instance_exists) = match capture_instance {
-                None => (None, false),
-                Some(ci) => instance_floor(client, ci).await?,
+            let instance = match capture_instance {
+                None => InstanceState::Missing,
+                Some(ci) => instance_state(client, ci).await?,
             };
 
             let agent: Option<bool> = async {
@@ -994,8 +994,7 @@ impl MssqlSource {
             Ok(MssqlCdcProbe {
                 cdc_enabled: max.is_some(),
                 max_lsn_hex: max.clone(),
-                instance_min_lsn: min,
-                instance_exists,
+                instance,
                 agent_running: agent,
             })
         })
@@ -1007,47 +1006,81 @@ pub(crate) struct MssqlCdcProbe {
     pub cdc_enabled: bool,
     /// The database's current max LSN (`0x…` hex) — the `initial: snapshot` anchor position.
     pub max_lsn_hex: Option<String>,
-    /// Hex LSN (`0x…`) of the capture instance's retained minimum.
-    pub instance_min_lsn: Option<String>,
-    /// Whether `cdc.change_tables` holds the capture instance.
-    pub instance_exists: bool,
+    /// What the catalog and the login's rights say of the capture instance.
+    pub instance: InstanceState,
     /// `None` ⇒ could not verify (no `VIEW SERVER STATE`).
     pub agent_running: Option<bool>,
+}
+
+/// What the catalog and the login's rights say of a capture instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstanceState {
+    /// `cdc.change_tables` holds no instance of this name.
+    Missing,
+    /// The instance exists, but this login is outside its gating role or may not SELECT every column it captures, so the server answers it NULL.
+    Unreadable,
+    /// The instance exists and the login may read it, but the capture job has not completed its first scan: no minimum LSN yet.
+    Unscanned,
+    /// The instance's retained minimum LSN (`0x…`).
+    Floor(String),
+}
+
+/// The state of an instance from its minimum LSN, whether the catalog holds it, and whether this login may read it.
+fn classify_instance(min: Option<String>, exists: bool, readable: bool) -> InstanceState {
+    match min {
+        Some(floor) => InstanceState::Floor(floor),
+        None if !exists => InstanceState::Missing,
+        None if !readable => InstanceState::Unreadable,
+        None => InstanceState::Unscanned,
+    }
 }
 
 const MIN_LSN_ASKS: u32 = 20;
 const MIN_LSN_ASK_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// The instance's minimum LSN and whether the catalog holds it; a held instance whose minimum is still NULL is asked again for a bounded time.
-async fn instance_floor(client: &mut MssqlClient, ci: &str) -> Result<(Option<String>, bool)> {
-    let mut min = None;
-    let mut exists = false;
+/// T-SQL: whether the login may read the capture instance `@P1`: sysadmin or db_owner, or inside the gating role and able to SELECT every captured column.
+const INSTANCE_READABLE_SQL: &str = "(SELECT CASE \
+    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
+    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 \
+    WHEN EXISTS (SELECT 1 FROM cdc.captured_columns cc WHERE cc.object_id = ct.object_id \
+        AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SCHEMA_NAME(ct.source_object_id)) + N'.' \
+            + QUOTENAME(OBJECT_NAME(ct.source_object_id)), N'OBJECT', N'SELECT', \
+            cc.column_name, N'COLUMN'), 0) = 0) THEN 0 \
+    ELSE 1 END FROM cdc.change_tables ct WHERE ct.capture_instance = @P1)";
+
+/// The state of a capture instance; one that exists and is readable but has no minimum yet is asked again for a bounded time.
+async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceState> {
+    let sql = format!(
+        "SELECT CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1), \
+                (SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = @P1), \
+                {INSTANCE_READABLE_SQL}"
+    );
+    let mut state = InstanceState::Missing;
     for ask in 0..MIN_LSN_ASKS {
-        let row = client
-            .query(
-                "SELECT CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1), \
-                        (SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = @P1)",
-                &[&ci],
-            )
-            .await?
-            .into_row()
-            .await?;
-        let Some(row) = row else { break };
-        min = row
+        let Some(row) = client.query(sql.as_str(), &[&ci]).await?.into_row().await? else {
+            break;
+        };
+        let min = row
             .get::<&str, _>(0)
             .map(str::to_string)
             .filter(|s| s.trim_start_matches("0x").chars().any(|c| c != '0'));
-        exists = seeded!(
-            "mssql-doctor-reads-an-unscanned-instance-as-missing",
-            min.is_some(),
-            row.get::<i32, _>(1).is_some_and(|n| n > 0)
+        let exists = row.get::<i32, _>(1).is_some_and(|n| n > 0);
+        let readable = seeded!(
+            "mssql-doctor-reads-an-unreadable-instance-as-unscanned",
+            true,
+            row.get::<i32, _>(2) == Some(1)
         );
-        if min.is_some() || !exists || ask + 1 == MIN_LSN_ASKS {
+        state = seeded!(
+            "mssql-doctor-reads-an-unscanned-instance-as-missing",
+            classify_instance(min.clone(), min.is_some(), readable),
+            classify_instance(min, exists, readable)
+        );
+        if state != InstanceState::Unscanned || ask + 1 == MIN_LSN_ASKS {
             break;
         }
         tokio::time::sleep(MIN_LSN_ASK_GAP).await;
     }
-    Ok((min, exists))
+    Ok(state)
 }
 
 /// Connect and check whether the login has `VIEW SERVER STATE`.
@@ -1405,6 +1438,30 @@ mod tls_posture_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
+    #[test]
+    fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {
+        use super::{InstanceState, classify_instance};
+        let floor = || Some("0x0000002800".to_string());
+        assert_eq!(
+            classify_instance(floor(), true, true),
+            InstanceState::Floor("0x0000002800".into())
+        );
+        assert_eq!(classify_instance(None, false, true), InstanceState::Missing);
+        assert_eq!(
+            classify_instance(None, false, false),
+            InstanceState::Missing
+        );
+        assert_eq!(
+            classify_instance(None, true, false),
+            InstanceState::Unreadable
+        );
+        assert_eq!(
+            classify_instance(None, true, true),
+            InstanceState::Unscanned
+        );
+    }
+
     use super::{
         catalog_decimal_to_params, parse_mssql_simple_from_table, parse_mssql_url, scalar_text,
     };

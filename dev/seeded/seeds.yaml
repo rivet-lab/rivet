@@ -2427,11 +2427,45 @@ seeds:
       mysql:
         na: "there is no capture instance; the binlog is the log"
       mssql:
-        cells: [doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql]
+        cells: [doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql, "lib:an_instance_without_a_floor_is_classified_by_catalog_and_permission"]
       mongo:
         na: "a MongoDB change stream has no capture instance"
       oracle:
         na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
+
+  - name: mssql-doctor-reads-an-unreadable-instance-as-unscanned
+    class: doctor takes a capture instance the login may not read for one whose capture job has not scanned it, waits 10 s and blames the job
+    history: "2026-12-01 - found by the independent verifier on #1303: sys.fn_cdc_get_min_lsn is NULL for a login outside the gating role or without SELECT on a captured column, and doctor told it `the capture job has not scanned the instance` after a 10 s wait; it now reads the login's rights in the same ask, names the permission and the remedy, and does not wait"
+    scope: source
+    switch: mssql-doctor-reads-an-unreadable-instance-as-unscanned
+    engines:
+      postgres:
+        na: "there is no capture instance; a slot is readable by its owner"
+      mysql:
+        na: "there is no capture instance; the binlog is the log"
+      mssql:
+        cells: [a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql, "lib:mssql_an_unreadable_instance_names_the_permission_not_the_capture_job"]
+      mongo:
+        na: "a MongoDB change stream has no capture instance"
+      oracle:
+        na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
+
+  - name: mssql-check-skips-the-column-count-under-grants
+    class: check and doctor judge a capture instance against the table's column count only, so under columns_from: grants an instance narrower than the columns the account may read passes them and the run refuses it after the baseline is planned
+    history: "2026-12-01 - found by the independent verifier on #1303: refuse_partial_row_image passed readable=None and count_columns=false under grants, so a partial instance was refused only by the run's open; the check now resolves the account's readable columns for the instance's table and counts against them, as the run does"
+    scope: source
+    switch: mssql-check-skips-the-column-count-under-grants
+    engines:
+      postgres:
+        na: "columns_from: grants on PostgreSQL has no capture instance whose column list can differ from the grant"
+      mysql:
+        na: "MySQL columns_from: grants is read from the binlog row image; there is no per-table column list to compare"
+      mssql:
+        cells: [a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql]
+      mongo:
+        na: "a MongoDB change event carries the whole document; there is no capture instance"
+      oracle:
+        na: "Oracle supplemental logging is declared per table, not as a column list the table can drift from"
 
   - name: stdout-drain-never-acks
     class: the `rivet cdc` stdout driver prints and checkpoints but never acks the source, so a consuming anchor never moves

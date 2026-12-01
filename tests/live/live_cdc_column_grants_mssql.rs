@@ -214,6 +214,76 @@ fn a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql() {
     );
 }
 
+/// The doctor's capture-instance detail, as the login the rig connects with sees it.
+fn doctor_instance_detail(rig: &Rig) -> String {
+    let out = rig.cli(&["doctor", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("doctor --json");
+    report["checks"]
+        .as_array()
+        .expect("checks array")
+        .iter()
+        .find(|c| {
+            c["name"]
+                .as_str()
+                .is_some_and(|n| n.contains("CDC capture instance"))
+        })
+        .map(|c| c.to_string())
+        .expect("the capture instance check is present")
+}
+
+/// A login that cannot read the instance is told so at once, not that the capture job has not scanned.
+fn doctor_names_an_unreadable_instance_by_permission(rig: &Rig) {
+    let started = std::time::Instant::now();
+    let said = doctor_instance_detail(rig);
+    assert!(
+        said.contains("cannot read it") && said.contains("SELECT on every captured column"),
+        "doctor names the permission and the remedy: {said}"
+    );
+    assert!(
+        !said.contains("capture job"),
+        "a login without access is not a capture job that has not scanned: {said}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "a login without access is answered without the unscanned wait: {:?}",
+        started.elapsed()
+    );
+}
+
+/// An instance over fewer columns than the account may read is refused by check, doctor and run before any part is written.
+fn a_partial_instance_under_grants_is_refused_before_the_baseline(table: &str) {
+    let ci = format!("dbo_{table}_part");
+    capture(table, &ci, Some("id"));
+    let _instance = MssqlCdcTable {
+        table: table.to_string(),
+        ci: ci.clone(),
+    };
+    let user = GrantLogin::new(table, "id, name");
+    let rig = Rig::mssql_cdc(table, &ci)
+        .source_url(&user.url())
+        .cdc("initial: snapshot")
+        .source_line("columns_from: grants");
+    let prerequisite = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+    let check = rig.cli(&["check"]);
+    assert_refused(&check, prerequisite);
+    assert!(
+        said_by(&check).contains("@captured_column_list"),
+        "check names the remedy:\n{}",
+        said_by(&check)
+    );
+    assert_refused(&rig.run(), prerequisite);
+    let report: serde_json::Value =
+        serde_json::from_slice(&rig.cli(&["doctor", "--json"]).stdout).expect("doctor --json");
+    assert_eq!(
+        report["all_ok"], false,
+        "doctor passed what the run refuses"
+    );
+    assert!(
+        parquet_dirs(&rig.out_dir()).is_empty(),
+        "a refused run delivered a part"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
 fn a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql() {
@@ -227,11 +297,12 @@ fn a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missi
     };
     let user = GrantLogin::new(&table, "id, name");
 
-    let out = Rig::mssql_cdc(&table, &ci)
+    let wide = Rig::mssql_cdc(&table, &ci)
         .source_url(&user.url())
         .cdc("initial: snapshot")
-        .source_line("columns_from: grants")
-        .run();
+        .source_line("columns_from: grants");
+    doctor_names_an_unreadable_instance_by_permission(&wide);
+    let out = wide.run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
     let said = said_by(&out);
     assert!(
@@ -257,6 +328,8 @@ fn a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missi
             .collect::<Vec<_>>(),
         "the remedy",
     );
+
+    a_partial_instance_under_grants_is_refused_before_the_baseline(&table);
 
     let keyless = GrantLogin::new(&table, "name");
     let out = Rig::mssql_cdc(&table, &ci2)

@@ -277,6 +277,29 @@ fn a_run_over_an_instance_with_no_readable_floor_succeeds(rig: &Rig) {
     rig.run_ok();
 }
 
+fn doctor_calls_an_instance_in_no_catalog_missing_at_once(table: &str) {
+    let absent = format!("dbo_{table}_absent");
+    let rig = Rig::mssql_cdc(table, &absent)
+        .repoint(&format!("dbo.{table}"))
+        .cdc_line("initial: snapshot");
+    let started = std::time::Instant::now();
+    let said = doctor_capture_instance_detail(&rig);
+    assert!(
+        said.contains("cdc.change_tables has no capture instance with this name")
+            && said.contains("sp_cdc_enable_table"),
+        "doctor names the missing instance and the remedy: {said}"
+    );
+    assert!(
+        !said.contains("capture job"),
+        "a missing instance is not a capture job that has not scanned: {said}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "a missing instance is answered without the unscanned wait: {:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
 fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql() {
@@ -306,6 +329,7 @@ fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reache
         "doctor names the true state, the capture job has not scanned the instance yet: {said}"
     );
     a_run_over_an_instance_with_no_readable_floor_succeeds(&scn.rig);
+    doctor_calls_an_instance_in_no_catalog_missing_at_once(&scn.table);
 }
 
 #[test]
