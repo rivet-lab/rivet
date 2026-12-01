@@ -80,9 +80,11 @@ fn a_stream_only_export_is_not_admitted_as_a_batch(mut scn: CdcScenario) {
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_postgres() {
     pending_baseline_is_refused_by_check_like_the_run(
-        CdcScenario::pg_with("cdcw_wire_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-            declare(r.cdc_line("initial: snapshot"), "v", "string")
-        }),
+        CdcScenario::pg_with(
+            "cdcw_wire_pg",
+            "id BIGINT PRIMARY KEY, v DOUBLE PRECISION",
+            |r, _| declare(r.cdc_line("initial: snapshot"), "v", "string"),
+        ),
         WIRE,
     );
 }
@@ -167,7 +169,7 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mysql() {
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
     pending_baseline_is_refused_by_check_like_the_run(
-        CdcScenario::mssql_with("cdcw_wire_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
+        CdcScenario::mssql_with("cdcw_wire_ms", "id BIGINT PRIMARY KEY, v FLOAT", |r, t| {
             declare(
                 r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
                 "v",
@@ -716,8 +718,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
             (
                 "UUID",
                 "'550e8400-e29b-41d4-a716-446655440000'",
-                "550e8400e29b41d4a716446655440000",
-                false,
+                "550e8400-e29b-41d4-a716-446655440000",
+                true,
             ),
             ("INTERVAL", "'1 day'", "P1D", true),
             ("XML", "'<a>1</a>'", "<a>1</a>", true),

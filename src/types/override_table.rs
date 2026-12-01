@@ -160,7 +160,8 @@ fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
 
 fn postgres_reads(src: Kind, tgt: Kind) -> bool {
     let allowed: &[Kind] = match src {
-        I16 | I32 | I64 => &[I16, I32, I64, Dec],
+        I16 | I32 | I64 => &[I16, I32, I64, Dec, Text],
+        Bool => &[Text],
         Dec => &[Dec, Text, Json],
         Text | Json | Enum => TEXTS,
         Uuid => &[Uuid, Text],
@@ -175,10 +176,10 @@ fn postgres_reads(src: Kind, tgt: Kind) -> bool {
 
 fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
     let allowed: &[Kind] = match src {
-        Dec if native == Native::Money => &[Dec, F64],
-        Dec => &[Dec],
-        I16 | I32 => &[Dec],
-        I64 => &[I64, Dec],
+        Dec if native == Native::Money => &[Dec, F64, Text],
+        Dec => &[Dec, Text],
+        I16 | I32 => &[Dec, Text],
+        I64 => &[I64, Dec, Text],
         Text if native == Native::OpaqueText
             && seeded!("mssql-opaque-text-json-read", false, true) =>
         {
@@ -306,6 +307,17 @@ pub(crate) fn override_is_read(
     if !decimal_fits(engine, tgt) || narrows(src, t) {
         return false;
     }
+    if seeded!(
+        "text-over-a-typed-column-refused",
+        t == Text
+            && matches!(
+                (engine, s),
+                (Engine::Postgres, Bool | I16 | I32 | I64) | (Engine::Mssql, I16 | I32 | I64 | Dec)
+            ),
+        false
+    ) {
+        return false;
+    }
     match engine {
         Engine::Mysql => mysql_reads(class, s, t),
         Engine::Postgres => postgres_reads(s, t),
@@ -343,7 +355,6 @@ fn is_mssql_datetime(src: &RivetType) -> bool {
 pub(crate) fn text_differs_between_the_cdc_legs(engine: Engine, src: &RivetType) -> bool {
     engine == Engine::Mssql && is_mssql_datetime(src)
         || is_server_text_projection(engine, src, &RivetType::Text)
-        || engine == Engine::Postgres && kind_of(src) == Uuid
 }
 
 /// The first of `detected` that `overrides` declares text over a SQL Server date-time, which the batch reader delivers as the server's own text and a CDC change stream renders in its own form.
@@ -363,7 +374,121 @@ pub(crate) fn mssql_datetime_text_declared<'a>(
 pub(crate) fn is_server_text_projection(engine: Engine, src: &RivetType, tgt: &RivetType) -> bool {
     engine == Engine::Postgres
         && matches!(kind_of(src), Date | Time | Naive | Utc | List)
+        && !is_numeric_list(src)
         && kind_of(tgt) == Text
+}
+
+/// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
+fn is_numeric_list(src: &RivetType) -> bool {
+    match src {
+        RivetType::List { inner } => match &**inner {
+            RivetType::Decimal { .. } => true,
+            RivetType::Unsupported { native_type, .. } => native_type == "numeric",
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The first of `detected` that `overrides` declares text over a SQL Server date or uniqueidentifier, a pair the batch table refuses and a change stream would deliver in its own form.
+pub(crate) fn mssql_unread_text_declared<'a>(
+    detected: &'a [crate::types::TypeMapping],
+    overrides: &ColumnOverrides,
+) -> Option<&'a crate::types::TypeMapping> {
+    detected.iter().find(|m| {
+        matches!(kind_of(&m.rivet_type), Date | Uuid)
+            && overrides
+                .get(&m.column_name)
+                .is_some_and(|target| kind_of(target) == Text)
+            && !override_is_read(
+                Engine::Mssql,
+                &m.source_native_type,
+                &m.rivet_type,
+                &RivetType::Text,
+            )
+    })
+}
+
+/// The CDC leg that raises a text-declaration refusal: the baseline leg of the named export, or the change stream.
+#[derive(Clone, Copy)]
+pub(crate) enum CdcLeg<'a> {
+    Baseline(&'a str),
+    Stream,
+}
+
+/// The coded refusal when `overrides` declares text over a column of `detected` that the two CDC legs of `engine` spell differently; the one text the baseline guards and the stream share.
+pub(crate) fn refuse_cdc_text_declaration(
+    engine: Engine,
+    leg: CdcLeg<'_>,
+    detected: &[crate::types::TypeMapping],
+    overrides: &ColumnOverrides,
+) -> Result<()> {
+    let declared = match engine {
+        Engine::Postgres => server_text_declared(engine, detected, overrides),
+        Engine::Mssql => mssql_datetime_text_declared(detected, overrides),
+        _ => None,
+    };
+    if let Some(m) = declared {
+        return Err(crate::error::coded(
+            codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+            two_spellings_message(engine, leg, m),
+        ));
+    }
+    match (engine, leg, mssql_unread_text_declared(detected, overrides)) {
+        (Engine::Mssql, CdcLeg::Stream, Some(m)) => Err(crate::error::coded(
+            codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+            refusal_message(
+                Engine::Mssql,
+                &m.column_name,
+                &m.source_native_type,
+                &m.rivet_type,
+                &RivetType::Text,
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The refusal text for a text declaration over a column the two CDC legs write in two spellings: the column, its native type, the leg and the remedy.
+fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::TypeMapping) -> String {
+    let column = &m.column_name;
+    let native = match engine {
+        Engine::Mssql => mssql_native_label(&m.source_native_type),
+        _ => m.source_native_type.as_str(),
+    };
+    let who = match leg {
+        CdcLeg::Baseline(parent) => format!(
+            "export '{parent}': column '{column}' is declared text over a `{native}` column, which the baseline leg would deliver"
+        ),
+        CdcLeg::Stream => format!(
+            "cdc: column '{column}' is declared text over a `{native}` column, which a batch export delivers"
+        ),
+    };
+    let range = match (engine, m.source_native_type.as_str()) {
+        (Engine::Mssql, wire @ ("datetime2" | "datetimeoffsetn")) => format!(
+            "; if the column holds a value outside {}, declare `{column}: {}` instead, which delivers the full range at microseconds on both",
+            crate::types::NANOSECOND_RANGE,
+            if wire == "datetimeoffsetn" {
+                "timestamp_tz"
+            } else {
+                "timestamp"
+            }
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and the baseline and the stream both deliver the `{native}` column's own type{range}."
+    )
+}
+
+/// The name a SQL Server date-time column has in a refusal: the wire label the catalog reports, spelled as the DDL type.
+pub(crate) fn mssql_native_label(wire: &str) -> &str {
+    match wire {
+        "datetimeoffsetn" => "datetimeoffset",
+        "datetimen" => "datetime or smalldatetime",
+        "datetime4" => "smalldatetime",
+        other => other,
+    }
 }
 
 /// Whether `overrides` declares any column text, the only declaration a server-rendered column can conflict with.
@@ -485,6 +610,65 @@ mod tests {
         ColumnOverrides::from([(column.to_string(), t)])
     }
 
+    fn mapping(column: &str, native: &str, t: RivetType) -> crate::types::TypeMapping {
+        crate::types::TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(column, native, true),
+            t,
+        )
+    }
+
+    /// `mssql_unread_text_declared` names a date or uniqueidentifier column declared text, and no column on any other side of its three operands.
+    #[test]
+    fn mssql_unread_text_declared_is_a_date_or_uuid_declared_text_and_nothing_else() {
+        let date = mapping("d", "date", RivetType::Date);
+        let guid = mapping("g", "guid", RivetType::Uuid);
+        let float = mapping("f", "float8", RivetType::Float64);
+        let int = mapping("i", "intn", RivetType::Int32);
+        let named = |detected: &[crate::types::TypeMapping], declared: ColumnOverrides| {
+            mssql_unread_text_declared(detected, &declared).map(|m| m.column_name.clone())
+        };
+        assert_eq!(
+            named(std::slice::from_ref(&date), one("d", RivetType::Text)),
+            Some("d".to_string())
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&guid), one("g", RivetType::String)),
+            Some("g".to_string())
+        );
+        assert_eq!(
+            named(&[float.clone(), date.clone()], one("d", RivetType::Text)),
+            Some("d".to_string())
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&date), ColumnOverrides::new()),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&date), one("d", RivetType::Int64)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&guid), one("d", RivetType::Text)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&float), one("f", RivetType::Text)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&float), ColumnOverrides::new()),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&int), one("i", RivetType::Text)),
+            None
+        );
+        assert_eq!(
+            named(std::slice::from_ref(&int), ColumnOverrides::new()),
+            None
+        );
+    }
+
     #[test]
     fn postgres_reads_a_date_time_timestamp_or_array_as_text_and_nothing_wider() {
         let ts = |tz| RivetType::Timestamp {
@@ -535,6 +719,206 @@ mod tests {
             &RivetType::Date,
             &RivetType::String
         ));
+    }
+
+    fn decimal(precision: u8, scale: i8) -> RivetType {
+        RivetType::Decimal { precision, scale }
+    }
+
+    #[test]
+    fn text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes() {
+        let admitted = [
+            (Engine::Postgres, "bool", RivetType::Bool),
+            (Engine::Postgres, "int2", RivetType::Int16),
+            (Engine::Postgres, "int4", RivetType::Int32),
+            (Engine::Postgres, "int8", RivetType::Int64),
+            (Engine::Postgres, "oid", RivetType::Int64),
+            (Engine::Postgres, "rivet_posint", RivetType::Int32),
+            (Engine::Mssql, "bigint", RivetType::Int64),
+            (Engine::Mssql, "int", RivetType::Int32),
+            (Engine::Mssql, "smallint", RivetType::Int16),
+            (Engine::Mssql, "tinyint", RivetType::Int16),
+            (Engine::Mssql, "decimal", decimal(18, 4)),
+            (Engine::Mssql, "money", decimal(19, 4)),
+            (Engine::Mssql, "smallmoney", decimal(10, 4)),
+        ];
+        for (engine, native, src) in admitted {
+            for tgt in [RivetType::String, RivetType::Text] {
+                assert!(
+                    override_is_read(engine, native, &src, &tgt),
+                    "{engine:?} {native} {tgt:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_still_refused_over_the_columns_the_stream_spells_otherwise_and_the_neighbours_keep_their_verdict()
+     {
+        let time = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        let refused = [
+            (Engine::Postgres, "bytea", RivetType::Binary),
+            (Engine::Postgres, "float4", RivetType::Float32),
+            (Engine::Postgres, "float8", RivetType::Float64),
+            (Engine::Mssql, "bitn", RivetType::Bool),
+            (Engine::Mssql, "float8", RivetType::Float64),
+            (Engine::Mssql, "float4", RivetType::Float32),
+            (Engine::Mssql, "timen", time),
+            (Engine::Mssql, "bigbinary", RivetType::Binary),
+            (Engine::Mssql, "bigvarbin", RivetType::Binary),
+            (Engine::Mssql, "image", RivetType::Binary),
+        ];
+        for (engine, native, src) in refused {
+            assert!(
+                !override_is_read(engine, native, &src, &RivetType::String),
+                "{engine:?} {native}"
+            );
+        }
+        let neighbours = [
+            (
+                Engine::Postgres,
+                "int4",
+                RivetType::Int32,
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "int4",
+                RivetType::Int32,
+                RivetType::Float64,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "int4",
+                RivetType::Int32,
+                RivetType::Int64,
+                true,
+            ),
+            (
+                Engine::Postgres,
+                "bool",
+                RivetType::Bool,
+                RivetType::Int64,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "bool",
+                RivetType::Bool,
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Postgres,
+                "numeric",
+                decimal(18, 4),
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Postgres,
+                "numeric",
+                decimal(18, 4),
+                RivetType::Json,
+                true,
+            ),
+            (
+                Engine::Mssql,
+                "int",
+                RivetType::Int32,
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Mssql,
+                "int",
+                RivetType::Int32,
+                RivetType::Int64,
+                false,
+            ),
+            (Engine::Mssql, "int", RivetType::Int32, decimal(18, 4), true),
+            (
+                Engine::Mssql,
+                "bigint",
+                RivetType::Int64,
+                decimal(18, 4),
+                true,
+            ),
+            (
+                Engine::Mssql,
+                "decimal",
+                decimal(18, 4),
+                RivetType::Json,
+                false,
+            ),
+            (
+                Engine::Mssql,
+                "decimal",
+                decimal(18, 4),
+                RivetType::Float64,
+                false,
+            ),
+            (
+                Engine::Mssql,
+                "money",
+                decimal(19, 4),
+                RivetType::Float64,
+                true,
+            ),
+            (
+                Engine::Mssql,
+                "bitn",
+                RivetType::Bool,
+                RivetType::Int64,
+                false,
+            ),
+            (
+                Engine::Mysql,
+                "int",
+                RivetType::Int32,
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Mysql,
+                "decimal",
+                decimal(18, 4),
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Mysql,
+                "double",
+                RivetType::Float64,
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Oracle,
+                "number",
+                decimal(18, 4),
+                RivetType::String,
+                true,
+            ),
+            (
+                Engine::Oracle,
+                "binary_double",
+                RivetType::Float64,
+                RivetType::String,
+                true,
+            ),
+        ];
+        for (engine, native, src, tgt, read) in neighbours {
+            assert_eq!(
+                override_is_read(engine, native, &src, &tgt),
+                read,
+                "{engine:?} {native} -> {tgt:?}"
+            );
+        }
     }
 
     #[test]
@@ -799,7 +1183,7 @@ mod tests {
             Engine::Mssql,
             "int",
             &RivetType::Int32,
-            &RivetType::Text
+            &RivetType::Json
         ));
         assert!(!override_is_read(
             Engine::Oracle,
@@ -1124,7 +1508,7 @@ mod tests {
         ] {
             assert!(!named(Engine::Mssql, native, &src), "mssql {native}");
         }
-        assert!(!named(Engine::Postgres, "uuid", &RivetType::Uuid));
+        assert!(named(Engine::Postgres, "uuid", &RivetType::Uuid));
         assert!(named(Engine::Postgres, "interval", &RivetType::Interval));
         assert!(named(Engine::Mysql, "datetime", &us_stamp()));
         assert!(named(Engine::Oracle, "TIMESTAMP", &us_stamp()));
@@ -1133,7 +1517,6 @@ mod tests {
     #[test]
     fn a_json_refusal_over_a_never_json_type_without_the_text_remedy_says_remove_the_override() {
         for (engine, native, src) in [
-            (Engine::Postgres, "uuid", RivetType::Uuid),
             (Engine::Postgres, "date", RivetType::Date),
             (Engine::Mssql, "datetime2", us_stamp()),
             (
