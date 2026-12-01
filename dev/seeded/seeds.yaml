@@ -8123,3 +8123,20 @@ seeds:
         na: "a MongoDB field is read into its one `document` column; no server_text label migrates"
       oracle:
         na: "no Oracle server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+
+  - name: cdc-legacy-lob-delete-null
+    class: "a SQL Server CDC delete over a table with a `text`, `ntext` or `image` column is delivered with NULL in those cells, exit 0, for a value the source held: the change table keeps no value for these types on a delete row"
+    history: "found by the no_silent_null_cdc grid (SILENT_NULL x3 pairs, mssql); RED from this patch: the delete run exits 0 where RIVET_SOURCE_CDC_PREREQUISITE (exit 1) is the contract"
+    scope: source
+    engines:
+      mssql:
+        switch: cdc-legacy-lob-delete-null
+        cells: [mssql_cdc_update_and_delete_carry_full_types, mssql_cdc_column_added_via_new_capture_instance_is_captured, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
+      postgres:
+        na: "a PostgreSQL delete event carries the old row from the WAL (replica identity full) or its key; the nightly grid holds no SILENT_NULL entry for it and no change-table type keeps a value out of a delete row"
+      mysql:
+        na: "a MySQL delete carries the full before image from the binlog (or is refused as partial by code, partial_image_refusal); there is no change-table type that drops a value on a delete"
+      mongo:
+        na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete"
+      oracle:
+        na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"

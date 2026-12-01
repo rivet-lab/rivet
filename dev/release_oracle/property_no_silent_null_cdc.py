@@ -258,15 +258,19 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
     return counts
 
 
-def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None:
-    """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code; a format refusal is the format's, not the change stream's."""
-    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass or stop.code in nsn.TYPE_REFUSALS)):
+def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None, leg: str = "snapshot") -> Result | None:
+    """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code, and a `cdc_delete` code stops every leg of the stream run, which carries the delete; a format refusal is the format's, not the change stream's."""
+    if u.target != "none" or c.cdc is None:
         return stop
-    if c.cdc.kind == te.REFUSE:
+    want = te.Verdict(te.REFUSE, code=c.cdc_delete) if c.cdc_delete and leg != "snapshot" else c.cdc
+    split = want.kind == te.REFUSE and stop is not None and stop.klass == nsn.SPLIT and stop.verdict == REFUSED
+    if stop is not None and ((stop.klass and not split) or stop.code in nsn.TYPE_REFUSALS):
+        return stop
+    if want.kind == te.REFUSE:
         if stop is None:
-            return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg delivered")
-        if stop.code != c.cdc.code:
-            return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg stopped with [{stop.code}]", stop.code)
+            return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg delivered")
+        if stop.code != want.code:
+            return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg stopped with [{stop.code}]", stop.code)
         return stop
     if stop is not None and not (c.refuses is not None and stop.code == c.refuses.code):
         return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: exact`, the leg stopped with [{stop.code}]: {stop.detail}"[:300], stop.code)
@@ -318,7 +322,7 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             cell = f"{engine}/{c.native}->{u.target}/cdc-{leg}{tag}/{u.fmt}"
             p, check = runs.get(leg_run(leg)), checks.get(leg_run(leg), checks.get("snapshot"))
             stop = nsn.grade_stop(cell, p, check, c.name) if p is not None else Result(cell, REFUSED, NOT_GRADED, "the run of this leg never started")
-            stop = judge_stop(c, u, cell, stop)
+            stop = judge_stop(c, u, cell, stop, leg)
             if stop:
                 out.append(stop)
                 continue
@@ -417,8 +421,8 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
 
 
 def stops_alone(c: Col) -> bool:
-    """Whether the ledger says a run holding column c stops: the change stream refuses it (`cdc: refuse:CODE`) or its snapshot export is refused as batch refuses it (`refuses`)."""
-    return c.refuses is not None or (c.cdc is not None and c.cdc.kind == te.REFUSE)
+    """Whether the ledger says a run holding column c stops: the change stream refuses it (`cdc: refuse:CODE`, or `cdc_delete` on the stream run's delete) or its snapshot export is refused as batch refuses it (`refuses`)."""
+    return c.refuses is not None or bool(c.cdc_delete) or (c.cdc is not None and c.cdc.kind == te.REFUSE)
 
 
 def groups(cols: list[Col]) -> list[list[Col]]:
@@ -791,6 +795,16 @@ def self_test() -> None:
     assert judge_stop(batch_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "batch's refusal names another code"
     assert judge_stop(gone_c, none, "cell", None).klass == CDC_DIFFERS, "the ledger says refuse, the leg delivered"
     assert judge_stop(gone_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "the ledger names another code"
+    lob_c = Col("l00", "TEXT", "Utf8", "text", ("'a'",), cdc=te.EXACT_V, cdc_delete="RIVET_X")
+    assert [[c.name for c in g] for g in groups([exact_c, lob_c, exact_c])] == [["e00", "e00"], ["l00"]], "a column whose delete refuses is its own round"
+    assert judge_stop(lob_c, none, "cell", None, "snapshot") is None and judge_stop(lob_c, none, "cell", stop, "snapshot").klass == CDC_DIFFERS, "the snapshot leg of a cdc_delete column is exact"
+    assert all(judge_stop(lob_c, none, "cell", stop, leg) is stop for leg in ("insert", "update", "delete")), "the stream run carries the delete, so its legs stop with the code"
+    assert all(judge_stop(lob_c, none, "cell", None, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a delete that delivers where the ledger says it refuses"
+    assert judge_stop(lob_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y"), "delete").klass == CDC_DIFFERS, "the delete refuses with another code"
+    split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
+    assert all(judge_stop(lob_c, none, "cell", split_x, leg) is split_x for leg in ("insert", "update", "delete")), "a check/run split with the ledger's code stays the accepted split"
+    assert all(judge_stop(lob_c, none, "cell", split_y, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a split with another code than the ledger's is no longer absorbed by the split class"
+    assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS and judge_stop(exact_c, none, "cell", split_y) is split_y, "an exact column's split is unchanged"
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
