@@ -177,6 +177,7 @@ const CASES: &[Case] = &[
 const D: &str = "delivered the text";
 const U: &str = "refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
 const N: &str = "DELIVERED non-JSON text, exit 0";
+const W: &str = "refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const NA: &str = "-";
 
 /// Pinned outcome per case in `CASES` order: MySQL, PostgreSQL, SQL Server, Oracle.
@@ -190,7 +191,7 @@ const EXPECTED: [[&str; 4]; 10] = [
     [U, U, U, U],
     [U, NA, NA, NA],
     [D, NA, NA, NA],
-    [U, NA, NA, NA],
+    [W, NA, NA, NA],
 ];
 
 /// What a run of `case` did, graded against the text inserted: delivered as it was, refused by code with no part written, or a delivery that is not the source.
