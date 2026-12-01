@@ -181,8 +181,8 @@ def server_text_graded(engine: str, delivery: str) -> bool:
 
 
 def server_text_of(url: str, table: str, column: str, n_rows: int) -> list[str | None] | None:
-    """The source's own text of each seeded value by id (PostgreSQL `::text`), the expectation of a column delivered as server text; None when unreadable."""
-    p = cdc._psql(url, "-Atc", f"SELECT id, {column}::text IS NULL, {column}::text FROM {table} ORDER BY id")
+    """The source's own output text of each seeded value by id (PostgreSQL `format('%s')`, which keeps an inet's host form where `::text` adds `/32`), the expectation of a column delivered as server text; None when unreadable."""
+    p = cdc._psql(url, "-Atc", f"SELECT id, {column} IS NULL, format('%s', {column}) FROM {table} ORDER BY id")
     rows = [line.split("|", 2) for line in p.out.splitlines() if line.strip()] if p.ok else []
     if len(rows) != n_rows or any(len(r) != 3 for r in rows):
         return None
