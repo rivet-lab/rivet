@@ -113,7 +113,7 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
     if reachable {
         let rel = container.trim_start_matches("/work/");
         let cj = clickhouse_run_sql_json(&format!(
-            "SELECT toString(amount) AS amount, toString(n) AS n, meta FROM file('{rel}/*.parquet', 'Parquet') WHERE id = 1"
+            "SELECT toString(amount) AS amount, toString(n) AS n, toString(meta) AS meta FROM file('{rel}/*.parquet', 'Parquet') WHERE id = 1"
         ));
         assert_eq!(
             cj[0]["amount"].as_str().unwrap(),
