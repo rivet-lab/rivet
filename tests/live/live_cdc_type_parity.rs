@@ -203,7 +203,7 @@ fn split_lists(lg: Ledger) -> (Ledger, Vec<Row>) {
 fn assert_null_list_refused(w: &Warehouse) {
     let out = w
         .rig
-        .load_args_env(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+        .load_args_env(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert_refused(
         &out,
         Refused::by_code("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE", 5),
@@ -360,7 +360,7 @@ fn capture(st: &Stand) {
 fn load(st: &Stand) {
     if let Some(w) = &st.warehouse {
         w.rig
-            .load_ok(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+            .load_ok(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
         if !w.changes {
             w.lower_view();
         }
@@ -376,8 +376,9 @@ fn clickhouse_relation(sql: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect();
+    let addr = clickhouse_http_addr_from_duckdb();
     format!(
-        "read_parquet('http://{CLICKHOUSE_USER}:{CLICKHOUSE_PASSWORD}@clickhouse:8123/\
+        "read_parquet('http://{CLICKHOUSE_USER}:{CLICKHOUSE_PASSWORD}@{addr}/\
          ?output_format_parquet_string_as_string=0&query={q}')"
     )
 }

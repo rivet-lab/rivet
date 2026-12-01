@@ -138,6 +138,7 @@ class Col:
     edges: tuple = ()
     refuses: object = None
     cdc: object = None
+    cdc_delete: str = ""
 
 
 FLOAT4_NATIVE = {"mysql": r"FLOAT(\(\d+,\d+\))?( UNSIGNED)?", "mssql": "REAL", "postgres": "REAL|FLOAT4", "oracle": "BINARY_FLOAT"}
@@ -220,7 +221,7 @@ def row_cols(engine: str, i: int, r: dict) -> Col:
         raise ValueError(f"row {r['native_type']}: edge {cut} refuses on the change stream; the CDC grid grades a refusal per column, `cdc: refuse:CODE` on the row")
     lits = list(dict.fromkeys([*r["sample"], *(e.lit for e in edges if whole or (not e.solo and e.x.kind in (te.EXACT, te.NULL)))]))
     by_lit = {e.lit: e for e in edges}
-    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None)
+    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, te.row_cdc_delete(r) if delivery else "")
 
 
 def columns(engine: str) -> list[Col]:

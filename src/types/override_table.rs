@@ -239,20 +239,37 @@ pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
     is_never_json(kind_of(t))
 }
 
+/// Whether a native type is `xml` or an Oracle `xmltype`.
+fn is_xml_native(native: &str) -> bool {
+    matches!(native.to_ascii_lowercase().as_str(), "xml" | "xmltype")
+}
+
+/// Whether a column of `engine` declared `native` is an XML document: PostgreSQL `xml`, or an Oracle XMLTYPE, which the driver names `object` once re-read as text.
+fn is_xml_document(engine: Engine, native: &str) -> bool {
+    match engine {
+        Engine::Postgres => is_xml_native(native),
+        Engine::Oracle => is_xml_native(native) || native.eq_ignore_ascii_case("object"),
+        _ => false,
+    }
+}
+
 /// Whether a native type is `xml`, a CLR UDT (hex of its bytes) or `sql_variant` (whole: it holds any base type), refused by type, whatever the value.
 fn is_opaque_text_native(native: &str) -> bool {
     native_class(native) == Native::OpaqueText
 }
 
-/// Whether a column read as `t` under native type `native` delivers text that is never JSON.
-fn is_never_json_column(native: &str, t: &RivetType) -> bool {
-    is_never_json_type(t) || is_opaque_text_native(native)
+/// Whether a column of `engine` read as `t` under native type `native` delivers text that is never JSON.
+fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
+    is_never_json_type(t) || is_opaque_text_native(native) || is_xml_document(engine, native)
 }
 
-/// Whether a column mapping delivers text that is never JSON: a never-JSON type, an `xml`, UDT or `sql_variant`, or a MySQL `TIME` delivered as duration text.
+/// Whether a json override over this column mapping is the table's pair on the CDC legs: a never-JSON type, an `xml`, UDT, `sql_variant` or XMLTYPE, bytes, or a MySQL `TIME` delivered as duration text.
 pub(crate) fn is_never_json_mapping(m: &super::TypeMapping) -> bool {
     is_never_json_type(&m.rivet_type)
         || is_opaque_text_native(&m.source_native_type)
+        || is_xml_native(&m.source_native_type)
+        || m.rivet_type == RivetType::Binary
+            && seeded!("json-override-skips-bytes-routing", false, true)
         || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
 }
 
@@ -264,10 +281,16 @@ pub(crate) fn override_is_read(
     tgt: &RivetType,
 ) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
-    let native = native_class(native);
+    let class = native_class(native);
     let spatial = engine == Engine::Mysql
-        && native == Native::Spatial
+        && class == Native::Spatial
         && seeded!("mysql-spatial-override-raw-bytes", false, true);
+    if t == Json
+        && is_xml_document(engine, native)
+        && seeded!("json-override-over-xml-read", false, true)
+    {
+        return false;
+    }
     if src == tgt
         || s == Unsupported && engine != Engine::Postgres && !spatial
         || s == t && !matches!(s, Dec)
@@ -296,10 +319,10 @@ pub(crate) fn override_is_read(
         return false;
     }
     match engine {
-        Engine::Mysql => mysql_reads(native, s, t),
+        Engine::Mysql => mysql_reads(class, s, t),
         Engine::Postgres => postgres_reads(s, t),
-        Engine::Mssql => mssql_reads(native, s, t),
-        Engine::Oracle => oracle_reads(native, s, t),
+        Engine::Mssql => mssql_reads(class, s, t),
+        Engine::Oracle => oracle_reads(class, s, t),
         Engine::Mongo => s == Json && t == Text,
     }
 }
@@ -526,7 +549,7 @@ pub fn refusal_message(
                 .to_string()
         }
         RivetType::Json
-            if is_never_json_column(native, detected)
+            if is_never_json_column(engine, native, detected)
                 && override_is_read(engine, native, detected, &RivetType::Text)
                 && seeded!(
                     "json-override-text-remedy-ignores-cdc-leg",
@@ -545,7 +568,7 @@ pub fn refusal_message(
     };
     let consequence = if spatial {
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
-    } else if matches!(target, RivetType::Json) && is_never_json_column(native, detected) {
+    } else if matches!(target, RivetType::Json) && is_never_json_column(engine, native, detected) {
         "and its text is never JSON"
     } else {
         "and writing it as NULL would lose every value"
@@ -1287,6 +1310,115 @@ mod tests {
     }
 
     #[test]
+    fn an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text() {
+        let xml = |native: &str| RivetType::Unsupported {
+            native_type: native.into(),
+            reason: "no mapping".into(),
+        };
+        for (engine, native) in [
+            (Engine::Postgres, "xml"),
+            (Engine::Oracle, "xmltype"),
+            (Engine::Oracle, "XMLTYPE"),
+            (Engine::Oracle, "object"),
+        ] {
+            let src = xml(native);
+            assert!(
+                !override_is_read(engine, native, &src, &RivetType::Json),
+                "{engine:?} {native} -> json"
+            );
+            assert!(
+                override_is_read(engine, native, &src, &RivetType::Text),
+                "{engine:?} {native} -> text"
+            );
+        }
+        assert!(
+            !override_is_read(
+                Engine::Oracle,
+                "object",
+                &RivetType::String,
+                &RivetType::Json
+            ),
+            "an Oracle XMLTYPE re-read as text is still an XML document"
+        );
+        assert!(
+            override_is_read(Engine::Oracle, "clob", &RivetType::String, &RivetType::Json),
+            "an Oracle CLOB is not an XML document"
+        );
+    }
+
+    #[test]
+    fn an_xml_refusal_names_the_text_remedy_and_says_its_text_is_never_json() {
+        for (engine, native) in [(Engine::Postgres, "xml"), (Engine::Oracle, "xmltype")] {
+            let src = RivetType::Unsupported {
+                native_type: native.into(),
+                reason: "no mapping".into(),
+            };
+            let said = refusal_message(engine, "doc", native, &src, &RivetType::Json);
+            assert!(
+                said.ends_with(
+                    "and its text is never JSON. Instead: declare `doc: text` to deliver the column as text, or remove the override."
+                ),
+                "{engine:?}: {said}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pairs_next_to_an_xml_document_keep_the_answer_main_gave() {
+        let text_like = [
+            (Engine::Postgres, "text", RivetType::Text),
+            (Engine::Postgres, "varchar", RivetType::String),
+            (Engine::Postgres, "jsonb", RivetType::Json),
+            (Engine::Mssql, "nvarchar", RivetType::String),
+            (Engine::Oracle, "clob", RivetType::Text),
+            (Engine::Oracle, "varchar2", RivetType::String),
+            (Engine::Mysql, "longtext", RivetType::Text),
+        ];
+        for (engine, native, src) in text_like {
+            assert!(
+                override_is_read(engine, native, &src, &RivetType::Json),
+                "{engine:?} {native} -> json"
+            );
+        }
+    }
+
+    #[test]
+    fn a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs() {
+        let mapping = |native: &str, t: RivetType| {
+            crate::types::TypeMapping::from_source(
+                &crate::types::SourceColumn::simple("v", native.to_string(), true),
+                t,
+            )
+        };
+        let unsupported = RivetType::Unsupported {
+            native_type: "xml".into(),
+            reason: "no mapping".into(),
+        };
+        for (native, t) in [
+            ("xml", unsupported.clone()),
+            ("XMLTYPE", unsupported),
+            ("bytea", RivetType::Binary),
+            ("varbinary", RivetType::Binary),
+        ] {
+            assert!(is_never_json_mapping(&mapping(native, t)), "{native}");
+        }
+        for (native, t) in [
+            ("text", RivetType::Text),
+            ("int4", RivetType::Int32),
+            (
+                "numeric",
+                RivetType::Decimal {
+                    precision: 10,
+                    scale: 2,
+                },
+            ),
+            ("jsonb", RivetType::Json),
+        ] {
+            assert!(!is_never_json_mapping(&mapping(native, t)), "{native}");
+        }
+    }
+
+    #[test]
     fn sql_server_refuses_json_over_xml_a_clr_udt_and_a_sql_variant_and_names_the_text_remedy() {
         for native in ["xml", "udt", "ssvariant", "XML", "Udt"] {
             let src = RivetType::String;
@@ -1322,6 +1454,9 @@ mod tests {
         }
         for engine in [Engine::Postgres, Engine::Mysql, Engine::Oracle] {
             for native in ["xml", "udt", "ssvariant"] {
+                if native == "xml" && matches!(engine, Engine::Postgres | Engine::Oracle) {
+                    continue;
+                }
                 assert_eq!(
                     override_is_read(engine, native, &RivetType::String, &RivetType::Json),
                     override_is_read(engine, "text", &RivetType::String, &RivetType::Json),
