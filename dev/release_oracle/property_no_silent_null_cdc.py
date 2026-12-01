@@ -260,9 +260,12 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
 
 def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None, leg: str = "snapshot") -> Result | None:
     """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code, and a `cdc_delete` code stops every leg of the stream run, which carries the delete; a format refusal is the format's, not the change stream's."""
-    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass or stop.code in nsn.TYPE_REFUSALS)):
+    if u.target != "none" or c.cdc is None:
         return stop
     want = te.Verdict(te.REFUSE, code=c.cdc_delete) if c.cdc_delete and leg != "snapshot" else c.cdc
+    split = want.kind == te.REFUSE and stop is not None and stop.klass == nsn.SPLIT and stop.verdict == REFUSED
+    if stop is not None and ((stop.klass and not split) or stop.code in nsn.TYPE_REFUSALS):
+        return stop
     if want.kind == te.REFUSE:
         if stop is None:
             return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg delivered")
@@ -798,6 +801,10 @@ def self_test() -> None:
     assert all(judge_stop(lob_c, none, "cell", stop, leg) is stop for leg in ("insert", "update", "delete")), "the stream run carries the delete, so its legs stop with the code"
     assert all(judge_stop(lob_c, none, "cell", None, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a delete that delivers where the ledger says it refuses"
     assert judge_stop(lob_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y"), "delete").klass == CDC_DIFFERS, "the delete refuses with another code"
+    split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
+    assert all(judge_stop(lob_c, none, "cell", split_x, leg) is split_x for leg in ("insert", "update", "delete")), "a check/run split with the ledger's code stays the accepted split"
+    assert all(judge_stop(lob_c, none, "cell", split_y, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a split with another code than the ledger's is no longer absorbed by the split class"
+    assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS and judge_stop(exact_c, none, "cell", split_y) is split_y, "an exact column's split is unchanged"
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
