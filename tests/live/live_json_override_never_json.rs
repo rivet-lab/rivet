@@ -15,6 +15,7 @@ pub(crate) enum Eng {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Expect {
     NeverJson,
+    NeverJsonThenTextDelivers(&'static str),
     NeverJsonCdcSplit,
     Refused,
     RefusedByType,
@@ -252,7 +253,7 @@ pub(crate) const CASES: &[Case] = &[
         "xmltype",
         "XMLTYPE",
         "XMLTYPE('<a>1</a>')",
-        NeverJson,
+        NeverJsonThenTextDelivers("<a>1</a>"),
     ),
     c(Oracle, "number", "NUMBER(10,2)", "12.5", Json),
     c(Oracle, "integer", "NUMBER(10)", "7", Json),
@@ -417,19 +418,46 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             _ => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
-            NeverJson => said.contains(&remedy) && said.contains("its text is never JSON"),
+            NeverJson | NeverJsonThenTextDelivers(_) => {
+                said.contains(&remedy) && said.contains("its text is never JSON")
+            }
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused | RefusedByType => !said.contains(&remedy),
             Json | Verbatim(_) | VerbatimOnBatch(_) => true,
         };
-        if line != want || !remedy_ok {
+        let undelivered = match case.expect {
+            NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
+            _ => None,
+        };
+        if line != want || !remedy_ok || undelivered.is_some() {
             bad.push(format!(
-                "{} | {:?}: {line} | check said: {said}",
+                "{} | {:?}: {line} | check said: {said} | {undelivered:?}",
                 case.label, case.expect
             ));
         }
     }
     bad
+}
+
+/// The column of `case` declared `text` runs green and delivers the document `doc` the source holds.
+fn the_text_remedy_delivers(case: &Case, doc: &str) -> Result<(), String> {
+    let eng = case.eng;
+    let (table, _guard) = eng.table(case.ty, case.lit)?;
+    let rig =
+        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: text}}", eng.col()));
+    let ran = rig.run();
+    if !ran.status.success() {
+        return Err(format!("the text remedy was refused {}", said_code(&ran)));
+    }
+    let got: Vec<String> = dir_parquet_display(&rig.out_dir(), eng.col())
+        .into_iter()
+        .flatten()
+        .collect();
+    if got.iter().any(|v| v.contains(doc)) {
+        Ok(())
+    } else {
+        Err(format!("the text remedy delivered no {doc}: {got:?}"))
+    }
 }
 
 #[test]
@@ -528,7 +556,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
             Json | VerbatimOnBatch(_) => (DELIVERED.to_string(), true),
             Verbatim(text) => (verbatim(text), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
-            NeverJson | NeverJsonCdcSplit => {
+            NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
                 (REFUSED.to_string(), said.contains("its text is never JSON"))
             }
             Refused if eng == Eng::Mysql => (

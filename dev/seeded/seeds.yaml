@@ -7836,7 +7836,7 @@ seeds:
       mongo:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, a_json_override_over_an_xmltype_is_refused_on_batch_and_the_text_remedy_delivers_the_document_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
   - name: json-override-skips-bytes-routing
     class: "a json override over a PostgreSQL bytea column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
     history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
@@ -7848,7 +7848,7 @@ seeds:
       mysql:
         na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
       mssql:
-        cells: [a_json_override_over_a_binary_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
       mongo:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:

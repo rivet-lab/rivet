@@ -588,21 +588,22 @@ fn apply_the_remedy(rig: &mut Rig, column: &str, text: bool) {
 #[ignore = "live: requires docker compose mssql (CDC)"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
+    let make = |tag: &str, ty: &str, snap: bool| {
+        CdcScenario::mssql_with(
+            &format!("cdcj_{tag}_ms"),
+            &format!("id BIGINT PRIMARY KEY, v {ty}"),
+            move |r, t| {
+                let r = r.repoint(&format!("dbo.{t}"));
+                if snap {
+                    declare(r.cdc_line("initial: snapshot"), "v", "json")
+                } else {
+                    r
+                }
+            },
+        )
+    };
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
-        |tag, ty, snap| {
-            CdcScenario::mssql_with(
-                &format!("cdcj_{tag}_ms"),
-                &format!("id BIGINT PRIMARY KEY, v {ty}"),
-                move |r, t| {
-                    let r = r.repoint(&format!("dbo.{t}"));
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "json")
-                    } else {
-                        r
-                    }
-                },
-            )
-        },
+        make,
         "v",
         &[
             ("DATETIME2", "'1999-01-02 03:04:05'", "1999-01-02", false),
@@ -638,27 +639,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
         true,
         |t| format!("dbo.{t}"),
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_json_override_over_a_binary_column_is_refused_alike_on_every_leg_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
-        |tag, ty, snap| {
-            CdcScenario::mssql_with(
-                &format!("cdcj_{tag}_msb"),
-                &format!("id BIGINT PRIMARY KEY, v {ty}"),
-                move |r, t| {
-                    let r = r.repoint(&format!("dbo.{t}"));
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "json")
-                    } else {
-                        r
-                    }
-                },
-            )
-        },
+        |tag, ty, snap| make(&format!("b{tag}"), ty, snap),
         "v",
         &[
             ("VARBINARY(8)", "0x01020304", "01020304", false),
@@ -777,57 +759,15 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
         true,
         str::to_string,
     );
+    a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable();
 }
 
 #[cfg(feature = "oracle")]
 const XMLTYPE_DOCUMENT: &str = "<a>1</a>";
 
+/// A CDC export of a table holding an XMLTYPE column stops UNSUPPORTED on the snapshot and the stream leg whatever `columns:` declares, and delivers no part.
 #[cfg(feature = "oracle")]
-fn an_xmltype_table(label: &str) -> OracleTable {
-    let t = OracleTable::create(label, "id NUMBER(18) PRIMARY KEY, v XMLTYPE");
-    ora_exec(&format!(
-        "INSERT INTO {} (id, v) VALUES (1, XMLTYPE('{XMLTYPE_DOCUMENT}'))",
-        t.name()
-    ));
-    t
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_json_override_over_an_xmltype_is_refused_on_batch_and_the_text_remedy_delivers_the_document_oracle()
- {
-    require_alive(LiveService::Oracle);
-    let t = an_xmltype_table("cdcj_xb_or");
-    let rig = |declared: &str| {
-        readback_only(Rig::oracle_batch(t.name()))
-            .duckdb_oracle()
-            .export_line(&format!("columns: {{V: {declared}}}"))
-    };
-    let json = rig("json");
-    let name = json.export_name().to_string();
-    let said = check_and_run_refuse_alike_of(&json, &name, WIRE);
-    assert!(said.contains("its text is never JSON"), "{said}");
-    let text = "declare `V: text` to deliver the column as text";
-    assert!(said.contains(text), "{said}");
-    let remedy = rig("text");
-    remedy.run_ok();
-    let delivered: Vec<String> = dir_parquet_display(&remedy.out_dir(), "V")
-        .into_iter()
-        .flatten()
-        .collect();
-    assert!(
-        delivered.iter().any(|v| v.contains(XMLTYPE_DOCUMENT)),
-        "the text remedy ran green and delivered no {XMLTYPE_DOCUMENT}: {delivered:?}"
-    );
-    assert_eq!(duckdb_parquet_rows(remedy.oracle_dir()), 1);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
-fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     let unsupported = Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
     let scenario = |tag: &str, snapshot_as: Option<&'static str>| {
         let mut scn = CdcScenario::oracle_cols_with(
@@ -849,17 +789,14 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable_oracle() {
         assert_refused(&run, unsupported);
         let said = String::from_utf8_lossy(&run.stderr).into_owned();
         assert!(said.contains("V XMLTYPE"), "{tag}: {said}");
-        assert_eq!(
-            duckdb_parquet_rows(rig.oracle_dir()),
-            0,
-            "{tag}: a refused run delivered rows"
+        assert!(
+            files_with_extension(&rig.out_dir(), "parquet").is_empty(),
+            "{tag}: a refused run left a part"
         );
     };
     let mut snap = scenario("snapjson", Some("json"));
     let name = snap.rig.export_name().to_string();
-    snap.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(
-        readback_only(snap.rig).duckdb_oracle(),
-    );
+    snap.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(snap.rig));
     run_refuses(&snap.rig, &name, "snapshot, json");
     let checked = snap.rig.cli(&["check", "--export", &name]);
     assert_refused(&checked, WIRE);
@@ -872,6 +809,6 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable_oracle() {
                 .amend_export_lines(&["columns:", &format!("  V: \"{d}\"")]);
         }
         let name = scn.rig.export_name().to_string();
-        run_refuses(&readback_only(scn.rig).duckdb_oracle(), &name, tag);
+        run_refuses(&readback_only(scn.rig), &name, tag);
     }
 }
