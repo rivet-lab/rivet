@@ -2427,7 +2427,7 @@ seeds:
       mysql:
         na: "there is no capture instance; the binlog is the log"
       mssql:
-        cells: [doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql, "lib:an_instance_without_a_floor_is_classified_by_catalog_and_permission"]
+        cells: [doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql, "lib:an_ask_row_is_read_into_the_state_the_catalog_and_the_rights_say"]
       mongo:
         na: "a MongoDB change stream has no capture instance"
       oracle:
@@ -2444,7 +2444,7 @@ seeds:
       mysql:
         na: "there is no capture instance; the binlog is the log"
       mssql:
-        cells: [a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql, "lib:mssql_an_unreadable_instance_names_the_permission_not_the_capture_job"]
+        cells: [a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql, "lib:an_ask_row_is_read_into_the_state_the_catalog_and_the_rights_say"]
       mongo:
         na: "a MongoDB change stream has no capture instance"
       oracle:

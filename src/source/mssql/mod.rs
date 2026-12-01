@@ -1035,6 +1035,28 @@ fn classify_instance(min: Option<String>, exists: bool, readable: bool) -> Insta
     }
 }
 
+/// The state one minimum-LSN ask reads: the floor text, the catalog row count and the login's readable flag.
+fn instance_state_of_row(
+    min_text: Option<&str>,
+    catalog_rows: Option<i32>,
+    readable: Option<i32>,
+) -> InstanceState {
+    let min = min_text
+        .map(str::to_string)
+        .filter(|s| s.trim_start_matches("0x").chars().any(|c| c != '0'));
+    let exists = catalog_rows.is_some_and(|n| n > 0);
+    let readable = seeded!(
+        "mssql-doctor-reads-an-unreadable-instance-as-unscanned",
+        true,
+        readable == Some(1)
+    );
+    seeded!(
+        "mssql-doctor-reads-an-unscanned-instance-as-missing",
+        classify_instance(min.clone(), min.is_some(), readable),
+        classify_instance(min, exists, readable)
+    )
+}
+
 const MIN_LSN_ASKS: u32 = 20;
 const MIN_LSN_ASK_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -1060,20 +1082,10 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
         let Some(row) = client.query(sql.as_str(), &[&ci]).await?.into_row().await? else {
             break;
         };
-        let min = row
-            .get::<&str, _>(0)
-            .map(str::to_string)
-            .filter(|s| s.trim_start_matches("0x").chars().any(|c| c != '0'));
-        let exists = row.get::<i32, _>(1).is_some_and(|n| n > 0);
-        let readable = seeded!(
-            "mssql-doctor-reads-an-unreadable-instance-as-unscanned",
-            true,
-            row.get::<i32, _>(2) == Some(1)
-        );
-        state = seeded!(
-            "mssql-doctor-reads-an-unscanned-instance-as-missing",
-            classify_instance(min.clone(), min.is_some(), readable),
-            classify_instance(min, exists, readable)
+        state = instance_state_of_row(
+            row.get::<&str, _>(0),
+            row.get::<i32, _>(1),
+            row.get::<i32, _>(2),
         );
         if state != InstanceState::Unscanned || ask + 1 == MIN_LSN_ASKS {
             break;
@@ -1458,6 +1470,24 @@ mod tests {
         );
         assert_eq!(
             classify_instance(None, true, true),
+            InstanceState::Unscanned
+        );
+    }
+
+    /// One minimum-LSN ask reads a zero or NULL floor by the catalog row and the login's rights, never by the floor alone.
+    #[test]
+    fn an_ask_row_is_read_into_the_state_the_catalog_and_the_rights_say() {
+        use super::{InstanceState, instance_state_of_row as read};
+        assert_eq!(
+            read(Some("0x0000002800"), Some(1), Some(1)),
+            InstanceState::Floor("0x0000002800".into())
+        );
+        assert_eq!(read(None, Some(0), Some(1)), InstanceState::Missing);
+        assert_eq!(read(None, Some(1), Some(0)), InstanceState::Unreadable);
+        assert_eq!(read(None, Some(1), None), InstanceState::Unreadable);
+        assert_eq!(read(None, Some(1), Some(1)), InstanceState::Unscanned);
+        assert_eq!(
+            read(Some("0x0000000000"), Some(1), Some(1)),
             InstanceState::Unscanned
         );
     }
