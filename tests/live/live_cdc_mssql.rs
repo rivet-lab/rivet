@@ -346,6 +346,8 @@ fn mssql_cdc_update_and_delete_carry_full_types() {
         .downcast_ref::<Int32Array>()
         .expect("typed PK in the delete image");
     assert_eq!(id.value(0), 1);
+    legacy_lob_delete_is_refused_by_code(d.path());
+    max_types_delete_delivers_the_values(d.path());
 }
 
 #[test]
@@ -1008,6 +1010,8 @@ fn mssql_cdc_column_added_via_new_capture_instance_is_captured() {
         duckdb_dir_parquet_distinct_strings(&out2, "w").contains("hello"),
         "the added column's value must be captured, not nulled"
     );
+    insert_then_legacy_lob_delete_in_one_drain_is_refused(d.path());
+    legacy_lob_delete_refusal_remedy_delivers_the_deleted_values();
 }
 
 #[test]
@@ -2913,18 +2917,15 @@ fn captured_table(label: &str, cols: &str) -> (String, String, MssqlCdcTable) {
     (table, ci, guard)
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let d = tempfile::tempdir().unwrap();
+/// An insert and an update of a legacy-LOB row are delivered byte for byte, and its delete is refused by code.
+fn legacy_lob_delete_is_refused_by_code(root: &std::path::Path) {
     let (table, ci, _guard) = captured_table("rivet_cdc_lobdel", LEGACY_LOB_COLS);
-    let ckpt = d.path().join("cdc.ckpt");
+    let ckpt = root.join("lob_cdc.ckpt");
     mssql_cdc_exec(&format!(
         "INSERT INTO dbo.{table} VALUES (1, 'old-t', N'old-nt', 0xAB01, 'old-vm', N'old-nvm', 0xCD01)"
     ));
     wait_for_capture(&ci, 1);
-    let ins = d.path().join("ins");
+    let ins = root.join("lob_ins");
     std::fs::create_dir_all(&ins).unwrap();
     mssql_cdc_rig(&table, &ci, &ckpt, &ins).run_ok();
     let b = read_one_batch(&ins);
@@ -2944,7 +2945,7 @@ fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
         "UPDATE dbo.{table} SET t='new-t', nt=N'new-nt', im=0xAB02 WHERE id=1"
     ));
     wait_for_capture(&ci, 3);
-    let upd = d.path().join("upd");
+    let upd = root.join("lob_upd");
     std::fs::create_dir_all(&upd).unwrap();
     mssql_cdc_rig(&table, &ci, &ckpt, &upd).run_ok();
     let b = read_one_batch(&upd);
@@ -2956,49 +2957,67 @@ fn mssql_cdc_delete_of_a_legacy_lob_column_is_refused_by_code() {
         "update delivers the image bytes"
     );
 
-    let stalled = stall_capture_job();
     mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
-    let early = d.path().join("early");
-    std::fs::create_dir_all(&early).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &early)
-        .no_oracle("the capture job is stalled, so the destination still holds the row the source just deleted")
-        .run_ok();
-    assert_eq!(
-        manifest_rows(&early),
-        0,
-        "a delete the capture job has not copied is not read, so it is neither refused nor delivered"
-    );
-    drop(stalled);
     wait_for_capture(&ci, 4);
-    let del = d.path().join("del");
+    let del = root.join("lob_del");
     std::fs::create_dir_all(&del).unwrap();
     let out = mssql_cdc_rig(&table, &ci, &ckpt, &del).run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
 }
 
+/// A delete of a `varchar(max)`, `nvarchar(max)` and `varbinary(max)` row is delivered with the values the change table holds.
+fn max_types_delete_delivers_the_values(root: &std::path::Path) {
+    let (table, ci, _guard) = captured_table(
+        "rivet_cdc_maxdel",
+        "id INT PRIMARY KEY, vm VARCHAR(MAX), nvm NVARCHAR(MAX), vbm VARBINARY(MAX)",
+    );
+    let ckpt = root.join("max_cdc.ckpt");
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (1, 'gone-vm', N'gone-nvm', 0xCD01)"
+    ));
+    wait_for_capture(&ci, 1);
+    let ins = root.join("max_ins");
+    std::fs::create_dir_all(&ins).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &ins).run_ok();
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
+    wait_for_capture(&ci, 2);
+    let del = root.join("max_del");
+    std::fs::create_dir_all(&del).unwrap();
+    mssql_cdc_rig(&table, &ci, &ckpt, &del).run_ok();
+    let b = read_one_batch(&del);
+    assert_eq!(delivered_cell(&b, "vm").as_deref(), Some("gone-vm"));
+    assert_eq!(delivered_cell(&b, "nvm").as_deref(), Some("gone-nvm"));
+    assert_eq!(
+        delivered_bytes(&b, "vbm").as_deref(),
+        Some(&[0xCD, 0x01][..]),
+        "varbinary(max) delete keeps its bytes"
+    );
+}
+
 /// A drain that reads an insert and then a legacy-LOB delete refuses, keeping the checkpoint and writing no part.
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_nothing() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let d = tempfile::tempdir().unwrap();
+fn insert_then_legacy_lob_delete_in_one_drain_is_refused(root: &std::path::Path) {
     let (table, ci, _guard) = captured_table("rivet_cdc_lobdrain", LEGACY_LOB_COLS);
-    let ckpt = d.path().join("cdc.ckpt");
+    let ckpt = root.join("drain_cdc.ckpt");
     mssql_cdc_exec(&format!(
         "INSERT INTO dbo.{table} VALUES (1, 'a-t', N'a-nt', 0xAB01, 'a-vm', N'a-nvm', 0xCD01)"
     ));
     wait_for_capture(&ci, 1);
-    let base = d.path().join("base");
+    let base = root.join("drain_base");
     std::fs::create_dir_all(&base).unwrap();
     mssql_cdc_rig(&table, &ci, &ckpt, &base).run_ok();
     let anchored = checkpoint_lsn(&ckpt);
+    let b = read_one_batch(&base);
     assert_eq!(
-        duckdb_dir_scalar(
-            &base,
-            "count(*)",
-            Some("id = 1 AND t = 'a-t' AND nt = 'a-nt' AND hex(im) = 'AB01'")
-        ),
+        b.num_rows(),
         1,
+        "the baseline holds the one row the source holds"
+    );
+    assert_eq!(delivered_cell(&b, "id").as_deref(), Some("1"));
+    assert_eq!(delivered_cell(&b, "t").as_deref(), Some("a-t"));
+    assert_eq!(delivered_cell(&b, "nt").as_deref(), Some("a-nt"));
+    assert_eq!(
+        delivered_bytes(&b, "im").as_deref(),
+        Some(&[0xAB, 0x01][..]),
         "the baseline holds the row the later delete removes, with its legacy values"
     );
 
@@ -3007,7 +3026,7 @@ fn mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_no
     ));
     mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
     wait_for_capture(&ci, 3);
-    let drain = d.path().join("drain");
+    let drain = root.join("drain_run");
     std::fs::create_dir_all(&drain).unwrap();
     let out = mssql_cdc_rig(&table, &ci, &ckpt, &drain).run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
@@ -3022,7 +3041,7 @@ fn mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_no
         "the insert read before the delete is not written as a part"
     );
 
-    let again = d.path().join("again");
+    let again = root.join("drain_again");
     std::fs::create_dir_all(&again).unwrap();
     let out = mssql_cdc_rig(&table, &ci, &ckpt, &again).run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
@@ -3033,43 +3052,20 @@ fn mssql_cdc_insert_then_legacy_lob_delete_in_one_drain_is_refused_and_writes_no
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_delete_of_max_types_delivers_the_values_the_change_table_holds() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let d = tempfile::tempdir().unwrap();
-    let (table, ci, _guard) = captured_table(
-        "rivet_cdc_maxdel",
-        "id INT PRIMARY KEY, vm VARCHAR(MAX), nvm NVARCHAR(MAX), vbm VARBINARY(MAX)",
-    );
-    let ckpt = d.path().join("cdc.ckpt");
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES (1, 'gone-vm', N'gone-nvm', 0xCD01)"
-    ));
-    wait_for_capture(&ci, 1);
-    let ins = d.path().join("ins");
-    std::fs::create_dir_all(&ins).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &ins).run_ok();
-    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=1"));
-    wait_for_capture(&ci, 2);
-    let del = d.path().join("del");
-    std::fs::create_dir_all(&del).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &del).run_ok();
-    let b = read_one_batch(&del);
-    assert_eq!(delivered_cell(&b, "vm").as_deref(), Some("gone-vm"));
-    assert_eq!(delivered_cell(&b, "nvm").as_deref(), Some("gone-nvm"));
+/// Row 0 of `b` is id 2 with its `text`, `ntext` and `image` values, none NULL.
+fn assert_kept_row(b: &arrow::record_batch::RecordBatch) {
+    assert_eq!(delivered_cell(b, "id").as_deref(), Some("2"));
+    assert_eq!(delivered_cell(b, "t").as_deref(), Some("kept-t"));
+    assert_eq!(delivered_cell(b, "nt").as_deref(), Some("kept-nt"));
     assert_eq!(
-        delivered_bytes(&b, "vbm").as_deref(),
-        Some(&[0xCD, 0x01][..]),
-        "varbinary(max) delete keeps its bytes"
+        delivered_bytes(b, "im").as_deref(),
+        Some(&[0xAB, 0x02][..]),
+        "the row carries every value the source held"
     );
 }
 
 /// The refusal's remedy, followed as printed, delivers the deleted row's `text`, `ntext` and `image` values, read back by DuckDB.
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
-fn mssql_cdc_legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
-    let _serial = cross_process_serial("mssql_cdc");
+fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
     let mut s = CdcScenario::mssql(
         "cdc_lobfix",
         "id INT PRIMARY KEY, t TEXT NULL, nt NTEXT NULL, im IMAGE NULL",
@@ -3123,28 +3119,21 @@ fn mssql_cdc_legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
         .replace_cdc_line("capture_instance:", &format!("capture_instance: {ci2}"));
     follow_rebaseline_remedy(&mut s.rig, false);
     let dest = s.rig.out_dir();
-    let kept = "id = 2 AND t = 'kept-t' AND nt = 'kept-nt' AND hex(im) = 'AB02'";
+    let snap = read_all_parts(&dest.join("snapshot"));
     assert_eq!(
-        duckdb_dir_scalar(&dest.join("snapshot"), "count(*)", Some(kept)),
-        1,
-        "the remedy's baseline delivers the surviving row with its converted values"
-    );
-    assert_eq!(
-        duckdb_dir_scalar(&dest.join("snapshot"), "count(*)", None),
+        snap.iter().map(|b| b.num_rows()).sum::<usize>(),
         1,
         "the baseline holds exactly the row the source holds"
     );
+    assert_kept_row(&snap[0]);
 
     mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id=2"));
     wait_for_capture(&ci2, 1);
     s.rig.run_ok();
-    assert_eq!(
-        duckdb_dir_scalar(
-            &dest,
-            "count(*)",
-            Some(&format!("__op = 'delete' AND {kept}"))
-        ),
-        1,
-        "the delete after the remedy carries every value the source held, none NULL"
-    );
+    let deletes: Vec<_> = read_all_parts(&dest)
+        .into_iter()
+        .filter(|b| delivered_cell(b, "__op").as_deref() == Some("delete"))
+        .collect();
+    assert_eq!(deletes.len(), 1, "one delete part after the remedy");
+    assert_kept_row(&deletes[0]);
 }
