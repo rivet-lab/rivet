@@ -61,7 +61,7 @@ live:  ## Any live command inside a slot: make live CMD="cargo nextest run --run
 property-refusal-names-true-cause-live:  ## Property P4 with the stand: offline verdicts plus each refusal sabotage cell through live_slot (grades the stand NOT_GRADED rows).
 	$(LIVE) python3 dev/pytools/property_refusal_names_true_cause.py live
 
-.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle seed-garbage seed-garbage-postgres seed-garbage-mysql seed-garbage-mssql
+.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle seed-garbage seed-garbage-postgres seed-garbage-mysql seed-garbage-mssql
 
 # PR-fast: offline type-mapping contracts (no docker).
 test-types:
@@ -85,29 +85,13 @@ test-types-validators:
 	$(LIVE) cargo test --test type_roundtrip duckdb_validates -- --ignored --test-threads=1
 	$(LIVE) cargo test --test type_roundtrip clickhouse_validates -- --ignored --test-threads=1
 
-# Cloud validator: PG/MySQL matrix → Parquet → BigQuery (real warehouse oracle).
-# Requires:
-#   - `bq` CLI on PATH and authenticated (`gcloud auth application-default login`).
-#   - The project, dataset and location come from dev/stand/registry.yaml;
-#     BIGQUERY_TEST_PROJECT / BIGQUERY_TEST_DATASET / BIGQUERY_TEST_LOCATION override them.
-#   - docker-compose postgres + mysql for the source databases.
-# Mirrors the docs/recipes/snowflake-load.md fidelity table — pins what
-# BigQuery's autoload actually does to rivet Parquet today.
+# Cloud validator: PG/MySQL matrix → Parquet → BigQuery; runs only with RIVET_WAREHOUSE_LIVE=bigquery|all.
 test-types-bigquery:
-	$(LIVE) cargo test --test type_roundtrip bigquery_validates -- --include-ignored --test-threads=1
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo test --test type_roundtrip bigquery_validates -- --include-ignored --test-threads=1
 
-# Cloud validator: PG matrix → Parquet → Snowflake (real warehouse oracle).
-# The CI guardian for the Snowflake resolver claims in src/types/target.rs —
-# asserts INFER_SCHEMA autoload degradations + the recovery casts against a
-# live account. Requires:
-#   - `snow` CLI on PATH (NOT `snowsql`).
-#   - SNOWFLAKE_TEST_CONNECTION env (the connection name). Optional:
-#     SNOWFLAKE_TEST_PRIVATE_KEY (absolute .p8 path if the connection's
-#     private_key_file uses a literal `~`), SNOWFLAKE_TEST_DATABASE / _SCHEMA.
-#   - docker-compose postgres for the source database.
-# Example: `SNOWFLAKE_TEST_CONNECTION=rivet make test-types-snowflake`.
+# Cloud validator: PG matrix → Parquet → Snowflake; runs only with RIVET_WAREHOUSE_LIVE=snowflake|all (needs the `snow` CLI).
 test-types-snowflake:
-	$(LIVE) cargo test --test type_roundtrip snowflake_validates -- --include-ignored --test-threads=1
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo test --test type_roundtrip snowflake_validates -- --include-ignored --test-threads=1
 
 # Drop test-fixture tables left behind by INTERRUPTED live runs (a killed test
 # process skips the RAII Drop guard, so the slow cloud suites can leak
@@ -118,10 +102,13 @@ sweep-test-db:
 	$(PY) -m dev.pytools.sweep test-cruft
 
 # Also the cloud: BigQuery rivet_tmp_* datasets and rivet_e2e tables, and GCS test-bucket objects,
-# older than cloud_ttl_hours (dev/stand/registry.yaml); keeps the bucket lifecycle rule and the
-# datasets' default table expiration at that age. By age, so a run in flight elsewhere is safe.
+# older than cloud_ttl_hours (dev/stand/registry.yaml), only with RIVET_WAREHOUSE_LIVE=bigquery|all.
 sweep-test-cloud:
 	$(PY) -m dev.pytools.sweep test-cruft --cloud
+
+# The same sweep without the switch: what the release gate runs before and after itself.
+sweep-test-cloud-gate:
+	$(PY) -m dev.pytools.sweep test-cruft --cloud --gate
 
 # Multi-hour soak on the CDC stand (NOT a release gate): sustained writes on all four engines,
 # batch + CDC runs on a schedule, graded by an independent journal. See dev/soak/README.md.
@@ -131,10 +118,7 @@ SOAK_ARGS ?=
 soak:
 	$(LIVE) $(PY) -m dev.pytools.soak $(SOAK_ARGS)
 
-# Full live suite under nextest (per-test isolation), sweeping stale fixtures
-# FIRST so an interrupted prior run never pollutes the shared `rivet` DB, and
-# comes from dev/stand/registry.yaml only for a warehouse whose code the branch changed (RIVET_WAREHOUSE_LIVE overrides).
-# comes from dev/stand/registry.yaml as in the gate, so the cloud cells verify, not skip.
+# Full live suite under nextest, sweeping stale fixtures first; a cloud warehouse only when RIVET_WAREHOUSE_LIVE names it.
 # Requires `docker compose up -d` (postgres + mysql + the validator containers).
 test-live: sweep-test-db sweep-test-cloud
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo nextest run --run-ignored all
@@ -216,8 +200,8 @@ property-no-silent-null:  ## Property matrix: every non-NULL source value is del
 	 exit $$rc
 
 .PHONY: property-no-silent-null-load-cloud
-property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client; NOT_GRADED without credentials. Takes one live slot.
-	$(LIVE) env RIVET_WAREHOUSE_LIVE=all $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake $(ARGS)
+property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client; only with RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all, else NOT_GRADED. Takes one live slot.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake $(ARGS)
 
 release-oracle:  ## Release gate, BARE: only what is already in your shell. With no RIVET_PREV_RELEASE_BIN in your environment the prev-release comparison is GIVEN UP by name (cannot support a tag); with one exported, those three stages run and grade. The replica/standby topology rows are GIVEN UP by name too (a down stand is SKIP here, FAIL in release-oracle-full). Read the SKIP count — with nothing set it is ~95 PASS / 60 SKIP and still prints RELEASE-READY.
 	$(LIVE_ALL) $(PY) -m dev.release_oracle --without-prev-release-comparison --without-replica-topologies $(ARGS)
@@ -353,7 +337,7 @@ release-oracle-hosted-half: release-oracle-prev-bin sweep-test-db  ## The hosted
 	 echo "  previous release: $${prev:-<none>}"; \
 	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --with-seeded-recall --half hosted --hosted $(ARGS)
 
-release-oracle-full: release-oracle-prev-bin sweep-test-db sweep-test-cloud  ## Release gate with the WHOLE environment against the local dev stand, seeded-defect recall included. This is the one a release is judged by: its green verdict for HEAD is what dev/pytools/release.py requires.
+release-oracle-full: release-oracle-prev-bin sweep-test-db sweep-test-cloud-gate  ## Release gate with the WHOLE environment against the local dev stand, seeded-defect recall included. This is the one a release is judged by: its green verdict for HEAD is what dev/pytools/release.py requires.
 	@# The gate grades `target/release/rivet`. A stale one grades yesterday's
 	@# code, and `cargo package` poisons the fingerprints so cargo reports
 	@# `Fresh` on a binary that predates your edits — drop the snapshot first.
@@ -370,7 +354,7 @@ release-oracle-full: release-oracle-prev-bin sweep-test-db sweep-test-cloud  ## 
 	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --with-seeded-recall $(ARGS)
 	@# A gate that passed leaves the stand and the cloud swept too: no orphaned slot pins WAL into
 	@# the next run, and no test output stays billed in storage.
-	@$(MAKE) --no-print-directory sweep-test-db sweep-test-cloud
+	@$(MAKE) --no-print-directory sweep-test-db sweep-test-cloud-gate
 
 release-oracle-island: release-oracle-prev-bin sweep-test-db  ## The measuring island alone (release regression, perf, source harm, previous-release differential, field symptom replay, scale memory, flat RSS) on the whole machine. Its green record for the tag's sha is what dev/pytools/release.py requires beside release-oracle-full; run it nightly on main.
 	@rm -rf target/package
@@ -401,7 +385,7 @@ open-defects:  ## Every open_defect_ live cell against its line in dev/release_o
 .PHONY: property-cloud-legs
 property-cloud-legs:  ## Cloud legs of the property matrices (BigQuery, Snowflake, GCS, S3, Azure): the offline tier replays recorded server answers, the cloud tier runs against the real test project and is NOT_GRADED without credentials. Takes one live slot.
 	cargo test --test offline_suite property_no_silent_null_cloud_legs
-	$(LIVE) $(PY) -m dev.release_oracle.cloud_legs --tier cloud
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.cloud_legs --tier cloud
 
 .PHONY: property-no-secret-in-output
 property-no-secret-in-output:  ## Credential-sink property matrix: every command x engine x credential slot x path, graded on every byte a run leaves; one verdict line per cell.

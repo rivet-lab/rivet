@@ -47,6 +47,11 @@ pub(crate) fn renders_as_text(ct: ColumnType) -> bool {
     )
 }
 
+/// A legacy LOB type whose CDC change-table cell is NULL on a delete: `text`, `ntext` and `image`.
+pub(crate) fn has_no_delete_image(ct: ColumnType) -> bool {
+    matches!(ct, ColumnType::Text | ColumnType::NText | ColumnType::Image)
+}
+
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
 fn utf8_is_rendered(ct: ColumnType) -> bool {
     renders_as_text(ct)
