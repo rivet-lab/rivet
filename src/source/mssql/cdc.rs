@@ -1631,6 +1631,19 @@ mod tests {
             let r = row(&[("id", ColumnType::Intn), ("body", kept)]);
             assert!(refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").is_ok());
         }
+        let mixed = row(&[
+            ("id", ColumnType::Intn),
+            ("t", ColumnType::Text),
+            ("v", ColumnType::BigVarChar),
+            ("nt", ColumnType::NText),
+            ("x", ColumnType::Xml),
+            ("im", ColumnType::Image),
+        ]);
+        let err = refuse_legacy_lob_delete(ChangeOp::Delete, &mixed, "dbo", "t").unwrap_err();
+        assert!(
+            err.to_string().contains("legacy column(s) t, nt, im:"),
+            "{err}"
+        );
     }
 
     /// Every `__$operation` code, both directions.

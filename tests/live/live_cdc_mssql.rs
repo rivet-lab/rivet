@@ -2963,6 +2963,11 @@ fn legacy_lob_delete_is_refused_by_code(root: &std::path::Path) {
     std::fs::create_dir_all(&del).unwrap();
     let out = mssql_cdc_rig(&table, &ci, &ckpt, &del).run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("legacy column(s) t, nt, im:"),
+        "the refusal names exactly the text, ntext and image columns, none of the max types: {said}"
+    );
 }
 
 /// A delete of a `varchar(max)`, `nvarchar(max)` and `varbinary(max)` row is delivered with the values the change table holds.
@@ -3064,7 +3069,7 @@ fn assert_kept_row(b: &arrow::record_batch::RecordBatch) {
     );
 }
 
-/// The refusal's remedy, followed as printed, delivers the deleted row's `text`, `ntext` and `image` values, read back by DuckDB.
+/// The refusal's remedy, followed as printed, delivers the `text`, `ntext` and `image` values of a delete made after it, read back through arrow; the refused delete itself stays undelivered.
 fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
     let mut s = CdcScenario::mssql(
         "cdc_lobfix",

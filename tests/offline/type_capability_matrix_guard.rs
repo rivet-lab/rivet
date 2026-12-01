@@ -1363,18 +1363,19 @@ fn an_unregistered_undated_or_stray_cdc_delete_is_refused() {
     matrix_only.remove("cdc");
     matrix_only.insert("cdc_delete".into(), ok.into());
     let bad = row_violations(&doc);
+    let refusal = "`cdc_delete:` is `refuse:CODE` (a registered code) beside `cdc: exact`";
+    let stray = "`cdc:`, `cdc_reason:` and `cdc_delete:` belong to a row with `delivery`";
     for (row, want) in [
-        ("TEXT", true),
-        ("NTEXT", true),
-        ("IMAGE", true),
-        ("CHAR(10)", true),
-        ("VARCHAR(20)", true),
-        ("FLOAT", true),
+        ("TEXT", refusal),
+        ("NTEXT", refusal),
+        ("IMAGE", refusal),
+        ("CHAR(10)", refusal),
+        ("VARCHAR(20)", refusal),
+        ("FLOAT", stray),
     ] {
-        assert_eq!(
+        assert!(
             bad.iter()
-                .any(|b| b.contains(&format!("rows[{row}]")) && b.contains("cdc_")),
-            want,
+                .any(|b| b.contains(&format!("rows[{row}]")) && b.contains(want)),
             "{row}: {bad:?}"
         );
     }
