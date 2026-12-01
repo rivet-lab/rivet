@@ -1234,8 +1234,6 @@ jobs:
   test:
     name: Tests (shard ${{ matrix.part }})
     runs-on: ubuntu-latest
-    env:
-      LONGEST: property_refusal_names_true_cause::every_refusal_is_coded_and_names_the_true_cause
     strategy:
       fail-fast: false
       matrix:
@@ -1253,33 +1251,13 @@ jobs:
         with:
           tool: cargo-nextest@0.9.138,uv
       - name: Offline suite, one hash partition
-        run: cargo nextest run --all-targets --profile pr --partition hash:${{ matrix.part }} -E "not test(=$LONGEST)"
+        run: cargo nextest run --all-targets --profile pr --partition hash:${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: test-times-${{ strategy.job-index }}
           path: target/nextest/pr/junit.xml
           if-no-files-found: warn
-
-  test-longest:
-    name: Tests (longest)
-    runs-on: ubuntu-latest
-    env:
-      LONGEST: property_refusal_names_true_cause::every_refusal_is_coded_and_names_the_true_cause
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: "1.94"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: ./.github/actions/free-disk
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-nextest@0.9.138,uv
-      - name: The longest offline test alone
-        run: cargo nextest run --all-targets --profile pr -E "test(=$LONGEST)"
 
   test-gates:
     name: Tests (semantic gates)
@@ -1326,17 +1304,16 @@ jobs:
 
   tests-verdict:
     name: Tests
-    needs: [test, test-longest, test-gates]
+    needs: [test, test-gates]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Every shard and the semantic gates succeeded
         env:
           SHARDS: ${{ needs.test.result }}
-          LONGEST_RESULT: ${{ needs.test-longest.result }}
           GATES: ${{ needs.test-gates.result }}
         run: |
-          [ "$SHARDS" = success ] && [ "$LONGEST_RESULT" = success ] && [ "$GATES" = success ]
+          [ "$SHARDS" = success ] && [ "$GATES" = success ]
 
   # release-compat REMOVED from PR CI (2026-08-04).
   #
