@@ -51,6 +51,22 @@ pub(crate) fn pct_decode(s: &str) -> String {
         .into_owned()
 }
 
+/// The password of a `scheme://user:password@` URL as written and percent-decoded when that decodes to text: the forms a client sends on the wire, each once; none when the URL has no password.
+pub(crate) fn userinfo_password_forms(url: &str) -> Vec<String> {
+    let Some((start, at)) = credential_span(url, Mask::Password) else {
+        return Vec::new();
+    };
+    let Some((_, written)) = url[start..at].split_once(':') else {
+        return Vec::new();
+    };
+    let mut forms = vec![written.to_string()];
+    match percent_encoding::percent_decode_str(written).decode_utf8() {
+        Ok(decoded) if decoded != written => forms.push(decoded.into_owned()),
+        _ => {}
+    }
+    forms
+}
+
 /// `host[:port]` or `[v6][:port]` split into the host (brackets kept) and its port, `default_port` when none is named; `Err` holds the port text that is no port.
 pub(crate) fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &str> {
     let (host, port) = match hosts
