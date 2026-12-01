@@ -47,7 +47,7 @@ pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
         .post(format!(
             "{CLICKHOUSE_HTTP_URL}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1"
         ))
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(final_sql)
         .send()
         .expect("post to clickhouse");

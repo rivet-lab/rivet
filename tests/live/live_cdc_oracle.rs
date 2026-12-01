@@ -106,7 +106,10 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
     // is on nightly's Linux runner. The DuckDB oracle above already covers the core
     // "an external engine reads the CDC parquet correctly" claim.
     let reachable = std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8123".parse().unwrap(),
+        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
+            .expect("clickhouse address")
+            .next()
+            .expect("clickhouse address"),
         std::time::Duration::from_secs(1),
     )
     .is_ok();
@@ -286,7 +289,10 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
     ];
 
     let ch_alive = std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8123".parse().unwrap(),
+        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
+            .expect("clickhouse address")
+            .next()
+            .expect("clickhouse address"),
         std::time::Duration::from_secs(1),
     )
     .is_ok();

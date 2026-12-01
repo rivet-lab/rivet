@@ -7821,6 +7821,38 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-over-xml-read
+    class: "the override table lets a `columns: {c: json}` override read a PostgreSQL xml or an Oracle XMLTYPE column, so check and run accept it and write the document text, which is not JSON, under a Parquet JSON column"
+    history: "2026-11-30: a json override over PostgreSQL xml and Oracle XMLTYPE passed check and run and delivered the document text under a JSON column on batch (#1276); SQL Server xml was already refused by the table"
+    scope: source
+    switch: json-override-over-xml-read
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        na: "MySQL has no xml type, so there is no xml read for the seeded rule to open"
+      mssql:
+        na: "SQL Server xml is refused by its own table row before this rule, so the seeded rule changes nothing there"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
+  - name: json-override-skips-bytes-routing
+    class: "a json override over a PostgreSQL bytea column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
+    history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
+    scope: source
+    switch: json-override-skips-bytes-routing
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+      mysql:
+        na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
+      mssql:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "Oracle reads RAW and BLOB under json, so the routed pair is delivered and the unrouted one is the same"
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
