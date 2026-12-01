@@ -1702,3 +1702,29 @@ mod load_report_tests {
         assert!(!r.json && r.summary_output.is_none());
     }
 }
+
+#[cfg(test)]
+mod doctor_run_plan_tests {
+    /// `doctor` plans each batch export, then each CDC stream, in config order, each under its own export name.
+    #[test]
+    fn doctor_plans_a_batch_export_then_a_cdc_stream_each_under_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let config = crate::config::Config::from_yaml(&format!(
+            "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+             exports:\n\
+             \x20 - name: nightly\n    table: t\n    mode: full\n    format: parquet\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n\
+             \x20 - name: feed\n    table: t\n    mode: cdc\n    format: parquet\n\
+             \x20   cdc: {{ slot: s, checkpoint: ./c.ckpt }}\n\
+             \x20   destination: {{ type: local, path: {out:?} }}\n"
+        ))
+        .unwrap();
+        let verdicts = super::doctor_run_plan(&config, dir.path()).unwrap();
+        let seen: Vec<_> = verdicts
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.is_ok()))
+            .collect();
+        assert_eq!(seen, [("nightly", true), ("feed", true)]);
+    }
+}
