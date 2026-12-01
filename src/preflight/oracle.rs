@@ -24,11 +24,10 @@ fn diagnose_exports(
     })
 }
 
-/// The diagnostics of the planned `described` exports, then the refusal `run` raises for a `mode: cdc` table of the declared `exports` that LogMiner cannot mine.
+/// The diagnostics of the planned `described` exports, then the refusal `run` raises for a `mode: cdc` table of them that LogMiner cannot mine.
 pub(super) fn check_oracle(
     url: &str,
     tls: Option<&TlsConfig>,
-    exports: &[&ExportConfig],
     described: &[&ExportConfig],
     grants: bool,
 ) -> Result<Vec<ExportDiagnostic>> {
@@ -36,7 +35,7 @@ pub(super) fn check_oracle(
         || diagnose_exports(url, tls, described, grants),
         url,
         tls,
-        exports,
+        described,
     )
 }
 
@@ -69,15 +68,22 @@ fn refuse_uncapturable_cdc_tables(
     crate::source::oracle::cdc::refuse_uncapturable_tables(url, tls, &tables)
 }
 
-/// Diagnose a single export without printing — used by `rivet plan`.
+/// Diagnose a single export without printing (`rivet plan`), vetted as `check` vets it.
 pub(super) fn diagnose_export_oracle(
     url: &str,
     tls: Option<&TlsConfig>,
     export: &ExportConfig,
     grants: bool,
 ) -> Result<ExportDiagnostic> {
-    let mut conn = OracleSource::connect_with_tls(url, tls)?;
-    diagnose_oracle(&mut conn, export, grants)
+    diagnosed_then_vetted(
+        || {
+            let mut conn = OracleSource::connect_with_tls(url, tls)?;
+            diagnose_oracle(&mut conn, export, grants)
+        },
+        url,
+        tls,
+        &[export],
+    )
 }
 
 fn scalar_i64(conn: &mut OracleSource, sql: &str, what: &str) -> Option<i64> {
@@ -504,7 +510,7 @@ mod tests {
         let err = refuse_uncapturable_cdc_tables(UNREACHABLE, None, &[&batch, &stream])
             .expect_err("a stream export connects");
         assert!(!format!("{err:#}").is_empty());
-        let Err(err) = check_oracle(UNREACHABLE, None, &[&stream], &[&stream], false) else {
+        let Err(err) = check_oracle(UNREACHABLE, None, &[&stream], false) else {
             panic!("check of a stream export reaches the source");
         };
         assert!(!format!("{err:#}").is_empty());
@@ -552,7 +558,7 @@ mod tests {
             ..crate::config::sample_export("orders")
         };
         for grants in [false, true] {
-            let err = check_oracle(UNREACHABLE, None, &[&orders], &[&orders], grants)
+            let err = check_oracle(UNREACHABLE, None, &[&orders], grants)
                 .err()
                 .unwrap_or_else(|| panic!("grants={grants}: an unreachable source was reported"));
             assert!(!format!("{err:#}").is_empty(), "grants={grants}");

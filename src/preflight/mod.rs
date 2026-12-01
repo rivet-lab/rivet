@@ -370,7 +370,7 @@ pub fn check(
         SourceType::Mysql => mysql::check_mysql(url, tls, &described, grants)?,
         SourceType::Mssql => mssql::check_mssql(url, tls, &described, grants)?,
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => oracle::check_oracle(url, tls, &exports, &described, grants)?,
+        SourceType::Oracle => oracle::check_oracle(url, tls, &described, grants)?,
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => return Err(crate::source::oracle_feature_missing()),
         SourceType::Mongo => {

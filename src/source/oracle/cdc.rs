@@ -717,21 +717,17 @@ pub(crate) fn under_grants(
         .collect())
 }
 
-/// The server's major version, `0` when it does not say.
-fn major_version(conn: &Connection) -> Result<u32> {
-    Ok(scalar(conn, MAJOR_VERSION_SQL)?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0))
+/// The server's major version from the `MAJOR_VERSION_SQL` answer, `0` when it does not say.
+fn major_of(answer: Option<String>) -> u32 {
+    answer.and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
-/// The catalog of the configured table `cfg` as `(owner, table, columns)`, refused by code when it is missing or LogMiner cannot capture it whole.
-fn capturable_catalog(
-    conn: &Connection,
+/// The catalog of the configured table `cfg` as `(owner, table, columns)` from its catalog `cols`, refused by code when it is missing or LogMiner cannot capture it whole.
+fn catalog_of(
     cfg: &str,
+    cols: &[Vec<Option<String>>],
     major: u32,
 ) -> Result<(String, String, Vec<CatalogColumn>)> {
-    let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
-    let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
     if cols.is_empty() {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
@@ -753,10 +749,12 @@ pub(crate) fn refuse_uncapturable_tables(
     tables: &[String],
 ) -> Result<()> {
     let conn = connect(url, tls)?;
-    let major = major_version(&conn)?;
-    tables
-        .iter()
-        .try_for_each(|cfg| capturable_catalog(&conn, cfg, major).map(drop))
+    let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
+    tables.iter().try_for_each(|cfg| {
+        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        let cols = rows(&conn, &catalog_columns_sql(&owner, &table))?;
+        catalog_of(cfg, &cols, major).map(drop)
+    })
 }
 
 fn resolve_tables(
@@ -764,10 +762,12 @@ fn resolve_tables(
     configured: &[String],
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
-    let major = major_version(conn)?;
+    let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
     let mut out = Vec::new();
     for cfg in configured {
-        let (o, t, catalog) = capturable_catalog(conn, cfg, major)?;
+        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
+        let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
             catalog
                 .iter()
@@ -2624,5 +2624,42 @@ mod error_code_tests {
                 virtual_col: false,
             }
         );
+    }
+
+    /// The major version is the server's number, `0` when it does not say.
+    #[test]
+    fn the_major_version_is_the_servers_number_or_zero() {
+        assert_eq!(major_of(Some("19".into())), 19);
+        assert_eq!(major_of(Some("23".into())), 23);
+        assert_eq!(major_of(Some("x".into())), 0);
+        assert_eq!(major_of(None), 0);
+    }
+
+    /// A catalog is its first row's owner and table with every column, refused by code when empty or LogMiner cannot mine it.
+    #[test]
+    fn a_catalog_is_folded_from_its_rows_and_refused_by_code() {
+        let row = |name: &str, ty: &str| {
+            vec![
+                Some("APP".to_string()),
+                Some("DOCS".to_string()),
+                Some(name.to_string()),
+                Some(ty.to_string()),
+                Some("NO".to_string()),
+                Some("NO".to_string()),
+            ]
+        };
+        let (o, t, cols) = catalog_of("app.docs", &[row("ID", "NUMBER"), row("N", "VARCHAR2")], 19)
+            .expect("a capturable table");
+        assert_eq!((o.as_str(), t.as_str(), cols.len()), ("APP", "DOCS", 2));
+        let missing = catalog_of("app.docs", &[], 19).unwrap_err();
+        crate::error::assert_coded(&missing, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert!(
+            format!("{missing:#}").contains("`app.docs` not found"),
+            "{missing:#}"
+        );
+        let xml =
+            catalog_of("app.docs", &[row("ID", "NUMBER"), row("V", "XMLTYPE")], 19).unwrap_err();
+        crate::error::assert_coded(&xml, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+        assert!(format!("{xml:#}").contains("V XMLTYPE"), "{xml:#}");
     }
 }
