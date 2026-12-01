@@ -302,7 +302,7 @@ What this changes:
   `SELECT uid::VARCHAR FROM read_parquet(...)` keeps working because
   DuckDB's `UUID::VARCHAR` cast yields the canonical form.
 - **ClickHouse autoload**: a plain Parquet read gives `FixedString(16)` (the bytes,
-  not the text) on 24.8 and 26.8. `rivet load` into ClickHouse reads the column as
+  not the text) up to 26.3 and a native `UUID` from 26.8. `rivet load` into ClickHouse reads the column as
   those bytes and converts it with `toUUID(UUIDNumToString(...))`, so the table holds
   a native `UUID` (`Array(UUID)` for a list); only a direct read of the file needs
   the conversion.
@@ -639,12 +639,12 @@ two independent engines and pins the autoload type. The full matrix:
 | `float32` / `real`            | `FLOAT`            | `Nullable(Float32)`                |
 | `float64` / `double precision`| `DOUBLE`           | `Nullable(Float64)`                |
 | `date`                        | `DATE`             | `Nullable(Date32)`                 |
-| `time(µs)`                    | `TIME`             | `Nullable(DateTime64(6))`          |
-| `timestamp(µs)` (naive)       | `TIMESTAMP`        | `Nullable(DateTime64(6))`          |
+| `time(µs)`                    | `TIME`             | `Nullable(DateTime64(6))` (`DateTime64(6, 'UTC')` from 26.3, `Time64(6)` from 26.10) |
+| `timestamp(µs)` (naive)       | `TIMESTAMP`        | `Nullable(DateTime64(6))` (`DateTime64(6, 'UTC')` from 26.3) |
 | `timestamp_tz(µs, UTC)`       | `TIMESTAMP WITH TIME ZONE` | `Nullable(DateTime64(6, 'UTC'))` |
 | `string` / `text` / `enum` / `interval` | `VARCHAR` | `Nullable(String)` |
-| `json` (PG `JSON`/`JSONB`, MySQL `JSON`) | `JSON` | `Nullable(String)` (ClickHouse 24.8) — DuckDB autoloads as native `JSON` |
-| `uuid` (PG native; MySQL via override) | `UUID` | `Nullable(UUID)` through `rivet load` (a plain ClickHouse 24.8 Parquet read gives `Nullable(FixedString(16))`) — DuckDB autoloads as native `UUID` |
+| `json` (PG `JSON`/`JSONB`, MySQL `JSON`) | `JSON` | `Nullable(String)` before ClickHouse 25.8, `Nullable(JSON)` from 25.8 — DuckDB autoloads as native `JSON` |
+| `uuid` (PG native; MySQL via override) | `UUID` | `Nullable(UUID)` through `rivet load` (a plain ClickHouse Parquet read gives `Nullable(FixedString(16))` up to 26.3 and `Nullable(UUID)` from 26.8) — DuckDB autoloads as native `UUID` |
 | `binary` (`bytea` / `BLOB`)   | `BLOB`             | `Nullable(String)` (raw bytes)     |
 | `bool`                        | `BOOLEAN`          | `Nullable(Bool)`                   |
 | `list<inner>`                 | `inner[]`          | `Array(Nullable(inner))`           |
