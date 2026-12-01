@@ -765,7 +765,25 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
 #[cfg(feature = "oracle")]
 const XMLTYPE_DOCUMENT: &str = "<a>1</a>";
 
-/// A CDC export of a table holding an XMLTYPE column stops UNSUPPORTED, in `run` and in `check` alike, on the snapshot and the stream leg whatever `columns:` declares, and delivers no part.
+/// Every parquet part under `dir` at any depth (the snapshot leg writes under `snapshot/`); 0 when `dir` does not exist.
+#[cfg(feature = "oracle")]
+fn parts_under(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|e| {
+                let path = e.path();
+                if path.is_dir() {
+                    parts_under(&path)
+                } else {
+                    usize::from(path.extension().is_some_and(|x| x == "parquet"))
+                }
+            })
+            .sum()
+    })
+}
+
+/// A CDC export of a table holding an XMLTYPE column stops UNSUPPORTED, in `run` and in `check` alike, on the snapshot and the stream leg whatever `columns:` declares, and leaves no part at any depth of the output.
 #[cfg(feature = "oracle")]
 fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     let unsupported = Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
@@ -784,6 +802,7 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
         ));
         scn
     };
+    let left_parts = std::cell::RefCell::new(Vec::<String>::new());
     let run_refuses = |rig: &Rig, name: &str, tag: &str| {
         let run = rig.run_args(&["--export", name]);
         assert_refused(&run, unsupported);
@@ -793,10 +812,12 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
         assert_refused(&checked, unsupported);
         let said = String::from_utf8_lossy(&checked.stderr).into_owned();
         assert!(said.contains("V XMLTYPE"), "{tag} check: {said}");
-        assert!(
-            files_with_extension(&rig.out_dir(), "parquet").is_empty(),
-            "{tag}: a refused run left a part"
-        );
+        let left = parts_under(&rig.out_dir());
+        if left > 0 {
+            left_parts
+                .borrow_mut()
+                .push(format!("{tag}: {left} part(s)"));
+        }
     };
     let mut snap = scenario("snapjson", Some("json"));
     let name = snap.rig.export_name().to_string();
@@ -813,4 +834,6 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
         let name = scn.rig.export_name().to_string();
         run_refuses(&readback_only(scn.rig), &name, tag);
     }
+    let left = left_parts.into_inner();
+    assert!(left.is_empty(), "a refused run left parts: {left:?}");
 }

@@ -30,9 +30,20 @@ pub(super) fn check_oracle_cdc(
     described: &[&ExportConfig],
     grants: bool,
 ) -> Result<Vec<ExportDiagnostic>> {
-    let diagnostics = check_oracle(url, tls, described, grants)?;
-    refuse_uncapturable_cdc_tables(url, tls, exports)?;
-    Ok(diagnostics)
+    vetted_after_diagnosis(
+        || check_oracle(url, tls, described, grants),
+        || refuse_uncapturable_cdc_tables(url, tls, exports),
+    )
+}
+
+/// What `diagnose` returns unless it refuses; then the refusal of `vet`, so a grants refusal still comes first.
+fn vetted_after_diagnosis<T>(
+    diagnose: impl FnOnce() -> Result<T>,
+    vet: impl FnOnce() -> Result<()>,
+) -> Result<T> {
+    let diagnosed = diagnose()?;
+    vet()?;
+    Ok(diagnosed)
 }
 
 /// Refuse, by the code `run` raises, a table a `mode: cdc` export of `exports` captures that LogMiner cannot mine.
@@ -487,6 +498,52 @@ mod tests {
         let err = refuse_uncapturable_cdc_tables(UNREACHABLE, None, &[&batch, &stream])
             .expect_err("a stream export connects");
         assert!(!format!("{err:#}").is_empty());
+        let err = check_oracle_cdc(UNREACHABLE, None, &[&stream], &[&stream], false)
+            .err()
+            .expect("check of a stream export reaches the source");
+        assert!(!format!("{err:#}").is_empty());
+    }
+
+    /// `check` of a stream export over an XMLTYPE column stops with the code and the text of the run, after the diagnosis and not before it.
+    #[test]
+    fn check_refuses_an_xmltype_table_by_the_runs_code_after_the_diagnosis_refusal() {
+        let xmltype = crate::source::oracle::cdc::catalog_column(&[
+            None,
+            None,
+            Some("V".into()),
+            Some("XMLTYPE".into()),
+            Some("NO".into()),
+            Some("NO".into()),
+        ]);
+        let vet = || crate::source::oracle::cdc::refuse_unmineable("RIVET", "T", &[xmltype], 19);
+        let err = vetted_after_diagnosis(|| Ok(Vec::<u8>::new()), vet)
+            .expect_err("an XMLTYPE table is refused");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+        assert!(format!("{err:#}").contains("V XMLTYPE"), "{err:#}");
+        let vetted = std::cell::Cell::new(0);
+        let grants_refusal = vetted_after_diagnosis(
+            || -> Result<()> {
+                crate::rivet_bail!(
+                    crate::error::codes::SOURCE_COLUMNS_UNREADABLE,
+                    "oracle: nothing readable"
+                )
+            },
+            || {
+                vetted.set(vetted.get() + 1);
+                Ok(())
+            },
+        )
+        .expect_err("the diagnosis refuses first");
+        crate::error::assert_coded(&grants_refusal, "RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
+        let delivered = vetted_after_diagnosis(
+            || Ok(vec![7u8]),
+            || {
+                vetted.set(vetted.get() + 1);
+                Ok(())
+            },
+        )
+        .expect("a capturable table");
+        assert_eq!((delivered, vetted.get()), (vec![7u8], 1));
     }
 
     #[test]

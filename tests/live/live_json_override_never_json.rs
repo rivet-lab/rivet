@@ -393,6 +393,7 @@ fn delivered_line(
     format!("{check}; run exit 0 {verdict} as {ty:?}")
 }
 
+const WIRE_REFUSED: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const REFUSED: &str = "check refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); run refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const DELIVERED: &str = "check ok; run exit 0 delivered JSON as Utf8";
 
@@ -439,24 +440,58 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
     bad
 }
 
-/// The column of `case` declared `text` runs green and delivers the document `doc` the source holds.
+/// `check --type-report` and the run refuse the json declaration of `rig` by code, the run's own text names the cause and the remedy, and no part is left.
+fn the_json_declaration_is_refused_on_every_spelling(rig: &Rig, eng: Eng) -> Vec<String> {
+    let name = rig.export_name().to_string();
+    let mut bad = Vec::new();
+    let reported = rig.cli(&["check", "--export", &name, "--type-report"]);
+    let ran = rig.run_args(&["--export", &name]);
+    for (spelling, out) in [("check --type-report", &reported), ("run", &ran)] {
+        if said_code(out) != WIRE_REFUSED {
+            bad.push(format!("{spelling} ended {}", said_code(out)));
+        }
+    }
+    let said = String::from_utf8_lossy(&ran.stderr).replace('\n', " ");
+    let remedy = format!(
+        "declare `{}: text` to deliver the column as text",
+        eng.col()
+    );
+    for want in ["its text is never JSON", remedy.as_str()] {
+        if !said.contains(want) {
+            bad.push(format!("the run's stderr lacks {want:?}: {said}"));
+        }
+    }
+    if !files_with_extension(&rig.out_dir(), "parquet").is_empty() {
+        bad.push("the refused run left a part".to_string());
+    }
+    bad
+}
+
+/// `case` declared `json` is refused on every spelling, and declared `text` it delivers the document `doc` once, beside the source's NULL row.
 fn the_text_remedy_delivers(case: &Case, doc: &str) -> Result<(), String> {
     let eng = case.eng;
     let (table, _guard) = eng.table(case.ty, case.lit)?;
-    let rig =
-        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: text}}", eng.col()));
+    let declared = |ty: &str| {
+        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: {ty}}}", eng.col()))
+    };
+    let mut bad = the_json_declaration_is_refused_on_every_spelling(&declared("json"), eng);
+    let rig = declared("text");
     let ran = rig.run();
-    if !ran.status.success() {
-        return Err(format!("the text remedy was refused {}", said_code(&ran)));
+    if ran.status.success() {
+        let got = dir_parquet_display(&rig.out_dir(), eng.col());
+        let held: Vec<&String> = got.iter().flatten().collect();
+        if got.len() != 2 || held.len() != 1 || !held[0].contains(doc) {
+            bad.push(format!(
+                "the text remedy delivered {got:?}, not one {doc} and one NULL"
+            ));
+        }
+    } else {
+        bad.push(format!("the text remedy was refused {}", said_code(&ran)));
     }
-    let got: Vec<String> = dir_parquet_display(&rig.out_dir(), eng.col())
-        .into_iter()
-        .flatten()
-        .collect();
-    if got.iter().any(|v| v.contains(doc)) {
+    if bad.is_empty() {
         Ok(())
     } else {
-        Err(format!("the text remedy delivered no {doc}: {got:?}"))
+        Err(bad.join(" | "))
     }
 }
 
