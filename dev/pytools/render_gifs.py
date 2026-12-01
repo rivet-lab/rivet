@@ -63,7 +63,6 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import registry  # noqa: E402
 import shell  # noqa: E402
 from shell import Fail, ROOT, bad, log, ok, run, warn  # noqa: E402
 
@@ -81,7 +80,7 @@ PG_PASSWORD = os.environ.get("PGPASSWORD") or "rivet"
 PG_DB = os.environ.get("PGDATABASE") or "rivet"
 DATABASE_URL = f"postgresql://{PG_USER}:{PG_PASSWORD}@{PG_HOST}:{PG_PORT}/{PG_DB}"
 
-GCS_DEMO_BUCKET = os.environ.get("GCS_DEMO_BUCKET") or registry.warehouse()[1]
+GCS_DEMO_BUCKET = os.environ.get("GCS_DEMO_BUCKET") or os.environ.get("RIVET_TEST_GCS_BUCKET") or ""
 GCS_DEMO_PREFIX = os.environ.get("GCS_DEMO_PREFIX") or "rivet-gif-demo/"
 
 LIBPQ_PSQL = Path("/opt/homebrew/opt/libpq/bin/psql")
@@ -864,8 +863,11 @@ exports:
 
 
 def fixture_gcs(work: Path) -> None:
-    # Opt-in scenario: writes to a REAL bucket using Application Default
-    # Credentials, which is the whole point (no credential file on disk).
+    if not GCS_DEMO_BUCKET:
+        raise Fail(
+            "no bucket named for the real-GCS scenario",
+            hint="set GCS_DEMO_BUCKET, or run under RIVET_WAREHOUSE_LIVE=bigquery",
+        )
     gcloud = shutil.which("gcloud")
     if not gcloud:
         raise Fail(

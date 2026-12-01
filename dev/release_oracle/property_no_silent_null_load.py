@@ -812,7 +812,14 @@ def self_test() -> None:
     finally:
         nsn.sql, nsn.server_text_of = real_sql, real_text
     assert mq.texts == {("pm_tm0", "c002"): ["pm_tm0.c002.2"]}, "the server's text is read for the server_text columns of a seeded chunk, and only for them"
-    assert nsn.server_text_graded("postgres", "server_text") and not nsn.server_text_graded("postgres", "inet_text") and not nsn.server_text_graded("mysql", "server_text")
+    assert nsn.server_text_graded("postgres", "server_text") and not nsn.server_text_graded("mysql", "server_text")
+    asked: list[str] = []
+    real_psql, nsn.cdc._psql = nsn.cdc._psql, lambda u, *a, **k: (asked.append(a[-1]), nsn._proc(0))[1]
+    try:
+        nsn.server_text_of("u", "pm_tm0", "c001", 1)
+    finally:
+        nsn.cdc._psql = real_psql
+    assert asked and "format('%s'" in asked[0] and "::text" not in asked[0], "an inet is graded against the server's output text, which `::text` would extend with a host mask"
     coded = {1: Got(refused=te.Verdict(te.REFUSE, code="RIVET_X", stage=te.LOAD))}
     uncoded = {1: Got(refused=te.Verdict(te.REFUSE, code=te.UNCODED, stage=te.LOAD))}
     extract_stage = {1: Got(refused=te.Verdict(te.REFUSE, code="RIVET_Y", stage=te.EXTRACT))}
