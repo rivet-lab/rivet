@@ -8016,7 +8016,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_pending_baseline_declared_text_over_a_server_text_column_is_refused_and_its_remedy_delivers_postgres
+          - a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres
       mysql:
         na: "a MySQL baseline leg reads date and time as text already; the PostgreSQL text projection the guard names does not run"
       mssql:
@@ -8034,7 +8034,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_stream_only_text_over_a_server_text_column_is_refused_as_the_baseline_refuses_it_postgres
+          - a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres
           - "lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"
       mysql:
         na: "a MySQL date and datetime are read as text by batch and stream alike, so no declaration differs between the legs"
@@ -8055,8 +8055,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_stream_only_text_uuid_is_the_servers_own_text_postgres
-          - a_baseline_and_a_stream_deliver_one_spelling_of_a_text_uuid_postgres
+          - a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres
           - "lib:a_postgres_uuid_in_a_text_column_prints_as_the_server_prints_it"
       mysql:
         na: "a MySQL uuid is CHAR(36) text already; the stream and the snapshot read the same string"
@@ -8074,7 +8073,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column_postgres
+          - a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres
           - a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_text_postgres
           - "lib:text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes"
       mssql:

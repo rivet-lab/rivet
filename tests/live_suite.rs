@@ -128,8 +128,6 @@ mod live_cdc_run_aggregate;
 mod live_cdc_schema_drift;
 #[path = "live/live_cdc_source_connections.rs"]
 mod live_cdc_source_connections;
-#[path = "live/live_cdc_text_override_one_spelling.rs"]
-mod live_cdc_text_override_one_spelling;
 #[path = "live/live_cdc_type_parity.rs"]
 mod live_cdc_type_parity;
 #[path = "live/live_cdc_value_parity.rs"]
