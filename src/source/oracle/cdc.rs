@@ -750,11 +750,21 @@ pub(crate) fn refuse_uncapturable_tables(
 ) -> Result<()> {
     let conn = connect(url, tls)?;
     let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
-    tables.iter().try_for_each(|cfg| {
+    refuse_unmineable_tables(tables, major, |cfg| {
         let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
-        let cols = rows(&conn, &catalog_columns_sql(&owner, &table))?;
-        catalog_of(cfg, &cols, major).map(drop)
+        rows(&conn, &catalog_columns_sql(&owner, &table))
     })
+}
+
+/// The first of `tables` whose catalog rows, read by `read`, are empty or LogMiner cannot mine is refused by code; later tables are not read.
+fn refuse_unmineable_tables(
+    tables: &[String],
+    major: u32,
+    mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
+) -> Result<()> {
+    tables
+        .iter()
+        .try_for_each(|cfg| catalog_of(cfg, &read(cfg)?, major).map(drop))
 }
 
 fn resolve_tables(
@@ -2633,6 +2643,52 @@ mod error_code_tests {
         assert_eq!(major_of(Some("23".into())), 23);
         assert_eq!(major_of(Some("x".into())), 0);
         assert_eq!(major_of(None), 0);
+    }
+
+    /// The tables vetted are each read once, in order, with the server's major version, and the first refusal stops the reads.
+    #[test]
+    fn the_tables_are_vetted_in_order_by_their_catalog_rows_and_the_first_refusal_stops() {
+        let row = |name: &str, ty: &str| {
+            vec![
+                Some("APP".to_string()),
+                Some("DOCS".to_string()),
+                Some(name.to_string()),
+                Some(ty.to_string()),
+                Some("NO".to_string()),
+                Some("NO".to_string()),
+            ]
+        };
+        let tables = [
+            "app.a".to_string(),
+            "app.b".to_string(),
+            "app.c".to_string(),
+        ];
+        let mut read = Vec::new();
+        refuse_unmineable_tables(&tables, 19, |t| {
+            read.push(t.to_string());
+            Ok(vec![row("ID", "NUMBER")])
+        })
+        .expect("every table is mineable");
+        assert_eq!(read, ["app.a", "app.b", "app.c"]);
+        let mut read = Vec::new();
+        let err = refuse_unmineable_tables(&tables, 19, |t| {
+            read.push(t.to_string());
+            Ok(vec![
+                row("ID", "NUMBER"),
+                row("V", if t == "app.b" { "XMLTYPE" } else { "NUMBER" }),
+            ])
+        })
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+        assert!(format!("{err:#}").contains("V XMLTYPE"), "{err:#}");
+        assert_eq!(read, ["app.a", "app.b"]);
+        let err = refuse_unmineable_tables(&tables, 19, |_| Ok(Vec::new())).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let err = refuse_unmineable_tables(&tables, 19, |_| {
+            crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "read failed")
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("read failed"), "{err:#}");
     }
 
     /// A catalog is its first row's owner and table with every column, refused by code when empty or LogMiner cannot mine it.
