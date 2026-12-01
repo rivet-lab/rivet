@@ -1140,6 +1140,7 @@ mod tests {
             cdc_enabled: true,
             max_lsn_hex: Some("0x0000002D000000D80194".into()),
             instance_min_lsn: None,
+            instance_exists: true,
             agent_running: None,
         };
         let anchor = super::probe_max_lsn(&probe).unwrap();

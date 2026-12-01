@@ -65,6 +65,11 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted(mut scn: CdcScenar
     scn.settle();
     let name = scn.rig.export_name().to_string();
     both_check_spellings_accept(&scn.rig, &name);
+    let doctor = doctor_json(&scn.rig);
+    assert_eq!(
+        doctor["all_ok"], true,
+        "doctor refused what the run delivers: {doctor}"
+    );
     scn.rig.run_ok();
 }
 
@@ -239,15 +244,68 @@ fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, Ms
     for statement in alter {
         mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} {statement}"));
     }
-    let live = format!("SELECT CASE WHEN sys.fn_cdc_get_min_lsn('{ci}') IS NULL THEN 0 ELSE 1 END");
-    for _ in 0..120 {
-        if mssql_cdc_query_i64(&live) == 1 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
     let rig = Rig::mssql_cdc(&table, &ci).repoint(&format!("dbo.{table}"));
     (rig, guard)
+}
+
+fn a_dropped_column_is_accepted_by_check_doctor_and_run(rig: &Rig) {
+    let name = rig.export_name().to_string();
+    both_check_spellings_accept(rig, &name);
+    let doctor = doctor_json(rig);
+    assert_eq!(
+        doctor["all_ok"], true,
+        "doctor refused a drop the run accepts: {doctor}"
+    );
+    rig.run_ok();
+}
+
+fn doctor_capture_instance_detail(rig: &Rig) -> String {
+    let report = doctor_json(rig);
+    let checks = report["checks"].as_array().expect("checks array");
+    let instance = checks
+        .iter()
+        .find(|c| {
+            c["name"]
+                .as_str()
+                .is_some_and(|n| n.contains("CDC capture instance"))
+        })
+        .expect("the capture instance check is present");
+    format!("{instance}")
+}
+
+fn a_run_over_an_instance_with_no_readable_floor_succeeds(rig: &Rig) {
+    rig.run_ok();
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let _stalled = stall_capture_job();
+    let scn = CdcScenario::mssql_with(
+        "cdcw_floor_ms",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        |r, t| r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
+    );
+    assert_eq!(
+        mssql_cdc_query_i64(&format!(
+            "SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = N'dbo_{}' \
+             AND sys.fn_cdc_get_min_lsn(N'dbo_{}') IS NULL",
+            scn.table, scn.table
+        )),
+        1,
+        "fixture: the instance is in the catalog and its minimum LSN is NULL"
+    );
+    let said = doctor_capture_instance_detail(&scn.rig);
+    assert!(
+        !said.contains("does not exist"),
+        "doctor calls an existing instance missing: {said}"
+    );
+    assert!(
+        said.contains("capture job"),
+        "doctor names the true state, the capture job has not scanned the instance yet: {said}"
+    );
+    a_run_over_an_instance_with_no_readable_floor_succeeds(&scn.rig);
 }
 
 #[test]
@@ -270,41 +328,7 @@ fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_m
 fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
     let (rig, _table) = a_full_capture_instance_then_altered("cdcw_drop_ms", &["DROP COLUMN gone"]);
-    let rig = rig.cdc_line("initial: snapshot");
-    let name = rig.export_name().to_string();
-    both_check_spellings_accept(&rig, &name);
-    let doctor = doctor_json(&rig);
-    assert_eq!(
-        doctor["all_ok"], true,
-        "doctor refused a drop the run accepts: {doctor}"
-    );
-    rig.run_ok();
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_complete_capture_instance_is_accepted_by_check_and_doctor_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let mut scn = CdcScenario::mssql_with(
-        "cdcw_whole_ms",
-        "id BIGINT PRIMARY KEY, v BIGINT",
-        |r, t| r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
-    );
-    scn.insert(1);
-    scn.settle();
-    let name = scn.rig.export_name().to_string();
-    both_check_spellings_accept(&scn.rig, &name);
-    assert_eq!(
-        doctor_all_ok(&scn.rig),
-        true,
-        "doctor refused a complete instance"
-    );
-    scn.rig.run_ok();
-    assert_eq!(
-        dir_parquet_id_set(&scn.rig.out_dir().join("snapshot")),
-        BTreeSet::from([1]),
-        "the complete instance's baseline holds the row"
-    );
+    a_dropped_column_is_accepted_by_check_doctor_and_run(&rig.cdc_line("initial: snapshot"));
 }
 
 #[test]

@@ -511,6 +511,8 @@ struct MssqlHealth {
     cdc_enabled: bool,
     /// The capture instance's min LSN (hex) — `None` ⇒ instance unknown.
     instance_min_lsn: Option<String>,
+    /// Whether `cdc.change_tables` holds the instance.
+    instance_exists: bool,
     /// `None` ⇒ could not verify (no VIEW SERVER STATE).
     agent_running: Option<bool>,
 }
@@ -544,10 +546,25 @@ fn mssql_verdicts(
         return out;
     };
     match &health.instance_min_lsn {
+        None if health.instance_exists => out.push(check(
+            format!("CDC capture instance '{ci}' (export '{export}')"),
+            false,
+            Some(
+                "the capture instance exists but its minimum LSN is still NULL after waiting \
+                 — the capture job has not completed its first scan of it, so no change is \
+                 readable yet"
+                    .into(),
+            ),
+            Some(
+                "start the capture job (EXEC sys.sp_cdc_start_job @job_type = N'capture') or \
+                 the SQL Server Agent service, then run doctor again"
+                    .into(),
+            ),
+        )),
         None => out.push(check(
             format!("CDC capture instance '{ci}' (export '{export}')"),
             false,
-            Some("fn_cdc_get_min_lsn returned NULL — the capture instance does not exist".into()),
+            Some("cdc.change_tables has no capture instance with this name".into()),
             Some("EXEC sys.sp_cdc_enable_table @capture_instance=… for the table".into()),
         )),
         Some(min) => {
@@ -654,6 +671,7 @@ fn mssql_checks(
         let mssql_health = MssqlHealth {
             cdc_enabled: health.cdc_enabled,
             instance_min_lsn: health.instance_min_lsn,
+            instance_exists: health.instance_exists,
             agent_running: health.agent_running,
         };
         if let Some(why) = ckpt_error {
@@ -1146,6 +1164,7 @@ mod tests {
         MssqlHealth {
             cdc_enabled: true,
             instance_min_lsn: Some("0x00000028000009F00005".into()),
+            instance_exists: true,
             agent_running: Some(true),
         }
     }
@@ -1155,12 +1174,54 @@ mod tests {
         let h = MssqlHealth {
             cdc_enabled: false,
             instance_min_lsn: None,
+            instance_exists: false,
             agent_running: None,
         };
         let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         assert_eq!(out.len(), 1);
         assert!(!out[0].ok);
         assert!(out[0].hint.as_ref().unwrap().contains("sp_cdc_enable_db"));
+    }
+
+    #[test]
+    fn mssql_an_instance_with_no_readable_floor_is_not_called_missing() {
+        let mut h = healthy();
+        h.instance_min_lsn = None;
+        let held = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
+        let held = held
+            .iter()
+            .find(|c| c.name.contains("capture instance"))
+            .unwrap();
+        assert!(!held.ok);
+        let said = held.detail.as_ref().unwrap();
+        assert!(
+            said.contains("exists") && said.contains("capture job"),
+            "{said}"
+        );
+        assert!(!said.contains("does not exist"), "{said}");
+        assert!(held.hint.as_ref().unwrap().contains("sp_cdc_start_job"));
+
+        h.instance_exists = false;
+        let absent = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
+        let absent = absent
+            .iter()
+            .find(|c| c.name.contains("capture instance"))
+            .unwrap();
+        assert!(!absent.ok);
+        assert!(
+            absent
+                .detail
+                .as_ref()
+                .unwrap()
+                .contains("no capture instance")
+        );
+        assert!(
+            absent
+                .hint
+                .as_ref()
+                .unwrap()
+                .contains("sp_cdc_enable_table")
+        );
     }
 
     #[test]

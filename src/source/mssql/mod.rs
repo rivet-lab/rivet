@@ -969,18 +969,9 @@ impl MssqlSource {
                 .await?
                 .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
 
-            let min: Option<String> = match capture_instance {
-                None => None,
-                Some(ci) => client
-                    .query(
-                        "SELECT CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1)",
-                        &[&ci],
-                    )
-                    .await?
-                    .into_row()
-                    .await?
-                    .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()))
-                    .filter(|s| s.trim_start_matches("0x").chars().any(|c| c != '0')),
+            let (min, instance_exists) = match capture_instance {
+                None => (None, false),
+                Some(ci) => instance_floor(client, ci).await?,
             };
 
             let agent: Option<bool> = async {
@@ -1004,6 +995,7 @@ impl MssqlSource {
                 cdc_enabled: max.is_some(),
                 max_lsn_hex: max.clone(),
                 instance_min_lsn: min,
+                instance_exists,
                 agent_running: agent,
             })
         })
@@ -1017,8 +1009,45 @@ pub(crate) struct MssqlCdcProbe {
     pub max_lsn_hex: Option<String>,
     /// Hex LSN (`0x…`) of the capture instance's retained minimum.
     pub instance_min_lsn: Option<String>,
+    /// Whether `cdc.change_tables` holds the capture instance.
+    pub instance_exists: bool,
     /// `None` ⇒ could not verify (no `VIEW SERVER STATE`).
     pub agent_running: Option<bool>,
+}
+
+const MIN_LSN_ASKS: u32 = 20;
+const MIN_LSN_ASK_GAP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The instance's minimum LSN and whether the catalog holds it; a held instance whose minimum is still NULL is asked again for a bounded time.
+async fn instance_floor(client: &mut MssqlClient, ci: &str) -> Result<(Option<String>, bool)> {
+    let mut min = None;
+    let mut exists = false;
+    for ask in 0..MIN_LSN_ASKS {
+        let row = client
+            .query(
+                "SELECT CONVERT(varchar(24), sys.fn_cdc_get_min_lsn(@P1), 1), \
+                        (SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = @P1)",
+                &[&ci],
+            )
+            .await?
+            .into_row()
+            .await?;
+        let Some(row) = row else { break };
+        min = row
+            .get::<&str, _>(0)
+            .map(str::to_string)
+            .filter(|s| s.trim_start_matches("0x").chars().any(|c| c != '0'));
+        exists = seeded!(
+            "mssql-doctor-reads-an-unscanned-instance-as-missing",
+            min.is_some(),
+            row.get::<i32, _>(1).is_some_and(|n| n > 0)
+        );
+        if min.is_some() || !exists || ask + 1 == MIN_LSN_ASKS {
+            break;
+        }
+        tokio::time::sleep(MIN_LSN_ASK_GAP).await;
+    }
+    Ok((min, exists))
 }
 
 /// Connect and check whether the login has `VIEW SERVER STATE`.

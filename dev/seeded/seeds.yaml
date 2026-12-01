@@ -2416,6 +2416,23 @@ seeds:
       oracle:
         na: "Oracle supplemental logging is declared per table, not as a column list the table can drift from"
 
+  - name: mssql-doctor-reads-an-unscanned-instance-as-missing
+    class: doctor takes a capture instance whose minimum LSN reads NULL for a missing one, though the catalog holds it and only the capture job's first scan is outstanding
+    history: "2026-12-01 - found while closing #1273: sys.fn_cdc_get_min_lsn is NULL right after sp_cdc_enable_table or ALTER TABLE ... DROP COLUMN and for as long as the capture job is stopped, and doctor failed `the capture instance does not exist` with the enable hint for an instance cdc.change_tables holds; it now reads the catalog row, asks again for 10 s, and names the capture job"
+    scope: source
+    switch: mssql-doctor-reads-an-unscanned-instance-as-missing
+    engines:
+      postgres:
+        na: "there is no capture instance catalog; the slot check names an absent slot itself"
+      mysql:
+        na: "there is no capture instance; the binlog is the log"
+      mssql:
+        cells: [doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql]
+      mongo:
+        na: "a MongoDB change stream has no capture instance"
+      oracle:
+        na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
+
   - name: stdout-drain-never-acks
     class: the `rivet cdc` stdout driver prints and checkpoints but never acks the source, so a consuming anchor never moves
     history: "CLI sweep 16: three `rivet cdc` runs to stdout over three changes emitted [3, 3, 3] on PostgreSQL, with or without `--checkpoint`; on main and on v0.31.0"
