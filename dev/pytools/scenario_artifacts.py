@@ -664,22 +664,11 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
 
 # ── warehouse scenarios ──────────────────────────────────────────────────────
 def bq_env():
-    """(project, dataset, bucket), or None when the warehouse is unreachable.
-
-    A BigQuery load STAGES through GCS, so both are prerequisites and a missing
-    either is a named SKIP. The project is never invented: a scenario that
-    silently targeted the wrong one would write real tables somewhere nobody
-    expects.
-    """
-    proj = os.environ.get("RIVET_SCEN_BQ_PROJECT")
-    if not proj:
-        r = shell.run(["gcloud", "config", "get-value", "project"], timeout=60)
-        proj = r.stdout.strip() if r.ok else ""
-    if not proj or proj == "(unset)":
+    """(project, dataset, bucket) the environment names (RIVET_SCEN_* or the BIGQUERY_TEST_PROJECT / RIVET_TEST_GCS_BUCKET a gate or RIVET_WAREHOUSE_LIVE fills), or None when unnamed or unreadable."""
+    proj = os.environ.get("RIVET_SCEN_BQ_PROJECT") or os.environ.get("BIGQUERY_TEST_PROJECT")
+    bucket = os.environ.get("RIVET_SCEN_GCS_BUCKET") or os.environ.get("RIVET_TEST_GCS_BUCKET")
+    if not proj or not bucket:
         return None
-    from . import registry
-
-    bucket = os.environ.get("RIVET_SCEN_GCS_BUCKET") or registry.warehouse()[1]
     if not shell.run(["gcloud", "storage", "ls", f"gs://{bucket}/"], timeout=120).ok:
         return None
     return proj, os.environ.get("RIVET_SCEN_BQ_DATASET", "rivet_scen"), bucket
@@ -690,7 +679,7 @@ def load_scenario(sid: str, eng: str, work: Path):
     the snapshot reads the artifacts where they actually are."""
     creds = bq_env()
     if creds is None:
-        return ("skip", "no warehouse: set RIVET_SCEN_BQ_PROJECT + a readable GCS bucket")
+        return ("skip", "no warehouse: set RIVET_SCEN_BQ_PROJECT + RIVET_SCEN_GCS_BUCKET, or run under RIVET_WAREHOUSE_LIVE=bigquery")
     proj, dset, bucket = creds
     g = GOLDEN[eng]
     stamp = re.sub(r"[^a-z0-9]", "", work.name.lower())[-14:]

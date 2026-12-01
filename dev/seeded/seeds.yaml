@@ -7821,6 +7821,38 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-over-xml-read
+    class: "the override table lets a `columns: {c: json}` override read a PostgreSQL xml or an Oracle XMLTYPE column, so check and run accept it and write the document text, which is not JSON, under a Parquet JSON column"
+    history: "2026-11-30: a json override over PostgreSQL xml and Oracle XMLTYPE passed check and run and delivered the document text under a JSON column on batch (#1276); SQL Server xml was already refused by the table"
+    scope: source
+    switch: json-override-over-xml-read
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        na: "MySQL has no xml type, so there is no xml read for the seeded rule to open"
+      mssql:
+        na: "SQL Server xml is refused by its own table row before this rule, so the seeded rule changes nothing there"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
+  - name: json-override-skips-bytes-routing
+    class: "a json override over a PostgreSQL bytea column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
+    history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
+    scope: source
+    switch: json-override-skips-bytes-routing
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+      mysql:
+        na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
+      mssql:
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "Oracle reads RAW and BLOB under json, so the routed pair is delivered and the unrouted one is the same"
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
@@ -8123,3 +8155,20 @@ seeds:
         na: "a MongoDB field is read into its one `document` column; no server_text label migrates"
       oracle:
         na: "no Oracle server_text column is String-typed, so a stored Utf8 never equals the labelled type of a migrated column; the guard is reached only through sql_variant"
+
+  - name: cdc-legacy-lob-delete-null
+    class: "a SQL Server CDC delete over a table with a `text`, `ntext` or `image` column is delivered with NULL in those cells, exit 0, for a value the source held: the change table keeps no value for these types on a delete row"
+    history: "found by the no_silent_null_cdc grid (SILENT_NULL x3 pairs, mssql); RED from this patch: the delete run exits 0 where RIVET_SOURCE_CDC_PREREQUISITE (exit 1) is the contract"
+    scope: source
+    engines:
+      mssql:
+        switch: cdc-legacy-lob-delete-null
+        cells: [mssql_cdc_update_and_delete_carry_full_types, mssql_cdc_column_added_via_new_capture_instance_is_captured, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
+      postgres:
+        na: "a PostgreSQL delete event carries the old row from the WAL (replica identity full) or its key; the nightly grid holds no SILENT_NULL entry for it and no change-table type keeps a value out of a delete row"
+      mysql:
+        na: "a MySQL delete carries the full before image from the binlog (or is refused as partial by code, partial_image_refusal); there is no change-table type that drops a value on a delete"
+      mongo:
+        na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete"
+      oracle:
+        na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"
