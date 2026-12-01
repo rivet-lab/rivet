@@ -888,7 +888,7 @@ fn stand_free_url(e: SourceType) -> &'static str {
         SourceType::Mysql => "mysql://rivet:rivet@127.0.0.1:1/rivet",
         SourceType::Mssql => "sqlserver://sa:x@127.0.0.1:1/master",
         SourceType::Oracle => "oracle://rivet:rivet@127.0.0.1:1/FREEPDB1",
-        SourceType::Mongo => "mongodb://127.0.0.1:1/pm",
+        SourceType::Mongo => "mongodb://127.0.0.1:1/pm?serverSelectionTimeoutMS=300",
     }
 }
 

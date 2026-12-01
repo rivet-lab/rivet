@@ -2269,7 +2269,7 @@ load:
             (", pk: none", false),
         ] {
             let (_dir, path) = cfg_file(&format!(
-                "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app\"\n\
+                "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
                  exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n    \
                  cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: p/ }}\n\
                  load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P{pk} }}\n"
