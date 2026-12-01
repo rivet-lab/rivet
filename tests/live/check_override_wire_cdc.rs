@@ -765,7 +765,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
 #[cfg(feature = "oracle")]
 const XMLTYPE_DOCUMENT: &str = "<a>1</a>";
 
-/// A CDC export of a table holding an XMLTYPE column stops UNSUPPORTED on the snapshot and the stream leg whatever `columns:` declares, and delivers no part.
+/// A CDC export of a table holding an XMLTYPE column stops UNSUPPORTED, in `run` and in `check` alike, on the snapshot and the stream leg whatever `columns:` declares, and delivers no part.
 #[cfg(feature = "oracle")]
 fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     let unsupported = Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
@@ -789,6 +789,10 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
         assert_refused(&run, unsupported);
         let said = String::from_utf8_lossy(&run.stderr).into_owned();
         assert!(said.contains("V XMLTYPE"), "{tag}: {said}");
+        let checked = rig.cli(&["check", "--export", name]);
+        assert_refused(&checked, unsupported);
+        let said = String::from_utf8_lossy(&checked.stderr).into_owned();
+        assert!(said.contains("V XMLTYPE"), "{tag} check: {said}");
         assert!(
             files_with_extension(&rig.out_dir(), "parquet").is_empty(),
             "{tag}: a refused run left a part"
@@ -798,8 +802,6 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     let name = snap.rig.export_name().to_string();
     snap.rig = a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(snap.rig));
     run_refuses(&snap.rig, &name, "snapshot, json");
-    let checked = snap.rig.cli(&["check", "--export", &name]);
-    assert_refused(&checked, WIRE);
     apply_the_remedy(&mut snap.rig, "V", true);
     run_refuses(&snap.rig, &name, "snapshot, text");
     for (tag, declared) in [("strm", None), ("strmjson", Some("json"))] {

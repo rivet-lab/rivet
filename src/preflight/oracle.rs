@@ -22,6 +22,36 @@ pub(super) fn check_oracle(
     super::collect_diagnostics(exports, |export| diagnose_oracle(&mut conn, export, grants))
 }
 
+/// [`check_oracle`] of the planned `described` exports, then the refusal `run` raises for a `mode: cdc` table of the declared `exports` that LogMiner cannot mine.
+pub(super) fn check_oracle_cdc(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    exports: &[&ExportConfig],
+    described: &[&ExportConfig],
+    grants: bool,
+) -> Result<Vec<ExportDiagnostic>> {
+    let diagnostics = check_oracle(url, tls, described, grants)?;
+    refuse_uncapturable_cdc_tables(url, tls, exports)?;
+    Ok(diagnostics)
+}
+
+/// Refuse, by the code `run` raises, a table a `mode: cdc` export of `exports` captures that LogMiner cannot mine.
+fn refuse_uncapturable_cdc_tables(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    exports: &[&ExportConfig],
+) -> Result<()> {
+    let tables: Vec<String> = exports
+        .iter()
+        .filter(|e| super::type_report::is_stream(e))
+        .flat_map(|e| crate::config::cdc_captured_tables(e))
+        .collect();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    crate::source::oracle::cdc::refuse_uncapturable_tables(url, tls, &tables)
+}
+
 /// Diagnose a single export without printing — used by `rivet plan`.
 pub(super) fn diagnose_export_oracle(
     url: &str,
@@ -440,6 +470,23 @@ mod tests {
         })
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
+    }
+
+    /// The CDC table vetting of `check` connects only for a `mode: cdc` export, and an unreachable source refuses it.
+    #[test]
+    fn the_cdc_table_vetting_reads_the_catalog_only_for_a_stream_export() {
+        let batch = ExportConfig {
+            table: Some("orders".to_string()),
+            ..crate::config::sample_export("orders")
+        };
+        let stream = ExportConfig {
+            mode: ExportMode::Cdc,
+            ..batch.clone()
+        };
+        refuse_uncapturable_cdc_tables(UNREACHABLE, None, &[&batch]).expect("a batch export");
+        let err = refuse_uncapturable_cdc_tables(UNREACHABLE, None, &[&batch, &stream])
+            .expect_err("a stream export connects");
+        assert!(!format!("{err:#}").is_empty());
     }
 
     #[test]

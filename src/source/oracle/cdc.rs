@@ -717,29 +717,57 @@ pub(crate) fn under_grants(
         .collect())
 }
 
+/// The server's major version, `0` when it does not say.
+fn major_version(conn: &Connection) -> Result<u32> {
+    Ok(scalar(conn, MAJOR_VERSION_SQL)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
+/// The catalog of the configured table `cfg` as `(owner, table, columns)`, refused by code when it is missing or LogMiner cannot capture it whole.
+fn capturable_catalog(
+    conn: &Connection,
+    cfg: &str,
+    major: u32,
+) -> Result<(String, String, Vec<CatalogColumn>)> {
+    let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+    let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
+    if cols.is_empty() {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "oracle cdc: table `{cfg}` not found or not readable — Oracle stores unquoted names \
+             upper-case; check the spelling and that the capture user can SELECT it"
+        )
+    }
+    let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
+    let (o, t) = (cell(&cols[0], 0), cell(&cols[0], 1));
+    let catalog: Vec<CatalogColumn> = cols.iter().map(|r| catalog_column(r)).collect();
+    refuse_unmineable(&o, &t, &catalog, major)?;
+    Ok((o, t, catalog))
+}
+
+/// Refuse, by the code a run raises, a configured table LogMiner cannot capture whole; `check` asks it before any run.
+pub(crate) fn refuse_uncapturable_tables(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    tables: &[String],
+) -> Result<()> {
+    let conn = connect(url, tls)?;
+    let major = major_version(&conn)?;
+    tables
+        .iter()
+        .try_for_each(|cfg| capturable_catalog(&conn, cfg, major).map(drop))
+}
+
 fn resolve_tables(
     conn: &Connection,
     configured: &[String],
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
-    let major: u32 = scalar(conn, MAJOR_VERSION_SQL)?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let major = major_version(conn)?;
     let mut out = Vec::new();
     for cfg in configured {
-        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
-        let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
-        if cols.is_empty() {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "oracle cdc: table `{cfg}` not found or not readable — Oracle stores unquoted names \
-             upper-case; check the spelling and that the capture user can SELECT it"
-            )
-        }
-        let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
-        let (o, t) = (cell(&cols[0], 0), cell(&cols[0], 1));
-        let catalog: Vec<CatalogColumn> = cols.iter().map(|r| catalog_column(r)).collect();
-        refuse_unmineable(&o, &t, &catalog, major)?;
+        let (o, t, catalog) = capturable_catalog(conn, cfg, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
             catalog
                 .iter()
