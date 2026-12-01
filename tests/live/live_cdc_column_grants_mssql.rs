@@ -251,15 +251,16 @@ fn doctor_names_an_unreadable_instance_by_permission(rig: &Rig) {
 }
 
 /// An instance over fewer columns than the account may read is refused by check, doctor and run before any part is written.
-fn a_partial_instance_under_grants_is_refused_before_the_baseline(table: &str) {
-    let ci = format!("dbo_{table}_part");
-    capture(table, &ci, Some("id"));
+fn a_partial_instance_under_grants_is_refused_before_the_baseline() {
+    let table = seeded_table("cg_part");
+    let ci = format!("dbo_{table}");
+    capture(&table, &ci, Some("id"));
     let _instance = MssqlCdcTable {
-        table: table.to_string(),
+        table: table.clone(),
         ci: ci.clone(),
     };
-    let user = GrantLogin::new(table, "id, name");
-    let rig = Rig::mssql_cdc(table, &ci)
+    let user = GrantLogin::new(&table, "id, name");
+    let rig = Rig::mssql_cdc(&table, &ci)
         .source_url(&user.url())
         .cdc("initial: snapshot")
         .source_line("columns_from: grants");
@@ -329,7 +330,7 @@ fn a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missi
         "the remedy",
     );
 
-    a_partial_instance_under_grants_is_refused_before_the_baseline(&table);
+    a_partial_instance_under_grants_is_refused_before_the_baseline();
 
     let keyless = GrantLogin::new(&table, "name");
     let out = Rig::mssql_cdc(&table, &ci2)

@@ -1098,10 +1098,13 @@ slot-invalidated error and you [re-baseline](cdc-failure-modes.md#the-shape-of-e
 > function (`run` asks it before the first write): a prerequisite the run would
 > refuse (PostgreSQL `wal_level`, a bounded drain on a standby, a table that
 > does not exist; MySQL `binlog_row_metadata`, binlog compression, a replica
-> that does not re-log, `binlog_row_image` other than `FULL`; SQL Server a
+> that does not re-log, a global `binlog_row_image` other than `FULL`; SQL Server a
 > capture instance that does not carry every column of the table) is a failed
 > `Run plan <export>` check in doctor and an error in `check`, each carrying the
-> run's own message.
+> run's own message. A MySQL session that writes under `binlog_row_image` =
+> `MINIMAL` or `NOBLOB` while the global setting is `FULL` is not seen by this question (it
+> reads the server's global value); that writer's change is refused by the drain, with
+> `RIVET_SOURCE_CDC_PREREQUISITE`, before it is projected.
 
 ### MySQL — the binlog was purged
 

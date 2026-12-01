@@ -868,7 +868,6 @@ impl CdcEngine {
                     url,
                     ci,
                     tls,
-                    tables,
                     columns_from_grants,
                 ),
                 None => Ok(()),

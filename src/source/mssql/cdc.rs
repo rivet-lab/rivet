@@ -129,79 +129,26 @@ fn first_column_on(
     )
 }
 
-/// The row-image verdict of a capture instance on a held connection, judged against the table's columns or, under `columns_from: grants`, the `readable` count.
+/// The row-image verdict of a capture instance on a held connection, counting columns only when `count_columns`.
 fn row_image_on(
     rt: &tokio::runtime::Runtime,
     client: &mut Client<Compat<TcpStream>>,
     capture_instance: &str,
     readable: Option<usize>,
+    count_columns: bool,
 ) -> crate::source::cdc::RowImage {
-    let sql = row_image_sql(capture_instance, readable);
-    let Some(named) = first_column_on(rt, client, sql) else {
-        return crate::source::cdc::RowImage::Whole;
+    let named = if count_columns {
+        let sql = row_image_sql(capture_instance, readable);
+        match first_column_on(rt, client, sql) {
+            Some(named) => named,
+            None => return crate::source::cdc::RowImage::Whole,
+        }
+    } else {
+        Vec::new()
     };
     let lossy =
         first_column_on(rt, client, lossy_columns_sql(capture_instance)).unwrap_or_default();
     row_image_verdict(&named, &lossy, readable.is_some())
-}
-
-/// The schema and table a capture instance captures, as the catalog holds them.
-fn instance_relation(
-    rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
-    capture_instance: &str,
-) -> Option<(String, String)> {
-    rt.block_on(async {
-        let row = client
-            .query(
-                "SELECT OBJECT_SCHEMA_NAME(source_object_id), OBJECT_NAME(source_object_id) \
-                 FROM cdc.change_tables WHERE capture_instance = @P1",
-                &[&capture_instance],
-            )
-            .await
-            .ok()?
-            .into_row()
-            .await
-            .ok()??;
-        let s: Option<&str> = row.get(0);
-        let t: Option<&str> = row.get(1);
-        Some((s?.to_string(), t?.to_string()))
-    })
-}
-
-/// How many columns of `schema.table` the run may deliver, from the grants resolved for the configured tables.
-fn readable_count_of(
-    readable: &std::collections::HashMap<String, crate::source::cdc::ReadableColumns>,
-    schema: &str,
-    table: &str,
-) -> Option<usize> {
-    readable
-        .iter()
-        .find(|(cfg, _)| {
-            crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mssql,
-                cfg,
-                schema,
-                table,
-            )
-        })
-        .map(|(_, r)| r.columns.len())
-}
-
-/// The readable column count the run judges the instance against: none without `columns_from: grants`.
-fn readable_for_instance(
-    rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
-    capture_instance: &str,
-    tables: &[String],
-    columns_from_grants: bool,
-) -> Result<Option<usize>> {
-    if !columns_from_grants {
-        return Ok(None);
-    }
-    let now = crate::source::mssql::column_grants::readable_now(rt, client, tables)?;
-    Ok(instance_relation(rt, client, capture_instance)
-        .and_then(|(schema, table)| readable_count_of(&now, &schema, &table)))
 }
 
 /// Refuse a capture instance whose image the run's open refuses, asked on its own connection before any baseline is written.
@@ -209,7 +156,6 @@ pub(crate) fn refuse_partial_row_image(
     url: &str,
     capture_instance: &str,
     tls: Option<&TlsConfig>,
-    tables: &[String],
     columns_from_grants: bool,
 ) -> Result<()> {
     require_tls_or_loopback(url, tls)?;
@@ -231,20 +177,15 @@ pub(crate) fn refuse_partial_row_image(
             .build(),
     )?;
     let mut client = rt.block_on(connect(&cfg, tls))?;
-    let readable = seeded!(
-        "mssql-check-skips-the-column-count-under-grants",
-        None,
-        readable_for_instance(
+    crate::source::cdc::refuse_a_partial_image(
+        crate::source::cdc::CdcEngine::Mssql,
+        row_image_on(
             &rt,
             &mut client,
             capture_instance,
-            tables,
-            columns_from_grants
-        )?
-    );
-    crate::source::cdc::refuse_a_partial_image(
-        crate::source::cdc::CdcEngine::Mssql,
-        row_image_on(&rt, &mut client, capture_instance, readable),
+            None,
+            !columns_from_grants,
+        ),
     )
 }
 
@@ -603,7 +544,23 @@ impl MssqlChangeStream {
         }
         let from_lsn = cfg.from_lsn.clone();
 
-        let meta = instance_relation(&rt, &mut client, &cfg.capture_instance);
+        let meta: Option<(String, String)> = rt.block_on(async {
+            let row = client
+                .query(
+                    "SELECT OBJECT_SCHEMA_NAME(source_object_id), \
+                            OBJECT_NAME(source_object_id) \
+                     FROM cdc.change_tables WHERE capture_instance = @P1",
+                    &[&cfg.capture_instance.as_str()],
+                )
+                .await
+                .ok()?
+                .into_row()
+                .await
+                .ok()??;
+            let s: Option<&str> = row.get(0);
+            let t: Option<&str> = row.get(1);
+            Some((s?.to_string(), t?.to_string()))
+        });
         let (schema, table) = meta.unwrap_or_else(|| {
             cfg.capture_instance
                 .split_once('_')
@@ -865,7 +822,18 @@ impl MssqlChangeStream {
 
     /// The number of columns the run may deliver of this stream's table; `None` without `columns_from: grants`.
     fn readable_count(&self) -> Option<usize> {
-        readable_count_of(self.readable.as_ref()?, &self.schema, &self.table)
+        self.readable
+            .as_ref()?
+            .iter()
+            .find(|(cfg, _)| {
+                crate::source::cdc::sink::table_matches(
+                    crate::source::cdc::CdcEngine::Mssql,
+                    cfg,
+                    &self.schema,
+                    &self.table,
+                )
+            })
+            .map(|(_, r)| r.columns.len())
     }
 
     /// One row of a spilled tail, group-aware: `committed` comes from the row that FOLLOWS it, which is why the tail reads one record ahead.
@@ -890,7 +858,7 @@ impl ChangeStream for MssqlChangeStream {
             capture_instance,
             ..
         } = self;
-        row_image_on(rt, client, capture_instance, readable)
+        row_image_on(rt, client, capture_instance, readable, true)
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {

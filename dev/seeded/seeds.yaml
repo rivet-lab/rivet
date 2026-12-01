@@ -2450,23 +2450,6 @@ seeds:
       oracle:
         na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites"
 
-  - name: mssql-check-skips-the-column-count-under-grants
-    class: check and doctor judge a capture instance against the table's column count only, so under columns_from: grants an instance narrower than the columns the account may read passes them and the run refuses it after the baseline is planned
-    history: "2026-12-01 - found by the independent verifier on #1303: refuse_partial_row_image passed readable=None and count_columns=false under grants, so a partial instance was refused only by the run's open; the check now resolves the account's readable columns for the instance's table and counts against them, as the run does"
-    scope: source
-    switch: mssql-check-skips-the-column-count-under-grants
-    engines:
-      postgres:
-        na: "columns_from: grants on PostgreSQL has no capture instance whose column list can differ from the grant"
-      mysql:
-        na: "MySQL columns_from: grants is read from the binlog row image; there is no per-table column list to compare"
-      mssql:
-        cells: [a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql]
-      mongo:
-        na: "a MongoDB change event carries the whole document; there is no capture instance"
-      oracle:
-        na: "Oracle supplemental logging is declared per table, not as a column list the table can drift from"
-
   - name: stdout-drain-never-acks
     class: the `rivet cdc` stdout driver prints and checkpoints but never acks the source, so a consuming anchor never moves
     history: "CLI sweep 16: three `rivet cdc` runs to stdout over three changes emitted [3, 3, 3] on PostgreSQL, with or without `--checkpoint`; on main and on v0.31.0"

@@ -313,7 +313,7 @@ scenarios:
     oracle:   { na: "supplemental logging is declared per table, not as a column list the table can drift from" }
 
   - id: doctor_names_a_capture_instance_the_capture_job_has_not_reached
-    what: "`rivet doctor` on a SQL Server capture instance that `cdc.change_tables` holds but whose minimum LSN is still NULL (the capture job has not completed its first scan) fails the check and says so, naming the capture job and `sp_cdc_start_job`, never `does not exist`; it asks again for 10 s first, so a drop of a column does not flash the check red"
+    what: "`rivet doctor` tells three states of a SQL Server capture instance apart, each with its cause and remedy: an instance `cdc.change_tables` holds that the login may read but whose minimum LSN is still NULL names the capture job and `sp_cdc_start_job` after a bounded wait; an instance the login may not read (outside the gating role or without SELECT on a captured column) says `this login cannot read it` at once with the grants to give; a name the catalog does not hold says `cdc.change_tables has no capture instance with this name` at once with the `sp_cdc_enable_table` hint"
     postgres: { na: "there is no capture instance catalog; the slot check names an absent slot itself" }
     mysql:    { na: "there is no capture instance; the binlog is the log" }
     mssql:    { test: doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql }
