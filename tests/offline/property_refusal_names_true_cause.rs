@@ -473,7 +473,7 @@ fn engine_url(e: SourceType) -> &'static str {
         SourceType::Mysql => "mysql://u:p@127.0.0.1:1/db",
         SourceType::Mssql => "mssql://u:p@127.0.0.1:1/db",
         SourceType::Oracle => "oracle://u:p@127.0.0.1:1/db",
-        SourceType::Mongo => "mongodb://127.0.0.1:1/db",
+        SourceType::Mongo => "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300",
     }
 }
 
