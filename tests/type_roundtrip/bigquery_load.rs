@@ -14,10 +14,10 @@
 //! * The `c_bigint_u: decimal(20,0)` workaround keeps working — without it
 //!   BigQuery's Parquet reader also rejects `UINT64 > 2^63-1`.
 //!
-//! Gating: a Google credential + `bq` CLI on PATH; each test records a skip naming
-//! what is missing otherwise. The project, dataset and location are the stand
-//! registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_PROJECT`,
-//! `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
+//! Gating: `BIGQUERY_TEST_PROJECT` and `RIVET_TEST_GCS_BUCKET` set (the release gate or
+//! RIVET_WAREHOUSE_LIVE=bigquery fills them), a Google credential and the `bq` CLI on PATH; each
+//! test records a skip naming what is missing otherwise. The dataset and location default to the
+//! stand registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
 
 use crate::common::*;
 
@@ -72,7 +72,7 @@ fn skip_live(why: &str) {
     }
 }
 
-/// The registry's warehouse (env overrides it) when a credential and the `bq` CLI are at hand, else `None` after a skip naming what is missing.
+/// The warehouse the environment names when a credential and the `bq` CLI are at hand, else `None` after a skip naming what is missing.
 fn bq_config() -> Option<BqConfig> {
     // `bq --version` is the cheapest reachable probe.
     if Command::new("bq").arg("--version").output().is_err() {

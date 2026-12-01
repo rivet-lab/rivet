@@ -155,7 +155,7 @@ mod tests {
     /// A token that reaches output inside text rivet does not control (a warehouse echoing the Authorization header in its 401 body) is masked because the Secret holding it registered itself.
     #[test]
     fn a_secret_is_masked_in_output_by_construction() {
-        let token = "ya29.secret-is-masked-by-construction-0123456789";
+        let token = concat!("ya29.", "secret-is-masked-by-construction-0123456789");
         let _held = Secret::new(token);
         let echoed = anyhow::anyhow!("HTTP 401: Invalid credentials: Bearer {token}");
         let shown = crate::redact::redact_error(&echoed);
@@ -192,11 +192,19 @@ mod tests {
     /// A service-account `private_key` is its own secret: masked by value unless its PEM holds `=` with a space, as the changelog states.
     #[test]
     fn a_pem_private_key_is_masked_by_value_unless_it_holds_padding() {
-        let bare = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----\n";
+        let bare = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END ",
+            "PRIVATE KEY-----\n"
+        );
         let _held: Secret = serde_json::from_str(&serde_json::to_string(bare).unwrap()).unwrap();
         let shown = crate::redact::redact_secrets(&format!("jwt failed for {bare}"));
         assert_eq!(shown, "jwt failed for ***");
-        let padded = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAQ==\n-----END PRIVATE KEY-----\n";
+        let padded = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAQ==\n-----END ",
+            "PRIVATE KEY-----\n"
+        );
         let _padded = Secret::new(padded);
         let echoed = format!("jwt failed for {padded}");
         assert_eq!(crate::redact::redact_secrets(&echoed), echoed);

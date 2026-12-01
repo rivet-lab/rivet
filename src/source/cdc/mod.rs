@@ -63,6 +63,24 @@ pub(crate) fn partial_image_refusal(
     )
 }
 
+/// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
+pub(crate) fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: {schema}.{table}: a delete carries no value for the legacy column(s) \
+             {}: the change table holds NULL for `text`, `ntext` and `image` on a delete, so the \
+             row cannot be delivered without fabricating those cells as NULL. Convert the \
+             column(s) to `varchar(max)`, `nvarchar(max)` or `varbinary(max)`, create a new \
+             capture instance over the table (`sp_cdc_enable_table` with a new \
+             `@capture_instance`), point the export's `cdc.capture_instance` at it, and \
+             re-baseline: this delete stays in the old capture instance. {}",
+            cols.join(", "),
+            checkpoint_identity::RECOVER
+        ),
+    )
+}
+
 /// The refusal of a stream whose image does not carry every column of a captured table, at open and at the end of a drain.
 pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow::Error {
     crate::error::coded(
@@ -1348,7 +1366,7 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// An integer override over a numeric, float or text column, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1366,8 +1384,11 @@ pub(crate) fn refuse_by_override_table(
                     T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
-            ) || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
-                && seeded!("mysql-spatial-override-raw-bytes", false, true))
+            ) || matches!(target, T::Json)
+                && crate::types::override_table::is_never_json_mapping(m)
+                && seeded!("json-override-skips-cdc-routing", false, true)
+                || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
+                    && seeded!("mysql-spatial-override-raw-bytes", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
         })
         .collect();
@@ -3552,6 +3573,46 @@ mod override_table_tests {
             .expect("a string override is not the table's pair");
         super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
+    }
+
+    fn column(native: &str, t: RivetType) -> TypeMapping {
+        TypeMapping::from_source(&SourceColumn::simple("v", native, true), t)
+    }
+
+    fn routed(m: TypeMapping, target: RivetType) -> bool {
+        let mut src = TableSource(vec![m.clone()]);
+        super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+    }
+
+    /// A json override goes to the batch table over a type whose text is never JSON and over a MySQL TIME, and over nothing else.
+    #[test]
+    fn a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json() {
+        let time =
+            column("time", RivetType::String).with_text(crate::types::TextForm::TimeBeyondDay);
+        assert!(routed(column("date", RivetType::Date), RivetType::Json));
+        assert!(routed(time.clone(), RivetType::Json));
+        assert!(!routed(column("date", RivetType::Date), RivetType::Text));
+        assert!(!routed(time, RivetType::Text));
+        assert!(!routed(column("int", RivetType::Int32), RivetType::Json));
+        assert!(!routed(
+            column("varchar", RivetType::String),
+            RivetType::Json
+        ));
+    }
+
+    /// A json override over a SQL Server xml, CLR UDT or sql_variant goes to the batch table, and a text override over them does not.
+    #[test]
+    fn a_json_override_over_a_sql_server_xml_udt_or_sql_variant_is_the_batch_tables_pair() {
+        for native in ["xml", "udt", "ssvariant"] {
+            assert!(
+                routed(column(native, RivetType::String), RivetType::Json),
+                "{native}"
+            );
+            assert!(
+                !routed(column(native, RivetType::String), RivetType::Text),
+                "{native}"
+            );
+        }
     }
 }
 

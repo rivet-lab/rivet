@@ -210,17 +210,17 @@ fn table() -> Vec<Case> {
         case(
             "ssvariant (sql_variant)",
             of(ColumnType::SSVariant, None),
-            "string | Utf8 | native | exact | reads string,json,uuid",
+            "string | Utf8 | text:server_text | logical_string | reads string,uuid",
         ),
         case(
             "udt",
             of(ColumnType::Udt, None),
-            "string | Utf8 | text:hex_bytes | logical_string | reads string,json,uuid",
+            "string | Utf8 | text:hex_bytes | logical_string | reads string,uuid",
         ),
         case(
             "xml",
             of(ColumnType::Xml, None),
-            "string | Utf8 | native | exact | reads string,json,uuid",
+            "string | Utf8 | native | exact | reads string,uuid",
         ),
         case(
             "decimaln(18,2) (catalog hint)",

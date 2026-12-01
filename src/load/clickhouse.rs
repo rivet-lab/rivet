@@ -36,6 +36,25 @@ enum Failure {
     Status(u16, Option<u32>),
 }
 
+/// `UNKNOWN_DATABASE` in `X-ClickHouse-Exception-Code`.
+const UNKNOWN_DATABASE: u32 = 81;
+/// `ACCESS_DENIED` in `X-ClickHouse-Exception-Code`.
+const ACCESS_DENIED: u32 = 497;
+
+/// A statement the server answered with an error, as the loader's own calls would be coded.
+struct ServerRefusal {
+    status: u16,
+    exception: Option<u32>,
+    error: anyhow::Error,
+}
+
+/// What a ClickHouse server shows of the loader's database to its user; a refusal holds the code a load's statement gets for the same answer.
+pub(crate) enum DatabaseState {
+    Held,
+    Missing(crate::error::Code),
+    Denied(crate::error::Code),
+}
+
 /// Loads staged Parquet into ClickHouse over its HTTP interface.
 pub struct ClickhouseLoader {
     url: crate::secret::Secret,
@@ -156,15 +175,21 @@ impl ClickhouseLoader {
         Ok(self.client.get_or_init(|| c))
     }
 
-    /// POST `body` with `params`, waiting for the statement to finish and retrying what `repeat` allows.
-    fn post(&self, params: &[(&str, &str)], body: bytes::Bytes, repeat: Repeat) -> Result<String> {
-        let pass =
-            crate::secret::Secret::new(std::env::var(&self.password_env).with_context(|| {
+    /// The password `password_env` names.
+    fn password(&self) -> Result<crate::secret::Secret> {
+        std::env::var(&self.password_env)
+            .map(crate::secret::Secret::new)
+            .with_context(|| {
                 format!(
                     "ClickHouse load: `password_env` names `{}`, which is not set",
                     self.password_env
                 )
-            })?);
+            })
+    }
+
+    /// POST `body` with `params`, waiting for the statement to finish and retrying what `repeat` allows.
+    fn post(&self, params: &[(&str, &str)], body: bytes::Bytes, repeat: Repeat) -> Result<String> {
+        let pass = self.password()?;
         let client = self.client()?;
         for attempt in 1..=MAX_ATTEMPTS {
             let (failure, err) = match self.send_once(client, &pass, params, body.clone()) {
@@ -251,6 +276,53 @@ impl ClickhouseLoader {
             bytes::Bytes::copy_from_slice(sql.as_bytes()),
             Repeat::Safe,
         )
+    }
+
+    /// What the server says of the loader's database to its user, from the typed exception code of read-only statements.
+    pub(crate) fn database_state(&self) -> Result<DatabaseState> {
+        let held = self.number(&format!(
+            "SELECT count() FROM system.databases WHERE name = {}",
+            literal(&self.database)
+        ))?;
+        if held > 0 {
+            return Ok(DatabaseState::Held);
+        }
+        let db = Warehouse::ClickHouse.quote_ident(&self.database);
+        let refused = |r: ServerRefusal| match r.exception {
+            Some(UNKNOWN_DATABASE) => {
+                Ok(DatabaseState::Missing(super::warehouse_http_code(r.status)))
+            }
+            Some(ACCESS_DENIED) => {
+                let code = super::warehouse_http_code(r.status);
+                Ok(seeded!(
+                    "check-reads-denied-as-missing",
+                    DatabaseState::Missing(code),
+                    DatabaseState::Denied(code)
+                ))
+            }
+            _ => Err(r.error),
+        };
+        match self.ask_once(&format!("SHOW TABLES FROM {db}"))? {
+            Err(r) => refused(r),
+            Ok(_) => match self.ask_once(&format!("EXISTS DATABASE {db}"))? {
+                Err(r) => refused(r),
+                Ok(_) => Ok(DatabaseState::Held),
+            },
+        }
+    }
+
+    /// One statement sent once: its output, or the refusal the server answered it with.
+    fn ask_once(&self, sql: &str) -> Result<std::result::Result<String, ServerRefusal>> {
+        let body = bytes::Bytes::copy_from_slice(sql.as_bytes());
+        match self.send_once(self.client()?, &self.password()?, &[], body) {
+            Ok(text) => Ok(Ok(text)),
+            Err((Failure::Status(status, exception), error)) => Ok(Err(ServerRefusal {
+                status,
+                exception,
+                error,
+            })),
+            Err((_, error)) => Err(error),
+        }
     }
 
     /// Run one SQL statement that must not run twice unless it never reached the server.
@@ -2164,6 +2236,58 @@ mod tests {
         );
     }
 
+    /// A server that answers 401 with the request it got does not put the Basic credential in the printed error.
+    #[test]
+    fn an_echoed_basic_credential_is_not_printed() {
+        use base64::Engine as _;
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = crate::test_stub::bind();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim_end().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = v.trim().parse().unwrap();
+                }
+                head.push_str(line.trim_end());
+                head.push_str(" | ");
+            }
+            reader.read_exact(&mut vec![0u8; length]).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+                head.len()
+            )
+            .unwrap();
+        });
+        let password = "Cq3a9e1f07b2c4d85@:/?#&\u{c9}zZk6b1d0c7e9a2f4";
+        unsafe { std::env::set_var("RIVET_CH_ECHO_TEST_PASSWORD", password) };
+        let loader = ClickhouseLoader::new(
+            &format!("http://{addr}"),
+            "d",
+            "rivet",
+            "RIVET_CH_ECHO_TEST_PASSWORD",
+            crate::config::DestinationConfig::default(),
+        );
+        let shown = crate::redact::redact_error(&loader.query_once("SELECT 1").unwrap_err());
+        let sent = base64::engine::general_purpose::STANDARD.encode(format!("rivet:{password}"));
+        assert!(
+            shown.to_lowercase().contains("authorization: basic"),
+            "{shown}"
+        );
+        assert!(!shown.contains(&sent[..16]), "{shown}");
+        assert!(!shown.contains(&sent[sent.len() - 16..]), "{shown}");
+    }
+
     /// An empty `X-ClickHouse-Query-Id` names no statement.
     #[test]
     fn an_empty_query_id_names_no_statement() {
@@ -2179,7 +2303,7 @@ mod tests {
     #[test]
     fn an_answered_statement_is_journaled_under_its_query_id() {
         use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for (n, stream) in listener.incoming().take(2).enumerate() {

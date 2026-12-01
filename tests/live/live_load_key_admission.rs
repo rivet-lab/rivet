@@ -46,7 +46,7 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
     let before = w.fingerprint(&rig, &table);
 
     assert_refused(&rig.cli(&["check"]), INEXACT);
-    assert_refused(&rig.cli_env(&["load"], w.load_envs()), INEXACT);
+    assert_refused(&rig.cli_env(&["load"], &w.load_envs()), INEXACT);
     assert_eq!(
         w.fingerprint(&rig, &table),
         before,
@@ -54,7 +54,7 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
     );
     let text = rig.refuses_twice_and_walks_out(
         &["load"],
-        w.load_envs(),
+        &w.load_envs(),
         INEXACT,
         vec![
             Remedy::new(
@@ -166,7 +166,7 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     rig.run_ok();
     if !declared {
         assert!(rig.cli(&["check"]).status.success(), "check admits the key");
-        let load = rig.cli_env(&["load"], w.load_envs());
+        let load = rig.cli_env(&["load"], &w.load_envs());
         assert!(load.status.success(), "the load: {load:?}");
         assert_eq!(
             w.pairs(&rig, &table, "seq", "dev", false, false),
@@ -178,9 +178,9 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     let before = w.fingerprint(&rig, &table);
 
     assert_refused(&rig.cli(&["check"]), INEXACT);
-    let refused = rig.cli_env(&["load"], w.load_envs());
+    let refused = rig.cli_env(&["load"], &w.load_envs());
     assert_refused(&refused, INEXACT);
-    assert_refused(&rig.cli_env(&["load"], w.load_envs()), INEXACT);
+    assert_refused(&rig.cli_env(&["load"], &w.load_envs()), INEXACT);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -201,7 +201,7 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     rig.replace_export_line("columns:", "columns: { ts: timestamp_ns }");
     let run = rig.cli(&["run"]);
     assert!(run.status.success(), "the remedy's run: {run:?}");
-    let load = rig.cli_env(&["load"], w.load_envs());
+    let load = rig.cli_env(&["load"], &w.load_envs());
     assert!(load.status.success(), "the remedy's load: {load:?}");
     assert_eq!(
         w.pairs(&rig, &table, "seq", "dev", false, false),
@@ -237,7 +237,7 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
     scn.settle();
     scn.rig.run_ok();
     if declared {
-        assert_refused(&scn.rig.cli_env(&["load"], w.load_envs()), INEXACT);
+        assert_refused(&scn.rig.cli_env(&["load"], &w.load_envs()), INEXACT);
         assert_refused(&scn.rig.cli(&["check"]), INEXACT);
         return;
     }
@@ -245,7 +245,7 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         scn.rig.cli(&["check"]).status.success(),
         "check admits the key"
     );
-    let load = scn.rig.cli_env(&["load"], w.load_envs());
+    let load = scn.rig.cli_env(&["load"], &w.load_envs());
     assert!(load.status.success(), "the load: {load:?}");
 }
 
@@ -291,9 +291,9 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
     let before = w.fingerprint(&rig, &table);
 
     assert_refused(&rig.cli(&["check"]), INEXACT);
-    let refused = rig.cli_env(&["load"], w.load_envs());
+    let refused = rig.cli_env(&["load"], &w.load_envs());
     assert_refused(&refused, INEXACT);
-    assert_refused(&rig.cli_env(&["load"], w.load_envs()), INEXACT);
+    assert_refused(&rig.cli_env(&["load"], &w.load_envs()), INEXACT);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -314,7 +314,7 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
     rig.replace_export_line("columns:", "columns: { TS: timestamp_ns }");
     let run = rig.cli(&["run"]);
     assert!(run.status.success(), "the remedy's run: {run:?}");
-    let load = rig.cli_env(&["load"], w.load_envs());
+    let load = rig.cli_env(&["load"], &w.load_envs());
     assert!(load.status.success(), "the remedy's load: {load:?}");
     assert_eq!(
         w.pairs(&rig, &table, "SEQ", "DEV", false, false),

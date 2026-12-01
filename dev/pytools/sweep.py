@@ -72,19 +72,20 @@ from pathlib import Path
 from typing import Sequence
 
 if __package__:
-    from . import cdc_soak, cdc_stand, registry, shell
+    from . import cdc_soak, cdc_stand, registry, shell, warehouse_env
 else:  # executed as a plain script: `python3 dev/pytools/sweep.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cdc_soak  # type: ignore[no-redef]
     import cdc_stand  # type: ignore[no-redef]
     import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
+    import warehouse_env  # type: ignore[no-redef]
 
 ROOT = shell.ROOT
 
 USAGE = (
     "usage: dev/pytools/sweep.py source-parity [rivet-binary]\n"
-    "       dev/pytools/sweep.py test-cruft [--cloud]\n"
+    "       dev/pytools/sweep.py test-cruft [--cloud [--gate]]\n"
     "       dev/pytools/sweep.py --self-test | live-self-test"
 )
 
@@ -608,7 +609,7 @@ def _container_up(name: str) -> bool:
     return shell.docker_exec(name, "true", timeout=30).ok
 
 
-def test_cruft(cloud: bool = False) -> int:
+def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """Drop test objects whose creating process is gone, on every source in the stand registry.
 
     Best-effort: a down container is skipped, a failed drop is reported, the exit code stays 0.
@@ -634,11 +635,20 @@ def test_cruft(cloud: bool = False) -> int:
             _pg_slots(container, container)
     _fake_gcs_cruft(registry.gate_profiles()["fake-gcs"]["url"])
     if cloud:
-        _bigquery_cruft()
-        _gcs_cruft()
+        _cloud_sweep(gate)
     _sweep_live_tmp()
     print("sweep-test-cruft: done")
     return 0
+
+
+def _cloud_sweep(gate: bool) -> None:
+    """Sweep the BigQuery datasets and GCS objects of old test runs, only where the run may touch a cloud warehouse (the release gate or RIVET_WAREHOUSE_LIVE)."""
+    why = warehouse_env.wanted("bigquery", os.environ.get("RIVET_WAREHOUSE_LIVE", ""), gate)
+    if why:
+        print(f"  cloud sweep SKIP: {why}")
+        return
+    _bigquery_cruft()
+    _gcs_cruft()
 
 
 def _sweep_live_tmp(max_age_days: float = 2.0) -> None:
@@ -748,9 +758,25 @@ def _self_test() -> int:
     assert drops == [want], f"the sweep dropped {drops}, expected [{want!r}]"
     assert ora_drops == ['DROP TABLE "SAB_STATEFUL_4217305_0" PURGE;'], f"the Oracle sweep dropped {ora_drops}"
     _fake_gcs_self_test()
+    _cloud_sweep_self_test()
     print("sweep self-test ok: a non-ASCII table is dropped as itself, the Oracle arm drops only the dead pid's table, "
-          "and the fake-gcs arm drops only a dead pid's prefix")
+          "the fake-gcs arm drops only a dead pid's prefix, and the cloud sweep runs only in the gate or when named")
     return 0
+
+
+def _cloud_sweep_self_test() -> None:
+    """Offline: the cloud sweep runs in the release gate or for a warehouse RIVET_WAREHOUSE_LIVE names, and nowhere else."""
+    import contextlib
+    import io
+    from unittest import mock
+
+    for switch, gate, want in (("", False, 0), ("snowflake", False, 0), ("none", False, 0), ("bigquery", False, 2), ("all", False, 2), ("", True, 2)):
+        seen: list[str] = []
+        with mock.patch.dict(os.environ, {"RIVET_WAREHOUSE_LIVE": switch}), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(sys.modules[__name__], "_bigquery_cruft", lambda: seen.append("bq")), \
+                mock.patch.object(sys.modules[__name__], "_gcs_cruft", lambda: seen.append("gcs")):
+            _cloud_sweep(gate)
+        assert len(seen) == want, f"the cloud sweep (switch {switch!r}, gate {gate}) ran {seen}, expected {want} sweeps"
 
 
 def _fake_gcs_self_test() -> None:
@@ -806,7 +832,7 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
     if cmd in ("source-parity", "source_parity", "parity"):
         return source_parity(rest[0] if rest else None)
     if cmd in ("test-cruft", "test_cruft", "cruft"):
-        return test_cruft(cloud="--cloud" in rest or "--bigquery" in rest)
+        return test_cruft(cloud="--cloud" in rest or "--bigquery" in rest, gate="--gate" in rest)
 
     if cmd == "--self-test":
         return _self_test()

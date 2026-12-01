@@ -63,6 +63,13 @@ scenarios:
     mssql:    { test: a_json_override_delivers_json_text_or_refuses_by_code_mssql }
     mongo:    { test: a_json_override_on_a_mongo_export_refuses_a_pair_it_does_not_read_and_delivers_json_mongo }
     oracle:   { test: a_json_override_delivers_json_text_or_refuses_by_code_oracle }
+  - id: json_override_over_never_json_text_refused
+    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before; OPEN GAP: a type that can hold JSON but whose value is not JSON (PostgreSQL inet, MySQL enum) is not refused here and is delivered as text, the value-level refusal is #1257"
+    postgres: { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres }
+    mysql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql }
+    mssql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql }
+    mongo:    { na: "a MongoDB document is one JSON blob column and takes no `columns:` override" }
+    oracle:   { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle }
 
   - id: override_value_refusal_one_code_on_every_leg
     what: "a value a `columns:` override cannot hold → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) on the batch converter, the CDC snapshot leg and the CDC stream leg alike; RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) only for a wire type the declared type cannot read; a decimal with more fraction digits than the declared scale is a value refusal on the stream as on batch"

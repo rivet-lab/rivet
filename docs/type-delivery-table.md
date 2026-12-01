@@ -8,11 +8,11 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 77 | 26 | 2 | 0 |
-| mysql | 45 | 37 | 0 | 0 |
-| mssql | 24 | 31 | 0 | 0 |
+| postgres | 103 | 0 | 0 | 0 |
+| mysql | 82 | 0 | 0 | 0 |
+| mssql | 55 | 0 | 0 | 0 |
 | oracle | 17 | 40 | 0 | 0 |
-| mongo | 0 | 20 | 0 | 0 |
+| mongo | 20 | 0 | 0 | 0 |
 
 No cell is empty.
 
@@ -47,8 +47,8 @@ No cell is empty.
 | postgres | `NUMERIC(60,10)` | `Decimal256(60, 10)` | `exact` | `Nullable(Decimal(60, 10))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | postgres | `NUMERIC` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MONEY` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| postgres | `INET` | `inet_text`; today `server_text` (defect) | `exact` | `Nullable(String)`; today `Nullable(String)` (defect) | `STRING`; today `STRING` (defect) | `TEXT`; today `TEXT` (defect) |
-| postgres | `CIDR` | `inet_text`; today `server_text` (defect) | `exact` | `Nullable(String)`; today `Nullable(String)` (defect) | `STRING`; today `STRING` (defect) | `TEXT`; today `TEXT` (defect) |
+| postgres | `INET` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `CIDR` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `DATE[]` | `List(Date32)` | `exact` | `Array(Nullable(Date32))` | `ARRAY<STRUCT<item DATE>>` | `ARRAY` |
 | postgres | `TIMESTAMP[]` | `List(Timestamp(µs))` | `exact` | `Array(Nullable(DateTime64(6, 'UTC')))` | `ARRAY<STRUCT<item DATETIME>>` | `ARRAY` |
 | postgres | `TIMESTAMPTZ[]` | `List(Timestamp(µs, "UTC"))` | `exact` | `Array(Nullable(DateTime64(6, 'UTC')))` | `ARRAY<STRUCT<item TIMESTAMP>>` | `ARRAY` |
@@ -56,9 +56,22 @@ No cell is empty.
 | postgres | `UUID[]` | `List(arrow.uuid)` | `exact` | `Array(Nullable(UUID))` | `ARRAY<STRUCT<item BYTES>>` | `ARRAY` |
 | postgres | `BYTEA[]` | `List(Binary)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item BYTES>>` | `ARRAY` |
 | postgres | `NUMERIC[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `INTEGER` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| postgres | `NUMERIC(38,10)` | `Decimal128(38, 10)` | `exact` | `Nullable(Decimal(38, 10))` | `BIGNUMERIC` | `NUMBER(38,10)` |
+| postgres | `NUMERIC(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
+| postgres | `NUMERIC(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| postgres | `NUMERIC(76,0)` | `Decimal256(76, 0)` | `exact` | `Nullable(Decimal(76, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | postgres | `NUMERIC(1000,0)` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `NUMERIC(5,2)` | `Decimal128(5, 2)` | `exact` | `Nullable(Decimal(5, 2))` | `NUMERIC` | `NUMBER(5,2)` |
+| postgres | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `BPCHAR` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `CHARACTER VARYING(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `NAME` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `"char"` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `TIME(3)` | `Time64(µs)` | `exact` | `Nullable(Decimal(18, 6))` | `TIME` | `TIME` |
 | postgres | `TIMETZ` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `TIMESTAMP(0)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| postgres | `TIMESTAMP(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
 | postgres | `MACADDR` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MACADDR8` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT(8)` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -82,6 +95,7 @@ No cell is empty.
 | postgres | `TSRANGE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `TSTZRANGE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `INT4MULTIRANGE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `OID` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
 | postgres | `REGCLASS` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `REGTYPE` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `XID` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -90,14 +104,25 @@ No cell is empty.
 | postgres | `PG_LSN` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `TID` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `rivet_pair` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `rivet_posint` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| postgres | `SMALLINT[]` | `List(Int16)` | `exact` | `Array(Nullable(Int16))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `BIGINT[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `BOOLEAN[]` | `List(Boolean)` | `exact` | `Array(Nullable(Bool))` | `ARRAY<STRUCT<item BOOL>>` | `ARRAY` |
+| postgres | `REAL[]` | `List(Float32)` | `exact` | `Array(Nullable(Float32))` | `ARRAY<STRUCT<item FLOAT64>>` | `ARRAY` |
 | postgres | `NUMERIC(10,2)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `VARCHAR(10)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `CHAR(5)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `JSON[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `JSONB[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `INTERVAL[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `OID[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
+| postgres | `rivet_status[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `INET[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MONEY[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `INT4RANGE[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `POINT[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT(5)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT VARYING[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| postgres | 26 matrix-only rows: `INTEGER`, `NUMERIC(38,10)`, `NUMERIC(38,0)`, `NUMERIC(38,38)`, `NUMERIC(76,0)`, `NUMERIC(5,2)`, `CHAR(10)`, `BPCHAR`, `CHARACTER VARYING(10)`, `NAME`, `TIME(3)`, `TIMESTAMP(0)`, `TIMESTAMP(3)`, `OID`, `rivet_posint`, `SMALLINT[]`, `BIGINT[]`, `BOOLEAN[]`, `REAL[]`, `VARCHAR(10)[]`, `CHAR(5)[]`, `JSON[]`, `JSONB[]`, `INTERVAL[]`, `OID[]`, `rivet_status[]` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
 | mysql | `VARCHAR(200)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `VARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `DECIMAL(18,2)` | `Decimal128(18, 2)` | `exact` | `Nullable(Decimal(18, 2))` | `NUMERIC` | `NUMBER(18,2)` |
@@ -135,6 +160,43 @@ No cell is empty.
 | mysql | `TIME(3)` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `TIME(5)` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `ENUM('a\\b','l\nf','c\rr','n\0l','😀','x\\y')` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `TINYINT UNSIGNED` | `Int16` | `exact` | `Nullable(Int16)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `SMALLINT UNSIGNED` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `MEDIUMINT UNSIGNED` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `TINYINT(1) UNSIGNED` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
+| mysql | `BIT(2)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(16)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(32)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `BIT(63)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| mysql | `DECIMAL(1,0)` | `Decimal128(1, 0)` | `exact` | `Nullable(Decimal(1, 0))` | `NUMERIC` | `NUMBER(1,0)` |
+| mysql | `DECIMAL(10,2)` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mysql | `DECIMAL(10,2) UNSIGNED` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mysql | `DECIMAL(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
+| mysql | `DECIMAL(38,8)` | `Decimal128(38, 8)` | `exact` | `Nullable(Decimal(38, 8))` | `BIGNUMERIC` | `NUMBER(38,8)` |
+| mysql | `DECIMAL(38,30)` | `Decimal128(38, 30)` | `exact` | `Nullable(Decimal(38, 30))` | `BIGNUMERIC` | `NUMBER(38,30)` |
+| mysql | `DECIMAL(30,30)` | `Decimal128(30, 30)` | `exact` | `Nullable(Decimal(30, 30))` | `BIGNUMERIC` | `NUMBER(30,30)` |
+| mysql | `DECIMAL(39,0)` | `Decimal256(39, 0)` | `exact` | `Nullable(Decimal(39, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `DECIMAL(65,0)` | `Decimal256(65, 0)` | `exact` | `Nullable(Decimal(65, 0))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `DECIMAL(65,30)` | `Decimal256(65, 30)` | `exact` | `Nullable(Decimal(65, 30))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mysql | `FLOAT UNSIGNED` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mysql | `DOUBLE UNSIGNED` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mysql | `FLOAT(10,2)` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mysql | `DOUBLE(20,5)` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mysql | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARCHAR(255)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `TINYTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `MEDIUMTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `LONGTEXT` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARBINARY(255)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `TINYBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `MEDIUMBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `LONGBLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `DATETIME` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mysql | `DATETIME(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mysql | `TIMESTAMP(0) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mysql | `TIMESTAMP(3) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mysql | `TIME` | `time_beyond_day` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `GEOMETRY` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `POINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `LINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -143,7 +205,6 @@ No cell is empty.
 | mysql | `MULTIPOINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTILINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTIPOLYGON` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mysql | 37 matrix-only rows: `TINYINT UNSIGNED`, `SMALLINT UNSIGNED`, `MEDIUMINT UNSIGNED`, `BIGINT`, `TINYINT(1) UNSIGNED`, `BIT(2)`, `BIT(16)`, `BIT(32)`, `BIT(63)`, `DECIMAL(1,0)`, `DECIMAL(10,2)`, `DECIMAL(10,2) UNSIGNED`, `DECIMAL(38,0)`, `DECIMAL(38,8)`, `DECIMAL(38,30)`, `DECIMAL(30,30)`, `DECIMAL(39,0)`, `DECIMAL(65,0)`, `DECIMAL(65,30)`, `FLOAT UNSIGNED`, `DOUBLE UNSIGNED`, `FLOAT(10,2)`, `DOUBLE(20,5)`, `CHAR(10)`, `VARCHAR(255)`, `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT`, `VARBINARY(255)`, `TINYBLOB`, `MEDIUMBLOB`, `LONGBLOB`, `DATETIME`, `DATETIME(3)`, `TIMESTAMP(0) NULL`, `TIMESTAMP(3) NULL`, `TIME` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
 | mssql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
 | mssql | `DECIMAL(18,4)` | `Decimal128(18, 4)` | `exact` | `Nullable(Decimal(18, 4))` | `NUMERIC` | `NUMBER(18,4)` |
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
@@ -165,10 +226,40 @@ No cell is empty.
 | mssql | `SMALLMONEY` | `Decimal128(19, 4)` | `exact` | `Nullable(Decimal(19, 4))` | `NUMERIC` | `NUMBER(19,4)` |
 | mssql | `VARBINARY(4)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | mssql | `FLOAT` | `Float64` | `exact` | `Nullable(Float64)` | `FLOAT64` | `FLOAT` |
+| mssql | `TINYINT` | `Int16` | `exact` | `Nullable(Int16)` | `INT64` | `NUMBER(38,0)` |
+| mssql | `SMALLINT` | `Int16` | `exact` | `Nullable(Int16)` | `INT64` | `NUMBER(38,0)` |
+| mssql | `INT` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| mssql | `DECIMAL(38,0)` | `Decimal128(38, 0)` | `exact` | `Nullable(Decimal(38, 0))` | `BIGNUMERIC` | `NUMBER(38,0)` |
+| mssql | `DECIMAL(38,38)` | `Decimal128(38, 38)` | `exact` | `Nullable(Decimal(38, 38))` | `BIGNUMERIC` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
+| mssql | `DECIMAL(38,10)` | `Decimal128(38, 10)` | `exact` | `Nullable(Decimal(38, 10))` | `BIGNUMERIC` | `NUMBER(38,10)` |
+| mssql | `DECIMAL(1,0)` | `Decimal128(1, 0)` | `exact` | `Nullable(Decimal(1, 0))` | `NUMERIC` | `NUMBER(1,0)` |
+| mssql | `DECIMAL(18,6)` | `Decimal128(18, 6)` | `exact` | `Nullable(Decimal(18, 6))` | `NUMERIC` | `NUMBER(18,6)` |
+| mssql | `NUMERIC(10,2)` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mssql | `REAL` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
+| mssql | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `VARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `VARCHAR(MAX)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `TEXT` | `Utf8` | `exact`; a delete is refused (`RIVET_SOURCE_CDC_PREREQUISITE`): SQL Server holds no value for this column in a change-table delete row, so a delete is refused instead of delivered as NULL | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NCHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NVARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NVARCHAR(MAX)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NTEXT` | `Utf8` | `exact`; a delete is refused (`RIVET_SOURCE_CDC_PREREQUISITE`): SQL Server holds no value for this column in a change-table delete row, so a delete is refused instead of delivered as NULL | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `BINARY(16)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mssql | `VARBINARY(MAX)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mssql | `IMAGE` | `Binary` | `exact`; a delete is refused (`RIVET_SOURCE_CDC_PREREQUISITE`): SQL Server holds no value for this column in a change-table delete row, so a delete is refused instead of delivered as NULL | `Nullable(String)` | `BYTES` | `BINARY` |
+| mssql | `DATETIME2(0)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mssql | `DATETIME2(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mssql | `DATETIME2(6)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mssql | `DATETIMEOFFSET(0)` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mssql | `DATETIMEOFFSET(6)` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
+| mssql | `TIME(0)` | `Time64(µs)` | `exact` | `Nullable(Decimal(18, 6))` | `TIME` | `TIME` |
+| mssql | `TIME(3)` | `Time64(µs)` | `exact` | `Nullable(Decimal(18, 6))` | `TIME` | `TIME` |
+| mssql | `TIME(6)` | `Time64(µs)` | `exact` | `Nullable(Decimal(18, 6))` | `TIME` | `TIME` |
+| mssql | `XML` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `SQL_VARIANT` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `HIERARCHYID` | `hex_bytes` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `GEOMETRY` | `hex_bytes` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `GEOGRAPHY` | `hex_bytes` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | 31 matrix-only rows: `TINYINT`, `SMALLINT`, `INT`, `DECIMAL(38,0)`, `DECIMAL(38,38)`, `DECIMAL(38,10)`, `DECIMAL(1,0)`, `DECIMAL(18,6)`, `NUMERIC(10,2)`, `REAL`, `CHAR(10)`, `VARCHAR(20)`, `VARCHAR(MAX)`, `TEXT`, `NCHAR(10)`, `NVARCHAR(20)`, `NVARCHAR(MAX)`, `NTEXT`, `BINARY(16)`, `VARBINARY(MAX)`, `IMAGE`, `DATETIME2(0)`, `DATETIME2(3)`, `DATETIME2(6)`, `DATETIMEOFFSET(0)`, `DATETIMEOFFSET(6)`, `TIME(0)`, `TIME(3)`, `TIME(6)`, `XML`, `SQL_VARIANT` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
 | oracle | `NUMBER` | `decimal_plain` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `NUMBER(38,10)` | `Decimal128(38, 10)` | `exact` | `Nullable(Decimal(38, 10))` | `BIGNUMERIC` | `NUMBER(38,10)` |
 | oracle | `NUMBER(9)` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
@@ -187,23 +278,23 @@ No cell is empty.
 | oracle | `TIMESTAMP(9) WITH TIME ZONE` | `iso_timestamp_nanos` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `TIMESTAMP(9) WITH LOCAL TIME ZONE` | `iso_timestamp_nanos` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | 40 matrix-only rows: `FLOAT`, `FLOAT(10)`, `NUMBER(38,0)`, `NUMBER(10,-3)`, `NUMBER(10,2)`, `NUMBER(5,7)`, `NUMBER(18,0)`, `NUMBER(19,0)`, `INTEGER`, `SMALLINT`, `DECIMAL(20,5)`, `NUMBER(38,38)`, `CHAR(10)`, `CHAR(2000)`, `VARCHAR2(4000)`, `VARCHAR2(10 CHAR)`, `NCHAR(10)`, `NVARCHAR2(2000)`, `CLOB`, `NCLOB`, `BLOB`, `RAW(2000)`, `LONG`, `LONG RAW`, `TIMESTAMP(0)`, `TIMESTAMP(3)`, `TIMESTAMP(0) WITH TIME ZONE`, `TIMESTAMP(0) WITH LOCAL TIME ZONE`, `INTERVAL YEAR(9) TO MONTH`, `INTERVAL YEAR(2) TO MONTH`, `INTERVAL DAY(9) TO SECOND(9)`, `INTERVAL DAY(2) TO SECOND(0)`, `ROWID`, `UROWID(4000)`, `JSON`, `XMLTYPE`, `BOOLEAN`, `VECTOR(3, FLOAT32)`, `VECTOR(2, FLOAT64)`, `VECTOR(2, INT8)` | n/a: no `delivery`, graded by the edge matrix only (a refused or text-only column) | n/a | n/a | n/a | n/a |
-| mongo | `double` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `int` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `long` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `decimal` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `string` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `string (a document at the 16 MB limit)` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `binData (subtype 0)` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `binData (subtypes 2, 3, 4, 5, 9, 128)` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `objectId` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `bool` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `date` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `timestamp` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `array` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `object` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `regex` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `minKey` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `maxKey` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `javascript` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `javascriptWithScope` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
-| mongo | `mixed types in one field` | 2026-11-22: a Mongo collection exports as two columns, `_id` Utf8 and `document` Utf8 with the arrow.json extension (docs/type-mapping.md, JSON-blob model); a BSON type is a value inside `document`, never a column, so it has no per-column delivery, CDC verdict or warehouse leg; the edge matrix grades its value form | n/a | n/a | n/a | n/a |
+| mongo | `double` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `int` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `long` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `decimal` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `string` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `string (a document at the 16 MB limit)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `binData (subtype 0)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `binData (subtypes 2, 3, 4, 5, 9, 128)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `objectId` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `bool` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `date` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `timestamp` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `array` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `object` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `regex` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `minKey` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `maxKey` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `javascript` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `javascriptWithScope` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `mixed types in one field` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
