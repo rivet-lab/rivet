@@ -63,6 +63,24 @@ pub(crate) fn partial_image_refusal(
     )
 }
 
+/// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
+pub(crate) fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: {schema}.{table}: a delete carries no value for the legacy column(s) \
+             {}: the change table holds NULL for `text`, `ntext` and `image` on a delete, so the \
+             row cannot be delivered without fabricating those cells as NULL. Convert the \
+             column(s) to `varchar(max)`, `nvarchar(max)` or `varbinary(max)`, create a new \
+             capture instance over the table (`sp_cdc_enable_table` with a new \
+             `@capture_instance`), point the export's `cdc.capture_instance` at it, and \
+             re-baseline: this delete stays in the old capture instance. {}",
+            cols.join(", "),
+            checkpoint_identity::RECOVER
+        ),
+    )
+}
+
 /// The refusal of a stream whose image does not carry every column of a captured table, at open and at the end of a drain.
 pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow::Error {
     crate::error::coded(
@@ -3580,6 +3598,21 @@ mod override_table_tests {
             column("varchar", RivetType::String),
             RivetType::Json
         ));
+    }
+
+    /// A json override over a SQL Server xml, CLR UDT or sql_variant goes to the batch table, and a text override over them does not.
+    #[test]
+    fn a_json_override_over_a_sql_server_xml_udt_or_sql_variant_is_the_batch_tables_pair() {
+        for native in ["xml", "udt", "ssvariant"] {
+            assert!(
+                routed(column(native, RivetType::String), RivetType::Json),
+                "{native}"
+            );
+            assert!(
+                !routed(column(native, RivetType::String), RivetType::Text),
+                "{native}"
+            );
+        }
     }
 }
 

@@ -205,12 +205,57 @@ pub const TOXIPROXY_API: &str = "http://127.0.0.1:8474";
 
 // ─── ClickHouse + DuckDB (Parquet validators — ADR-0014 §4) ────────────────
 
-pub const CLICKHOUSE_HOST: &str = "127.0.0.1";
-pub const CLICKHOUSE_PORT_HTTP: u16 = 8123;
-pub const CLICKHOUSE_USER: &str = "rivet";
-pub const CLICKHOUSE_PASSWORD: &str = "rivet";
+/// A stand setting read once from `var`; the shared stand's value when it is unset.
+pub struct StandSetting {
+    var: &'static str,
+    default: &'static str,
+    cell: std::sync::OnceLock<String>,
+}
+impl StandSetting {
+    pub const fn new(var: &'static str, default: &'static str) -> Self {
+        Self {
+            var,
+            default,
+            cell: std::sync::OnceLock::new(),
+        }
+    }
+    /// The setting's value.
+    pub fn get(&self) -> &str {
+        self.cell.get_or_init(|| {
+            std::env::var(self.var)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| self.default.to_string())
+        })
+    }
+}
+impl std::fmt::Display for StandSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.get())
+    }
+}
+/// The ClickHouse HTTP endpoint; `RIVET_TEST_CLICKHOUSE_URL` names a server run beside the shared stand.
+pub static CLICKHOUSE_HTTP_URL: StandSetting =
+    StandSetting::new("RIVET_TEST_CLICKHOUSE_URL", "http://127.0.0.1:8123");
+pub static CLICKHOUSE_USER: StandSetting = StandSetting::new("RIVET_TEST_CLICKHOUSE_USER", "rivet");
+pub static CLICKHOUSE_PASSWORD: StandSetting =
+    StandSetting::new("RIVET_TEST_CLICKHOUSE_PASSWORD", "rivet");
+/// The `host:port` of the ClickHouse HTTP endpoint.
+pub fn clickhouse_http_addr() -> &'static str {
+    let url: &'static str = CLICKHOUSE_HTTP_URL.get();
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?']).next().unwrap_or(rest)
+}
+/// The ClickHouse HTTP address as the DuckDB container reaches it: the compose service for the shared stand, the host for another server.
+pub fn clickhouse_http_addr_from_duckdb() -> String {
+    let addr = clickhouse_http_addr();
+    match addr.rsplit_once(':') {
+        Some(("127.0.0.1" | "localhost", "8123")) => "clickhouse:8123".to_string(),
+        Some(("127.0.0.1" | "localhost", port)) => format!("host.docker.internal:{port}"),
+        _ => addr.to_string(),
+    }
+}
 pub const CLICKHOUSE_DB: &str = "rivet";
-pub const CLICKHOUSE_HTTP_URL: &str = "http://127.0.0.1:8123";
 /// ClickHouse whose server time zone is Asia/Tokyo (`clickhouse-tz`).
 pub const CLICKHOUSE_TZ_HTTP_URL: &str = "http://127.0.0.1:8125";
 pub const CLICKHOUSE_TZ_PORT: u16 = 8125;
@@ -584,11 +629,17 @@ impl LiveService {
                 6097,
                 "service `proxysql-tz` — run: docker compose --profile tz up -d proxysql-tz",
             ),
-            LiveService::ClickHouse => (
-                "127.0.0.1",
-                CLICKHOUSE_PORT_HTTP,
-                "service `clickhouse` in docker-compose.yaml (HTTP :8123)",
-            ),
+            LiveService::ClickHouse => {
+                let (host, port) = clickhouse_http_addr()
+                    .rsplit_once(':')
+                    .and_then(|(h, p)| Some((h, p.parse().ok()?)))
+                    .expect("RIVET_TEST_CLICKHOUSE_URL names host:port");
+                (
+                    host,
+                    port,
+                    "service `clickhouse` in docker-compose.yaml (RIVET_TEST_CLICKHOUSE_URL names another server)",
+                )
+            }
             LiveService::ClickHouseTz => (
                 "127.0.0.1",
                 CLICKHOUSE_TZ_PORT,
