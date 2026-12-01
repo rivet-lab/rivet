@@ -333,11 +333,17 @@ impl Eng {
 }
 
 fn said_code(out: &std::process::Output) -> String {
-    let said = String::from_utf8_lossy(&out.stderr);
-    let code = said
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .skip_while(|w| *w != "Error")
-        .find(|w| w.starts_with("RIVET_"))
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let code = stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("Error: ["))
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(code, _)| code)
+        .filter(|c| {
+            c.starts_with("RIVET_")
+                && c.chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        })
         .unwrap_or("uncoded");
     format!("{code} (exit {})", out.status.code().unwrap_or(-1))
 }

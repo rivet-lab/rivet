@@ -11,38 +11,44 @@ use crate::source::Source;
 use crate::source::oracle::OracleSource;
 use crate::sql::strip_select_star_from;
 
-/// Connect once and build one [`ExportDiagnostic`] per export.
-pub(super) fn check_oracle(
+/// Connect once and build one [`ExportDiagnostic`] per described export.
+fn diagnose_exports(
     url: &str,
     tls: Option<&TlsConfig>,
-    exports: &[&ExportConfig],
+    described: &[&ExportConfig],
     grants: bool,
 ) -> Result<Vec<ExportDiagnostic>> {
     let mut conn = OracleSource::connect_with_tls(url, tls)?;
-    super::collect_diagnostics(exports, |export| diagnose_oracle(&mut conn, export, grants))
+    super::collect_diagnostics(described, |export| {
+        diagnose_oracle(&mut conn, export, grants)
+    })
 }
 
-/// [`check_oracle`] of the planned `described` exports, then the refusal `run` raises for a `mode: cdc` table of the declared `exports` that LogMiner cannot mine.
-pub(super) fn check_oracle_cdc(
+/// The diagnostics of the planned `described` exports, then the refusal `run` raises for a `mode: cdc` table of the declared `exports` that LogMiner cannot mine.
+pub(super) fn check_oracle(
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
     described: &[&ExportConfig],
     grants: bool,
 ) -> Result<Vec<ExportDiagnostic>> {
-    vetted_after_diagnosis(
-        || check_oracle(url, tls, described, grants),
-        || refuse_uncapturable_cdc_tables(url, tls, exports),
+    diagnosed_then_vetted(
+        || diagnose_exports(url, tls, described, grants),
+        url,
+        tls,
+        exports,
     )
 }
 
-/// What `diagnose` returns unless it refuses; then the refusal of `vet`, so a grants refusal still comes first.
-fn vetted_after_diagnosis<T>(
+/// What `diagnose` returns unless it refuses; then the refusal of the CDC table vetting, so a grants refusal still comes first.
+fn diagnosed_then_vetted<T>(
     diagnose: impl FnOnce() -> Result<T>,
-    vet: impl FnOnce() -> Result<()>,
+    url: &str,
+    tls: Option<&TlsConfig>,
+    exports: &[&ExportConfig],
 ) -> Result<T> {
     let diagnosed = diagnose()?;
-    vet()?;
+    refuse_uncapturable_cdc_tables(url, tls, exports)?;
     Ok(diagnosed)
 }
 
@@ -483,7 +489,7 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
     }
 
-    /// The CDC table vetting of `check` connects only for a `mode: cdc` export, and an unreachable source refuses it.
+    /// The CDC table vetting of `check` connects only for a `mode: cdc` export, after a diagnosis that did not refuse.
     #[test]
     fn the_cdc_table_vetting_reads_the_catalog_only_for_a_stream_export() {
         let batch = ExportConfig {
@@ -498,52 +504,45 @@ mod tests {
         let err = refuse_uncapturable_cdc_tables(UNREACHABLE, None, &[&batch, &stream])
             .expect_err("a stream export connects");
         assert!(!format!("{err:#}").is_empty());
-        let err = check_oracle_cdc(UNREACHABLE, None, &[&stream], &[&stream], false)
-            .err()
-            .expect("check of a stream export reaches the source");
+        let Err(err) = check_oracle(UNREACHABLE, None, &[&stream], &[&stream], false) else {
+            panic!("check of a stream export reaches the source");
+        };
         assert!(!format!("{err:#}").is_empty());
     }
 
-    /// `check` of a stream export over an XMLTYPE column stops with the code and the text of the run, after the diagnosis and not before it.
+    /// `check` vets the declared exports once the diagnosis has not refused: a stream export reaches the catalog, a batch export does not, and a diagnosis refusal comes first.
     #[test]
-    fn check_refuses_an_xmltype_table_by_the_runs_code_after_the_diagnosis_refusal() {
-        let xmltype = crate::source::oracle::cdc::catalog_column(&[
-            None,
-            None,
-            Some("V".into()),
-            Some("XMLTYPE".into()),
-            Some("NO".into()),
-            Some("NO".into()),
-        ]);
-        let vet = || crate::source::oracle::cdc::refuse_unmineable("RIVET", "T", &[xmltype], 19);
-        let err = vetted_after_diagnosis(|| Ok(Vec::<u8>::new()), vet)
-            .expect_err("an XMLTYPE table is refused");
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
-        assert!(format!("{err:#}").contains("V XMLTYPE"), "{err:#}");
-        let vetted = std::cell::Cell::new(0);
-        let grants_refusal = vetted_after_diagnosis(
-            || -> Result<()> {
+    fn check_vets_the_cdc_tables_after_the_diagnosis_and_not_before_it() {
+        let batch = ExportConfig {
+            table: Some("orders".to_string()),
+            ..crate::config::sample_export("orders")
+        };
+        let stream = ExportConfig {
+            mode: ExportMode::Cdc,
+            ..batch.clone()
+        };
+        let delivered = diagnosed_then_vetted(|| Ok(vec![7u8]), UNREACHABLE, None, &[&batch])
+            .expect("a batch export is not vetted");
+        assert_eq!(delivered, vec![7u8]);
+        let vetted = diagnosed_then_vetted(|| Ok(vec![7u8]), UNREACHABLE, None, &[&stream])
+            .expect_err("a stream export is vetted against the catalog after the diagnosis");
+        assert!(
+            format!("{vetted:#}").to_lowercase().contains("oracle"),
+            "{vetted:#}"
+        );
+        let grants_refusal = diagnosed_then_vetted(
+            || -> Result<Vec<u8>> {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_COLUMNS_UNREADABLE,
                     "oracle: nothing readable"
                 )
             },
-            || {
-                vetted.set(vetted.get() + 1);
-                Ok(())
-            },
+            UNREACHABLE,
+            None,
+            &[&stream],
         )
         .expect_err("the diagnosis refuses first");
         crate::error::assert_coded(&grants_refusal, "RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
-        let delivered = vetted_after_diagnosis(
-            || Ok(vec![7u8]),
-            || {
-                vetted.set(vetted.get() + 1);
-                Ok(())
-            },
-        )
-        .expect("a capturable table");
-        assert_eq!((delivered, vetted.get()), (vec![7u8], 1));
     }
 
     #[test]
@@ -553,7 +552,7 @@ mod tests {
             ..crate::config::sample_export("orders")
         };
         for grants in [false, true] {
-            let err = check_oracle(UNREACHABLE, None, &[&orders], grants)
+            let err = check_oracle(UNREACHABLE, None, &[&orders], &[&orders], grants)
                 .err()
                 .unwrap_or_else(|| panic!("grants={grants}: an unreachable source was reported"));
             assert!(!format!("{err:#}").is_empty(), "grants={grants}");

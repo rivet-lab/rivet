@@ -812,6 +812,13 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
         assert_refused(&checked, unsupported);
         let said = String::from_utf8_lossy(&checked.stderr).into_owned();
         assert!(said.contains("V XMLTYPE"), "{tag} check: {said}");
+        let reported = rig.cli(&["check", "--export", name, "--type-report"]);
+        assert_refused(&reported, unsupported);
+        let said = String::from_utf8_lossy(&reported.stderr).into_owned();
+        assert!(
+            said.contains("V XMLTYPE"),
+            "{tag} check --type-report: {said}"
+        );
         let left = parts_under(&rig.out_dir());
         if left > 0 {
             left_parts

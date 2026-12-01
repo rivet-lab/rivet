@@ -2578,6 +2578,8 @@ mod error_code_tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
         let blob = unmineable("O", "T", &[col("ID", "NUMBER"), col("B", "BLOB")], 19).unwrap();
         assert!(blob.contains("B BLOB"), "{blob}");
+        let xml = unmineable("O", "T", &[col("V", "XMLTYPE")], 19).unwrap();
+        assert!(xml.contains("V XMLTYPE"), "{xml}");
         let long = unmineable("O", &"T".repeat(MAX_MINED_NAME + 1), &id, 19).unwrap();
         assert!(long.contains("over 30 bytes"), "{long}");
         assert!(unmineable("O", &"T".repeat(MAX_MINED_NAME), &id, 19).is_none());
