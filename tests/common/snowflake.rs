@@ -1,6 +1,6 @@
 //! A live Snowflake target for a rig: the `load:` line, and the cleanup of what a cell created.
 
-use super::bigquery::{gcs_delete_prefix, gcs_list, gcs_put, warehouse_or_skip};
+use super::bigquery::{gcs_delete_prefix, gcs_list, gcs_put, staging_bucket_or_skip};
 
 /// One cell's Snowflake target: a schema the stand owns and the cell's own GCS prefix.
 pub struct SfLive {
@@ -37,7 +37,7 @@ impl SfLive {
             );
             return None;
         };
-        let (_, bucket) = warehouse_or_skip(label)?;
+        let bucket = staging_bucket_or_skip(label)?;
         let need = |k: &str| {
             var(k).unwrap_or_else(|| panic!("{k} must be set beside RIVET_SF_CONNECTION"))
         };
@@ -58,6 +58,11 @@ impl SfLive {
 
     /// The top-level `load:` line for a rig, with `extra` appended inside the mapping.
     pub fn load_line(&self, extra: &str) -> String {
+        self.load_line_in(&self.database, &self.schema, extra)
+    }
+
+    /// [`SfLive::load_line`] naming `database` and `schema` in place of the stand's.
+    pub fn load_line_in(&self, database: &str, schema: &str, extra: &str) -> String {
         let role = self
             .role
             .as_ref()
@@ -69,10 +74,15 @@ impl SfLive {
             self.user,
             self.private_key_path,
             self.warehouse,
-            self.database,
-            self.schema,
+            database,
+            schema,
             self.integration
         )
+    }
+
+    /// The stand's database and schema, which exist.
+    pub fn place(&self) -> (&str, &str) {
+        (&self.database, &self.schema)
     }
 
     /// Every row of `sql`, read through the DuckDB reader (a second client, never rivet's own transport).

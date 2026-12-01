@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from uuid import UUID
 from zoneinfo import ZoneInfo
-from decimal import Context, Decimal, InvalidOperation, localcontext
+from decimal import ROUND_HALF_DOWN, Context, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 import yaml
@@ -138,6 +138,7 @@ class Col:
     edges: tuple = ()
     refuses: object = None
     cdc: object = None
+    cdc_delete: str = ""
 
 
 FLOAT4_NATIVE = {"mysql": r"FLOAT(\(\d+,\d+\))?( UNSIGNED)?", "mssql": "REAL", "postgres": "REAL|FLOAT4", "oracle": "BINARY_FLOAT"}
@@ -162,7 +163,7 @@ def family(native: str, delivery: str, engine: str = "") -> str:
     return "other"
 
 
-TEMPORAL = re.compile(r"(DATE|TIMESTAMPTZ|TIMESTAMP|DATETIME2|DATETIME|SMALLDATETIME|DATETIMEOFFSET)(\(\d\))?( WITH (LOCAL )?TIME ZONE)?( NULL)?")
+TEMPORAL = re.compile(r"(DATE|TIMESTAMPTZ|TIMESTAMP|DATETIME2|DATETIME|SMALLDATETIME|DATETIMEOFFSET|TIMETZ|TIME)(\(\d\))?( WITH(OUT)? (LOCAL )?TIME ZONE)?( NULL)?")
 
 
 ZERO_DATE_LIT = re.compile(r"'(0000-00-00|\d{4}-00-\d\d|\d{4}-\d\d-00)( [0-9:.]+)?'")
@@ -220,7 +221,7 @@ def row_cols(engine: str, i: int, r: dict) -> Col:
         raise ValueError(f"row {r['native_type']}: edge {cut} refuses on the change stream; the CDC grid grades a refusal per column, `cdc: refuse:CODE` on the row")
     lits = list(dict.fromkeys([*r["sample"], *(e.lit for e in edges if whole or (not e.solo and e.x.kind in (te.EXACT, te.NULL)))]))
     by_lit = {e.lit: e for e in edges}
-    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None)
+    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, te.row_cdc_delete(r) if delivery else "")
 
 
 def columns(engine: str) -> list[Col]:
@@ -327,9 +328,34 @@ def spatial_verdict(exp: Spatial, target: str, got, csv: bool = False) -> str:
     return "OK" if isinstance(text, str) and text == bytes(exp[SRID_BYTES:]).hex() else WRONG
 
 
-def excused_by_fidelity(engine: str, lits: list[str], fidelity: str) -> bool:
-    """A changed value is declared lossy by the column's fidelity, never when the source literal is server truth (a spatial value)."""
-    return fidelity in ("lossy", "logical_string", "unsupported") and not any(isinstance(parse_lit(engine, l), Spatial) for l in lits)
+NARROWED_DIGITS = {"timestamp": 6, "timestamp_tz": 6, "timestamp_ns": 9, "timestamp_tz_ns": 9}
+_FRACTION = re.compile(r"(\d:\d{2}:\d{2})\.(\d+)")
+
+
+def _cut_fraction(exp: str, digits: int) -> str:
+    """A temporal text with its fraction cut, never rounded, to `digits` digits."""
+    return _FRACTION.sub(lambda m: m[1] + (f".{m[2][:digits]}" if digits else ""), exp, count=1)
+
+
+def honest_narrowing(engine: str, native: str, target: str, lit: str, got) -> bool | None:
+    """Whether a changed temporal value is its source value cut to the target precision; None when the native is no temporal type this rule can judge."""
+    if not TEMPORAL.fullmatch(native.upper()):
+        return None
+    exp = parse_lit(engine, lit)
+    if not isinstance(exp, str):
+        return False
+    digits = NARROWED_DIGITS.get(target)
+    cuts = [_cut_fraction(exp, k) for k in ([digits] if digits is not None else range(10))]
+    if digits is None:
+        cuts.append(exp[:10])
+    return any(_same_instant(engine, native, c, got) == "OK" for c in cuts)
+
+
+def excused_by_fidelity(engine: str, wrong: list[tuple[str, object]], fidelity: str, native: str = "", target: str = "none") -> bool:
+    """A changed value is declared by the column's fidelity: under lossy only as the source cut to the target precision, so a native this rule cannot judge is never excused; logical_string and unsupported keep the excuse for a native with no bound."""
+    if fidelity not in ("lossy", "logical_string", "unsupported") or any(isinstance(parse_lit(engine, l), Spatial) for l, _ in wrong):
+        return False
+    return all(v if (v := honest_narrowing(engine, native, target, l, g)) is not None else fidelity != "lossy" for l, g in wrong)
 
 
 def parse_lit(engine: str, lit: str):
@@ -615,6 +641,55 @@ def csv_array_cell(got):
     return got
 
 
+_INTERVAL_UNITS = {"year": (12, 0, 0), "mon": (1, 0, 0), "month": (1, 0, 0), "week": (0, 7, 0), "day": (0, 1, 0),
+                   "hour": (0, 0, 3_600_000_000), "min": (0, 0, 60_000_000), "minute": (0, 0, 60_000_000), "sec": (0, 0, 1_000_000), "second": (0, 0, 1_000_000)}
+_INTERVAL_ISO = re.compile(r"P(?:(-?\d+)Y)?(?:(-?\d+)M)?(?:(-?\d+)W)?(?:(-?\d+)D)?(?:T(?:(-?\d+)H)?(?:(-?\d+)M)?(?:(-?\d+(?:\.\d+)?)S)?)?", re.I)
+_INTERVAL_CLOCK = re.compile(r"([+-]?)(\d+):(\d+):(\d+(?:\.\d+)?)")
+_INTERVAL_TERM = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*([a-z]+)", re.I)
+
+
+def _micros(v: str) -> int:
+    """Microseconds of a decimal seconds text."""
+    return _round_half_down(Decimal(v) * 1_000_000)
+
+
+def _round_half_down(x: Decimal) -> int:
+    """A decimal rounded to the nearest whole number, a tie toward zero."""
+    return int(x.quantize(Decimal(1), rounding=ROUND_HALF_DOWN))
+
+
+def _unit_key(n: Decimal, unit: tuple[int, int, int]) -> tuple[int, int, int]:
+    """A decimal count of one interval unit as (months, days, microseconds): a year rounds half-even to whole months with no carry into days, a month fraction becomes 30-day days, a day fraction becomes microseconds; microseconds round to nearest, a tie toward zero."""
+    if unit == (12, 0, 0):
+        return int((n * 12).to_integral_value()), 0, 0
+    months = n * unit[0]
+    whole_months = int(months)
+    days = n * unit[1] + (months - whole_months) * 30
+    whole_days = int(days)
+    return whole_months, whole_days, _round_half_down(n * unit[2] + (days - whole_days) * 86_400_000_000)
+
+
+def interval_key(text: str) -> tuple[int, int, int] | None:
+    """An interval in PostgreSQL's text (`1 day 02:00:00`) or ISO 8601 (`P1DT2H`) as (months, days, microseconds); None when it is neither."""
+    t = text.strip()
+    if (m := _INTERVAL_ISO.fullmatch(t)) and len(t) > 1 and not t.upper().endswith("T"):
+        y, mo, w, d, h, mi, s = (m.group(i) for i in range(1, 8))
+        return (12 * int(y or 0) + int(mo or 0), 7 * int(w or 0) + int(d or 0), 3_600_000_000 * int(h or 0) + 60_000_000 * int(mi or 0) + _micros(s or "0"))
+    months = days = micros = 0
+    rest = t
+    if c := re.search(_INTERVAL_CLOCK, rest):
+        micros += (-1 if c.group(1) == "-" else 1) * (3_600_000_000 * int(c.group(2)) + 60_000_000 * int(c.group(3)) + _micros(c.group(4)))
+        rest = rest[:c.start()] + rest[c.end():]
+    terms = _INTERVAL_TERM.findall(rest)
+    for n, unit in terms:
+        u = unit.lower().rstrip("s")
+        if u not in _INTERVAL_UNITS:
+            return None
+        dm, dd, du = _unit_key(Decimal(n), _INTERVAL_UNITS[u])
+        months, days, micros = months + dm, days + dd, micros + du
+    return (months, days, micros) if (terms or c) and not _INTERVAL_TERM.sub("", rest).strip() else None
+
+
 def same_array(engine: str, lit: str, native: str, target: str, got, csv: bool = False) -> str:
     """OK, WRONG, NULLED or PRESENCE for a one-dimensional array: each element against its source literal, never as a whole."""
     base = native[:-2]
@@ -636,6 +711,8 @@ def same_array(engine: str, lit: str, native: str, target: str, got, csv: bool =
             seen.add("OK" if g is None else WRONG)
         elif g is None:
             seen.add(NULLED)
+        elif base.upper() == "INTERVAL" and isinstance(exp, str) and isinstance(g, str):
+            seen.add("OK" if (k := interval_key(exp)) is not None and k == interval_key(g) else WRONG)
         elif exp is ... and fam not in ("float4", "float8"):
             seen.add("PRESENCE")
         else:
@@ -813,7 +890,7 @@ def read_files(parts: list[str], fmt: str, key: str = "id"):
             con.register("nsn_parts", tbl)
             src = "nsn_parts"
         else:
-            src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false)"
+            src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false, max_line_size=33554432)"
         desc = {r[0].lower(): wide.get(r[0].lower(), r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall()}
         sel = ", ".join(f'CAST("{k}" AS VARCHAR{"[]" if t.endswith("[]") else ""}) AS "{k}"' if "TIME ZONE" in t or t in TEXT_READ else f'"{k}"' for k, t in desc.items())
         cur = con.execute(f"SELECT {sel} FROM {src}")
@@ -937,7 +1014,7 @@ def grade_run(engine: str, cell: str, p: core.Proc, check: core.Proc, fidelity: 
         return Result(cell, DELIVERED, COLUMNS, f"delivered {sorted(desc)}, expected {sorted(want)}", fidelity=fidelity)
     if fmt == "parquet" and target != "none" and not type_ok(target, desc.get(key, "?")):
         return Result(cell, DELIVERED, IGNORED, f"declared {target}, delivered {desc.get(key)}", fidelity=fidelity)
-    nulled, wrong, wrong_lits, zeros = [], [], [], 0
+    nulled, wrong, wrong_vals, zeros = [], [], [], 0
     for i in range(1, n_rows + 1):
         lit = src_lits[i - 1] if i - 1 < len(src_lits) else "NULL"
         v = compare(engine, lit, col.family, target, rows[i][key], fmt == "csv", col.native) if expect is None \
@@ -948,12 +1025,12 @@ def grade_run(engine: str, cell: str, p: core.Proc, check: core.Proc, fidelity: 
             nulled.append(lit)
         elif v == WRONG:
             wrong.append(f"{lit}->{rows[i][key]!r}")
-            wrong_lits.append(lit)
+            wrong_vals.append((lit, rows[i][key]))
     if unwarned := zero_date_unwarned(zeros, warned_counts(p.out).get(key, 0)):
         nulled.append(unwarned)
     if nulled:
         return Result(cell, DELIVERED, NULLED, f"{len(nulled)} non-NULL values delivered as NULL, e.g. {nulled[:3]}", fidelity=fidelity)
-    if wrong and excused_by_fidelity(engine, wrong_lits, fidelity):
+    if wrong and excused_by_fidelity(engine, wrong_vals, fidelity, col.native, target):
         return Result(cell, DECLARED, "", f"{len(wrong)} values changed under fidelity {fidelity}", fidelity=fidelity)
     if wrong:
         return Result(cell, DELIVERED, WRONG, f"{len(wrong)} values changed under fidelity {fidelity or '?'}, e.g. {wrong[:3]}", fidelity=fidelity)
@@ -1170,7 +1247,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
 
 def pairs_of(results: list[Result]) -> list[str]:
     """The sorted source->override pairs of the cells, with the mode and format cut off."""
-    return sorted({re.sub(r"/(full|incremental|chunked|time_window|cdc-[\w@]+)/\w+(/integrity)?$", "", r.cell.split("/", 1)[1]) for r in results})
+    return sorted({re.sub(r"/(full|incremental|chunked|time_window|cdc-[\w@]+)/\w+(/integrity)?$", "", r.cell.partition("/")[2]) for r in results})
 
 
 def digest(results: list[Result]) -> str:
@@ -1208,6 +1285,11 @@ def label(engine: str, tier: str = "", scenario: str = SCENARIO) -> str:
 def failure_message(engine: str, klass: str, rs: list[Result], scenario: str = SCENARIO, tier: str = "") -> str:
     """The one ledger line of a failure class on one engine at one tier: a tier crosses modes and formats differently, so its pairs and its line differ."""
     return f"{label(engine, tier, scenario)}: {klass} over {len(pairs_of(rs))} source->override pairs #{digest(rs)}"
+
+
+def known_red_lines(engine: str, results: list[Result], scenario: str = SCENARIO, tier: str = "") -> list[str]:
+    """The ledger line of each failure class of one engine's cells: the key a known_red entry carries."""
+    return [f"known_red key: {failure_message(engine, k, g, scenario, tier)}" for k, g in summary(engine, results).items() if k and k != NOT_GRADED and g]
 
 
 def exit_code(results: list[Result]) -> int:
@@ -1308,7 +1390,7 @@ def spatial_self_test() -> None:
         assert compare("mysql", lit, "other", "binary", bytes(POINT_ORIGIN), False, "POINT") == "OK" and compare("mysql", lit, "other", "binary", POINT_ORIGIN.hex(), True, "POINT") == "OK"
         assert compare("mysql", lit, "other", "binary", bytes(POINT_ORIGIN[SRID_BYTES:]), False, "POINT") == WRONG, "under binary the server's own bytes are the SRID and the WKB"
         assert compare("mysql", lit, "other", "binary", POINT_ORIGIN.hex(), False, "POINT") == WRONG, "a typed binary column holds bytes, not their hex text"
-        assert excused_by_fidelity("mysql", [lit], "logical_string") is False and excused_by_fidelity("mysql", ["1"], "logical_string") is True and excused_by_fidelity("mysql", ["1"], "exact") is False
+        assert excused_by_fidelity("mysql", [(lit, "x")], "logical_string") is False and excused_by_fidelity("mysql", [("1", "x")], "logical_string") is True and excused_by_fidelity("mysql", [("1", "x")], "exact") is False
         internal = bytes(POINT_ORIGIN).decode("latin-1")
         assert all(compare("mysql", lit, "other", "text", wkb, c, "POINT") == "OK" and compare("mysql", lit, "other", "text", internal, c, "POINT") == WRONG and compare("mysql", lit, "other", "text", wkb[:-2] + "01", c, "POINT") == WRONG and compare("mysql", lit, "other", "text", "garbage", c, "POINT") == WRONG for c in (False, True)), "a text override holds the WKB hex an undeclared column holds, never the server's raw bytes"
         assert compare("mysql", lit, "other", "binary", b"garbage", False, "POINT") == WRONG and compare("mysql", lit, "other", "binary", "garbage", True, "POINT") == WRONG
@@ -1319,8 +1401,52 @@ def spatial_self_test() -> None:
         server_geometry = real
 
 
+def narrowing_self_test() -> None:
+    """A lossy temporal column excuses the source value cut to the target's precision, and nothing else."""
+    ns9, ns7 = "TIMESTAMP '2000-01-01 00:00:00.123456789'", "'2000-01-01 00:00:00.1234567'"
+    cut = datetime(2000, 1, 1, 0, 0, 0, 123456)
+    for got in (cut, "2000-01-01 00:00:00.123456", "2000-01-01 00:00:00.123456+00"):
+        assert excused_by_fidelity("oracle", [(ns9, got)], "lossy", "TIMESTAMP(9)", "timestamp_tz" if isinstance(got, str) else "timestamp"), got
+    assert excused_by_fidelity("mssql", [(ns7, cut)], "lossy", "DATETIME2", "timestamp")
+    assert not excused_by_fidelity("oracle", [(ns9, datetime(2000, 1, 1, 0, 0, 0, 123457))], "lossy", "TIMESTAMP(9)", "timestamp"), "a rounded value is not a cut one"
+    for bad in (cut + timedelta(hours=5), cut.replace(year=1999), datetime(1970, 1, 1), "2000-01-01 05:00:00.123456+00", "garbage", 7):
+        assert not excused_by_fidelity("oracle", [(ns9, bad)], "lossy", "TIMESTAMP(9)", "timestamp"), f"a lossy column does not excuse {bad!r}"
+        assert not excused_by_fidelity("oracle", [(ns9, bad)], "lossy", "TIMESTAMP(9)", "none"), f"a lossy column with no override does not excuse {bad!r}"
+    assert not excused_by_fidelity("oracle", [(ns9, cut)], "exact", "TIMESTAMP(9)", "timestamp")
+    t7 = "'12:34:56.1234567'"
+    for got in (dtime(12, 34, 56, 123456), timedelta(hours=12, minutes=34, seconds=56, microseconds=123456)):
+        assert excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), got
+    for got in (dtime(17, 34, 56, 123456), dtime(12, 34, 56, 123457), dtime(0, 0), "garbage", 7):
+        assert not excused_by_fidelity("mssql", [(t7, got)], "lossy", "TIME", "none"), f"a lossy TIME does not excuse {got!r}"
+    iv = "'{\"1 day\",\"2 hours\"}'"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", "PT2H"]) == "OK", "an interval array's ISO elements are its source elements"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["1 day", "02:00:00"]) == "OK", "the server's own spelling is the same interval"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", "PT3H"]) == WRONG, "a changed interval element is a wrong value"
+    assert same_array("postgres", iv, "INTERVAL[]", "none", ["P1D", None]) == NULLED, "a nulled interval element is nulled"
+    assert interval_key("garbage") is None and interval_key("P") is None and interval_key("1 day ago") is None
+    assert interval_key("1 year 2 mons 3 days 04:05:06.5") == interval_key("P1Y2M3DT4H5M6.5S") == (14, 3, 14_706_500_000)
+    assert interval_key("1.5 days") == interval_key("1 day 12:00:00") == interval_key("P1DT12H") == (0, 1, 43_200_000_000), "a fractional day carries its half into hours"
+    assert interval_key("1.5 months") == interval_key("1 mon 15 days") == (1, 15, 0), "a fractional month carries its half into 30-day days"
+    assert interval_key("0.5 years") == interval_key("6 mons") == (6, 0, 0), "a fractional year carries its half into months"
+    assert interval_key("1.5 weeks") == interval_key("10 days 12:00:00") == (0, 10, 43_200_000_000)
+    assert interval_key("1.5 hours") == interval_key("01:30:00") == (0, 0, 5_400_000_000)
+    assert interval_key("-1.5 days") == interval_key("-1 days -12:00:00") == (0, -1, -43_200_000_000)
+    for text, key in (("1.7 years", (20, 0, 0)), ("0.1 years", (1, 0, 0)), ("-0.1 years", (-1, 0, 0)), ("1.01 years", (12, 0, 0)), ("0.05 years", (1, 0, 0)), ("0.125 years", (2, 0, 0)), ("1.5 years", (18, 0, 0)),
+                      ("0.0000007 seconds", (0, 0, 1)), ("PT0.0000007S", (0, 0, 1)), ("00:00:00.0000007", (0, 0, 1)), ("1 day 00:00:00.0000007", (0, 1, 1)), ("-0.0000007 seconds", (0, 0, -1)), ("0.0000015 seconds", (0, 0, 1)),
+                      ("0.25 months", (0, 7, 43_200_000_000)), ("1.75 months", (1, 22, 43_200_000_000)), ("-1.5 months 2.5 days", (-1, -13, 43_200_000_000)),
+                      ("1.5 hours 30 minutes", (0, 0, 7_200_000_000)), ("1 day 1.5 hours", (0, 1, 5_400_000_000)), ("1.5 mins", (0, 0, 90_000_000)), ("2.5 weeks -1.5 days", (0, 16, 0))):
+        assert interval_key(text) == key, f"{text!r} is {key}, read as {interval_key(text)}"
+    frac = "'{\"1.5 days\"}'"
+    assert same_array("postgres", frac, "INTERVAL[]", "none", ["P1DT12H"]) == "OK", "a fractional-day source is its ISO hours"
+    assert same_array("postgres", frac, "INTERVAL[]", "none", ["P1D"]) == WRONG, "a fractional day cut to its whole day is a wrong value"
+    for native in ("INTERVAL", "INTERVAL DAY TO SECOND", "TIMESTAMP[]", "_TIMESTAMP", "VARCHAR(3)", "NUMBER(10,2)"):
+        assert not excused_by_fidelity("postgres", [("'1'", "x")], "lossy", native, "none"), f"a lossy {native} has no bound and is not excused"
+    assert excused_by_fidelity("postgres", [("'1'", "x")], "logical_string", "INTERVAL", "none"), "logical_string keeps the excuse for a native with no bound"
+
+
 def self_test() -> None:
     """Grade the grader: axes come from the product, every failure class fires on its exact harm, a delivered value passes."""
+    narrowing_self_test()
     ax = axes()
     assert {"postgres", "mysql", "mssql", "oracle", "mongo"} <= set(ax["engines"]), ax["engines"]
     assert all(columns(e) for e in ("postgres", "mysql", "mssql", "oracle")), "every engine's ledger builds its override-grid columns"
@@ -1331,6 +1457,9 @@ def self_test() -> None:
     assert compare("mysql", "-2147483600", "int", "decimal(18,-2)", Decimal("-2147483600")) == "OK"
     assert ZERO_DATE_LIT.fullmatch("'0000-00-00'") and ZERO_DATE_LIT.fullmatch("'2026-00-15 00:00:00'") and not ZERO_DATE_LIT.fullmatch("'2026-11-01 00:00:00'")
     spatial_self_test()
+    red = [Result("mysql/a->b/full/parquet", "run", "CHECK_RUN_SPLIT"), Result("mysql/c->d/full/parquet", "ok")]
+    assert known_red_lines("mysql", [Result("c", "run", "CHECK_RUN_SPLIT")]), "a cell with no slash must not crash the key"
+    assert known_red_lines("mysql", red) == [f"known_red key: {failure_message('mysql', 'CHECK_RUN_SPLIT', red[:1])}"], known_red_lines("mysql", red)
     assert parse_lit("mysql", "NULL") is None and parse_lit("oracle", "''") is None and parse_lit("mysql", "''") == ""
     assert parse_lit("mysql", "-5") == Decimal(-5) and parse_lit("mysql", "'a''b'") == "a'b" and parse_lit("postgres", "TRUE") is True
     assert parse_lit("mysql", "UNHEX('00')") == b"\0" and parse_lit("mysql", "JSON_OBJECT('a',1)") is ...
@@ -1705,6 +1834,7 @@ def main() -> int:
         groups = summary(name, rs)
         for k, g in groups.items():
             print(f"{name:9} {k or 'ok':18} {len(g)}")
+        print("\n".join(known_red_lines(name, rs, tier=ns.tier)))
         for k in FAIL_CLASSES:
             for r in sorted(groups[k], key=lambda r: r.cell)[:12]:
                 print(f"  {k}: {r.cell}: {r.detail}")

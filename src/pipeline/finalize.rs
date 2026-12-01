@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn a_cloud_run_writes_its_running_marker_to_the_prefix() {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a stub port");
+        let listener = crate::test_stub::bind();
         let addr = listener.local_addr().expect("the stub's address");
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let log = std::sync::Arc::clone(&seen);

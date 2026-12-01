@@ -134,6 +134,8 @@ mod live_cdc_type_parity;
 mod live_cdc_value_parity;
 #[path = "live/live_chaos.rs"]
 mod live_chaos;
+#[path = "live/live_check_warehouse_target.rs"]
+mod live_check_warehouse_target;
 #[path = "live/live_chunked_recovery.rs"]
 mod live_chunked_recovery;
 #[path = "live/live_cli_flags.rs"]
@@ -182,6 +184,8 @@ mod live_init_extended;
 mod live_int_to_bool_override;
 #[path = "live/live_int_to_float_override.rs"]
 mod live_int_to_float_override;
+#[path = "live/live_json_override_never_json.rs"]
+mod live_json_override_never_json;
 #[path = "live/live_keyset.rs"]
 mod live_keyset;
 #[path = "live/live_keyset_composite.rs"]
