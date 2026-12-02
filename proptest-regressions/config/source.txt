@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc d93e31f5bd44fd186e9d7baca466183f12af2a38187ea15c05886e065463b65c # shrinks to user = "a", pw = "a", opt = "a=a"
+cc 69aa9765f652f52ed8221beb03fe30a1aeaa96f75e8712bb5909d65d91688f81 # shrinks to head = "A", sep = ";pwd=", tail = "", db = "a"

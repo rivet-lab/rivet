@@ -137,20 +137,43 @@ fn any_userinfo_span(raw: &str) -> Option<(usize, usize)> {
     (!before.contains(['/', '?', '#']) || before.contains(':')).then_some((scheme, scheme + at))
 }
 
-/// The text of a URL after its userinfo (the host list and path, query included): the RFC 3986 authority decides it, and a host list that is no host list falls back to the credential reading.
+/// Whether `authority` (userinfo included) is a `host[:port];key=value…` property list: every token before its last `@` after the first is a pair, and a keyword password sits on either side of that `@`.
+fn is_property_list(authority: &str, hosts: &str) -> bool {
+    let before = &authority[..(authority.len() - hosts.len()).saturating_sub(1)];
+    let mut tokens = before.split(|c: char| c == ';' || c.is_whitespace());
+    let head = tokens.next().unwrap_or("");
+    let masks = |text: &str| crate::redact::redact_keyword_passwords(text) != text;
+    seeded!("source-key-keyword-password-at", false, true)
+        && !is_host_list(hosts)
+        && (is_host_list(head) || head.contains('='))
+        && tokens.all(|t| t.contains('='))
+        && (masks(hosts) || masks(before))
+}
+
+/// The text of a URL after its userinfo (the host list and path, query included): the RFC 3986 authority decides it, a property list has no userinfo, an empty host list is read through the last `@` of the path, and a host list that is no host list falls back to the credential reading.
 pub(crate) fn server_and_path(url: &str) -> &str {
     let Some(a) = authority(url) else {
         return url;
     };
-    let strict_ok = a.userinfo.is_some() || is_host_list(a.hosts);
     let rest_start = url.len() - a.rest.len();
-    if strict_ok {
-        let hosts_start = rest_start - a.hosts.len();
+    let hosts_start = rest_start - a.hosts.len();
+    let scheme_end = url.find("://").map_or(0, |i| i + 3);
+    if a.userinfo.is_some() && is_property_list(&url[scheme_end..rest_start], a.hosts) {
+        return &url[scheme_end..];
+    }
+    if a.userinfo.is_some() && a.hosts.is_empty() {
+        let path = a.rest.split(['?', '#']).next().unwrap_or(a.rest);
+        return match seeded!("source-key-cut-before-mask", None, path.rfind('@')) {
+            Some(at) => &url[rest_start + at + 1..],
+            None => &url[hosts_start..],
+        };
+    }
+    if a.userinfo.is_some() || is_host_list(a.hosts) {
         return &url[hosts_start..];
     }
     match any_userinfo_span(url) {
         Some((_, at)) => &url[at + 1..],
-        None => &url[url.find("://").map_or(0, |i| i + 3)..],
+        None => &url[scheme_end..],
     }
 }
 

@@ -610,12 +610,17 @@ impl SourceType {
 /// `engine://host:port/database` of `url`, credentials, query and fragment dropped.
 pub(crate) fn source_state_key(source_type: SourceType, url: &str) -> String {
     let url = &seeded!(
-        "source-key-keyword-password-at",
-        url.to_string(),
-        crate::redact::redact_keyword_passwords(url)
+        "source-key-cut-before-mask",
+        crate::redact::redact_keyword_passwords(url),
+        crate::redact::redact_query_secrets(url)
     );
     let rest = crate::url_text::server_and_path(url);
-    let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
+    let rest = seeded!(
+        "source-key-cut-before-mask",
+        rest.to_string(),
+        crate::redact::redact_keyword_passwords(rest)
+    );
+    let at_host = rest.split(['?', '#']).next().unwrap_or(&rest);
     let key = format!("{source_type:?}://{}", at_host.trim_end_matches('/')).to_lowercase();
     canonical_source_key(&key)
 }
@@ -871,6 +876,219 @@ mod tests {
         let b = source_state_key(SourceType::Postgres, "postgresql://app:k#9@h2:5432/b");
         assert_eq!(a, "postgres://h1:5432/a");
         assert_eq!(b, "postgres://h2:5432/b");
+    }
+
+    /// The engines whose URL forms reach the source key, with the scheme each is spelled by.
+    const KEYED_SCHEMES: [(SourceType, &str); 5] = [
+        (SourceType::Postgres, "postgresql"),
+        (SourceType::Mysql, "mysql"),
+        (SourceType::Mssql, "sqlserver"),
+        (SourceType::Oracle, "oracle"),
+        (SourceType::Mongo, "mongodb"),
+    ];
+
+    #[test]
+    fn a_property_list_url_keeps_its_server_and_database_in_the_key() {
+        let key = |host: &str, db: &str| {
+            source_state_key(
+                SourceType::Mssql,
+                &format!(
+                    "sqlserver://{host}.database.windows.net:1433;database={db};user=u@srv;password=p"
+                ),
+            )
+        };
+        assert_eq!(
+            key("srv", "db1"),
+            "mssql://srv.database.windows.net:1433;database=db1;user=u@srv;password=***"
+        );
+        assert_ne!(key("srv", "db1"), key("srv", "db2"));
+        assert_ne!(key("srv", "db1"), key("other", "db1"));
+        assert!(!key("srv", "db1").contains("password=p"));
+    }
+
+    #[test]
+    fn a_raw_at_after_a_slash_in_the_password_keeps_its_tail_out_of_the_key() {
+        for (engine, scheme) in KEYED_SCHEMES {
+            let key = source_state_key(engine, &format!("{scheme}://u:ZQa@/bXK@db:1234/shop"));
+            assert!(
+                !key.contains("bxk") && !key.contains("zqa") && !key.contains('@'),
+                "{scheme}: {key}"
+            );
+            assert!(key.ends_with("://db:1234/shop"), "{scheme}: {key}");
+        }
+        assert_eq!(
+            source_state_key(SourceType::Postgres, "postgresql://u:p@/db?host=/tmp@x"),
+            "postgres:///db"
+        );
+    }
+
+    #[test]
+    fn a_keyword_pair_inside_the_userinfo_is_password_text_and_the_host_survives() {
+        for (engine, scheme) in KEYED_SCHEMES {
+            let key = |host: &str, pw: &str| {
+                source_state_key(engine, &format!("{scheme}://u:{pw}@{host}:1234/db"))
+            };
+            for pw in ["p;pwd=y", "5;pwd=y", "pwd=abc", "a;password=b;c", "x;k=v"] {
+                let k = key("h1", pw);
+                assert_eq!(
+                    k,
+                    format!("{engine:?}://h1:1234/db").to_lowercase(),
+                    "{scheme} {pw}"
+                );
+                assert_ne!(k, key("h2", pw), "{scheme} {pw}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_query_value_holding_an_at_is_not_the_end_of_the_userinfo() {
+        for (engine, scheme) in KEYED_SCHEMES {
+            let key = |host: &str, tail: &str| {
+                source_state_key(engine, &format!("{scheme}://u:p/w@{host}:1234/db?{tail}"))
+            };
+            for tail in ["password=x@y", "token=a@b", "sslpassword=q@r"] {
+                assert_eq!(
+                    key("h1", tail),
+                    format!("{engine:?}://h1:1234/db").to_lowercase(),
+                    "{scheme} {tail}"
+                );
+                assert_ne!(key("h1", tail), key("h2", tail), "{scheme} {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_key_of_every_url_form_the_authority_reader_handled_stays_as_it_was() {
+        use SourceType::*;
+        for (engine, url, want) in [
+            (
+                Postgres,
+                "postgresql://u:pw@h1:5432/db?sslmode=require",
+                "postgres://h1:5432/db",
+            ),
+            (Postgres, "postgresql://u@/db", "postgres:///db"),
+            (Postgres, "postgresql:///db", "postgres:///db"),
+            (
+                Postgres,
+                "host=h port=5432 user=u password=p@ss dbname=d",
+                "postgres://host=h port=5432 user=u password=*** dbname=d",
+            ),
+            (
+                Postgres,
+                "postgresql://host=h password=p@ss dbname=d",
+                "postgres://host=h password=*** dbname=d",
+            ),
+            (
+                Mssql,
+                "Server=tcp:h,1433;Database=app;User ID=u@srv;Password=p",
+                "mssql://server=tcp:h,1433;database=app;user id=u@srv;password=***",
+            ),
+            (
+                Mssql,
+                "sqlserver://127.0.0.1:1;databaseName=app;user=sa;password=p@Sekret9;encrypt=true",
+                "mssql://127.0.0.1:1;databasename=app;user=sa;password=***;encrypt=true",
+            ),
+            (
+                Mssql,
+                "sqlserver://sa:Qm4/Tz8@h:1433/db",
+                "mssql://h:1433/db",
+            ),
+            (
+                Mssql,
+                "sqlserver://h:1433;database=x",
+                "mssql://h:1433;database=x",
+            ),
+            (
+                Mssql,
+                "sqlserver://h:1433;database=x;user=u;password=p",
+                "mssql://h:1433;database=x;user=u;password=***",
+            ),
+            (
+                Mssql,
+                "sqlserver://sa:pw@h:1433;database=x",
+                "mssql://h:1433;database=x",
+            ),
+            (
+                Mssql,
+                "sqlserver://u%40srv:p@srv.database.windows.net:1433/db1",
+                "mssql://srv.database.windows.net:1433/db1",
+            ),
+            (
+                Mssql,
+                "sqlserver://u@srv:p@srv.database.windows.net:1433/db1",
+                "mssql://srv.database.windows.net:1433/db1",
+            ),
+            (
+                Postgres,
+                "postgresql://u:abc==@h/db",
+                "postgres://h:5432/db",
+            ),
+            (
+                Mongo,
+                "mongodb://u:p@a:1,b:2/db?replicaSet=x",
+                "mongo://a:1,b:2/db",
+            ),
+            (
+                Mongo,
+                "mongodb+srv://u:p@c.example.net/db",
+                "mongo://c.example.net:27017/db",
+            ),
+            (Postgres, "postgresql://u:p@w@h/db", "postgres://h:5432/db"),
+            (
+                Postgres,
+                "postgresql://app:k?9@h1:5432/a",
+                "postgres://h1:5432/a",
+            ),
+            (Oracle, "oracle://u@h:1521/svc", "oracle://h:1521/svc"),
+            (Mysql, "mysql://u:p@h/db?password=zz", "mysql://h:3306/db"),
+            (
+                Postgres,
+                "postgresql://h1/db#frag@x",
+                "postgres://h1:5432/db",
+            ),
+            (
+                Postgres,
+                "postgresql://h1/db?x=1;password=z",
+                "postgres://h1:5432/db",
+            ),
+        ] {
+            assert_eq!(source_state_key(engine, url), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_source_key_never_holds_a_password_whatever_separators_it_has() {
+        use proptest::prelude::*;
+        let separator = prop::sample::select(vec![";pwd=", ";password=", ";k=", ":", "=", ";", ""]);
+        proptest!(|(head in "[A-Za-z0-9]{1,4}", sep in separator, tail in "[A-Za-z0-9]{0,4}", db in "[a-z]{1,6}")| {
+            let pw = format!("{head}{sep}{tail}");
+            for (engine, scheme) in KEYED_SCHEMES {
+                let key = source_state_key(engine, &format!("{scheme}://u:{pw}@h1:1234/{db}"));
+                prop_assert_eq!(key, format!("{engine:?}://h1:1234/{db}").to_lowercase(), "{} {}", scheme, pw);
+            }
+        });
+    }
+
+    #[test]
+    fn a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time() {
+        let big = |unit: &str| unit.repeat(1_000_000 / unit.len());
+        let started = std::time::Instant::now();
+        for url in [
+            format!("sqlserver://h:1;{}@s;password=p", big("a=b;")),
+            format!("postgresql://u:{}@h/db", big("p;pwd=y")),
+            format!("postgresql://u:p/w@h/db?{}", big("password=a@b&")),
+            format!("postgresql://u:p@{}/db", big("@/")),
+            format!("postgresql://u:p@/{}", big("a@")),
+            format!("postgresql://{}", big("u:p@")),
+        ] {
+            let key = source_state_key(SourceType::Postgres, &url);
+            assert!(key.len() <= url.len());
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

@@ -2364,6 +2364,63 @@ mod tests {
         );
     }
 
+    /// A cursor stored under a key that held a credential tail or lost its server is refused under the key of the same URL now, and `state accept` continues from it and leaves no old key behind.
+    #[test]
+    fn a_cursor_stored_under_a_credential_bearing_old_key_is_refused_then_accepted() {
+        use crate::config::SourceType::{Mssql, Postgres};
+        for (engine, url, old, now) in [
+            (
+                Mssql,
+                "sqlserver://srv.database.windows.net:1433;database=db1;user=u@srv;password=p",
+                "mssql://srv;password=***",
+                "mssql://srv.database.windows.net:1433;database=db1;user=u@srv;password=***",
+            ),
+            (
+                Postgres,
+                "postgresql://u:ZQa@/bXK@db:5432/shop",
+                "postgres:///bxk@db:5432/shop",
+                "postgres://db:5432/shop",
+            ),
+            (
+                Postgres,
+                "postgresql://u:p;pwd=y@h1/db",
+                "postgres://u:p;pwd=***",
+                "postgres://h1:5432/db",
+            ),
+            (
+                Postgres,
+                "postgresql://u:p/w@h1/db?password=x@y",
+                "postgres://y:5432",
+                "postgres://h1:5432/db",
+            ),
+        ] {
+            assert_eq!(crate::config::source_state_key(engine, url), now, "{url}");
+            let s = store();
+            s.update_with_column(&delivering(old, LANDING), "100")
+                .unwrap();
+            let said = refusal(
+                s.claim(delivering(now, LANDING)),
+                "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
+            );
+            for want in [
+                old,
+                now,
+                "cursor `100`",
+                "`rivet state accept -c <config> --export orders`",
+            ] {
+                assert!(said.contains(want), "{url}: {want}\n{said}");
+            }
+            assert_eq!(scopes(&s), [old], "a refusal writes nothing");
+            s.accept(&delivering(now, LANDING)).unwrap();
+            assert_eq!(scopes(&s), [now], "{url}");
+            let claim = s.claim(delivering(now, LANDING)).unwrap();
+            assert_eq!(
+                claim.cursor().unwrap().last_cursor_value.as_deref(),
+                Some("100")
+            );
+        }
+    }
+
     /// The remedy for two servers works from the refused state.
     #[test]
     fn two_servers_sharing_a_destination_start_over_by_accept_then_reset() {

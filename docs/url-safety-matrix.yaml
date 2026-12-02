@@ -129,6 +129,30 @@ scenarios:
     mongo:    { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
     oracle:   { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
 
+  - id: credential_text_masked_before_the_cut
+    what: "the source state key names the server and database of a URL whose password holds `;pwd=`, `@` or `/`, whose secret query value holds an `@`, or whose empty host is followed by an `@` in the path: the password and the query value stay out of the key and the host is the one the URL names; a `;key=value` property list keeps its host and database."
+    postgres: { test: a_keyword_pair_inside_the_userinfo_is_password_text_and_the_host_survives }
+    mysql:    { test: a_keyword_pair_inside_the_userinfo_is_password_text_and_the_host_survives }
+    mssql:    { test: a_keyword_pair_inside_the_userinfo_is_password_text_and_the_host_survives }
+    mongo:    { test: a_keyword_pair_inside_the_userinfo_is_password_text_and_the_host_survives }
+    oracle:   { test: a_keyword_pair_inside_the_userinfo_is_password_text_and_the_host_survives }
+
+  - id: credential_text_masked_before_the_cut_hostile
+    what: "a megabyte of separators in a URL is keyed in linear time and never holds more than the URL did."
+    postgres: { test: a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time }
+    mysql:    { test: a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time }
+    mssql:    { test: a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time }
+    mongo:    { test: a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time }
+    oracle:   { test: a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time }
+
+  - id: credential_text_masked_before_the_cut_upgrade
+    what: "a cursor stored by an earlier release under a key that held a credential tail or had lost its server is refused under the key of the same URL now with RIVET_STATE_CURSOR_SOURCE_RESPELLED, and `rivet state accept` continues from it."
+    postgres: { test: a_cursor_stored_under_a_credential_bearing_old_key_is_refused_then_accepted }
+    mysql:    { test: a_cursor_stored_under_a_credential_bearing_old_key_is_refused_then_accepted }
+    mssql:    { test: a_cursor_stored_under_a_credential_bearing_old_key_is_refused_then_accepted }
+    mongo:    { test: a_cursor_stored_under_a_credential_bearing_old_key_is_refused_then_accepted }
+    oracle:   { test: a_cursor_stored_under_a_credential_bearing_old_key_is_refused_then_accepted }
+
   - id: at_sign_after_the_authority_live
     what: "two source URLs that differ before an `@` in their query are two sources: the second, delivered to a destination of its own, holds the table whole."
     postgres: { test: two_hosts_with_an_at_in_the_query_are_two_sources_postgres }
