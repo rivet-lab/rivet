@@ -58,10 +58,11 @@ from typing import Sequence
 from urllib.parse import urlparse
 
 if __package__:
-    from . import shell
+    from . import shell, warehouse_env
 else:  # executed as a plain script: `python3 dev/pytools/cloud_exports.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import shell  # type: ignore[no-redef]
+    import warehouse_env  # type: ignore[no-redef]
 
 ROOT = shell.ROOT
 
@@ -280,6 +281,10 @@ def gcs(sub: str = "run", extra: Sequence[str] = (), *, config: str | Path | Non
     inlined: `rivet plan` redacts credentials in the artifact, so plan+apply need
     the env var on both legs.
     """
+    why = warehouse_env.wanted("bigquery", os.environ.get("RIVET_WAREHOUSE_LIVE", ""))
+    if why:
+        shell.skip(f"the real-GCS export: {why}")
+        raise shell.Fail(f"the real-GCS export {why}", code=2, hint="RIVET_WAREHOUSE_LIVE=bigquery")
     cfg = _config_path(config, GCS_CONFIG)
     env = {
         "DATABASE_URL": os.environ.get("DATABASE_URL")

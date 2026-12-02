@@ -965,7 +965,6 @@ fn mssql_cdc_column_added_via_new_capture_instance_is_captured() {
     mssql_cdc_exec(&format!(
         "CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, v INT)"
     ));
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci1}';"
@@ -1694,7 +1693,6 @@ fn mssql_cdc_schema_probe_follows_the_capture_instance_not_the_default_schema() 
     mssql_cdc_exec(&format!(
         "CREATE TABLE rvsales.{table}(id INT PRIMARY KEY, note NVARCHAR(50))"
     ));
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'rvsales', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}';"
@@ -1803,7 +1801,6 @@ fn mssql_cdc_snapshot_leg_reads_the_captured_relation_not_the_default_schema() {
         "CREATE TABLE rvsales.{table}(id INT PRIMARY KEY, note NVARCHAR(50)); \
          INSERT INTO rvsales.{table} VALUES (1, N'base-one'), (2, N'base-two');"
     ));
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'rvsales', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}';"
@@ -1874,7 +1871,6 @@ fn mssql_cdc_refuses_an_unknown_capture_instance_before_the_snapshot_is_durable(
         "CREATE TABLE rvsales.{table}(id INT PRIMARY KEY, note NVARCHAR(50)); \
          INSERT INTO rvsales.{table} VALUES (1, N'real-one'), (2, N'real-two');"
     ));
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'rvsales', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}';"
@@ -1931,7 +1927,6 @@ fn mssql_cdc_a_completed_snapshot_is_not_redone_after_the_destination_is_wiped()
         "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT); \
          INSERT INTO dbo.{table} VALUES (1,10),(2,20);"
     ));
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}';"
@@ -2190,7 +2185,6 @@ fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
         "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT); \
          INSERT INTO dbo.{table} VALUES (1,10),(2,20);"
     ));
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}';"
@@ -2816,10 +2810,10 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
     );
 }
 
-/// A datetime2 declared `text` is the server's own text on the batch export and is refused by code on the pending baseline of a change stream.
+/// A datetime2 declared `text` is the server's own text on the batch export and is refused by code on the pending baseline of a change stream and on a stream-only export.
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_a_cdc_baseline() {
+fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_cdc_tx");
     let ci = format!("dbo_{table}");
@@ -2846,6 +2840,14 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_a_cdc_ba
         streamed,
         Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
         "a datetime2 declared text on a pending baseline is refused by code"
+    );
+    let stream_only = Rig::mssql_cdc(&table, &ci)
+        .cdc("until_current: true")
+        .export_line(declared);
+    assert_eq!(
+        run_cells(&stream_only.run(), &stream_only.out_dir(), "id", &["t7"]),
+        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        "a datetime2 declared text on a stream-only export is refused by code"
     );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)

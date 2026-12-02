@@ -181,8 +181,8 @@ def server_text_graded(engine: str, delivery: str) -> bool:
 
 
 def server_text_of(url: str, table: str, column: str, n_rows: int) -> list[str | None] | None:
-    """The source's own text of each seeded value by id (PostgreSQL `::text`), the expectation of a column delivered as server text; None when unreadable."""
-    p = cdc._psql(url, "-Atc", f"SELECT id, {column}::text IS NULL, {column}::text FROM {table} ORDER BY id")
+    """The source's own output text of each seeded value by id (PostgreSQL `format('%s')`, with NULL read through `num_nonnulls`, so a composite ROW(NULL,NULL) is its text and an inet keeps its host form); None when unreadable."""
+    p = cdc._psql(url, "-Atc", f"SELECT id, num_nonnulls({column}) = 0, format('%s', {column}) FROM {table} ORDER BY id")
     rows = [line.split("|", 2) for line in p.out.splitlines() if line.strip()] if p.ok else []
     if len(rows) != n_rows or any(len(r) != 3 for r in rows):
         return None
@@ -1444,9 +1444,27 @@ def narrowing_self_test() -> None:
     assert excused_by_fidelity("postgres", [("'1'", "x")], "logical_string", "INTERVAL", "none"), "logical_string keeps the excuse for a native with no bound"
 
 
+def server_text_self_test() -> None:
+    """The source's text of an all-NULL composite is its text, and only a NULL value is None."""
+    sent: list[str] = []
+
+    def psql(url, *a, **k):
+        sent.append(a[-1])
+        return core.Proc(["psql"], 0, "1|f|(,)\n2|t|\n", "", gated=False)
+
+    real, cdc._psql = cdc._psql, psql
+    try:
+        got = server_text_of("u", "t", "c", 2)
+    finally:
+        cdc._psql = real
+    assert got == ["(,)", None], got
+    assert "num_nonnulls(c) = 0" in sent[0] and "::text" not in sent[0] and "c IS NULL" not in sent[0], "a composite ROW(NULL,NULL) is a value: `IS NULL` is true for it and `::text` would extend an inet with a host mask"
+
+
 def self_test() -> None:
     """Grade the grader: axes come from the product, every failure class fires on its exact harm, a delivered value passes."""
     narrowing_self_test()
+    server_text_self_test()
     ax = axes()
     assert {"postgres", "mysql", "mssql", "oracle", "mongo"} <= set(ax["engines"]), ax["engines"]
     assert all(columns(e) for e in ("postgres", "mysql", "mssql", "oracle")), "every engine's ledger builds its override-grid columns"

@@ -189,8 +189,11 @@ pub fn mssql_exec_once(sql: &str) -> Result<(), String> {
         .block_on(run_batch(1433, sql))
 }
 
-/// As [`mssql_exec`], but against the CDC `mssql-cdc` instance (`:1434`).
+/// As [`mssql_exec`], but against the CDC `mssql-cdc` instance (`:1434`); a batch that enables a capture instance enables CDC on the database first.
 pub fn mssql_cdc_exec(sql: &str) {
+    if sql.contains("sp_cdc_enable_table") {
+        enable_cdc_db();
+    }
     exec_at(1434, sql)
 }
 
@@ -534,7 +537,8 @@ pub fn mssql_seed_one_transaction_wide(
 
 /// Enable CDC on the `mssql-cdc` instance's `rivet` database, whatever ran before (idempotent).
 pub fn enable_cdc_db() {
-    mssql_cdc_exec(
+    exec_at(
+        1434,
         "IF NOT EXISTS(SELECT 1 FROM sys.databases WHERE name='rivet' AND is_cdc_enabled=1) \
          EXEC sys.sp_cdc_enable_db;",
     );
@@ -543,7 +547,6 @@ pub fn enable_cdc_db() {
 /// Enable CDC on the database (idempotent) + the table, creating capture instance
 /// `ci`. The capture job (SQL Server Agent) then populates `cdc.<ci>_CT`.
 pub fn enable_cdc(table: &str, ci: &str) {
-    enable_cdc_db();
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}';"
