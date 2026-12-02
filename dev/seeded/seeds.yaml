@@ -8298,18 +8298,21 @@ seeds:
       oracle:
         na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"
   - name: keyset-far-year-seek-literal
-    class: "a keyset, range-chunk or incremental cursor value of a date or timestamp key before year 1 is rendered as chrono's astronomical text, which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
-    history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed where the cursor value is rendered from the Arrow type (render_cursor_value), in the form the source engine parses"
+    class: "a keyset, range-chunk or incremental cursor value of a date or timestamp key before year 1 is sought as the text chrono renders (astronomical years), which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
+    history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed by rendering the PostgreSQL value in its BC text from the Arrow type (bc_year_text) and by binding the Oracle value as the timestamp it names (seek_bind), the session formats staying as they were"
     scope: source
     switch: keyset-far-year-seek-literal
     engines:
       postgres:
-        cells: ["lib:a_bc_date_key_renders_in_the_form_its_engine_parses"]
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres
+          - "lib:a_bc_date_key_renders_in_the_form_its_engine_parses"
       oracle:
         cells:
           - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
           - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
-          - "lib:a_bc_date_key_renders_in_the_form_its_engine_parses"
+          - "lib:a_seek_value_before_year_one_binds_as_the_timestamp_it_names_and_no_other_does"
       mysql:
         na: "MySQL holds no BC year, so the patched arms (PostgreSQL, Oracle) do not run; its dates stay chrono text (lib:dates_next_to_year_one_render_as_they_did)"
       mssql:
@@ -8338,3 +8341,40 @@ seeds:
         na: "SQL Server holds no BC year, so the seeded rewrite is the identity there; the text stays verbatim (lib:a_text_key_that_reads_as_a_date_renders_verbatim)"
       mongo:
         na: "MongoDB keyset paging is not a SQL path; no cursor value is rendered from an Arrow string for it"
+  - name: keyset-sampler-cuts-bc-range
+    class: "the parallel keyset sampler cuts a key range that starts before year 1 into boundaries chrono renders in astronomical years, which PostgreSQL and Oracle do not parse, so the export fails at its first range"
+    history: "2026-12-02, #1241: a parallel keyset over a PostgreSQL date across BC failed with `invalid input syntax for type date` and over an Oracle DATE or TIMESTAMP with ORA-01841; a range that starts before year 1 is now read in one range with a WARN"
+    scope: source
+    switch: keyset-sampler-cuts-bc-range
+    engines:
+      postgres:
+        cells:
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres
+          - "lib:a_date_range_from_before_year_one_is_not_cut"
+      oracle:
+        cells:
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
+          - "lib:a_date_range_from_before_year_one_is_not_cut"
+      mysql:
+        na: "MySQL holds no BC year, so a MySQL key range never starts before year 1 and the guard does not fire (lib:a_date_range_from_before_year_one_is_not_cut)"
+      mssql:
+        na: "SQL Server date types start at 0001-01-01, so a range never starts before year 1 and the guard does not fire"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path; no key range is sampled for it"
+  - name: oracle-session-signed-year-pin
+    class: "the Oracle session pins its datetime formats with a signed year, so every implicit DATE or TIMESTAMP to text conversion in a query (TO_CHAR(K), K||'') delivers a leading blank, and a text cursor on it stops matching the stored cursor and silently reads nothing"
+    history: "2026-12-02, #1241: the first fix signed the session year to read BC keys; an incremental `cursor_column` on TO_CHAR(K) then delivered ` 2024-01-02T..` and the next run delivered 0 of 10 new rows with exit 0; the session formats stay unsigned and the BC seek is bound as a timestamp"
+    scope: source
+    switch: oracle-session-signed-year-pin
+    engines:
+      postgres:
+        na: "PostgreSQL has no Oracle session formats; the pin is Oracle's"
+      oracle:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
+      mysql:
+        na: "MySQL has no Oracle session formats; the pin is Oracle's"
+      mssql:
+        na: "SQL Server has no Oracle session formats; the pin is Oracle's"
+      mongo:
+        na: "MongoDB has no Oracle session formats; the pin is Oracle's"

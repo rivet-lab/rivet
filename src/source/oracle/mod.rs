@@ -210,6 +210,10 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
+    let signed_year: &[&str] = seeded!("oracle-session-signed-year-pin", cdc::SIGNED_YEAR_PIN, &[]);
+    for sql in signed_year {
+        conn.execute(sql, &[]).ora()?;
+    }
     Ok(conn)
 }
 
