@@ -470,7 +470,7 @@ fn a_column_grant_login_without_the_policy_is_refused_by_the_server_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = seeded_table("cg_nopol");
     let ci = format!("dbo_{table}");
-    capture(&table, &ci, Some("id, name"));
+    capture(&table, &ci, None);
     let _table = MssqlCdcTable {
         table: table.clone(),
         ci: ci.clone(),
