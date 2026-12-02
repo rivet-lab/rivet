@@ -987,20 +987,16 @@ fn chunked_strategy_from_introspection(
         ));
     }
 
-    if seeded!("chunked-shape-validated-only-past-one-chunk", true, false)
-        && !explicit_chunk_shape(export)
+    let fits_one_chunk = !explicit_chunk_shape(export)
         && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size
-    {
+        && (introspection.row_estimate as usize) <= chunk_size;
+    if seeded!("chunked-shape-validated-only-past-one-chunk", true, false) && fits_one_chunk {
         let stands_for = implicit_key(source_type, export, introspection).map(|k| k.mode());
         return Ok((ExtractionStrategy::Snapshot, stands_for));
     }
     let key = validated_implicit_key(source_type, export, tbl, introspection)?;
 
-    if !explicit_chunk_shape(export)
-        && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size
-    {
+    if fits_one_chunk {
         log::info!(
             "export '{}': {} has ~{} rows ≤ chunk_size {}; downgrading chunked → snapshot",
             export.name,
