@@ -866,6 +866,15 @@ fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_mysql()
     );
 }
 
+/// A text key of row `i` that reads as a date before year 1: signed 2 BC for the first twenty rows, then year 0000.
+fn date_shaped_text(i: i64) -> String {
+    let (year, n) = match i <= 20 {
+        true => ("-0001", i),
+        false => ("0000", i - 20),
+    };
+    format!("{year}-{:02}-{:02}", 1 + (n - 1) / 28, 1 + (n - 1) % 28)
+}
+
 /// The PostgreSQL key types the cursor reads.
 fn pg_cursor_keys() -> Vec<KeyKind> {
     vec![
@@ -880,22 +889,115 @@ fn pg_cursor_keys() -> Vec<KeyKind> {
         ("PostgreSQL date", "DATE", |i| {
             format!("DATE '2024-01-01' + {i}")
         }),
+        (
+            "PostgreSQL text shaped like BC and year-0000 dates",
+            "TEXT",
+            |i| format!("'{}'", date_shaped_text(i)),
+        ),
         ("PostgreSQL uuid", "UUID", |i| {
             format!("('00000000-0000-0000-0000-' || lpad(to_hex({i}), 12, '0'))::uuid")
         }),
     ]
 }
 
+/// The PostgreSQL date and timestamp keys that reach before year 1, which the DuckDB-read oracle reads as AD.
+fn pg_bc_keys() -> Vec<KeyKind> {
+    vec![
+        ("PostgreSQL date across BC", "DATE", |i| {
+            format!("DATE '0003-01-01 BC' + {i} * 120")
+        }),
+        ("PostgreSQL date within BC", "DATE", |i| {
+            format!("DATE '0003-01-01 BC' + {i} * 7")
+        }),
+        ("PostgreSQL timestamp(6) across BC", "TIMESTAMP(6)", |i| {
+            format!("TIMESTAMP '0003-01-01 00:00:00 BC' + {i} * INTERVAL '120 days'")
+        }),
+        ("PostgreSQL timestamp(6) within BC", "TIMESTAMP(6)", |i| {
+            format!("TIMESTAMP '0003-01-01 00:00:00 BC' + {i} * INTERVAL '7 days'")
+        }),
+        (
+            "PostgreSQL timestamptz(6) across BC",
+            "TIMESTAMPTZ(6)",
+            |i| format!("TIMESTAMPTZ '0003-01-01 00:00:00+00 BC' + {i} * INTERVAL '120 days'"),
+        ),
+    ]
+}
+
+/// Every delivered key of `table` is the microsecond instant a second PostgreSQL client reads for the same id.
+fn the_delivered_bc_keys_are_the_sources(table: &str, dir: &std::path::Path) {
+    use arrow::datatypes::TimestampMicrosecondType;
+    let mut client = pg_connect();
+    let source: std::collections::BTreeMap<i64, i64> = client
+        .query(
+            &format!("SELECT id, round(extract(epoch FROM k) * 1000000)::bigint FROM {table}"),
+            &[],
+        )
+        .expect("read the source keys")
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let mut delivered = std::collections::BTreeMap::new();
+    for batch in read_all_parts(dir) {
+        let schema = batch.schema();
+        let at = |name: &str| schema.index_of(name).expect("a column");
+        let ids = batch.column(at("id")).as_primitive::<Int64Type>();
+        let keys = batch.column(at("k"));
+        for row in 0..batch.num_rows() {
+            let micros = match keys.data_type() {
+                DataType::Date32 => {
+                    i64::from(
+                        keys.as_primitive::<arrow::datatypes::Date32Type>()
+                            .value(row),
+                    ) * 86_400_000_000
+                }
+                DataType::Timestamp(..) => {
+                    keys.as_primitive::<TimestampMicrosecondType>().value(row)
+                }
+                other => panic!("the key column is {other:?}"),
+            };
+            delivered.insert(ids.value(row), micros);
+        }
+    }
+    assert_eq!(
+        delivered, source,
+        "the destination holds the source's BC keys"
+    );
+}
+
+/// Every PostgreSQL key before year 1 delivers its ids once and its keys as the source holds them, with the export lines `extra`.
+fn pg_bc_keys_deliver_the_source_over(rows: i64, extra: &[&str]) {
+    for (label, ddl, value) in pg_bc_keys() {
+        let case = Case {
+            label,
+            key_ddl: ddl,
+            key_value: value,
+            primary: false,
+            rows,
+            overrides: None,
+            composite: false,
+        };
+        a_key_the_oracle_cannot_compare_delivers_the_seeded_ids_once(
+            SqlEngine::Pg,
+            case,
+            extra,
+            "accepted 2026-12-02, closed when the oracle reads BC dates: the DuckDB postgres scanner reads a BC date or timestamp as AD; the cell reads every key back through a second PostgreSQL client",
+            the_delivered_bc_keys_are_the_sources,
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres() {
     key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Pg, &pg_cursor_keys());
+    pg_bc_keys_deliver_the_source_over(12, &[]);
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres() {
     key_types_deliver_the_seeded_ids_over(SqlEngine::Pg, &pg_cursor_keys(), 40, &["parallel: 3"]);
+    pg_bc_keys_deliver_the_source_over(40, &["parallel: 3"]);
 }
 
 /// The SQL Server key types the cursor reads.
@@ -952,10 +1054,116 @@ fn oracle_cursor_keys() -> Vec<KeyKind> {
         ("Oracle DATE", "DATE", |i| {
             format!("DATE '2024-01-01' + {i}")
         }),
+        (
+            "Oracle VARCHAR2(40) shaped like BC timestamps",
+            "VARCHAR2(40)",
+            |i| format!("'{}T00:00:00.000000'", date_shaped_text(i)),
+        ),
+        ("Oracle DATE across BC", "DATE", |i| {
+            format!("TO_DATE('-0003-01-01', 'SYYYY-MM-DD') + {i} * 120")
+        }),
+        ("Oracle TIMESTAMP(6) across BC", "TIMESTAMP(6)", |i| {
+            format!(
+                "TO_TIMESTAMP('-0003-01-01', 'SYYYY-MM-DD') + NUMTODSINTERVAL({i} * 120, 'DAY')"
+            )
+        }),
+        ("Oracle DATE within BC", "DATE", |i| {
+            format!("TO_DATE('-0003-01-01', 'SYYYY-MM-DD') + {i} * 7")
+        }),
+        ("Oracle TIMESTAMP(6) within BC", "TIMESTAMP(6)", |i| {
+            format!("TO_TIMESTAMP('-0003-01-01', 'SYYYY-MM-DD') + NUMTODSINTERVAL({i} * 7, 'DAY')")
+        }),
         ("Oracle TIMESTAMP(6)", "TIMESTAMP(6)", |i| {
             format!("TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL({i} / 1000000, 'SECOND')")
         }),
     ]
+}
+
+/// The text of column `name` in every row the parts under `dir` hold, sorted.
+#[cfg(feature = "oracle")]
+fn delivered_text(dir: &std::path::Path, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for batch in read_all_parts(dir) {
+        let at = batch
+            .schema()
+            .fields()
+            .iter()
+            .position(|f| f.name().eq_ignore_ascii_case(name))
+            .expect("a text column");
+        out.extend(
+            batch
+                .column(at)
+                .as_string::<i32>()
+                .iter()
+                .map(|v| v.expect("a value").to_string()),
+        );
+    }
+    out.sort();
+    out
+}
+
+/// A query that converts a DATE to text by the session format delivers that text, and the text cursor it stores seeks the next run.
+#[cfg(feature = "oracle")]
+fn an_implicit_date_text_cursor_resumes_oracle() {
+    let engine = SqlEngine::Oracle;
+    let (table, _guard) = engine.create(
+        "ks_dt",
+        "ID NUMBER(18) NOT NULL PRIMARY KEY, K DATE NOT NULL",
+    );
+    let insert = |from: i64, to: i64| {
+        for i in from..=to {
+            engine.exec(&format!(
+                "INSERT INTO {table} (ID, K) VALUES ({i}, DATE '2024-01-01' + {i})"
+            ));
+        }
+    };
+    let expected = |to: i64| -> Vec<String> {
+        (1..=to)
+            .map(|i| format!("2024-01-{:02}T00:00:00.000000", 1 + i))
+            .collect()
+    };
+    insert(1, 12);
+    let rig = without_oracle(
+        engine
+            .rig(&table)
+            .mode("incremental")
+            .query(&format!(
+                "SELECT ID, TO_CHAR(K) AS DT, K||'' AS CAT FROM {table}"
+            ))
+            .export_line("cursor_column: DT"),
+        "accepted 2026-12-02, closed when the oracle reads a source query under the session NLS formats: it reads 02-JAN-24 where the run delivers 2024-01-02",
+    );
+    let first = rig.run();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(delivered_text(&rig.out_dir(), "DT"), expected(12));
+    assert_eq!(delivered_text(&rig.out_dir(), "CAT"), expected(12));
+    insert(13, 22);
+    let second = rig.run();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(
+        delivered_ids(&rig.out_dir()),
+        (1..=22).collect::<Vec<_>>(),
+        "the second run delivers the ten new rows"
+    );
+    assert_eq!(delivered_text(&rig.out_dir(), "DT"), expected(22));
+}
+
+/// The Oracle date and timestamp keys read as the text `columns: {K: string}` delivers them.
+#[cfg(feature = "oracle")]
+fn oracle_string_override_keys() -> Vec<KeyKind> {
+    oracle_cursor_keys()
+        .into_iter()
+        .filter(|(label, ..)| label.contains("DATE") || label.contains("TIMESTAMP(6)"))
+        .filter(|(label, ..)| !label.contains("VARCHAR2"))
+        .collect()
 }
 
 #[cfg(feature = "oracle")]
@@ -963,6 +1171,13 @@ fn oracle_cursor_keys() -> Vec<KeyKind> {
 #[ignore = "live: requires docker compose oracle"]
 fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle() {
     key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Oracle, &oracle_cursor_keys());
+    an_implicit_date_text_cursor_resumes_oracle();
+    key_types_deliver_the_seeded_ids_over(
+        SqlEngine::Oracle,
+        &oracle_string_override_keys(),
+        12,
+        &["columns: {K: string}"],
+    );
 }
 
 #[cfg(feature = "oracle")]
@@ -974,6 +1189,12 @@ fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle(
         &oracle_cursor_keys(),
         40,
         &["parallel: 3"],
+    );
+    key_types_deliver_the_seeded_ids_over(
+        SqlEngine::Oracle,
+        &oracle_string_override_keys(),
+        40,
+        &["parallel: 3", "columns: {K: string}"],
     );
 }
 
@@ -1014,11 +1235,23 @@ fn a_bare_number_keyset_key_delivers_the_seeded_ids_once_in_parallel_oracle() {
     );
 }
 
-/// The key delivers the source's ids once over several pages, at a precision the oracle's microsecond read of the source cannot compare.
-fn a_fine_key_delivers_the_seeded_ids_once(case: Case) {
-    let (table, _guard) = seeded(SqlEngine::Mssql, &case, "ks_ns");
-    let rig = keyset_rig(SqlEngine::Mssql, &table, &case, SMALL_PAGE).no_oracle(
-        "the oracle reads a datetime2(7) source at microsecond precision, so every 700 ns tick the run delivers differs from its source row",
+/// The rig with the rig oracle off, for a source the oracle's own read cannot compare; `why` is the gap, accepted by the owner 2026-12-02 for the Oracle implicit-NLS cell and the PG BC cells.
+fn without_oracle(rig: Rig, why: &str) -> Rig {
+    rig.no_oracle(why)
+}
+
+/// The key delivers the source's ids once over several pages, at a value the oracle's read of the source cannot compare; `why` is the oracle's gap.
+fn a_key_the_oracle_cannot_compare_delivers_the_seeded_ids_once(
+    engine: SqlEngine,
+    case: Case,
+    extra: &[&str],
+    why: &str,
+    read_back: impl FnOnce(&str, &std::path::Path),
+) {
+    let (table, _guard) = seeded(engine, &case, "ks_ns");
+    let rig = extra.iter().fold(
+        without_oracle(keyset_rig(engine, &table, &case, SMALL_PAGE), why),
+        |rig, line| rig.export_line(line),
     );
     let out = rig.run();
     assert!(
@@ -1032,6 +1265,18 @@ fn a_fine_key_delivers_the_seeded_ids_once(case: Case) {
         (1..=case.rows).collect::<Vec<_>>(),
         "keyset key {}: every row once",
         case.label
+    );
+    read_back(&table, &rig.out_dir());
+}
+
+/// The key delivers the source's ids once over several pages, at a precision the oracle's microsecond read of the source cannot compare.
+fn a_fine_key_delivers_the_seeded_ids_once(case: Case) {
+    a_key_the_oracle_cannot_compare_delivers_the_seeded_ids_once(
+        SqlEngine::Mssql,
+        case,
+        &[],
+        "the oracle reads a datetime2(7) source at microsecond precision, so every 700 ns tick the run delivers differs from its source row",
+        |_, _| {},
     );
 }
 
