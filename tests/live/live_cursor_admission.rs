@@ -152,6 +152,7 @@ fn assert_doctor_passes(rig: &Rig) {
 
 /// Every command refuses by `want`, and the run writes no part.
 fn refused_on_every_command(rig: &Rig, want: Refused, what: &str) {
+    let parts_before = files_with_extension(&rig.out_dir(), "parquet").len();
     let mut gaps = Vec::new();
     for command in COMMANDS {
         let out = match command {
@@ -168,9 +169,10 @@ fn refused_on_every_command(rig: &Rig, want: Refused, what: &str) {
         }
     }
     let parts = files_with_extension(&rig.out_dir(), "parquet").len();
-    if parts > 0 {
+    if parts > parts_before {
         gaps.push(format!(
-            "run: {parts} part(s) written, ids {:?}",
+            "run: {} part(s) written, ids {:?}",
+            parts - parts_before,
             delivered_ids(&rig.out_dir())
         ));
     }
@@ -352,6 +354,59 @@ fn an_aliased_expression_over_a_nullable_column_delivers(engine: SqlEngine) {
         ))
         .mode("incremental")
         .export_line(&format!("cursor_column: {c}"));
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
+}
+
+/// How a prior run's stored cursor stops matching the config.
+#[derive(Clone, Copy)]
+enum Drift {
+    Column,
+    Destination,
+}
+
+/// A cursor stored for another column, or for another destination, is refused by code on every command, and the config that wrote it passes on every command.
+fn a_stored_cursor_the_config_no_longer_matches_is_refused(engine: SqlEngine, drift: Drift) {
+    let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
+    let (c, d) = names(engine);
+    let kept = [format!("cursor_column: {c}")];
+    let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+    let mut rig = incremental(engine, &table, &kept);
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
+    let home = rig.out_dir();
+    let (want, rig) = match drift {
+        Drift::Column => {
+            rig.set_export_lines(&[&format!("cursor_column: {d}")]);
+            (
+                Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5),
+                rig,
+            )
+        }
+        Drift::Destination => (
+            Refused::by_code("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5),
+            rig.dest_path(home.with_file_name("moved")),
+        ),
+    };
+    refused_on_every_command(&rig, want, &format!("a stored cursor drifted on {table}"));
+    let rig = match drift {
+        Drift::Column => {
+            let mut rig = rig;
+            rig.set_export_lines(&kept);
+            rig
+        }
+        Drift::Destination => rig.dest_path(home),
+    };
+    for command in ["check", "doctor", "plan"] {
+        let out = rig.cli(&[command]);
+        assert!(
+            out.status.success(),
+            "{command} refused the config that wrote the cursor: exit {:?}\n{}{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     rig.run_ok();
     assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
 }
@@ -575,4 +630,54 @@ fn an_aliased_expression_over_a_nullable_column_delivers_oracle() {
 #[ignore = "live: requires docker compose oracle"]
 fn a_view_over_a_nullable_cursor_is_refused_oracle() {
     a_view_over_a_nullable_cursor_is_refused(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_stored_cursor_on_another_column_is_refused_postgres() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Pg, Drift::Column);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_stored_cursor_on_another_destination_is_refused_postgres() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Pg, Drift::Destination);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_stored_cursor_on_another_column_is_refused_mysql() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mysql, Drift::Column);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_stored_cursor_on_another_destination_is_refused_mysql() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mysql, Drift::Destination);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_stored_cursor_on_another_column_is_refused_mssql() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mssql, Drift::Column);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_stored_cursor_on_another_destination_is_refused_mssql() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mssql, Drift::Destination);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_stored_cursor_on_another_column_is_refused_oracle() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Oracle, Drift::Column);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_stored_cursor_on_another_destination_is_refused_oracle() {
+    a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Oracle, Drift::Destination);
 }

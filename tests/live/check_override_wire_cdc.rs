@@ -3,7 +3,7 @@
 //! The first run of an export with `initial: snapshot` writes its baseline through a synthesized `mode: full` leg
 //! that the stream's own admission never sees; `check` and `doctor` admit that leg too while it is pending.
 
-use crate::check_override_wire::{check_and_run_refuse_alike_by, check_and_run_refuse_alike_of};
+use crate::check_override_wire::check_and_run_refuse_alike_by;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 use std::collections::BTreeSet;
@@ -65,6 +65,11 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted(mut scn: CdcScenar
     scn.settle();
     let name = scn.rig.export_name().to_string();
     both_check_spellings_accept(&scn.rig, &name);
+    let doctor = doctor_json(&scn.rig);
+    assert_eq!(
+        doctor["all_ok"], true,
+        "doctor refused what the run delivers: {doctor}"
+    );
     scn.rig.run_ok();
 }
 
@@ -162,6 +167,211 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mysql() {
         "id BIGINT PRIMARY KEY, v BIGINT",
         |r, _| declare(r, "v", "string"),
     ));
+}
+
+fn doctor_json(rig: &Rig) -> serde_json::Value {
+    let out = rig.cli(&["doctor", "--json"]);
+    serde_json::from_slice(&out.stdout).expect("doctor --json parses")
+}
+
+fn doctor_all_ok(rig: &Rig) -> serde_json::Value {
+    doctor_json(rig)["all_ok"].clone()
+}
+
+fn assert_doctor_refuses_and_nothing_was_delivered(rig: &Rig) {
+    assert_eq!(
+        doctor_all_ok(rig),
+        false,
+        "doctor passed what the run refuses"
+    );
+    assert!(
+        files_with_extension(&rig.out_dir(), "parquet").is_empty(),
+        "a refused run delivered a part"
+    );
+}
+
+const PREREQUISITE: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+
+fn prerequisite_refused_alike(rig: &Rig, name: &str) -> String {
+    let run = rig.run_args(&["--export", name]);
+    assert_refused(&run, PREREQUISITE);
+    assert_refused(&rig.cli(&["check", "--export", name]), PREREQUISITE);
+    String::from_utf8_lossy(&run.stderr).into_owned()
+}
+
+fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable) {
+    let table = unique_name(label);
+    let ci = format!("dbo_{table}");
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, kept BIGINT, left_out BIGINT)"
+    ));
+    let guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'{ci}', @captured_column_list=N'id,kept'"
+    ));
+    let rig = Rig::mssql_cdc(&table, &ci).repoint(&format!("dbo.{table}"));
+    (rig, guard)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
+    let rig = rig.cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    let said = prerequisite_refused_alike(&rig, &name);
+    assert!(said.contains("2 of 3 columns"), "{said}");
+    assert_doctor_refuses_and_nothing_was_delivered(&rig);
+}
+
+fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, MssqlCdcTable) {
+    let table = unique_name(label);
+    let ci = format!("dbo_{table}");
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, kept BIGINT, gone BIGINT)"
+    ));
+    let guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    mssql_cdc_exec(&format!(
+        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
+         @role_name=NULL, @capture_instance=N'{ci}'"
+    ));
+    for statement in alter {
+        mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} {statement}"));
+    }
+    let rig = Rig::mssql_cdc(&table, &ci).repoint(&format!("dbo.{table}"));
+    (rig, guard)
+}
+
+fn a_dropped_column_is_accepted_by_check_doctor_and_run(rig: &Rig) {
+    let name = rig.export_name().to_string();
+    both_check_spellings_accept(rig, &name);
+    let doctor = doctor_json(rig);
+    assert_eq!(
+        doctor["all_ok"], true,
+        "doctor refused a drop the run accepts: {doctor}"
+    );
+    rig.run_ok();
+}
+
+fn doctor_capture_instance_detail(rig: &Rig) -> String {
+    let report = doctor_json(rig);
+    let checks = report["checks"].as_array().expect("checks array");
+    let instance = checks
+        .iter()
+        .find(|c| {
+            c["name"]
+                .as_str()
+                .is_some_and(|n| n.contains("CDC capture instance"))
+        })
+        .expect("the capture instance check is present");
+    format!("{instance}")
+}
+
+fn a_run_over_an_instance_with_no_readable_floor_succeeds(rig: &Rig) {
+    rig.run_ok();
+}
+
+fn doctor_calls_an_instance_in_no_catalog_missing_at_once(table: &str) {
+    let absent = format!("dbo_{table}_absent");
+    let rig = Rig::mssql_cdc(table, &absent)
+        .repoint(&format!("dbo.{table}"))
+        .cdc_line("initial: snapshot");
+    let started = std::time::Instant::now();
+    let said = doctor_capture_instance_detail(&rig);
+    assert!(
+        said.contains("cdc.change_tables has no capture instance with this name")
+            && said.contains("sp_cdc_enable_table"),
+        "doctor names the missing instance and the remedy: {said}"
+    );
+    assert!(
+        !said.contains("capture job"),
+        "a missing instance is not a capture job that has not scanned: {said}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "a missing instance is answered without the unscanned wait: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let _stalled = stall_capture_job();
+    let scn = CdcScenario::mssql_with(
+        "cdcw_floor_ms",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        |r, t| r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
+    );
+    assert_eq!(
+        mssql_cdc_query_i64(&format!(
+            "SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = N'dbo_{}' \
+             AND sys.fn_cdc_get_min_lsn(N'dbo_{}') IS NULL",
+            scn.table, scn.table
+        )),
+        1,
+        "fixture: the instance is in the catalog and its minimum LSN is NULL"
+    );
+    let said = doctor_capture_instance_detail(&scn.rig);
+    assert!(
+        !said.contains("does not exist"),
+        "doctor calls an existing instance missing: {said}"
+    );
+    assert!(
+        said.contains("capture job"),
+        "doctor names the true state, the capture job has not scanned the instance yet: {said}"
+    );
+    a_run_over_an_instance_with_no_readable_floor_succeeds(&scn.rig);
+    doctor_calls_an_instance_in_no_catalog_missing_at_once(&scn.table);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let (rig, _table) = a_full_capture_instance_then_altered(
+        "cdcw_swap_ms",
+        &["DROP COLUMN gone", "ADD fresh BIGINT NULL"],
+    );
+    let rig = rig.cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    let said = prerequisite_refused_alike(&rig, &name);
+    assert!(said.contains("2 of 3 columns"), "{said}");
+    assert_doctor_refuses_and_nothing_was_delivered(&rig);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let (rig, _table) = a_full_capture_instance_then_altered("cdcw_drop_ms", &["DROP COLUMN gone"]);
+    a_dropped_column_is_accepted_by_check_doctor_and_run(&rig.cdc_line("initial: snapshot"));
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
+fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
+    let _quiet = quiet_window_guard();
+    let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
+    let _names = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
+    let _image =
+        crate::live_cdc::RowMetadata::set_variable(&root_url, "binlog_row_image", "MINIMAL");
+    let rig = Rig::mysql_cdc(&t.1)
+        .source_url(&root_url)
+        .cdc_line("initial: snapshot");
+    let name = rig.export_name().to_string();
+    let said = prerequisite_refused_alike(&rig, &name);
+    assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
+    assert_doctor_refuses_and_nothing_was_delivered(&rig);
 }
 
 #[test]
@@ -529,7 +739,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
             let name = scn.rig.export_name().to_string();
             scn.rig =
                 a_refused_baseline_may_leave_its_schema_and_checkpoint(readback_only(scn.rig));
-            let said = check_and_run_refuse_alike_of(&scn.rig, &name, WIRE);
+            let said =
+                crate::check_override_wire::check_and_run_refuse_alike_of(&scn.rig, &name, WIRE);
             let text = format!("declare `{column}: text` to deliver the column as text");
             assert_eq!(said.contains(&text), *remedy, "{ty}: {said}");
             assert_eq!(
@@ -681,6 +892,11 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
                 true,
             ),
             ("TIME", "'03:04:05'", "03:04:05", false),
+            ("BIT(1)", "b'1'", "true", false),
+            ("BIT(8)", "b'00000101'", "5", false),
+            ("BINARY(4)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
+            ("VARBINARY(8)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
+            ("BLOB", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
         ],
         true,
         str::to_string,
@@ -757,6 +973,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
                 "1999-01-02",
                 true,
             ),
+            ("RAW(8)", "HEXTORAW('0102')", "0102", false),
         ],
         true,
         str::to_string,

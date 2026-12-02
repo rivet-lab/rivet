@@ -143,17 +143,12 @@ def sql(engine: str, url: str, stmt: str) -> core.Proc:
     return p
 
 
-def exec_all(engine: str, url: str, stmts: list[str], image: str = "", leg: str = "", t: str = "", n: int = 0) -> None:
+def exec_all(engine: str, url: str, stmts: list[str], leg: str = "", t: str = "", n: int = 0) -> None:
     """Run statements on the source; SQL Server then waits for the change row of the last write of `leg`; raises on the first refusal."""
-    if engine == "mysql" and image:
-        p = sql(engine, url, f"SET SESSION binlog_row_image = {image}; " + " ".join(s + ";" for s in stmts))
+    for s in stmts:
+        p = sql(engine, url, s + ";")
         if not p.ok:
-            raise RuntimeError(f"mysql refused the {image} DML: {p.out.strip()[:300]}")
-    else:
-        for s in stmts:
-            p = sql(engine, url, s + ";")
-            if not p.ok:
-                raise RuntimeError(f"{engine} refused `{s[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
+            raise RuntimeError(f"{engine} refused `{s[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
     if engine == "mssql" and leg:
         op, row_id, _ = expected(leg, n)[-1]
         if not cdc._wait_mssql_captured(url, f"dbo_{t}", op, row_id):
@@ -258,6 +253,55 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
     return counts
 
 
+DDL_STOP = {"mssql": ("RIVET_SOURCE_CDC_PREREQUISITE", "Re-enable the table with the full column list")}
+IMAGE_STOP = {"mysql": ("RIVET_SOURCE_CDC_PREREQUISITE", "binlog_row_image = FULL")}
+
+
+def judge_declared_stop(cell: str, code: str, remedy: str, p: core.Proc, stop: Result | None) -> Result:
+    """A leg the engine's contract answers with a stop: the declared code with check refusing alike and the remedy named; a delivery, another code or a stop with no remedy is a CDC_VERDICT_DIFFERS."""
+    if stop is None:
+        return Result(cell, DELIVERED, CDC_DIFFERS, f"the contract is a stop with [{code}], the leg delivered")
+    if stop.klass:
+        return stop
+    if stop.code != code:
+        return Result(cell, REFUSED, CDC_DIFFERS, f"the contract is a stop with [{code}], the leg stopped with [{stop.code}]", stop.code)
+    if remedy not in p.stderr + p.stdout:
+        return Result(cell, REFUSED, CDC_DIFFERS, f"the stop with [{code}] names no remedy: `{remedy}` is missing", stop.code)
+    return stop
+
+
+def declared_stop(engine: str, leg: str, tag: str) -> tuple[str, str] | None:
+    """The (code, remedy) the contract declares for a leg: every leg of a round under a non-default row image, and every DDL leg from `added` on, which run on one table that keeps `nsn_add` while an instance lacks it."""
+    if tag and engine in IMAGE_STOP:
+        return IMAGE_STOP[engine]
+    kinds = ddl_kinds()
+    return DDL_STOP.get(engine) if leg in kinds[kinds.index("added"):] else None
+
+
+@contextlib.contextmanager
+def row_image_global(engine: str, url: str, image: str) -> Iterator[None]:
+    """MySQL: hold the server's global `binlog_row_image` at `image` for one round, then put the stand's own value back."""
+    if engine != "mysql" or not image:
+        yield
+        return
+    p = sql(engine, url, "SELECT @@global.binlog_row_image;")
+    prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"[A-Z]+", x.strip())), None)
+    if prev is None:
+        raise RuntimeError(f"mysql `binlog_row_image` could not be read: {p.out.strip()[:200]}")
+    set_row_image(engine, url, image)
+    try:
+        yield
+    finally:
+        set_row_image(engine, url, prev)
+
+
+def set_row_image(engine: str, url: str, value: str) -> None:
+    """One global `binlog_row_image` change, raised when the stand refuses it."""
+    p = sql(engine, url, f"SET GLOBAL binlog_row_image = {value};")
+    if not p.ok:
+        raise RuntimeError(f"mysql refused `binlog_row_image` = {value}: {p.out.strip()[:200]}")
+
+
 def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None, leg: str = "snapshot") -> Result | None:
     """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code, and a `cdc_delete` code stops every leg of the stream run, which carries the delete; a format refusal is the format's, not the change stream's."""
     if u.target != "none" or c.cdc is None:
@@ -322,7 +366,11 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             cell = f"{engine}/{c.native}->{u.target}/cdc-{leg}{tag}/{u.fmt}"
             p, check = runs.get(leg_run(leg)), checks.get(leg_run(leg), checks.get("snapshot"))
             stop = nsn.grade_stop(cell, p, check, c.name) if p is not None else Result(cell, REFUSED, NOT_GRADED, "the run of this leg never started")
-            stop = judge_stop(c, u, cell, stop, leg)
+            declared = declared_stop(engine, leg, tag)
+            if declared and p is not None:
+                stop = judge_declared_stop(cell, *declared, p, stop)
+            else:
+                stop = judge_stop(c, u, cell, stop, leg)
             if stop:
                 out.append(stop)
                 continue
@@ -403,10 +451,10 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
 
     try:
         each("snapshot")
-        exec_all(engine, dml_url, dml(engine, cols, t, n), image, "delete", t, n)
+        exec_all(engine, dml_url, dml(engine, cols, t, n), "delete", t, n)
         each("stream")
         for kind in ddl_kinds():
-            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), image, kind, t, n)
+            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), kind, t, n)
             each(kind)
     except RuntimeError as e:
         note = f"the round's source DML was refused: {e}"[:300]
@@ -600,7 +648,8 @@ def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]
     try:
         with text_repl_unlimited(engine, CDC_STAND[engine]):
             for r, (group, units, image) in enumerate(plan):
-                results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
+                with row_image_global(engine, CDC_STAND[engine], image):
+                    results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
                 progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
     except TextReplError as e:
         results.append(Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, " ".join([str(e)[:150], *getattr(e, "__notes__", [])])[:300]))
@@ -810,6 +859,28 @@ def self_test() -> None:
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
     fmt = Result("cell", REFUSED, "", "", nsn.TYPE_REFUSALS[0])
     assert judge_stop(exact_c, none, "cell", fmt) is fmt and judge_stop(gone_c, none, "cell", fmt) is fmt, "a format refusal is no verdict on the change stream"
+    ddl_stop = Result("cell", REFUSED, "", "", "RIVET_SOURCE_CDC_PREREQUISITE")
+    said = nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] " + DDL_STOP["mssql"][1])
+    code, remedy = declared_stop("mssql", "added", "")
+    assert judge_declared_stop("cell", code, remedy, said, ddl_stop) is ddl_stop, "the declared stop with its remedy is the contract"
+    assert judge_declared_stop("cell", code, remedy, said, None).klass == CDC_DIFFERS, "a delivery where the contract stops"
+    assert judge_declared_stop("cell", code, remedy, said, Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "another code"
+    assert judge_declared_stop("cell", code, remedy, nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop with no remedy"
+    split = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_SOURCE_CDC_PREREQUISITE")
+    assert judge_declared_stop("cell", code, remedy, said, split) is split, "a check/run split keeps its class"
+    assert declared_stop("mssql", "stream", "") is None and declared_stop("mysql", "stream", "") is None, "a leg no contract declares is graded by the ledger"
+    assert declared_stop("mysql", "stream", "@MINIMAL") == IMAGE_STOP["mysql"] and declared_stop("mssql", "stream", "@MINIMAL") is None, "every leg of an image round is the image contract's"
+    img_said = nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] Set `binlog_row_image = FULL` and re-run")
+    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, ddl_stop) is ddl_stop, "a stop under a non-default image that names the setting"
+    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, split) is split, "a check that read FULL where the run refuses stays a split"
+    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop that does not name the setting"
+    product = (nsn.ROOT / "src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "src/source/mssql/cdc.rs").read_text())
+    assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
+    assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
+    assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
+    assert all("binlog_row_image" in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
+    assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
     assert rs[0].klass == CDC_DIFFERS and rs[0].verdict == REFUSED, rs[0]
     rs = grade_unit("mysql", none, [gone_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
@@ -836,7 +907,9 @@ def self_test() -> None:
         rows = [{"id": i, "__op": op or None, "t00": delivered} for leg in legs() for op, i, _ in expected(leg, 1)]
         nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "t00": "TIMESTAMP" if target == "timestamp" else "TIMESTAMP WITH TIME ZONE", "__op": "VARCHAR"}, rows, 1)
         try:
-            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, {k: ok for k in ("snapshot", "stream", *ddl_kinds())}, {"snapshot": report(fidelity)}, d, "")
+            stops = {k: DDL_STOP["mssql"] for k in ddl_kinds() if declared_stop("mssql", k, "")}
+            runs = {k: nsn._proc(5, f"[{stops[k][0]}] {stops[k][1]}") if k in stops else ok for k in ("snapshot", "stream", *ddl_kinds())}
+            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, runs, {"snapshot": report(fidelity)} | {k: nsn._proc(1, f"[{stops[k][0]}]") for k in stops}, d, "")
         finally:
             nsn.read_parts = saved
 
@@ -879,13 +952,27 @@ def self_test() -> None:
     cdc._wait_mssql_captured = lambda url, ci, op, row_id: waits.append((ci, op, row_id)) or bool(row_id != 2002)
     globals()["sql"] = lambda *_a, **_k: nsn._proc(0)
     try:
-        exec_all("mssql", "u", ["x"], "", "removed", "t", 3)
-        exec_all("mssql", "u", ["x"], "", "delete", "t", 3)
+        exec_all("mssql", "u", ["x"], "removed", "t", 3)
+        exec_all("mssql", "u", ["x"], "delete", "t", 3)
         exec_all("mssql", "u", ["x"])
-        exec_all("postgres", "u", ["x"], "", "removed", "t", 3)
+        exec_all("postgres", "u", ["x"], "removed", "t", 3)
+        asked_sql = []
+        globals()["sql"] = lambda e, u, q: asked_sql.append(q) or nsn._proc(0, "FULL\n" if q.startswith("SELECT") else "")
+        with row_image_global("mysql", "u", "MINIMAL"):
+            asked_sql.append("round")
+        try:
+            with row_image_global("mysql", "u", "NOBLOB"):
+                raise KeyError("round failed")
+        except KeyError:
+            pass
+        with row_image_global("mysql", "u", ""), row_image_global("mssql", "u", "MINIMAL"):
+            pass
+        assert asked_sql == ["SELECT @@global.binlog_row_image;", "SET GLOBAL binlog_row_image = MINIMAL;", "round", "SET GLOBAL binlog_row_image = FULL;",
+                             "SELECT @@global.binlog_row_image;", "SET GLOBAL binlog_row_image = NOBLOB;", "SET GLOBAL binlog_row_image = FULL;"], f"the global image is held for the round and put back, also when the round fails: {asked_sql}"
+        globals()["sql"] = lambda *_a, **_k: nsn._proc(0)
         assert waits == [("dbo_t", "insert", 2003), ("dbo_t", "delete", 3)], f"a leg waits for the change row of its last write: {waits}"
         try:
-            exec_all("mssql", "u", ["x"], "", "type_changed", "t", 3)
+            exec_all("mssql", "u", ["x"], "type_changed", "t", 3)
         except RuntimeError as e:
             assert "type_changed" in str(e), e
         else:

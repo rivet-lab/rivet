@@ -611,6 +611,10 @@ fn flush(
 }
 
 impl Source for MongoSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Mongo)
+    }
+
     fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
         MongoSource::pin_incarnation(self, collection, incarnation);
     }

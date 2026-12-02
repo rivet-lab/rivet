@@ -93,6 +93,14 @@ pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow
     )
 }
 
+/// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
+pub(crate) fn refuse_a_partial_image(engine: CdcEngine, image: RowImage) -> Result<()> {
+    match image {
+        RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
+        RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
+    }
+}
+
 /// `Some((values, names))` when the image an event prints or writes, or its before image, carries a different number of values than the names it travels under, a PARTIAL image.
 pub(crate) fn named_image_arity_mismatch(ev: &ChangeEvent) -> Option<(usize, usize)> {
     let image = ev.image_names.as_deref().and_then(|names| {
@@ -842,6 +850,7 @@ impl CdcEngine {
         tls: Option<&crate::config::TlsConfig>,
         tables: &[String],
         drain: DrainMode,
+        capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match self {
@@ -872,7 +881,16 @@ impl CdcEngine {
                 crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
                     .map(|_| ())
             }
-            Self::Mssql | Self::Mongo => Ok(()),
+            Self::Mssql => match capture_instance {
+                Some(ci) => crate::source::mssql::cdc::refuse_partial_row_image(
+                    url,
+                    ci,
+                    tls,
+                    columns_from_grants,
+                ),
+                None => Ok(()),
+            },
+            Self::Mongo => Ok(()),
         }
     }
 
@@ -1375,6 +1393,21 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
+/// The override table's engine for `src`, `None` for a source that is no engine.
+fn override_engine(
+    src: &dyn crate::source::Source,
+) -> Option<crate::types::override_table::Engine> {
+    use crate::config::SourceType as S;
+    use crate::types::override_table::Engine as E;
+    src.source_type().map(|t| match t {
+        S::Postgres => E::Postgres,
+        S::Mysql => E::Mysql,
+        S::Mssql => E::Mssql,
+        S::Oracle => E::Oracle,
+        S::Mongo => E::Mongo,
+    })
+}
+
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
 pub(crate) fn refuse_stream_text_declaration(
     engine: CdcEngine,
@@ -1401,6 +1434,7 @@ pub(crate) fn refuse_by_override_table(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::RivetType as T;
+    let engine = override_engine(src);
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
@@ -1412,7 +1446,7 @@ pub(crate) fn refuse_by_override_table(
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
             ) || matches!(target, T::Json)
-                && crate::types::override_table::is_never_json_mapping(m)
+                && crate::types::override_table::is_never_json_mapping(engine, m)
                 && seeded!("json-override-skips-cdc-routing", false, true)
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true))
@@ -3744,6 +3778,62 @@ mod override_table_tests {
             );
         }
     }
+
+    /// A json override over raw bytes goes to the batch table on every source, and over a bit on a MySQL source only.
+    #[test]
+    fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_only() {
+        use crate::config::SourceType as S;
+        let routed_on = |engine: Option<S>, m: TypeMapping| {
+            let mut src = OfEngine(engine, TableSource(vec![m.clone()]));
+            super::refuse_by_override_table(&mut src, "q", &[m], &declared(RivetType::Json))
+                .is_err()
+        };
+        for (engine, native, t, want) in [
+            (Some(S::Mysql), "varbinary", RivetType::Binary, true),
+            (Some(S::Mysql), "bit", RivetType::Bool, true),
+            (Some(S::Oracle), "RAW", RivetType::Binary, true),
+            (Some(S::Mssql), "varbinary", RivetType::Binary, true),
+            (Some(S::Postgres), "bytea", RivetType::Binary, true),
+            (None, "varbinary", RivetType::Binary, true),
+            (Some(S::Mssql), "bit", RivetType::Bool, false),
+            (Some(S::Postgres), "bit", RivetType::Bool, false),
+            (None, "bit", RivetType::Bool, false),
+        ] {
+            assert_eq!(
+                routed_on(engine, column(native, t)),
+                want,
+                "{engine:?} {native}"
+            );
+        }
+    }
+
+    struct OfEngine(Option<crate::config::SourceType>, TableSource);
+
+    impl crate::source::Source for OfEngine {
+        fn source_type(&self) -> Option<crate::config::SourceType> {
+            self.0
+        }
+
+        fn export(
+            &mut self,
+            _request: &crate::source::ExportRequest<'_>,
+            _sink: &mut dyn crate::source::BatchSink,
+        ) -> crate::error::Result<()> {
+            unreachable!("a plan-time read exports nothing")
+        }
+
+        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
+            unreachable!("a plan-time read reads no scalar")
+        }
+
+        fn type_mappings(
+            &mut self,
+            query: &str,
+            overrides: &ColumnOverrides,
+        ) -> crate::error::Result<Vec<TypeMapping>> {
+            self.1.type_mappings(query, overrides)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3756,7 +3846,7 @@ mod grants_prerequisite_tests {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
         let said = CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, true)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, true)
             .unwrap_err();
         assert!(
             format!("{said:#}")
@@ -3765,7 +3855,34 @@ mod grants_prerequisite_tests {
             "{said:#}"
         );
         CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, false)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, false)
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod partial_image_refusal_tests {
+    use super::*;
+
+    /// Only a partial image is refused, with the engine's label, the cause and the coded prerequisite class.
+    #[test]
+    fn only_a_partial_image_is_refused_before_the_stream_opens() {
+        refuse_a_partial_image(CdcEngine::Mssql, RowImage::Whole).unwrap();
+        refuse_a_partial_image(
+            CdcEngine::Mysql,
+            RowImage::KeyOnlyDeletes { why: "k".into() },
+        )
+        .unwrap();
+        let err = refuse_a_partial_image(
+            CdcEngine::Mssql,
+            RowImage::Partial {
+                why: "2 of 3 columns".into(),
+            },
+        )
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let said = format!("{err:#}");
+        assert!(said.contains("2 of 3 columns"), "{said}");
+        assert!(said.contains(CdcEngine::Mssql.label()), "{said}");
     }
 }

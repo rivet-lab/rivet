@@ -4,6 +4,7 @@ use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, ExportMode, SourceTyp
 use crate::error::Result;
 
 use super::doctor::DoctorCheck;
+use crate::source::mssql::InstanceState;
 
 /// A slot pinning more retained WAL than this fails the check.
 const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
@@ -89,56 +90,11 @@ pub(super) fn collect(
         SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
     };
     let mut probe = None;
-    match result {
-        Err(e) => {
-            checks.push(probe_failed(&e));
-            probe = Some(probe_verdict(&e));
-        }
-        Ok(()) => checks.extend(run_refusals(
-            config,
-            seeded!("doctor-green-where-the-run-refuses", &cdc[..0], &cdc[..]),
-            url,
-        )),
+    if let Err(e) = result {
+        checks.push(probe_failed(&e));
+        probe = Some(probe_verdict(&e));
     }
     (checks, probe)
-}
-
-/// One failed check per CDC export whose prerequisites the run itself would refuse, asked through the run's own function.
-fn run_refusals(config: &Config, exports: &[&ExportConfig], url: &str) -> Vec<DoctorCheck> {
-    let engine = crate::source::cdc::CdcEngine::from(config.source.source_type);
-    exports
-        .iter()
-        .filter_map(|e| {
-            let cdc = e.cdc.clone().unwrap_or_default();
-            let tables: Vec<String> = e
-                .table
-                .iter()
-                .chain(e.tables.iter().flatten())
-                .cloned()
-                .collect();
-            let drain = crate::source::cdc::DrainMode::from_until_current(cdc.until_current);
-            let refused = engine
-                .refuse_unmet_prerequisites(
-                    url,
-                    config.source.tls.as_ref(),
-                    &tables,
-                    drain,
-                    config.source.columns_from_grants(),
-                )
-                .err()?;
-            Some(run_refusal_check(&e.name, &refused))
-        })
-        .collect()
-}
-
-/// The failed check for a prerequisite the run refuses: the refusal's own text, which names its remedy.
-fn run_refusal_check(export: &str, refused: &anyhow::Error) -> DoctorCheck {
-    check(
-        format!("CDC run prerequisites (export '{export}')"),
-        false,
-        Some(super::doctor::trim_probe_error(refused)),
-        None,
-    )
 }
 
 struct PgSlot {
@@ -554,8 +510,8 @@ fn norm_lsn(s: &str) -> String {
 
 struct MssqlHealth {
     cdc_enabled: bool,
-    /// The capture instance's min LSN (hex) — `None` ⇒ instance unknown.
-    instance_min_lsn: Option<String>,
+    /// What the catalog and the login's rights say of the capture instance.
+    instance: InstanceState,
     /// `None` ⇒ could not verify (no VIEW SERVER STATE).
     agent_running: Option<bool>,
 }
@@ -588,14 +544,45 @@ fn mssql_verdicts(
         ));
         return out;
     };
-    match &health.instance_min_lsn {
-        None => out.push(check(
+    match &health.instance {
+        InstanceState::Unscanned => out.push(check(
             format!("CDC capture instance '{ci}' (export '{export}')"),
             false,
-            Some("fn_cdc_get_min_lsn returned NULL — the capture instance does not exist".into()),
+            Some(
+                "the capture instance exists but its minimum LSN is still NULL after waiting \
+                 — the capture job has not completed its first scan of it, so no change is \
+                 readable yet"
+                    .into(),
+            ),
+            Some(
+                "start the capture job (EXEC sys.sp_cdc_start_job @job_type = N'capture') or \
+                 the SQL Server Agent service, then run doctor again"
+                    .into(),
+            ),
+        )),
+        InstanceState::Unreadable => out.push(check(
+            format!("CDC capture instance '{ci}' (export '{export}')"),
+            false,
+            Some(
+                "the capture instance exists but this login cannot read it: it is outside the \
+                 instance's gating role (cdc.change_tables.role_name) or may not SELECT every \
+                 column the instance captures, so sys.fn_cdc_get_min_lsn answers NULL"
+                    .into(),
+            ),
+            Some(
+                "add the login to the gating role and grant SELECT on every captured column, or \
+                 enable an instance over exactly the columns it may SELECT \
+                 (sys.sp_cdc_enable_table @captured_column_list)"
+                    .into(),
+            ),
+        )),
+        InstanceState::Missing => out.push(check(
+            format!("CDC capture instance '{ci}' (export '{export}')"),
+            false,
+            Some("cdc.change_tables has no capture instance with this name".into()),
             Some("EXEC sys.sp_cdc_enable_table @capture_instance=… for the table".into()),
         )),
-        Some(min) => {
+        InstanceState::Floor(min) => {
             out.push(check(
                 format!("CDC capture instance '{ci}' (export '{export}')"),
                 true,
@@ -620,7 +607,7 @@ fn mssql_verdicts(
                     None,
                 )),
                 Some(Some(ckpt)) => {
-                    if norm_lsn(&ckpt) < norm_lsn(min) {
+                    if norm_lsn(&ckpt) < norm_lsn(min.as_str()) {
                         out.push(check(
                             format!("CDC checkpoint (export '{export}')"),
                             false,
@@ -698,7 +685,7 @@ fn mssql_checks(
         };
         let mssql_health = MssqlHealth {
             cdc_enabled: health.cdc_enabled,
-            instance_min_lsn: health.instance_min_lsn,
+            instance: health.instance,
             agent_running: health.agent_running,
         };
         if let Some(why) = ckpt_error {
@@ -922,46 +909,6 @@ mod tests {
         assert!(
             !checks[0].ok && checks[0].name == "CDC health probe",
             "{checks:?}"
-        );
-    }
-
-    /// Doctor fails an export whose prerequisites the run's own function refuses, and adds nothing where it asks nothing.
-    #[test]
-    fn a_prerequisite_the_run_refuses_is_a_failed_check_named_for_its_export() {
-        let cfg = |source: &str| {
-            Config::from_yaml(&format!(
-                "source:\n  {source}\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    \
-                 format: parquet\n    cdc: {{ checkpoint: ./t.ckpt, capture_instance: dbo_t }}\n    \
-                 destination: {{ type: local, path: ./out }}\n"
-            ))
-            .expect("a config")
-        };
-        let run = |c: &Config| {
-            let exports: Vec<&ExportConfig> = c.exports.iter().collect();
-            run_refusals(c, &exports, c.source.resolve_url().unwrap().expose())
-        };
-        for source in [
-            "type: postgres\n  url: postgresql://rivet:rivet@127.0.0.1:1/rivet",
-            "type: mysql\n  url: mysql://rivet:rivet@127.0.0.1:1/rivet",
-        ] {
-            let refused = run(&cfg(source));
-            assert_eq!(refused.len(), 1, "{refused:?}");
-            assert!(!refused[0].ok, "{refused:?}");
-            assert_eq!(refused[0].name, "CDC run prerequisites (export 't')");
-            assert!(
-                refused[0]
-                    .detail
-                    .as_deref()
-                    .is_some_and(|d| d.contains("127.0.0.1:1")),
-                "{source}: {refused:?}"
-            );
-            assert!(refused[0].hint.is_none(), "{refused:?}");
-        }
-        assert!(
-            run(&cfg(
-                "type: mssql\n  url: sqlserver://sa:x@127.0.0.1:1/rivet"
-            ))
-            .is_empty()
         );
     }
 
@@ -1230,7 +1177,7 @@ mod tests {
     fn healthy() -> MssqlHealth {
         MssqlHealth {
             cdc_enabled: true,
-            instance_min_lsn: Some("0x00000028000009F00005".into()),
+            instance: InstanceState::Floor("0x00000028000009F00005".into()),
             agent_running: Some(true),
         }
     }
@@ -1239,13 +1186,75 @@ mod tests {
     fn mssql_cdc_disabled_fails_with_enable_hint() {
         let h = MssqlHealth {
             cdc_enabled: false,
-            instance_min_lsn: None,
+            instance: InstanceState::Missing,
             agent_running: None,
         };
         let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         assert_eq!(out.len(), 1);
         assert!(!out[0].ok);
         assert!(out[0].hint.as_ref().unwrap().contains("sp_cdc_enable_db"));
+    }
+
+    #[test]
+    fn mssql_an_instance_with_no_readable_floor_is_not_called_missing() {
+        let mut h = healthy();
+        h.instance = InstanceState::Unscanned;
+        let held = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
+        let held = held
+            .iter()
+            .find(|c| c.name.contains("capture instance"))
+            .unwrap();
+        assert!(!held.ok);
+        let said = held.detail.as_ref().unwrap();
+        assert!(
+            said.contains("exists") && said.contains("capture job"),
+            "{said}"
+        );
+        assert!(!said.contains("does not exist"), "{said}");
+        assert!(held.hint.as_ref().unwrap().contains("sp_cdc_start_job"));
+
+        h.instance = InstanceState::Missing;
+        let absent = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
+        let absent = absent
+            .iter()
+            .find(|c| c.name.contains("capture instance"))
+            .unwrap();
+        assert!(!absent.ok);
+        assert!(
+            absent
+                .detail
+                .as_ref()
+                .unwrap()
+                .contains("no capture instance")
+        );
+        assert!(
+            absent
+                .hint
+                .as_ref()
+                .unwrap()
+                .contains("sp_cdc_enable_table")
+        );
+    }
+
+    #[test]
+    fn mssql_an_unreadable_instance_names_the_permission_not_the_capture_job() {
+        let mut h = healthy();
+        h.instance = InstanceState::Unreadable;
+        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
+        let c = out
+            .iter()
+            .find(|c| c.name.contains("capture instance"))
+            .unwrap();
+        assert!(!c.ok);
+        let said = c.detail.as_ref().unwrap();
+        assert!(said.contains("cannot read it"), "{said}");
+        assert!(!said.contains("capture job"), "{said}");
+        let remedy = c.hint.as_ref().unwrap();
+        assert!(
+            remedy.contains("SELECT on every captured column")
+                && remedy.contains("@captured_column_list"),
+            "{remedy}"
+        );
     }
 
     #[test]
@@ -1274,6 +1283,15 @@ mod tests {
             .find(|c| c.name.contains("checkpoint"))
             .unwrap();
         assert!(ckpt.ok, "LSN above min is healthy");
+
+        let at = mssql_verdicts(
+            "orders",
+            Some("dbo_orders"),
+            &h,
+            Some(Some("0x00000028000009F00005".into())),
+        );
+        let ckpt = at.iter().find(|c| c.name.contains("checkpoint")).unwrap();
+        assert!(ckpt.ok, "LSN equal to the retained minimum is healthy");
     }
 
     #[test]
@@ -1289,6 +1307,29 @@ mod tests {
         let agent = out.iter().find(|c| c.name.contains("Agent")).unwrap();
         assert!(agent.ok, "unverifiable Agent is a note, not a failure");
         assert!(agent.detail.as_ref().unwrap().contains("VIEW SERVER STATE"));
+    }
+
+    /// An unreachable server is a failed probe, never a silent pass of the MSSQL checks.
+    #[test]
+    fn mssql_checks_refuses_an_unreachable_server_and_adds_no_check() {
+        let cfg = Config::from_yaml(
+            "source:\n  type: mssql\n  url: sqlserver://sa:pw@127.0.0.1:1/db\nexports:\n\
+             \x20 - name: t\n    table: t\n    mode: cdc\n    format: parquet\n\
+             \x20   cdc: { capture_instance: dbo_t }\n    destination: { type: local, path: ./out }\n",
+        )
+        .expect("a config");
+        let exports: Vec<&ExportConfig> = cfg.exports.iter().collect();
+        let mut checks = Vec::new();
+        let out = mssql_checks(
+            "sqlserver://sa:pw@127.0.0.1:1/db",
+            None,
+            &exports,
+            std::path::Path::new("."),
+            &mut checks,
+        );
+        let why = format!("{:#}", out.expect_err("a dead port must be an error"));
+        assert!(why.contains("TCP connect failed"), "{why}");
+        assert!(checks.is_empty(), "{checks:?}");
     }
 
     #[test]
