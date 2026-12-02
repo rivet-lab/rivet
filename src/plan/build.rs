@@ -484,6 +484,7 @@ fn introspect_table(
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
     let mut introspection = src.introspect_for_chunking(tbl)?;
+    confirm_one_chunk_estimate(src, source_type, tbl, export, &mut introspection)?;
     let composite = export
         .chunk_by_key
         .as_ref()
@@ -508,6 +509,47 @@ fn introspect_table(
         )?;
     }
     Ok(introspection)
+}
+
+/// The shape knobs that pin `mode: chunked` to range windows whatever the table's size.
+fn explicit_chunk_shape(export: &ExportConfig) -> bool {
+    export.chunk_count.is_some() || export.chunk_by_days.is_some() || export.chunk_checkpoint
+}
+
+/// The most rows one chunk of `export` can hold: its `chunk_size`, or the ceiling of the memory-sized range.
+fn chunk_rows_ceiling(export: &ExportConfig) -> usize {
+    if export.chunk_size_memory_mb.is_some() {
+        MEMORY_CHUNK_MAX_ROWS
+    } else {
+        export.chunk_size
+    }
+}
+
+/// Raises a catalog estimate that says the table fits one chunk to what a read bounded by that chunk finds, so a stale low estimate never downgrades `mode: chunked` to one pass.
+fn confirm_one_chunk_estimate(
+    src: &mut dyn crate::source::Source,
+    source_type: crate::config::SourceType,
+    tbl: &str,
+    export: &ExportConfig,
+    introspection: &mut crate::source::TableIntrospection,
+) -> Result<()> {
+    let ceiling = chunk_rows_ceiling(export);
+    let estimate = introspection.row_estimate;
+    if export.chunk_by_key.is_some()
+        || explicit_chunk_shape(export)
+        || estimate <= 0
+        || estimate as usize > ceiling
+        || seeded!("chunked-stale-estimate-trusted", true, false)
+    {
+        return Ok(());
+    }
+    let sql = crate::sql::bounded_count_sql(source_type, tbl, ceiling.saturating_add(1));
+    let read = src
+        .query_scalar(&sql)?
+        .and_then(|n| n.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    introspection.row_estimate = estimate.max(read);
+    Ok(())
 }
 
 /// The query whose delivered columns a keyset key is checked against.
@@ -839,6 +881,11 @@ fn validated_implicit_key<'a>(
     }
 }
 
+/// The rows per chunk `chunk_size_memory_mb` is clamped to, at the least.
+const MEMORY_CHUNK_MIN_ROWS: usize = 10_000;
+/// The rows per chunk `chunk_size_memory_mb` is clamped to, at the most.
+const MEMORY_CHUNK_MAX_ROWS: usize = 5_000_000;
+
 fn chunked_strategy_from_introspection(
     source_type: crate::config::SourceType,
     export: &ExportConfig,
@@ -857,7 +904,8 @@ fn chunked_strategy_from_introspection(
             512
         });
         let computed = (mb as i64 * 1024 * 1024 / row_bytes).max(1);
-        let clamped = computed.clamp(10_000, 5_000_000) as usize;
+        let clamped =
+            computed.clamp(MEMORY_CHUNK_MIN_ROWS as i64, MEMORY_CHUNK_MAX_ROWS as i64) as usize;
         log::info!(
             "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
             export.name,
@@ -939,24 +987,16 @@ fn chunked_strategy_from_introspection(
         ));
     }
 
-    if seeded!("chunked-shape-validated-only-past-one-chunk", true, false)
-        && export.chunk_count.is_none()
-        && export.chunk_by_days.is_none()
-        && !export.chunk_checkpoint
+    let fits_one_chunk = !explicit_chunk_shape(export)
         && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size
-    {
+        && (introspection.row_estimate as usize) <= chunk_size;
+    if seeded!("chunked-shape-validated-only-past-one-chunk", true, false) && fits_one_chunk {
         let stands_for = implicit_key(source_type, export, introspection).map(|k| k.mode());
         return Ok((ExtractionStrategy::Snapshot, stands_for));
     }
     let key = validated_implicit_key(source_type, export, tbl, introspection)?;
 
-    let explicit_chunk_shape =
-        export.chunk_count.is_some() || export.chunk_by_days.is_some() || export.chunk_checkpoint;
-    if !explicit_chunk_shape
-        && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size
-    {
+    if fits_one_chunk {
         log::info!(
             "export '{}': {} has ~{} rows ≤ chunk_size {}; downgrading chunked → snapshot",
             export.name,
@@ -1423,8 +1463,9 @@ mod tests {
                 ..Default::default()
             })
         }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unimplemented!("the planner only probes the catalog")
+        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+            assert!(sql.contains("COUNT(*)"), "the planner probes only {sql}");
+            Ok(Some("10".into()))
         }
         fn export(
             &mut self,
@@ -1451,7 +1492,9 @@ mod tests {
         single_int_pk: Option<String>,
         wider: Option<crate::source::keyset_key::Wider>,
         row_estimate: i64,
+        rows: i64,
         queries: Vec<String>,
+        counts: Vec<String>,
     }
 
     impl KeyedCatalog {
@@ -1464,7 +1507,9 @@ mod tests {
                 single_int_pk: None,
                 wider: None,
                 row_estimate,
+                rows: row_estimate,
                 queries: Vec::new(),
+                counts: Vec::new(),
             }
         }
     }
@@ -1486,8 +1531,20 @@ mod tests {
                 ..Default::default()
             })
         }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unimplemented!("the planner only probes the catalog")
+        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+            self.counts.push(sql.to_string());
+            let cap = ["LIMIT ", "TOP (", "FIRST "]
+                .iter()
+                .find_map(|marker| sql.split_once(marker))
+                .and_then(|(_, rest)| {
+                    rest.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse::<i64>()
+                        .ok()
+                })
+                .expect("a bounded count names its cap");
+            Ok(Some(self.rows.min(cap).to_string()))
         }
         fn export(
             &mut self,
@@ -2826,6 +2883,106 @@ mod tests {
         let mut checkpoint = chunked_export();
         checkpoint.chunk_checkpoint = true;
         assert!(stays_chunked(&checkpoint, 3), "chunk_checkpoint");
+    }
+
+    /// What a chunked export of a table the catalog estimates at `estimate` rows (and holds `rows`) plans, and the bounded counts it ran.
+    fn plan_after_confirm(
+        source_type: crate::config::SourceType,
+        export: &ExportConfig,
+        estimate: i64,
+        rows: i64,
+    ) -> (ExtractionStrategy, Vec<String>) {
+        let mut catalog = KeyedCatalog::of(crate::types::RivetType::Int64, estimate);
+        catalog.rows = rows;
+        catalog.single_int_pk = Some("id".into());
+        let introspection = introspect_table(&mut catalog, source_type, "t", export)
+            .expect("the catalog probe answers");
+        let (strategy, _) =
+            chunked_strategy_from_introspection(source_type, export, "t", 3, &introspection)
+                .expect("a chunked shape plans");
+        (strategy, catalog.counts)
+    }
+
+    /// A catalog estimate that fits one chunk downgrades `mode: chunked` to one pass only when a read bounded by the chunk agrees, on every engine.
+    #[test]
+    fn a_stale_low_estimate_does_not_downgrade_chunked_to_one_pass() {
+        use crate::config::SourceType::{Mssql, Mysql, Oracle, Postgres};
+        let sized = |chunk_size: usize| {
+            let mut e = chunked_export();
+            e.chunk_column = None;
+            e.chunk_size = chunk_size;
+            e
+        };
+        for engine in [Mysql, Postgres, Mssql, Oracle] {
+            let (strategy, counts) = plan_after_confirm(engine, &sized(5), 5, 40);
+            assert!(
+                matches!(strategy, ExtractionStrategy::Chunked(_)),
+                "{engine:?}"
+            );
+            assert_eq!(counts.len(), 1, "{engine:?}: one bounded count: {counts:?}");
+            assert!(
+                counts[0].contains('6'),
+                "{engine:?}: the cap is chunk_size + 1: {counts:?}"
+            );
+
+            for (estimate, rows) in [(5, 5), (5, 0), (3, 4)] {
+                let (strategy, counts) = plan_after_confirm(engine, &sized(5), estimate, rows);
+                assert!(
+                    matches!(strategy, ExtractionStrategy::Snapshot),
+                    "{engine:?}: estimate {estimate} over {rows} rows is one pass"
+                );
+                assert_eq!(counts.len(), 1, "{engine:?}");
+            }
+
+            for (estimate, rows) in [(0, 40), (6, 40), (6, 3), (-1, 40)] {
+                let (strategy, counts) = plan_after_confirm(engine, &sized(5), estimate, rows);
+                assert!(
+                    matches!(strategy, ExtractionStrategy::Chunked(_)),
+                    "{engine:?}: estimate {estimate} stays chunked"
+                );
+                assert!(
+                    counts.is_empty(),
+                    "{engine:?}: no read for estimate {estimate}: {counts:?}"
+                );
+            }
+        }
+    }
+
+    /// An explicit chunk knob, a keyset key or a memory-sized chunk keeps the plan it had, and reads no more than its own ceiling.
+    #[test]
+    fn the_bounded_confirmation_leaves_explicit_knobs_and_keyset_keys_alone() {
+        use crate::config::SourceType::Mysql;
+        let by_pk = || {
+            let mut e = chunked_export();
+            e.chunk_column = None;
+            e
+        };
+        let mut count = by_pk();
+        count.chunk_count = Some(2);
+        let mut days = by_pk();
+        days.chunk_by_days = Some(1);
+        let mut checkpoint = by_pk();
+        checkpoint.chunk_checkpoint = true;
+        for export in [&count, &days, &checkpoint] {
+            let (strategy, counts) = plan_after_confirm(Mysql, export, 3, 40);
+            assert!(matches!(strategy, ExtractionStrategy::Chunked(_)));
+            assert!(counts.is_empty(), "{counts:?}");
+        }
+        let mut keyset = by_pk();
+        keyset.chunk_by_key = Some("k".into());
+        keyset.chunk_size = 5;
+        let (strategy, counts) = plan_after_confirm(Mysql, &keyset, 3, 40);
+        assert!(matches!(strategy, ExtractionStrategy::Keyset(_)));
+        assert!(counts.is_empty(), "{counts:?}");
+
+        let mut memory = by_pk();
+        memory.chunk_size_memory_mb = Some(1);
+        let (strategy, counts) = plan_after_confirm(Mysql, &memory, 3, 40);
+        assert!(matches!(strategy, ExtractionStrategy::Snapshot));
+        assert!(
+            counts.len() == 1 && counts[0].contains("5000001"),
+            "the read is bounded by the memory ceiling: {counts:?}"
+        );
     }
 
     /// A shape refused on a large table is refused on one that fits in a chunk, and a shape that plans is still one pass there.
