@@ -51,6 +51,22 @@ pub(crate) fn pct_decode(s: &str) -> String {
         .into_owned()
 }
 
+/// The password of a `scheme://user:password@` URL as written and percent-decoded when that decodes to text: the forms a client sends on the wire, each once; none when the URL has no password.
+pub(crate) fn userinfo_password_forms(url: &str) -> Vec<String> {
+    let Some((start, at)) = credential_span(url, Mask::Password) else {
+        return Vec::new();
+    };
+    let Some((_, written)) = url[start..at].split_once(':') else {
+        return Vec::new();
+    };
+    let mut forms = vec![written.to_string()];
+    match percent_encoding::percent_decode_str(written).decode_utf8() {
+        Ok(decoded) if decoded != written => forms.push(decoded.into_owned()),
+        _ => {}
+    }
+    forms
+}
+
 /// `host[:port]` or `[v6][:port]` split into the host (brackets kept) and its port, `default_port` when none is named; `Err` holds the port text that is no port.
 pub(crate) fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &str> {
     let (host, port) = match hosts
@@ -248,6 +264,15 @@ mod authority_tests {
         assert_eq!((a.userinfo, a.hosts), (None, "a:1,b:2"));
         assert!(authority("no scheme at all@x").is_none());
         assert_eq!(host_port_span("h1:5432/db?x@y"), "h1:5432");
+    }
+
+    #[test]
+    fn the_userinfo_password_forms_hold_each_distinct_wire_form_once() {
+        let forms = |url| userinfo_password_forms(url);
+        assert_eq!(forms("postgresql://u:plain@h/db"), vec!["plain"]);
+        assert_eq!(forms("postgresql://u:p%40ss@h/db"), vec!["p%40ss", "p@ss"]);
+        assert_eq!(forms("postgresql://u:p%FFx@h/db"), vec!["p%FFx"]);
+        assert!(forms("postgresql://u@h/db").is_empty());
     }
 
     #[test]
