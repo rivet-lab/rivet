@@ -111,18 +111,6 @@ fn instant_text(source: SourceType, dt: chrono::NaiveDateTime, fraction_digits: 
     .unwrap_or_else(|| format!("{}T{clock}", dt.date()))
 }
 
-/// The seeded defect: a text key that reads as a date is re-spelled as the date the engine would hold.
-#[cfg(feature = "seeded")]
-fn utf8_read_as_date(source: SourceType, text: &str) -> String {
-    let parsed = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-        .map(|dt| (dt.date(), Some(dt.format("%H:%M:%S%.6f").to_string())))
-        .or_else(|_| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map(|date| (date, None)));
-    parsed
-        .ok()
-        .and_then(|(date, clock)| bc_year_text(source, date, clock.as_deref()))
-        .unwrap_or_else(|| text.to_string())
-}
-
 /// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
 fn render_cursor_value(
     array: &arrow::array::ArrayRef,
@@ -185,7 +173,14 @@ fn render_cursor_value(
                 .value(last_row);
             Some(seeded!(
                 "keyset-text-key-read-as-date",
-                utf8_read_as_date(source, text),
+                chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+                    .map(|dt| (dt.date(), Some(dt.format("%H:%M:%S%.6f").to_string())))
+                    .or_else(|_| {
+                        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map(|date| (date, None))
+                    })
+                    .ok()
+                    .and_then(|(date, clock)| bc_year_text(source, date, clock.as_deref()))
+                    .unwrap_or_else(|| text.to_string()),
                 text.to_string()
             ))
         }
@@ -295,6 +290,40 @@ mod tests {
                 "{rivet_type:?} lands as {data_type:?}"
             );
         }
+    }
+
+    /// The first cursor value is the first non-null row's value, byte for byte for a text key, and absent when there is none or no such column.
+    #[test]
+    fn the_first_cursor_value_is_the_first_non_null_value_of_the_column() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("k", DataType::Utf8, true),
+            Field::new("n", DataType::Int64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![None, Some(7), Some(9)])),
+                Arc::new(StringArray::from(vec![
+                    Some("-0001-04-26"),
+                    Some("2024-01-02"),
+                    Some("z"),
+                ])),
+                Arc::new(Int64Array::from(vec![None::<i64>, None, None])),
+            ],
+        )
+        .unwrap();
+        let first = |column: &str| {
+            extract_first_cursor_value(&batch, column, &schema, SourceType::Postgres)
+        };
+        assert_eq!(first("id"), Some("7".to_string()));
+        assert_eq!(first("k"), Some("-0001-04-26".to_string()));
+        assert_eq!(first("n"), None);
+        assert_eq!(first("missing"), None);
+        assert_eq!(
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Postgres),
+            Some("9".to_string())
+        );
     }
 
     /// A composite key cursor is the JSON tuple of the last (or first) row, and absent on a null.

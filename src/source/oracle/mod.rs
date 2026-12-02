@@ -1138,6 +1138,14 @@ mod tests {
             stamp_of("-0003-01-01T00:00:00.000000", SeekKey::DatedAsText),
             Some((-3, 1, 1, 0, 0, 0, 0))
         );
+        assert_eq!(
+            stamp_of("0000-01-01T00:00:00.000000", SeekKey::DatedAsText),
+            None
+        );
+        assert_eq!(
+            stamp_of("-0001-12-31T23:59:59.999999", SeekKey::DatedAsText),
+            Some((-1, 12, 31, 23, 59, 59, 999_999_000))
+        );
         for key in [SeekKey::Dated, SeekKey::DatedAsText] {
             for value in [
                 "0001-01-01T00:00:00.000000",
