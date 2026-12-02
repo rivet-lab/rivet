@@ -614,7 +614,7 @@ pub(crate) fn source_state_key(source_type: SourceType, url: &str) -> String {
         crate::redact::redact_keyword_passwords(url),
         crate::redact::redact_query_secrets(url)
     );
-    let rest = crate::url_text::server_and_path(url);
+    let rest = crate::url_text::server_and_path(url, crate::redact::has_keyword_password);
     let rest = seeded!(
         "source-key-cut-before-mask",
         rest.to_string(),

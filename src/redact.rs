@@ -419,7 +419,7 @@ pub(crate) fn has_keyword_password(s: &str) -> bool {
 }
 
 /// A byte a keyword may be spelled with (`db.password`, `MYSQL_PWD`, `x-passwd`).
-pub(crate) fn is_keyword_byte(b: u8) -> bool {
+fn is_keyword_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
 }
 
