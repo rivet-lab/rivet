@@ -8288,12 +8288,11 @@ seeds:
     class: "a keyset, range-chunk or incremental seek value that is a BC or past-9999 date or timestamp is inlined as the astronomical text rivet rendered, which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
     history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed by pg_seek_text and oracle_seek_text at the one seam inline_literal and cursor_rhs share"
     scope: source
+    switch: keyset-far-year-seek-literal
     engines:
       postgres:
-        patch: keyset-far-year-seek-literal/postgres.patch
         cells: ["lib:far_year_seek_values_take_each_engines_own_form"]
       oracle:
-        patch: keyset-far-year-seek-literal/oracle.patch
         cells:
           - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
           - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle

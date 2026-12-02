@@ -478,6 +478,9 @@ struct FarYear<'a> {
 
 /// The fields of `value` when it is a date or timestamp text with a year outside 1..=9999, else `None`.
 fn far_year(value: &str) -> Option<FarYear<'_>> {
+    if seeded!("keyset-far-year-seek-literal", true, false) {
+        return None;
+    }
     let (negative, body) = match value.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, value.strip_prefix('+').unwrap_or(value)),
