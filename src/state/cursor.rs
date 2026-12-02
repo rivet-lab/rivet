@@ -763,6 +763,17 @@ impl StateStore {
         Ok(ProgressClaim { state: self, key })
     }
 
+    /// The refusal a run of `key` meets in its claim and, when it reads a cursor, in that read; nothing is written.
+    pub fn refuse_what_a_run_refuses(&self, key: ProgressKey, reads_cursor: bool) -> Result<()> {
+        self.rehearsal(|| {
+            let claim = self.claim(key)?;
+            if reads_cursor {
+                claim.cursor()?;
+            }
+            Ok(())
+        })
+    }
+
     /// Refuse `key` while its stream holds an unfinished run this plan does not continue.
     fn refuse_unfinished_run(&self, key: &ProgressKey, anchor: Option<(&str, &str)>) -> Result<()> {
         let export_name = &key.export_name;

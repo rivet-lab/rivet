@@ -350,6 +350,11 @@ impl StateStore {
         Self::open(config_path).map(Some)
     }
 
+    /// [`StateStore::open_if_present`] for the state kept beside the config in `config_dir`.
+    pub fn open_beside_if_present(config_dir: &std::path::Path) -> Result<Option<Self>> {
+        Self::open_if_present(&config_dir.join(STATE_DB_NAME).to_string_lossy())
+    }
+
     /// Whether `RIVET_STATE_URL` names a state server, so the state does not live beside the config.
     pub fn names_a_server() -> bool {
         Self::names_a_server_in(state_url_var().as_ref().map(crate::secret::Secret::expose))

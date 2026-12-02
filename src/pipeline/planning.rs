@@ -8,6 +8,7 @@ use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::plan::validate::Diagnostic;
 use crate::source::Source;
+use crate::state::StateStore;
 
 use super::job::{
     log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
@@ -269,6 +270,7 @@ pub(crate) fn select_exports(
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 fn plan_and_admit(
     src: &mut std::result::Result<Box<dyn Source>, String>,
+    state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
@@ -283,6 +285,7 @@ fn plan_and_admit(
         flags,
         params,
     )
+    .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
@@ -303,6 +306,16 @@ fn plan_and_admit(
     })
 }
 
+/// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
+fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) -> Result<()> {
+    match state {
+        Some(state) if seeded!("check-skips-stored-progress", false, true) => {
+            state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub(crate) fn plan_run(
     config: &Config,
@@ -313,6 +326,7 @@ pub(crate) fn plan_run(
     cdc_baseline: bool,
 ) -> Result<Vec<(String, Result<PlannedExport>)>> {
     let exports = select_exports(config, export_name, config_dir, params)?;
+    let state = StateStore::open_beside_if_present(config_dir)?;
     let mut src = match crate::source::create_source(&config.source) {
         Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
@@ -323,7 +337,15 @@ pub(crate) fn plan_run(
     let mut planned = Vec::new();
     for export in &exports {
         if export.mode != ExportMode::Cdc {
-            let one = plan_and_admit(&mut src, config, export, config_dir, flags, params);
+            let one = plan_and_admit(
+                &mut src,
+                state.as_ref(),
+                config,
+                export,
+                config_dir,
+                flags,
+                params,
+            );
             planned.push((export.name.clone(), one));
             continue;
         }
@@ -339,7 +361,15 @@ pub(crate) fn plan_run(
         match super::cdc_job::pending_snapshot_legs(config, export) {
             Ok(legs) => {
                 for leg in legs {
-                    let one = plan_and_admit(&mut src, config, &leg, config_dir, flags, params);
+                    let one = plan_and_admit(
+                        &mut src,
+                        state.as_ref(),
+                        config,
+                        &leg,
+                        config_dir,
+                        flags,
+                        params,
+                    );
                     planned.push((leg.name.clone(), one));
                 }
             }
@@ -784,6 +814,7 @@ mod tests {
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
+            None,
             &config,
             &leg,
             Path::new("."),
@@ -812,6 +843,7 @@ mod tests {
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
+            None,
             &config,
             &leg,
             Path::new("."),
@@ -1286,5 +1318,124 @@ mod tests {
             );
         }
         assert!(plan(&cdc_config("mongo"), true).is_empty());
+    }
+
+    /// A config of one incremental export `orders` progressing on `cursor` and delivering to `out`, written beside its state.
+    fn incremental_config(dir: &Path, cursor: &str, out: &str) -> Config {
+        let path = dir.join("rivet.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    mode: incremental\n\
+                 \x20   cursor_column: {cursor}\n    format: parquet\n\
+                 \x20   destination: {{ type: local, path: \"{}\" }}\n",
+                dir.join(out).display()
+            ),
+        )
+        .unwrap();
+        Config::load_with_params(path.to_str().unwrap(), None).unwrap()
+    }
+
+    /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
+    fn verdict_of_orders(config: &Config, dir: &Path) -> Result<PlannedExport> {
+        let mut planned = plan_run(config, dir, None, None, PlanFlags::default(), false).unwrap();
+        assert_eq!(planned.len(), 1);
+        planned.remove(0).1
+    }
+
+    /// The columns of every `export_state` row, in a fixed order, read from the SQLite file in `dir`.
+    fn stored_rows(dir: &Path) -> Vec<String> {
+        let conn = rusqlite::Connection::open(dir.join(".rivet_state.db")).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT export_name || '|' || prefix || '|' || COALESCE(last_cursor_value, '-') \
+                 || '|' || COALESCE(cursor_column, '-') || '|' || COALESCE(stream, '-') \
+                 || '|' || COALESCE(destination, '-') FROM export_state ORDER BY 1",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// `plan_run` refuses what `run` refuses over the stored cursor (another column, another destination), leaves the state rows as they were, and does not create a state that is not there.
+    #[test]
+    fn plan_run_refuses_the_stored_progress_run_refuses_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, config_path) = (dir.path(), dir.path().join("rivet.yaml"));
+        let wrote = incremental_config(dir, "updated_at", "out");
+        assert!(
+            verdict_of_orders(&wrote, dir).is_ok(),
+            "no state: nothing to refuse"
+        );
+        assert!(
+            !dir.join(".rivet_state.db").exists(),
+            "planning created a state"
+        );
+
+        let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
+        let key =
+            crate::plan::build_plan(&wrote, &wrote.exports[0], dir, false, false, false, None)
+                .unwrap()
+                .progress_key();
+        state.update_with_column(&key, "10").unwrap();
+        let before = stored_rows(dir);
+        assert_eq!(before.len(), 1, "{before:?}");
+
+        assert!(
+            verdict_of_orders(&wrote, dir).is_ok(),
+            "the config that wrote the cursor continues from it"
+        );
+        let switched = incremental_config(dir, "id", "out");
+        let err = verdict_of_orders(&switched, dir)
+            .err()
+            .expect("another cursor column");
+        crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_OWNER_MISMATCH", 5);
+        let moved = incremental_config(dir, "updated_at", "out2");
+        let err = verdict_of_orders(&moved, dir)
+            .err()
+            .expect("another destination");
+        crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5);
+        assert_eq!(stored_rows(dir), before, "planning wrote to the state");
+    }
+
+    /// A legacy row `claim` would complete is left incomplete, and a `mode: full` export over a cursor another column wrote is no refusal.
+    #[test]
+    fn plan_run_leaves_a_legacy_row_incomplete_and_passes_a_full_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, config_path) = (dir.path(), dir.path().join("rivet.yaml"));
+        let config = incremental_config(dir, "updated_at", "out");
+        let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
+        state.update_legacy("orders", "10").unwrap();
+        let before = stored_rows(dir);
+        assert!(
+            verdict_of_orders(&config, dir).is_ok(),
+            "a legacy cursor without an owner is adopted by run"
+        );
+        assert_eq!(
+            stored_rows(dir),
+            before,
+            "planning completed the legacy row"
+        );
+        let key =
+            crate::plan::build_plan(&config, &config.exports[0], dir, false, false, false, None)
+                .unwrap()
+                .progress_key();
+        state.claim(key).unwrap();
+        assert_ne!(stored_rows(dir), before, "run's claim does complete it");
+
+        let full = std::fs::read_to_string(dir.join("rivet.yaml"))
+            .unwrap()
+            .replace("mode: incremental", "mode: full")
+            .replace("    cursor_column: updated_at\n", "");
+        std::fs::write(dir.join("rivet.yaml"), full).unwrap();
+        let full =
+            Config::load_with_params(dir.join("rivet.yaml").to_str().unwrap(), None).unwrap();
+        assert!(
+            verdict_of_orders(&full, dir).is_ok(),
+            "a full export reads no cursor"
+        );
     }
 }
