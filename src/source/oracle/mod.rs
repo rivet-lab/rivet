@@ -17,7 +17,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB};
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
-use crate::types::{ColumnOverrides, TypeMapping};
+use crate::types::{ColumnOverrides, RivetType, TypeMapping};
 
 /// `oracledb::Error` implements only `Debug`; lift it into anyhow.
 pub(crate) trait Ora<T> {
@@ -511,20 +511,47 @@ impl SeekBind {
     }
 }
 
+/// How the stored seek value of a key column is spelled: a date or timestamp read as itself (chrono years, 0 is 1 BC), one delivered as text (Oracle years, no year 0), or any other key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeekKey {
+    Other,
+    Dated,
+    DatedAsText,
+}
+
+impl SeekKey {
+    /// The spelling for the key of `request`, read from the columns the query describes.
+    fn of(request: &ExportRequest<'_>, date_columns: &[String]) -> Self {
+        let Some(plan) = request.incremental else {
+            return Self::Other;
+        };
+        let column = &plan.primary_column;
+        if plan.mode != crate::config::IncrementalCursorMode::SingleColumn
+            || !date_columns.contains(column)
+        {
+            return Self::Other;
+        }
+        match request.column_overrides.get(column) {
+            Some(RivetType::String | RivetType::Text) => Self::DatedAsText,
+            _ => Self::Dated,
+        }
+    }
+}
+
 /// The bind for a seek value: a date key's value before year 1 is its Oracle timestamp (no year 0), every other value is its text.
-fn seek_bind(value: &str, dated_key: bool) -> SeekBind {
+fn seek_bind(value: &str, key: SeekKey) -> SeekBind {
     seeded!(
         "keyset-far-year-seek-literal",
         SeekBind::Text(value.to_string()),
-        before_year_one(value, dated_key)
+        before_year_one(value, key)
             .map_or_else(|| SeekBind::Text(value.to_string()), SeekBind::Stamp)
     )
 }
 
-/// The Oracle timestamp of a chrono-rendered value whose year is 0 or below, for a DATE or TIMESTAMP key.
-fn before_year_one(value: &str, dated_key: bool) -> Option<OracleTimestamp> {
+/// The Oracle timestamp of a value before year 1 stored for a DATE or TIMESTAMP key.
+fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
     use chrono::{Datelike, Timelike};
-    if !dated_key {
+    if key == SeekKey::Other {
         return None;
     }
     let t = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
@@ -534,11 +561,13 @@ fn before_year_one(value: &str, dated_key: bool) -> Option<OracleTimestamp> {
                 .ok()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
         })?;
-    if t.year() > 0 {
-        return None;
-    }
+    let year = match key {
+        SeekKey::Dated if t.year() <= 0 => t.year() - 1,
+        SeekKey::DatedAsText if t.year() < 0 => t.year(),
+        _ => return None,
+    };
     Some(OracleTimestamp::new_timestamp(
-        i16::try_from(t.year() - 1).ok()?,
+        i16::try_from(year).ok()?,
         u8::try_from(t.month()).ok()?,
         u8::try_from(t.day()).ok()?,
         u8::try_from(t.hour()).ok()?,
@@ -619,13 +648,11 @@ impl OracleSource {
             }
             _ => e,
         };
-        let seek = built.cursor_param.as_deref().map(|v| {
-            let dated = request.incremental.is_some_and(|plan| {
-                plan.mode == crate::config::IncrementalCursorMode::SingleColumn
-                    && projection.date_columns.contains(&plan.primary_column)
-            });
-            seek_bind(v, dated)
-        });
+        let seek_key = SeekKey::of(request, &projection.date_columns);
+        let seek = built
+            .cursor_param
+            .as_deref()
+            .map(|v| seek_bind(v, seek_key));
         let cursor = match &seek {
             Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
@@ -1062,11 +1089,11 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, seek_bind};
+    use super::{SeekBind, SeekKey, seek_bind};
 
     /// The timestamp a seek value binds as, or `None` when it binds as its text.
-    fn stamp_of(value: &str, dated: bool) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
-        match seek_bind(value, dated) {
+    fn stamp_of(value: &str, key: SeekKey) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
+        match seek_bind(value, key) {
             SeekBind::Stamp(t) => Some((
                 t.year(),
                 t.month(),
@@ -1086,27 +1113,37 @@ mod tests {
     /// A DATE or TIMESTAMP key's value before year 1 binds as an Oracle timestamp (no year 0), and every other value binds as its text.
     #[test]
     fn a_seek_value_before_year_one_binds_as_the_timestamp_it_names_and_no_other_does() {
+        let dated = SeekKey::Dated;
         assert_eq!(
-            stamp_of("-0001-08-24T01:02:03.456789", true),
+            stamp_of("-0001-08-24T01:02:03.456789", dated),
             Some((-2, 8, 24, 1, 2, 3, 456_789_000))
         );
-        assert_eq!(stamp_of("-0001-08-24", true), Some((-2, 8, 24, 0, 0, 0, 0)));
         assert_eq!(
-            stamp_of("0000-01-01T00:00:00.000000", true),
+            stamp_of("-0001-08-24", dated),
+            Some((-2, 8, 24, 0, 0, 0, 0))
+        );
+        assert_eq!(
+            stamp_of("0000-01-01T00:00:00.000000", dated),
             Some((-1, 1, 1, 0, 0, 0, 0))
         );
-        for value in [
-            "0001-01-01T00:00:00.000000",
-            "2024-02-29T01:02:03.000000",
-            "9999-12-31T23:59:59.999999",
-            "-5",
-            "abc",
-            "",
-        ] {
-            assert_eq!(stamp_of(value, true), None, "{value}");
+        assert_eq!(
+            stamp_of("-0003-01-01T00:00:00.000000", SeekKey::DatedAsText),
+            Some((-3, 1, 1, 0, 0, 0, 0))
+        );
+        for key in [SeekKey::Dated, SeekKey::DatedAsText] {
+            for value in [
+                "0001-01-01T00:00:00.000000",
+                "2024-02-29T01:02:03.000000",
+                "9999-12-31T23:59:59.999999",
+                "-5",
+                "abc",
+                "",
+            ] {
+                assert_eq!(stamp_of(value, key), None, "{key:?} {value}");
+            }
         }
         for value in ["-0001-08-24T01:02:03.456789", "0000-01-01T00:00:00.000000"] {
-            assert_eq!(stamp_of(value, false), None, "text key {value}");
+            assert_eq!(stamp_of(value, SeekKey::Other), None, "text key {value}");
         }
     }
 
