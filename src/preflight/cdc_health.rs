@@ -1283,6 +1283,15 @@ mod tests {
             .find(|c| c.name.contains("checkpoint"))
             .unwrap();
         assert!(ckpt.ok, "LSN above min is healthy");
+
+        let at = mssql_verdicts(
+            "orders",
+            Some("dbo_orders"),
+            &h,
+            Some(Some("0x00000028000009F00005".into())),
+        );
+        let ckpt = at.iter().find(|c| c.name.contains("checkpoint")).unwrap();
+        assert!(ckpt.ok, "LSN equal to the retained minimum is healthy");
     }
 
     #[test]
@@ -1298,6 +1307,29 @@ mod tests {
         let agent = out.iter().find(|c| c.name.contains("Agent")).unwrap();
         assert!(agent.ok, "unverifiable Agent is a note, not a failure");
         assert!(agent.detail.as_ref().unwrap().contains("VIEW SERVER STATE"));
+    }
+
+    /// An unreachable server is a failed probe, never a silent pass of the MSSQL checks.
+    #[test]
+    fn mssql_checks_refuses_an_unreachable_server_and_adds_no_check() {
+        let cfg = Config::from_yaml(
+            "source:\n  type: mssql\n  url: sqlserver://sa:pw@127.0.0.1:1/db\nexports:\n\
+             \x20 - name: t\n    table: t\n    mode: cdc\n    format: parquet\n\
+             \x20   cdc: { capture_instance: dbo_t }\n    destination: { type: local, path: ./out }\n",
+        )
+        .expect("a config");
+        let exports: Vec<&ExportConfig> = cfg.exports.iter().collect();
+        let mut checks = Vec::new();
+        let out = mssql_checks(
+            "sqlserver://sa:pw@127.0.0.1:1/db",
+            None,
+            &exports,
+            std::path::Path::new("."),
+            &mut checks,
+        );
+        let why = format!("{:#}", out.expect_err("a dead port must be an error"));
+        assert!(why.contains("TCP connect failed"), "{why}");
+        assert!(checks.is_empty(), "{checks:?}");
     }
 
     #[test]

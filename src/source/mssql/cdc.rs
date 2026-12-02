@@ -131,26 +131,35 @@ fn first_column_on(
     )
 }
 
-/// The row-image verdict of a capture instance on a held connection, counting columns only when `count_columns`.
-fn row_image_on(
-    rt: &tokio::runtime::Runtime,
-    client: &mut Client<Compat<TcpStream>>,
+/// The row-image verdict of a capture instance from the answers of `ask`, counting columns only when `count_columns`.
+fn row_image_with(
+    ask: &mut dyn FnMut(String) -> Option<Vec<String>>,
     capture_instance: &str,
     readable: Option<usize>,
     count_columns: bool,
 ) -> crate::source::cdc::RowImage {
     let named = if count_columns {
-        let sql = row_image_sql(capture_instance, readable);
-        match first_column_on(rt, client, sql) {
+        match ask(row_image_sql(capture_instance, readable)) {
             Some(named) => named,
             None => return crate::source::cdc::RowImage::Whole,
         }
     } else {
         Vec::new()
     };
-    let lossy =
-        first_column_on(rt, client, lossy_columns_sql(capture_instance)).unwrap_or_default();
+    let lossy = ask(lossy_columns_sql(capture_instance)).unwrap_or_default();
     row_image_verdict(&named, &lossy, readable.is_some())
+}
+
+/// The refusal of a partial row image from the answers of `ask`; the column count is asked unless `columns_from: grants` judges the readable columns instead.
+fn refuse_partial_with(
+    ask: &mut dyn FnMut(String) -> Option<Vec<String>>,
+    capture_instance: &str,
+    columns_from_grants: bool,
+) -> Result<()> {
+    crate::source::cdc::refuse_a_partial_image(
+        crate::source::cdc::CdcEngine::Mssql,
+        row_image_with(ask, capture_instance, None, !columns_from_grants),
+    )
 }
 
 /// Refuse a capture instance whose image the run's open refuses, asked on its own connection before any baseline is written.
@@ -179,15 +188,10 @@ pub(crate) fn refuse_partial_row_image(
             .build(),
     )?;
     let mut client = rt.block_on(connect(&cfg, tls))?;
-    crate::source::cdc::refuse_a_partial_image(
-        crate::source::cdc::CdcEngine::Mssql,
-        row_image_on(
-            &rt,
-            &mut client,
-            capture_instance,
-            None,
-            !columns_from_grants,
-        ),
+    refuse_partial_with(
+        &mut |sql| first_column_on(&rt, &mut client, sql),
+        capture_instance,
+        columns_from_grants,
     )
 }
 
@@ -861,7 +865,12 @@ impl ChangeStream for MssqlChangeStream {
             capture_instance,
             ..
         } = self;
-        row_image_on(rt, client, capture_instance, readable, true)
+        row_image_with(
+            &mut |sql| first_column_on(rt, client, sql),
+            capture_instance,
+            readable,
+            true,
+        )
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {
@@ -1671,6 +1680,48 @@ mod tests {
             }
             other => panic!("partial capture must refuse, got {other:?}"),
         }
+    }
+
+    /// The pre-baseline refusal asks the column count unless `columns_from: grants` judges the readable columns, and always asks the codepage.
+    #[test]
+    fn the_partial_image_refusal_counts_columns_without_the_grants_policy_only() {
+        let run = |columns: &str, lossy: &[&str], grants: bool| {
+            let mut asked = Vec::new();
+            let out = refuse_partial_with(
+                &mut |sql: String| {
+                    let codepage = sql.contains("COLLATIONPROPERTY");
+                    asked.push(codepage);
+                    Some(if codepage {
+                        lossy.iter().map(|c| c.to_string()).collect()
+                    } else {
+                        vec![columns.to_string()]
+                    })
+                },
+                "dbo_t",
+                grants,
+            );
+            (out, asked)
+        };
+        let (out, asked) = run("t:2/3", &[], false);
+        let why = format!("{:#}", out.expect_err("a partial capture must refuse"));
+        assert!(why.contains("t (2 of 3 columns)"), "{why}");
+        assert_eq!(asked, [false, true], "counts columns, then the codepage");
+        let (out, asked) = run("t:3/3", &[], false);
+        assert!(out.is_ok(), "a full capture passes: {out:?}");
+        assert_eq!(asked, [false, true]);
+        let (out, asked) = run("t:2/3", &[], true);
+        assert!(out.is_ok(), "under grants the column count is not asked");
+        assert_eq!(asked, [true], "only the codepage is asked");
+        for grants in [false, true] {
+            let (out, _) = run("t:3/3", &["dbo.t.v"], grants);
+            let why = format!("{:#}", out.expect_err("a lossy codepage must refuse"));
+            assert!(why.contains("dbo.t.v"), "{why}");
+        }
+        let mut dead = |_: String| None;
+        assert!(
+            refuse_partial_with(&mut dead, "dbo_t", false).is_ok(),
+            "an unanswered query is no evidence of a partial image"
+        );
     }
 
     /// A delete row refuses by code only when it carries a legacy LOB column; the meta columns never count.
