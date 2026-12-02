@@ -387,7 +387,7 @@ mod tests {
     /// The tables `keyed_tables` returns for a Mongo CDC export of `orders` and `audit` under the given top-level and export-level `load:` text.
     fn keyed_with(load: &str, export_load: &str) -> Vec<String> {
         let yaml = format!(
-            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app\"\n{load}\
+            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n{load}\
              exports:\n  - name: o\n    tables: [orders, audit]\n    mode: cdc\n    format: parquet\n    \
              cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: local, path: ./out }}\n{export_load}"
         );

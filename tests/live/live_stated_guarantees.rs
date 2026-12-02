@@ -985,8 +985,11 @@ fn at_port_replaces_only_the_host_and_port() {
         "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:9/rivet"
     );
     assert_eq!(
-        at_port("mongodb://127.0.0.1:27017/db?directConnection=true", 9),
-        "mongodb://127.0.0.1:9/db?directConnection=true"
+        at_port(
+            "mongodb://127.0.0.1:27017/db?directConnection=true&serverSelectionTimeoutMS=300",
+            9
+        ),
+        "mongodb://127.0.0.1:9/db?directConnection=true&serverSelectionTimeoutMS=300"
     );
     assert_eq!(
         at_port("postgresql://u:p@db.internal:5432/x", 9),
