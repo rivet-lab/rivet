@@ -79,7 +79,7 @@ pub(crate) fn extract_key_tuple(
     serde_json::to_string(&values).ok()
 }
 
-/// The year of a date or timestamp before year 1, in the text `source` reads back; `None` for a year from 1 or an engine that holds no such date.
+/// A PostgreSQL date or timestamp before year 1 in the `BC` text the server reads back; `None` for a year from 1 or any other engine.
 fn bc_year_text(
     source: SourceType,
     date: chrono::NaiveDate,
@@ -92,8 +92,6 @@ fn bc_year_text(
     match (source, clock) {
         (SourceType::Postgres, None) => Some(format!("{y:04}-{m:02}-{d:02} BC")),
         (SourceType::Postgres, Some(c)) => Some(format!("{y:04}-{m:02}-{d:02} {c} BC")),
-        (SourceType::Oracle, None) => Some(format!("-{y:04}-{m:02}-{d:02}")),
-        (SourceType::Oracle, Some(c)) => Some(format!("-{y:04}-{m:02}-{d:02}T{c}")),
         _ => None,
     }
 }
@@ -562,7 +560,7 @@ mod tests {
         )
     }
 
-    /// A date or timestamp before year 1 is spelled the way each engine reads it back (Oracle has no year 0, so chrono 0 is -0001).
+    /// A PostgreSQL date or timestamp before year 1 is spelled the way the server reads it back.
     #[test]
     fn a_bc_date_key_renders_in_the_form_its_engine_parses() {
         let bc = days_of(-1, 4, 26);
@@ -575,22 +573,13 @@ mod tests {
             render_date(SourceType::Postgres, year_zero).unwrap(),
             "0001-01-01 BC"
         );
-        assert_eq!(render_date(SourceType::Oracle, bc).unwrap(), "-0002-04-26");
-        assert_eq!(
-            render_date(SourceType::Oracle, year_zero).unwrap(),
-            "-0001-01-01"
-        );
         assert_eq!(
             render_micros(SourceType::Postgres, -1, 4, 26, 456).unwrap(),
             "0002-04-26 01:02:03.000456 BC"
         );
-        assert_eq!(
-            render_micros(SourceType::Oracle, 0, 1, 1, 456).unwrap(),
-            "-0001-01-01T01:02:03.000456"
-        );
     }
 
-    /// Every other date and timestamp, and a BC one on an engine that holds none, renders exactly as it did before the dialect was a parameter.
+    /// Every other date and timestamp, and a BC one on any engine but PostgreSQL, renders exactly as it did before the dialect was a parameter.
     #[test]
     fn dates_next_to_year_one_render_as_they_did() {
         let every = [
@@ -624,7 +613,7 @@ mod tests {
                 );
             }
         }
-        for source in [SourceType::Mysql, SourceType::Mssql] {
+        for source in [SourceType::Mysql, SourceType::Mssql, SourceType::Oracle] {
             assert_eq!(
                 render_date(source, days_of(-1, 4, 26)).unwrap(),
                 "-0001-04-26"

@@ -83,9 +83,9 @@ const SESSION_PIN: &[&str] = &[
     "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'",
     "ALTER SESSION SET NLS_SORT = BINARY",
     "ALTER SESSION SET NLS_COMP = BINARY",
-    "ALTER SESSION SET NLS_DATE_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS\".000000\"'",
-    "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF'",
-    "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
+    "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS\".000000\"'",
+    "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF'",
+    "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",
 ];
 
 /// The run-window harm counters: lock waits (count + ms), disk sorts (the temp spill `job::spill_total` folds via its `temp_files` key), and read volume.
@@ -361,6 +361,8 @@ struct Projection {
     sql: String,
     /// Each exported column's declared type (before re-projection).
     native: Vec<String>,
+    /// The DATE and TIMESTAMP columns by name.
+    date_columns: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
     /// Some column is fetched as a LOB, so the row width is unknown until rows arrive.
@@ -478,13 +480,72 @@ impl OracleSource {
             }
             return Err(e);
         }
+        let date_columns = metas
+            .iter()
+            .filter(|m| matches!(OraKind::of(m), OraKind::Date | OraKind::Timestamp))
+            .map(|m| m.name().to_string())
+            .collect();
         Ok(Projection {
             sql,
             native,
+            date_columns,
             empty_flags,
             has_lob: metas.iter().any(|m| OraKind::of(m).fetched_as_lob()),
         })
     }
+}
+
+/// A seek value as it is bound: text, or the timestamp it names when it is before year 1 and the key is a DATE or TIMESTAMP.
+enum SeekBind {
+    Text(String),
+    Stamp(OracleTimestamp),
+}
+
+impl SeekBind {
+    /// The driver value bound to the placeholder.
+    fn as_db(&self) -> &dyn oracledb::ToDbValue {
+        match self {
+            Self::Text(v) => v,
+            Self::Stamp(t) => t,
+        }
+    }
+}
+
+/// The bind for a seek value: a date key's value before year 1 is its Oracle timestamp (no year 0), every other value is its text.
+fn seek_bind(value: &str, dated_key: bool) -> SeekBind {
+    seeded!(
+        "keyset-far-year-seek-literal",
+        SeekBind::Text(value.to_string()),
+        before_year_one(value, dated_key)
+            .map_or_else(|| SeekBind::Text(value.to_string()), SeekBind::Stamp)
+    )
+}
+
+/// The Oracle timestamp of a chrono-rendered value whose year is 0 or below, for a DATE or TIMESTAMP key.
+fn before_year_one(value: &str, dated_key: bool) -> Option<OracleTimestamp> {
+    use chrono::{Datelike, Timelike};
+    if !dated_key {
+        return None;
+    }
+    let t = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        })?;
+    if t.year() > 0 {
+        return None;
+    }
+    Some(OracleTimestamp::new_timestamp(
+        i16::try_from(t.year() - 1).ok()?,
+        u8::try_from(t.month()).ok()?,
+        u8::try_from(t.day()).ok()?,
+        u8::try_from(t.hour()).ok()?,
+        u8::try_from(t.minute()).ok()?,
+        u8::try_from(t.second()).ok()?,
+        t.nanosecond(),
+    ))
 }
 
 /// One row cell as text, whatever its type — for scalar catalog probes.
@@ -558,11 +619,15 @@ impl OracleSource {
             }
             _ => e,
         };
-        let cursor = match &built.cursor_param {
-            Some(v) => {
-                let bind: &dyn oracledb::ToDbValue = v;
-                stmt.query(&[bind]).ora().map_err(timed_out)?
-            }
+        let seek = built.cursor_param.as_deref().map(|v| {
+            let dated = request.incremental.is_some_and(|plan| {
+                plan.mode == crate::config::IncrementalCursorMode::SingleColumn
+                    && projection.date_columns.contains(&plan.primary_column)
+            });
+            seek_bind(v, dated)
+        });
+        let cursor = match &seek {
+            Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
         };
         let Some((row_index, metas)) = result_columns(
@@ -997,6 +1062,53 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
+    use super::{SeekBind, seek_bind};
+
+    /// The timestamp a seek value binds as, or `None` when it binds as its text.
+    fn stamp_of(value: &str, dated: bool) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
+        match seek_bind(value, dated) {
+            SeekBind::Stamp(t) => Some((
+                t.year(),
+                t.month(),
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second(),
+                t.nanoseconds(),
+            )),
+            SeekBind::Text(v) => {
+                assert_eq!(v, value);
+                None
+            }
+        }
+    }
+
+    /// A DATE or TIMESTAMP key's value before year 1 binds as an Oracle timestamp (no year 0), and every other value binds as its text.
+    #[test]
+    fn a_seek_value_before_year_one_binds_as_the_timestamp_it_names_and_no_other_does() {
+        assert_eq!(
+            stamp_of("-0001-08-24T01:02:03.456789", true),
+            Some((-2, 8, 24, 1, 2, 3, 456_789_000))
+        );
+        assert_eq!(stamp_of("-0001-08-24", true), Some((-2, 8, 24, 0, 0, 0, 0)));
+        assert_eq!(
+            stamp_of("0000-01-01T00:00:00.000000", true),
+            Some((-1, 1, 1, 0, 0, 0, 0))
+        );
+        for value in [
+            "0001-01-01T00:00:00.000000",
+            "2024-02-29T01:02:03.000000",
+            "9999-12-31T23:59:59.999999",
+            "-5",
+            "abc",
+            "",
+        ] {
+            assert_eq!(stamp_of(value, true), None, "{value}");
+        }
+        for value in ["-0001-08-24T01:02:03.456789", "0000-01-01T00:00:00.000000"] {
+            assert_eq!(stamp_of(value, false), None, "text key {value}");
+        }
+    }
 
     /// A catalog TIMESTAMP is finer than a microsecond from its seventh fractional digit.
     #[test]
