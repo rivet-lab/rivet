@@ -38,14 +38,14 @@ fn seeded(prefix: &str, n: i64) -> (String, Table) {
 
 /// One ClickHouse statement over HTTP; the response body, or a panic naming the SQL.
 fn ch(sql: &str) -> String {
-    ch_at(CLICKHOUSE_HTTP_URL, sql)
+    ch_at(CLICKHOUSE_HTTP_URL.get(), sql)
 }
 
 /// [`ch`] against the server at `url`.
 fn ch_at(url: &str, sql: &str) -> String {
     let resp = reqwest::blocking::Client::new()
         .post(url)
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(sql.to_string())
         .send()
         .expect("post to clickhouse");
@@ -63,7 +63,7 @@ struct Db(String, &'static str);
 
 impl Db {
     fn new(prefix: &str) -> Self {
-        Self::on(CLICKHOUSE_HTTP_URL, prefix)
+        Self::on(CLICKHOUSE_HTTP_URL.get(), prefix)
     }
 
     /// A scratch database on the server at `url`.
@@ -141,7 +141,7 @@ fn staged_at(rig: Rig, prefix: &str) -> Rig {
 }
 
 fn load(rig: &Rig) {
-    rig.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    rig.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
 }
 
 /// The view's live rows equal `source`, and exactly `deleted` is flagged.
@@ -302,7 +302,7 @@ fn a_postgres_cdc_delete_of_a_row_with_an_array_column_still_loads_and_a_null_ar
     c.batch_execute(&format!("INSERT INTO {tbl} VALUES (6, 6, NULL)"))
         .expect("a NULL array");
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
@@ -437,7 +437,7 @@ fn a_load_that_dies_after_appending_is_re_run_without_duplicating_the_view() {
     let crashed = rig.load_args_env(
         &[],
         &[
-            (PASSWORD_ENV, CLICKHOUSE_PASSWORD),
+            (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
             ("RIVET_TEST_PANIC_AT", "load_after_append"),
         ],
     );
@@ -474,7 +474,7 @@ fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dro
     let crashed = rig.load_args_env(
         &[],
         &[
-            (PASSWORD_ENV, CLICKHOUSE_PASSWORD),
+            (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
             ("RIVET_TEST_PANIC_AT", "load_after_append"),
         ],
     );
@@ -484,7 +484,7 @@ fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dro
     );
     let said = rig.refuses_twice_then(
         &["load"],
-        &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)],
+        &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
         Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5),
         vec![],
     );
@@ -571,7 +571,10 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
         );
     };
     ok(&["run", "-c", cfg], &[(var, POSTGRES_URL)]);
-    ok(&["load", "-c", cfg], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    ok(
+        &["load", "-c", cfg],
+        &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
+    );
     assert_eq!(
         clickhouse_rows(&format!(
             "SELECT id, v FROM {}.{tbl} ORDER BY id FORMAT TSV",
@@ -777,7 +780,7 @@ fn a_changed_load_pk_is_refused_before_it_rekeys_the_change_log() {
         .expect("change");
     rig.replace_top_line("load:", &keyed("id"));
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success() && err.contains("collapses versions by (id, tenant)"),
@@ -820,7 +823,7 @@ fn a_load_from_another_state_db_is_refused_every_cycle(
     build: impl Fn() -> Rig,
     change: impl FnOnce(),
 ) {
-    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD), OWN_SQLITE_STATE];
+    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()), OWN_SQLITE_STATE];
     let run = |rig: &Rig| {
         let out = rig.run_with_envs(&[OWN_SQLITE_STATE]);
         assert!(
@@ -934,9 +937,9 @@ fn a_load_from_another_state_db_crosses_a_rolling_cdc_run(
     insert: impl FnOnce(),
     source: impl Fn() -> Vec<(i64, i64)>,
 ) {
-    let envs = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD), OWN_SQLITE_STATE];
+    let envs = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()), OWN_SQLITE_STATE];
     let ungraded = [
-        (PASSWORD_ENV, CLICKHOUSE_PASSWORD),
+        (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
         OWN_SQLITE_STATE,
         (
             "RIVET_TEST_NO_ORACLE",
@@ -1631,7 +1634,7 @@ fn a_change_log_holding_uuid_as_fixed_string_is_refused_with_a_working_remedy() 
     .expect("second delta");
     rig.run_ok();
     let before = ch(&format!("SELECT count() FROM {log} FORMAT TSV"));
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert!(!out.status.success(), "the load must be refused");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1657,7 +1660,7 @@ fn a_change_log_holding_uuid_as_fixed_string_is_refused_with_a_working_remedy() 
     for st in statements {
         ch(st);
     }
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert!(
         out.status.success(),
         "the remedy must clear the refusal: {}",
@@ -1726,7 +1729,7 @@ fn staged_cdc_cycle(
         db.0
     ));
     let mut all: Vec<(&str, &str)> = envs.to_vec();
-    all.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD));
+    all.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
     let view = format!("{}.{tbl}", db.0);
     let run = rig.run_args_env(&[], envs);
     assert!(
@@ -1944,7 +1947,7 @@ fn a_load_that_dies_after_adopting_the_table_resumes_into_the_log() {
             .config_in(dir.path())
     };
     let cli = |args: &[&str], hook: Option<&str>| {
-        let mut envs = vec![(PASSWORD_ENV, CLICKHOUSE_PASSWORD)];
+        let mut envs = vec![(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
         if let Some(h) = hook {
             envs.push(("RIVET_TEST_PANIC_AT", h));
         }
@@ -2048,7 +2051,7 @@ fn a_timestamp_clickhouse_cannot_hold_is_refused_not_clamped() {
     let db = Db::new("rivet_chtest");
     let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "the load must refuse:\n{err}");
     assert!(
@@ -2094,7 +2097,7 @@ fn a_date_clickhouse_cannot_hold_is_refused_not_clamped() {
         let db = Db::new("rivet_chtest");
         let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
         rig.run_ok();
-        let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+        let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{day}: the load must refuse:\n{err}");
         assert!(
@@ -2151,7 +2154,7 @@ fn load_array_table(
     }
     let rig = batch_into_clickhouse(rig, &db);
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     (out, db, tbl, guard)
 }
 
@@ -2289,7 +2292,7 @@ fn a_date_cast_to_text_in_the_query_keeps_the_value_clickhouse_cannot_hold() {
         &db,
     );
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert!(
         out.status.success(),
         "{}",
@@ -2327,7 +2330,7 @@ fn a_column_added_before_the_first_delta_is_refused_and_its_remedy_keeps_the_bas
     ))
     .expect("changes");
     rig.run_ok();
-    let refused = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let refused = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -2412,7 +2415,7 @@ fn a_timestamp_clickhouse_cannot_hold_is_refused_when_pulled_too() {
     let _t = PgTable::adopt(tbl.clone());
     let db = Db::new("rivet_chtest");
     let rig = on_s3(Rig::pg_batch(&tbl).mode("full")).top_line(&load_line(
-        CLICKHOUSE_HTTP_URL,
+        CLICKHOUSE_HTTP_URL.get(),
         &db,
         ", named_collection: rivet_stand_minio",
     ));
@@ -2423,7 +2426,7 @@ fn a_timestamp_clickhouse_cannot_hold_is_refused_when_pulled_too() {
         String::from_utf8_lossy(&run.stderr)
     );
     let mut envs = MINIO_ENV.to_vec();
-    envs.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD));
+    envs.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
     let out = rig.load_args_env(&[], &envs);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "the pulled load must refuse:\n{err}");
@@ -2461,6 +2464,7 @@ impl LossyProxy {
         let budget = Arc::new(AtomicUsize::new(lose));
         let (counted, lost) = (inserts.clone(), budget.clone());
         let upstream_addr = CLICKHOUSE_HTTP_URL
+            .get()
             .trim_start_matches("http://")
             .to_string();
         std::thread::spawn(move || {
@@ -2571,7 +2575,7 @@ fn a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts() {
         .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
         .top_line(&load_line(&proxy.url(), &db, ""));
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "the load must fail:\n{err}");
     assert!(err.contains("failed on attempt 5 of 5"), "{err}");
@@ -2614,7 +2618,7 @@ fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
     rig.run_ok();
     let sent = proxy.inserts();
     proxy.lose(1);
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
@@ -2680,7 +2684,7 @@ fn a_full_load_killed_at_each_fault_point_re_runs_to_the_source() {
         let crashed = rig.load_args_env(
             &[],
             &[
-                (PASSWORD_ENV, CLICKHOUSE_PASSWORD),
+                (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
                 ("RIVET_TEST_PANIC_AT", hook),
             ],
         );
@@ -2733,7 +2737,7 @@ fn a_full_load_into_clickhouse_is_partitioned_by_month_as_declared() {
         .mode("full")
         .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL,
+            CLICKHOUSE_HTTP_URL.get(),
             &db,
             ", partition: { column: created_at, granularity: month }",
         ));
@@ -2794,7 +2798,7 @@ fn a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key() {
         .cdc("initial: snapshot")
         .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL,
+            CLICKHOUSE_HTTP_URL.get(),
             &db,
             ", partition: { column: event_at, granularity: month }",
         ));
@@ -2811,7 +2815,7 @@ fn a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key() {
     ))
     .expect("changes");
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "load: {err}");
     assert!(
@@ -2865,7 +2869,7 @@ fn a_changed_partition_is_refused_before_it_touches_the_change_log() {
     let db = Db::new("rivet_chtest");
     let by = |granularity: &str| {
         load_line(
-            CLICKHOUSE_HTTP_URL,
+            CLICKHOUSE_HTTP_URL.get(),
             &db,
             &format!(", partition: {{ column: created_at, granularity: {granularity} }}"),
         )
@@ -2886,7 +2890,7 @@ fn a_changed_partition_is_refused_before_it_touches_the_change_log() {
     .expect("change");
     rig.replace_top_line("load:", &by("year"));
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success()
@@ -2918,7 +2922,7 @@ fn a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows() {
         .export_line("cursor_column: updated_at")
         .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL,
+            CLICKHOUSE_HTTP_URL.get(),
             &db,
             ", partition: { column: updated_at, granularity: month }",
         ));
@@ -3034,13 +3038,13 @@ fn a_cleaned_prefix_spares_its_sibling(store: Store) {
     let base = unique_name("chsib");
     let env = store.env();
     let mut all = env.clone();
-    all.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD));
+    all.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
 
     let owner = store
         .dest(Rig::pg_batch(&tbl).mode("full"), &base)
         .dest_prefix_unslashed()
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL,
+            CLICKHOUSE_HTTP_URL.get(),
             &db,
             ", cleanup_source: true, gc_orphans: true",
         ));
@@ -3254,7 +3258,7 @@ fn mongo_resume_into_clickhouse(mdb: &str, db: &Db) -> Rig {
         .source_url(&MongoTest::url(MONGO_PORT, mdb))
         .mongo("page_size: 500, resume: true")
         .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
-        .top_line(&load_line(CLICKHOUSE_HTTP_URL, db, "").replace("pk: [id]", "pk: auto"))
+        .top_line(&load_line(CLICKHOUSE_HTTP_URL.get(), db, "").replace("pk: [id]", "pk: auto"))
 }
 
 const MONGO_PORT: u16 = 27017;
@@ -3321,7 +3325,7 @@ fn a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign() {
     let db = Db::new("rivet_chclaim");
     let rig = batch_into_clickhouse(Rig::pg_batch(&tbl).mode("full"), &db);
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success() && err.contains("outside ClickHouse DateTime64's range"),
@@ -3350,7 +3354,7 @@ fn a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign() {
     ))
     .expect("correct the source");
     rig.run_ok();
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success() && err.contains("no record of a successful rivet load"),
@@ -3399,7 +3403,7 @@ fn nested_cdc_prefix_cell(
     let snapshot = source();
     cdc.run_ok();
 
-    let out = batch.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = batch.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "batch load: {stderr}");
     assert_eq!(
@@ -3600,7 +3604,7 @@ fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
     // The rig renders the config first, so the twin writing the same text is not an outside edit.
     let _ = rig.config_path();
     old.run_ok();
-    old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
 
     rig.rebuilt(|r| r.also_batch_export(&tb, &tb, "full"));
     rig.run_ok();
@@ -3630,7 +3634,7 @@ fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
         let _ = std::fs::remove_file(dir.join(side));
     }
     let old = as_old(&rig).expect("the older release");
-    let refused = old.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let refused = old.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert!(
         !refused.status.success(),
         "the restored ledger has no record of the table the newer release created: {}",
@@ -3647,7 +3651,7 @@ fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
         ch(&format!("DROP TABLE {t}"));
     }
     old.run_ok();
-    old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    old.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     for t in [&ta, &tb] {
         assert_eq!(
             clickhouse_rows(&format!(
@@ -3738,7 +3742,7 @@ fn load_and_compact_report_each_selected_table_as_the_warehouse_holds_it() {
             "--summary-output",
             file_arg,
         ],
-        CLICKHOUSE_PASSWORD,
+        CLICKHOUSE_PASSWORD.get(),
     );
     assert_eq!(code, 0, "{err}");
     assert_eq!(
@@ -3776,7 +3780,7 @@ fn load_and_compact_report_each_selected_table_as_the_warehouse_holds_it() {
     assert!(!exists(&two), "the refused table was not written");
 
     // 3. Every table: a full load re-materializes its newest run, the incremental one lands its first pass.
-    let (doc, code, err) = result_document(&rig, &["load", "--json"], CLICKHOUSE_PASSWORD);
+    let (doc, code, err) = result_document(&rig, &["load", "--json"], CLICKHOUSE_PASSWORD.get());
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         entries(&doc),
@@ -3793,7 +3797,7 @@ fn load_and_compact_report_each_selected_table_as_the_warehouse_holds_it() {
     );
 
     // 4. A full load has nothing to compact, and says which word of the closed set.
-    let (doc, code, err) = result_document(&rig, &["compact", "--json"], CLICKHOUSE_PASSWORD);
+    let (doc, code, err) = result_document(&rig, &["compact", "--json"], CLICKHOUSE_PASSWORD.get());
     assert_eq!(code, 0, "{err}");
     let full = |t: &str| {
         (
@@ -3817,7 +3821,7 @@ fn load_and_compact_report_each_selected_table_as_the_warehouse_holds_it() {
             "RIVET_CLI_TABLE_UNKNOWN",
         ),
     ] {
-        let out = rig.cli_env(&args, &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+        let out = rig.cli_env(&args, &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
         assert!(err.contains(&format!("[{code}]")), "{args:?}: {err}");
@@ -3856,7 +3860,8 @@ fn a_clickhouse_load_digest_is_what_clickhouse_logged_for_its_queries() {
     };
     let mut seen: Vec<String> = Vec::new();
     for cycle in 1..=2 {
-        let (doc, code, err) = result_document(&rig, &["load", "--json"], CLICKHOUSE_PASSWORD);
+        let (doc, code, err) =
+            result_document(&rig, &["load", "--json"], CLICKHOUSE_PASSWORD.get());
         assert_eq!(code, 0, "cycle {cycle}: {err}");
         let entry = &doc["per_table"][0];
         assert_eq!(entry["status"], "loaded", "cycle {cycle}: {entry}");
@@ -4187,7 +4192,7 @@ fn mongo_cdc_into_clickhouse_on(port: u16, mdb: &str, db: &Db, prefix: &str) -> 
     Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(port, mdb))
         .dest_gcs(BUCKET, prefix, FAKE_GCS_ENDPOINT)
-        .top_line(&load_line(CLICKHOUSE_HTTP_URL, db, "").replace("pk: [id]", "pk: [_id]"))
+        .top_line(&load_line(CLICKHOUSE_HTTP_URL.get(), db, "").replace("pk: [id]", "pk: [_id]"))
 }
 
 /// A Mongo CDC export of collection `t` in `mdb` on the replica set, staged on fake-gcs under `prefix` and loaded into `db`.
@@ -4210,7 +4215,7 @@ fn mongo_cdc_into_clickhouse_keyed(mdb: &str, db: &Db, pk_clause: &str) -> Rig {
     Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(mongo_rs_port(), mdb))
         .dest_gcs(BUCKET, &unique_name("chmcdc"), FAKE_GCS_ENDPOINT)
-        .top_line(&load_line(CLICKHOUSE_HTTP_URL, db, "").replace(", pk: [id]", pk_clause))
+        .top_line(&load_line(CLICKHOUSE_HTTP_URL.get(), db, "").replace(", pk: [id]", pk_clause))
 }
 
 /// A run killed once the first event it read is acked, so the rest of its transaction waits for the next run.
@@ -4561,7 +4566,7 @@ fn a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_r
     }
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chmcdc");
-    let load_line = load_line(CLICKHOUSE_HTTP_URL, &db, "").replace("pk: [id]", "pk: [_id]");
+    let load_line = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "").replace("pk: [id]", "pk: [_id]");
     let mut rig = mongo_cdc_into_clickhouse_at(&mdb, &db, &prefix).cdc("initial: snapshot");
     rig.rebuilt(Rig::clear_top_lines);
     rig.config_path();
@@ -4572,7 +4577,7 @@ fn a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_r
     rig.set_top_line(&load_line);
     rig.run_ok();
 
-    let refused = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let refused = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert_refused(
         &refused,
         Refused::by_code("RIVET_LOAD_CDC_POSITION_UNORDERABLE", 5),
@@ -4649,7 +4654,7 @@ fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated(
         "fixture: the export had a `cdc_snapshot` row to clear"
     );
     rig.run_ok();
-    let refused = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let refused = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert_refused(
         &refused,
         Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5),
@@ -4732,7 +4737,7 @@ fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
 
     let refused = src
         .rig
-        .load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+        .load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert_refused(
         &refused,
         Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5),
@@ -5047,7 +5052,7 @@ fn a_zone_less_change_log_keeps_loading_and_its_warning_names_the_remedy() {
     let rig = rig.no_oracle(
         "the cell altered the log's ts to the zone-less type the ledger no longer declares",
     );
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
@@ -5109,7 +5114,7 @@ fn a_load_over_https_trusts_a_private_ca_only_through_ca_file() {
     };
     let untrusted = over_https("");
     untrusted.run_ok();
-    let out = untrusted.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = untrusted.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success() && stderr.contains("certificate"),
@@ -5124,7 +5129,7 @@ fn a_load_over_https_trusts_a_private_ca_only_through_ca_file() {
 
     let trusted = over_https(&format!(", ca_file: \"{ca}\""));
     trusted.run_ok();
-    trusted.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    trusted.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     assert_eq!(
         clickhouse_rows(&format!(
             "SELECT id, v FROM {}.{tbl} ORDER BY id FORMAT TSV",
@@ -5160,7 +5165,7 @@ fn clickhouse_rows_held(db: &Db) -> String {
 
 /// `rivet load` of the rig, raw, with the ClickHouse password in its environment.
 fn load_raw(rig: &Rig) -> std::process::Output {
-    rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)])
+    rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())])
 }
 
 /// Rewrite the rig's checkpoint file through `edit`.
@@ -5439,7 +5444,7 @@ fn rebaseline_into_clickhouse(rig: &Rig, db: &Db, tbl: &str, changes_exist: bool
 fn a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_loads() {
     let (tbl, _slot, _tbl_guard, db, rig, mut c) = cdc_array_stream(None);
     let view = format!("{}.{tbl}", db.0);
-    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD)];
+    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
     rig.run_ok();
     load(&rig);
 
@@ -5473,7 +5478,7 @@ fn a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_
 fn a_cdc_baseline_holding_a_null_array_is_refused_with_the_rebaseline_and_loads_after_it() {
     let (tbl, _slot, _tbl_guard, db, rig, mut c) = cdc_array_stream(Some("(6, 6, NULL)"));
     let view = format!("{}.{tbl}", db.0);
-    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD)];
+    let env = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
     rig.run_ok();
     assert_cdc_null_list_refusal(&rig.load_args_env(&[], &env), "baseline");
 
