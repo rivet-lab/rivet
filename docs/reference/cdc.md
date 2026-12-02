@@ -1093,12 +1093,18 @@ slot-invalidated error and you [re-baseline](cdc-failure-modes.md#the-shape-of-e
 > `binlog_row_image=FULL`, and whether the checkpoint's binlog file is still
 > retained (a purged file is reported *before* the run fails with ERROR 1236);
 > SQL Server — CDC enabled, the capture instance exists, the checkpoint is
-> within retention, and the Agent service is running. On PostgreSQL, MySQL and
-> Oracle doctor also asks the question the run refuses by, through the same
-> function: a prerequisite the run would refuse (PostgreSQL `wal_level`, a
-> bounded drain on a standby, a table that does not exist; MySQL
-> `binlog_row_metadata`, binlog compression, a replica that does not re-log) is
-> a failed `CDC run prerequisites` check carrying the run's own message.
+> within retention, and the Agent service is running. Doctor and `rivet check`
+> also ask the question the run refuses by, through the same
+> function (`run` asks it before the first write): a prerequisite the run would
+> refuse (PostgreSQL `wal_level`, a bounded drain on a standby, a table that
+> does not exist; MySQL `binlog_row_metadata`, binlog compression, a replica
+> that does not re-log, a global `binlog_row_image` other than `FULL`; SQL Server a
+> capture instance that does not carry every column of the table) is a failed
+> `Run plan <export>` check in doctor and an error in `check`, each carrying the
+> run's own message. A MySQL session that writes under `binlog_row_image` =
+> `MINIMAL` or `NOBLOB` while the global setting is `FULL` is not seen by this question (it
+> reads the server's global value); that writer's change is refused by the drain, with
+> `RIVET_SOURCE_CDC_PREREQUISITE`, before it is projected.
 
 ### MySQL — the binlog was purged
 

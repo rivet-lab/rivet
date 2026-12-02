@@ -57,7 +57,7 @@ pub(crate) const CASES: &[Case] = &[
         "uuid",
         "UUID",
         "'550e8400-e29b-41d4-a716-446655440000'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(Postgres, "interval", "INTERVAL", "'1 day'", NeverJson),
     c(Postgres, "date", "DATE", "'1999-01-02'", NeverJsonCdcSplit),
