@@ -2635,7 +2635,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_mssql() {
     let table = unique_name("oc_rel");
     let ci = format!("dbo_{table}");
     mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, v INT); \
+        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, v FLOAT); \
          INSERT INTO dbo.{table} VALUES (1, 11), (2, 12), (3, 13), (4, 14), (5, 15)"
     ));
     let _table = MssqlCdcTable {

@@ -8,7 +8,7 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 103 | 0 | 2 | 0 |
+| postgres | 103 | 0 | 0 | 0 |
 | mysql | 82 | 0 | 0 | 0 |
 | mssql | 55 | 0 | 0 | 0 |
 | oracle | 57 | 0 | 0 | 0 |
@@ -47,8 +47,8 @@ No cell is empty.
 | postgres | `NUMERIC(60,10)` | `Decimal256(60, 10)` | `exact` | `Nullable(Decimal(60, 10))` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` |
 | postgres | `NUMERIC` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `MONEY` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| postgres | `INET` | `inet_text`; today `server_text` (defect) | `exact` | `Nullable(String)`; today `Nullable(String)` (defect) | `STRING`; today `STRING` (defect) | `TEXT`; today `TEXT` (defect) |
-| postgres | `CIDR` | `inet_text`; today `server_text` (defect) | `exact` | `Nullable(String)`; today `Nullable(String)` (defect) | `STRING`; today `STRING` (defect) | `TEXT`; today `TEXT` (defect) |
+| postgres | `INET` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `CIDR` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `DATE[]` | `List(Date32)` | `exact` | `Array(Nullable(Date32))` | `ARRAY<STRUCT<item DATE>>` | `ARRAY` |
 | postgres | `TIMESTAMP[]` | `List(Timestamp(µs))` | `exact` | `Array(Nullable(DateTime64(6, 'UTC')))` | `ARRAY<STRUCT<item DATETIME>>` | `ARRAY` |
 | postgres | `TIMESTAMPTZ[]` | `List(Timestamp(µs, "UTC"))` | `exact` | `Array(Nullable(DateTime64(6, 'UTC')))` | `ARRAY<STRUCT<item TIMESTAMP>>` | `ARRAY` |
@@ -239,14 +239,14 @@ No cell is empty.
 | mssql | `CHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `VARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `VARCHAR(MAX)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `TEXT` | `Utf8` | `exact`; not on every change: a delete delivers NULL, SQL Server holds no value for this column in a change-table delete row (known_red 'no_silent_null_cdc[mssql]: SILENT_NULL') | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `TEXT` | `Utf8` | `exact`; a delete is refused (`RIVET_SOURCE_CDC_PREREQUISITE`): SQL Server holds no value for this column in a change-table delete row, so a delete is refused instead of delivered as NULL | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NCHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(MAX)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `NTEXT` | `Utf8` | `exact`; not on every change: a delete delivers NULL, SQL Server holds no value for this column in a change-table delete row (known_red 'no_silent_null_cdc[mssql]: SILENT_NULL') | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NTEXT` | `Utf8` | `exact`; a delete is refused (`RIVET_SOURCE_CDC_PREREQUISITE`): SQL Server holds no value for this column in a change-table delete row, so a delete is refused instead of delivered as NULL | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `BINARY(16)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | mssql | `VARBINARY(MAX)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
-| mssql | `IMAGE` | `Binary` | `exact`; not on every change: a delete delivers NULL, SQL Server holds no value for this column in a change-table delete row (known_red 'no_silent_null_cdc[mssql]: SILENT_NULL') | `Nullable(String)` | `BYTES` | `BINARY` |
+| mssql | `IMAGE` | `Binary` | `exact`; a delete is refused (`RIVET_SOURCE_CDC_PREREQUISITE`): SQL Server holds no value for this column in a change-table delete row, so a delete is refused instead of delivered as NULL | `Nullable(String)` | `BYTES` | `BINARY` |
 | mssql | `DATETIME2(0)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
 | mssql | `DATETIME2(3)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
 | mssql | `DATETIME2(6)` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |

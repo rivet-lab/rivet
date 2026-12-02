@@ -641,7 +641,7 @@ pub(crate) mod stand {
         pub(crate) fn start(
             script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static,
         ) -> Self {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the stand");
+            let listener = crate::test_stub::bind();
             let endpoint = format!(
                 "http://{}",
                 listener.local_addr().expect("the stand's port")

@@ -107,6 +107,16 @@ def row_cdc(row: dict) -> Verdict:
     return v
 
 
+def row_cdc_delete(row: dict) -> str:
+    """The code a delete of a row's column refuses with beside `cdc: exact` (insert and update), or empty."""
+    if "cdc_delete" not in row:
+        return ""
+    v = parse_verdict(row["cdc_delete"], EXTRACT)
+    if v.kind != REFUSE or v.defect or row_cdc(row).kind != EXACT:
+        raise ValueError(f"row {row.get('native_type')}: `cdc_delete: {row['cdc_delete']}` is refuse:CODE beside `cdc: exact`")
+    return v.code
+
+
 def cdc_of(row: dict, edge: Edge) -> Verdict:
     """What the change stream delivers for one edge: its own `cdc`, else the row's refusal, else what batch extracts."""
     if edge.cdc is not None:

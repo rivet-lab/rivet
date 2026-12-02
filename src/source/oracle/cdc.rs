@@ -747,26 +747,63 @@ pub(crate) fn under_grants(
         .collect())
 }
 
+/// The server's major version from the `MAJOR_VERSION_SQL` answer, `0` when it does not say.
+fn major_of(answer: Option<String>) -> u32 {
+    answer.and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// The catalog of the configured table `cfg` as `(owner, table, columns)` from its catalog `cols`, refused by code when it is missing or LogMiner cannot capture it whole.
+fn catalog_of(
+    cfg: &str,
+    cols: &[Vec<Option<String>>],
+    major: u32,
+) -> Result<(String, String, Vec<CatalogColumn>)> {
+    if cols.is_empty() {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "oracle cdc: table `{cfg}` not found or not readable — Oracle stores unquoted names \
+             upper-case; check the spelling and that the capture user can SELECT it"
+        )
+    }
+    refuse_unmineable_rows(cols, major)
+}
+
+/// Refuse, by the code a run raises, a configured table LogMiner cannot capture whole; `check` asks it before any run.
+pub(crate) fn refuse_uncapturable_tables(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    tables: &[String],
+) -> Result<()> {
+    let conn = connect(url, tls)?;
+    let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
+    refuse_unmineable_tables(tables, major, |cfg| {
+        let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+        rows(&conn, &catalog_columns_sql(&owner, &table))
+    })
+}
+
+/// The first of `tables` whose catalog rows, read by `read`, are empty or LogMiner cannot mine is refused by code; later tables are not read.
+fn refuse_unmineable_tables(
+    tables: &[String],
+    major: u32,
+    mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
+) -> Result<()> {
+    tables
+        .iter()
+        .try_for_each(|cfg| catalog_of(cfg, &read(cfg)?, major).map(drop))
+}
+
 fn resolve_tables(
     conn: &Connection,
     configured: &[String],
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
-    let major: u32 = scalar(conn, MAJOR_VERSION_SQL)?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
     let mut out = Vec::new();
     for cfg in configured {
         let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
         let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
-        if cols.is_empty() {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "oracle cdc: table `{cfg}` not found or not readable — Oracle stores unquoted names \
-             upper-case; check the spelling and that the capture user can SELECT it"
-            )
-        }
-        let (o, t, catalog) = refuse_unmineable_rows(&cols, major)?;
+        let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
             catalog
                 .iter()
@@ -2620,6 +2657,8 @@ mod error_code_tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
         let blob = unmineable("O", "T", &[col("ID", "NUMBER"), col("B", "BLOB")], 19).unwrap();
         assert!(blob.contains("B BLOB"), "{blob}");
+        let xml = unmineable("O", "T", &[col("V", "XMLTYPE")], 19).unwrap();
+        assert!(xml.contains("V XMLTYPE"), "{xml}");
         let long = unmineable("O", &"T".repeat(MAX_MINED_NAME + 1), &id, 19).unwrap();
         assert!(long.contains("over 30 bytes"), "{long}");
         assert!(unmineable("O", &"T".repeat(MAX_MINED_NAME), &id, 19).is_none());
@@ -2664,5 +2703,88 @@ mod error_code_tests {
                 virtual_col: false,
             }
         );
+    }
+
+    /// The major version is the server's number, `0` when it does not say.
+    #[test]
+    fn the_major_version_is_the_servers_number_or_zero() {
+        assert_eq!(major_of(Some("19".into())), 19);
+        assert_eq!(major_of(Some("23".into())), 23);
+        assert_eq!(major_of(Some("x".into())), 0);
+        assert_eq!(major_of(None), 0);
+    }
+
+    /// The tables vetted are each read once, in order, with the server's major version, and the first refusal stops the reads.
+    #[test]
+    fn the_tables_are_vetted_in_order_by_their_catalog_rows_and_the_first_refusal_stops() {
+        let row = |name: &str, ty: &str| {
+            vec![
+                Some("APP".to_string()),
+                Some("DOCS".to_string()),
+                Some(name.to_string()),
+                Some(ty.to_string()),
+                Some("NO".to_string()),
+                Some("NO".to_string()),
+            ]
+        };
+        let tables = [
+            "app.a".to_string(),
+            "app.b".to_string(),
+            "app.c".to_string(),
+        ];
+        let mut read = Vec::new();
+        refuse_unmineable_tables(&tables, 19, |t| {
+            read.push(t.to_string());
+            Ok(vec![row("ID", "NUMBER")])
+        })
+        .expect("every table is mineable");
+        assert_eq!(read, ["app.a", "app.b", "app.c"]);
+        let mut read = Vec::new();
+        let err = refuse_unmineable_tables(&tables, 19, |t| {
+            read.push(t.to_string());
+            Ok(vec![
+                row("ID", "NUMBER"),
+                row("V", if t == "app.b" { "XMLTYPE" } else { "NUMBER" }),
+            ])
+        })
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+        assert!(format!("{err:#}").contains("V XMLTYPE"), "{err:#}");
+        assert_eq!(read, ["app.a", "app.b"]);
+        let err = refuse_unmineable_tables(&tables, 19, |_| Ok(Vec::new())).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let err = refuse_unmineable_tables(&tables, 19, |_| {
+            crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "read failed")
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("read failed"), "{err:#}");
+    }
+
+    /// A catalog is its first row's owner and table with every column, refused by code when empty or LogMiner cannot mine it.
+    #[test]
+    fn a_catalog_is_folded_from_its_rows_and_refused_by_code() {
+        let row = |name: &str, ty: &str| {
+            vec![
+                Some("APP".to_string()),
+                Some("DOCS".to_string()),
+                Some(name.to_string()),
+                Some(ty.to_string()),
+                Some("NO".to_string()),
+                Some("NO".to_string()),
+            ]
+        };
+        let (o, t, cols) = catalog_of("app.docs", &[row("ID", "NUMBER"), row("N", "VARCHAR2")], 19)
+            .expect("a capturable table");
+        assert_eq!((o.as_str(), t.as_str(), cols.len()), ("APP", "DOCS", 2));
+        let missing = catalog_of("app.docs", &[], 19).unwrap_err();
+        crate::error::assert_coded(&missing, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert!(
+            format!("{missing:#}").contains("`app.docs` not found"),
+            "{missing:#}"
+        );
+        let xml =
+            catalog_of("app.docs", &[row("ID", "NUMBER"), row("V", "XMLTYPE")], 19).unwrap_err();
+        crate::error::assert_coded(&xml, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+        assert!(format!("{xml:#}").contains("V XMLTYPE"), "{xml:#}");
     }
 }

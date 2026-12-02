@@ -758,3 +758,58 @@ fn an_added_tsvector_column_is_reported_under_the_default_policy_incremental_pos
 fn an_added_bare_numeric_column_is_reported_under_the_default_policy_incremental_postgres() {
     a_column_added_after_the_baseline_is_drift("incremental", None, "numeric", false);
 }
+
+pub(crate) const PG_TYPED_TEXT: &[(&str, &str, &[&str])] = &[
+    ("boolean", "BOOLEAN", &["true", "false"]),
+    ("smallint", "SMALLINT", &["-32768", "0", "32767"]),
+    ("integer", "INTEGER", &["-2147483648", "0", "2147483647"]),
+    (
+        "bigint",
+        "BIGINT",
+        &["-9223372036854775808", "0", "9223372036854775807"],
+    ),
+    ("oid", "OID", &["0", "4294967295"]),
+    ("rivet_posint", "rivet_posint", &["1", "2147483647"]),
+];
+
+/// A typed column declared `text` on a batch export delivers the server's own text of every value.
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_text_postgres() {
+    require_alive(LiveService::Postgres);
+    for (label, ddl, values) in PG_TYPED_TEXT
+        .iter()
+        .filter(|(l, _, _)| *l != "rivet_posint")
+    {
+        let table = unique_name("cts_batch");
+        let mut c = pg_connect();
+        c.batch_execute(&format!(
+            "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v {ddl})"
+        ))
+        .unwrap();
+        let _guard = PgTable::adopt(table.clone());
+        for (i, lit) in values.iter().enumerate() {
+            c.batch_execute(&format!(
+                "INSERT INTO {table} (id, v) VALUES ({}, {lit})",
+                i + 1
+            ))
+            .unwrap();
+        }
+        let rig = Rig::pg_batch(&table).export_line("columns: {v: text}");
+        rig.run_ok();
+        let want: std::collections::BTreeSet<String> = c
+            .query_one(
+                &format!("SELECT array_agg(DISTINCT v::text) FROM {table}"),
+                &[],
+            )
+            .unwrap()
+            .get::<_, Vec<String>>(0)
+            .into_iter()
+            .collect();
+        let got: std::collections::BTreeSet<String> = dir_parquet_display(&rig.out_dir(), "v")
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(got, want, "{label}: the server's own text");
+    }
+}

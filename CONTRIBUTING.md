@@ -154,7 +154,7 @@ A killed live run (slow-timeout / Ctrl-C) skips the per-test table cleanup, so `
 runs `make sweep-test-db` to drop any `<prefix>_<pid>_<counter>` object (tables, PostgreSQL slots, Mongo
 databases and collections) whose `<pid>` is no longer running, on every source in `dev/stand/registry.yaml`.
 It is safe to run by hand anytime, even beside a live run: a running process's objects are never touched.
-`make sweep-test-cloud` also drops leftover disposable BigQuery datasets (`rivet_tmp_*`); run it only when
+`make sweep-test-cloud` also drops leftover disposable BigQuery datasets (`rivet_tmp_*`), only with `RIVET_WAREHOUSE_LIVE=bigquery|all` (the release gate sweeps with `make sweep-test-cloud-gate`); run it only when
 no gate or live run is in flight. The registry is the one list of stand endpoints and dataset names.
 
 The offline integration tests are consolidated into single binaries (`tests/offline_suite.rs`,

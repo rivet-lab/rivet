@@ -46,8 +46,7 @@ RIVET = os.environ.get("RIVET_BIN", str(ROOT / "target" / "release" / "rivet"))
 STATE_URL = os.environ.get(
     "RIVET_SN_STATE_URL", "postgresql://rivet:rivet@localhost:5433/rivet_state"
 )
-BQ_PROJECT, BUCKET = (os.environ.get("BQ_ORACLE_PROJECT") or registry.warehouse()[0],
-                      os.environ.get("BQ_ORACLE_BUCKET") or registry.warehouse()[1])
+BQ_PROJECT, BUCKET = os.environ.get("BQ_ORACLE_PROJECT", ""), os.environ.get("BQ_ORACLE_BUCKET", "")
 BQ_DATASET = os.environ.get("BQ_ORACLE_DATASET") or registry.load()["bigquery"]["e2e"]
 
 TABLE = "same_name_probe"
@@ -243,8 +242,10 @@ def main() -> int:
     print(f"  postgres ids 1..{N}, mysql ids 10001..{10_000 + N} — disjoint on purpose\n")
 
     results = [local_leg(work, concurrent=True), local_leg(work, concurrent=False)]
-    if os.environ.get("RIVET_SN_CLOUD", "1") == "1":
+    if BQ_PROJECT and BUCKET and os.environ.get("RIVET_SN_CLOUD", "1") == "1":
         results.append(bigquery_leg(work))
+    else:
+        print("  bigquery leg SKIP: BQ_ORACLE_PROJECT / BQ_ORACLE_BUCKET unset (run it through `python -m dev.pytools.warehouse_env --` with RIVET_WAREHOUSE_LIVE=bigquery)")
 
     bad = 0
     for label, problems, notes in results:
