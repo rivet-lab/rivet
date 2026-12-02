@@ -581,8 +581,10 @@ Deliberately **N/A** (not gaps):
   document is the document as it exists *when the stream reads the event*, not at
   the moment of the update. If a document is updated then deleted before the next
   capture, the update's `document` comes back `NULL` (the doc is gone) — this is
-  at-least-once-correct (the delete is captured), not a loss. Frequent captures
-  keep the post-image fresh.
+  at-least-once-correct (the delete is captured and ordered after it), not a loss; the
+  capture line in the run log and in `doctor` says the same. rivet does not refuse that
+  event: a refusal would stop every run that meets an update followed by a delete in one
+  window. Frequent captures keep the post-image fresh.
 - **A delete without a pre-image has `document = NULL`.** Enable
   `changeStreamPreAndPostImages` (6.0+) if you need the deleted document body.
 - **Dedup ordering.** <a id="dedup-ordering"></a>To reconstruct current state from
