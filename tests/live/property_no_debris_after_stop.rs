@@ -303,8 +303,8 @@ fn parked_and_signalled(
 /// One ClickHouse statement over HTTP, the body or why it failed.
 fn ch(sql: &str) -> Result<String, String> {
     let resp = reqwest::blocking::Client::new()
-        .post(CLICKHOUSE_HTTP_URL)
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .post(CLICKHOUSE_HTTP_URL.get())
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(sql.to_string())
         .send()
         .map_err(|e| e.to_string())?;
@@ -355,7 +355,7 @@ fn grade_load(src: Src, cell: &axes::Cell) -> (axes::Verdict, String, Option<axe
     let out = rig.load_args_env(
         &[],
         &[
-            (CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD),
+            (CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
             (cell.hook.kind.env(), &armed),
         ],
     );
@@ -372,7 +372,7 @@ fn grade_load(src: Src, cell: &axes::Cell) -> (axes::Verdict, String, Option<axe
     }
     let mut again = String::new();
     if !out.status.success() {
-        let re = rig.load_args_env(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+        let re = rig.load_args_env(&[], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
         if !re.status.success() {
             again = format!(
                 "extra stop: the re-load exited {:?}: {}",
@@ -385,7 +385,7 @@ fn grade_load(src: Src, cell: &axes::Cell) -> (axes::Verdict, String, Option<axe
         }
     }
     let spec = json!({
-        "clickhouse": {"url": CLICKHOUSE_HTTP_URL, "user": CLICKHOUSE_USER, "password": CLICKHOUSE_PASSWORD, "database": db.0},
+        "clickhouse": {"url": CLICKHOUSE_HTTP_URL.get(), "user": CLICKHOUSE_USER.get(), "password": CLICKHOUSE_PASSWORD.get(), "database": db.0},
         "table": rig.export_name(),
         "id_column": src.id_column(),
         "expected_ids": source,

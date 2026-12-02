@@ -507,7 +507,7 @@ fn a_labelled_geometry_column_loads_into_clickhouse_and_unhex_recovers_the_clr_b
             db.0
         ));
     rig.run_ok();
-    rig.load_ok(&[], &[(GEO_CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    rig.load_ok(&[], &[(GEO_CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let read = |g: &str, gg: &str| {
         id_pipe(&clickhouse_rows_json(&format!(
             "SELECT id, ifNull({g}, 'NULL'), ifNull({gg}, 'NULL') FROM {}.{table} ORDER BY id FORMAT JSONCompact",
@@ -1006,7 +1006,7 @@ fn a_labelled_sql_variant_column_loads_into_clickhouse_with_the_delivered_text_o
             db.0
         ));
     rig.run_ok();
-    rig.load_ok(&[], &[(VARIANT_CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    rig.load_ok(&[], &[(VARIANT_CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let rows = clickhouse_rows_json(&format!(
         "SELECT id, v FROM {}.{table} ORDER BY id FORMAT JSONCompact",
         db.0

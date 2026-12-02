@@ -114,7 +114,7 @@ mod transient_tests {
     }
 }
 
-/// What `run` would plan for every batch export of a config, one verdict per export; supplied by the caller above the preflight layer.
+/// What `run` would plan for every batch export and the stream of every CDC export of a config, one verdict per export; supplied by the caller above the preflight layer.
 pub type RunPlanProbe<'a> =
     &'a dyn Fn(&Config, &std::path::Path) -> Result<Vec<(String, Result<()>)>>;
 

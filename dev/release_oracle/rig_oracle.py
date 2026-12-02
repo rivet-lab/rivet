@@ -219,7 +219,7 @@ def norm_native(t: str | bytes) -> str:
     t = re.sub(r"^TIMESTAMP(\(\d+\))? WITH TIME ZONE", r"TIMESTAMPTZ\1", t)
     t = re.sub(r"^TIME(\(\d+\))? WITHOUT TIME ZONE", r"TIME\1", t)
     t = re.sub(r"^TIME(\(\d+\))? WITH TIME ZONE", r"TIMETZ\1", t)
-    t = re.sub(r"^(DATETIME2|DATETIMEOFFSET)\(7\)$", r"\1", t)
+    t = re.sub(r"^(DATETIME2|DATETIMEOFFSET|TIME)\(7\)$", r"\1", t)
     t = re.sub(r"^CHARACTER VARYING", "VARCHAR", t)
     t = re.sub(r"^GEOMCOLLECTION$", "GEOMETRYCOLLECTION", t)
     return re.sub(r"^CHARACTER\b", "CHAR", t)
@@ -512,11 +512,23 @@ def mysql_query_native(url: str, query: str) -> dict:
     """`{column: declared type in the ledger's spelling}` of a MySQL query's TIMESTAMP and DATETIME columns, from the query's result metadata; the scanner cannot tell the two apart."""
     from .value_diff import mysql_describe
 
-    return {n: MYSQL_TEMPORAL[code] + (f"({fsp})" if fsp else "") for n, code, fsp in mysql_describe(url, query) if code in MYSQL_TEMPORAL}
+    return {n: MYSQL_TEMPORAL[code] + (f"({fsp})" if fsp else "") for n, code, fsp, _ in mysql_describe(url, query) if code in MYSQL_TEMPORAL}
+
+
+#: The MySQL field type code of TINYINT.
+MYSQL_TINY = 1
+
+
+def mysql_tinyint1_unsigned(native: dict, described: list) -> dict:
+    """`native` with each `TINYINT UNSIGNED` column whose result metadata is one digit wide named `TINYINT(1) UNSIGNED`: the catalog and the scanner drop that width, the wire keeps it and rivet reads it as a Boolean."""
+    one = {n for n, code, _, length in described if code == MYSQL_TINY and length == 1}
+    return {c: "TINYINT(1) UNSIGNED" if t == "TINYINT UNSIGNED" and c in one else t for c, t in native.items()}
 
 
 #: SQL Server renders of a column declared `text`, which deliver the server's own text where the ledger's render of the native type would not.
 MSSQL_TEXT_RENDER = {"DATETIME": "CONVERT(varchar(23), {c}, 121)"}
+#: SQL Server types whose declared type carries a fractional-second scale the oracle reads from the catalog (scale 7 is the ledger's bare spelling).
+MSSQL_SCALED_TYPES = ("datetime2", "datetimeoffset", "time")
 
 
 def _mssql_column_renders(native: dict, renders: dict, overrides: dict) -> dict:
@@ -644,6 +656,11 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         selectable = _mysql_selectable(ora, schema or db, leaf, list(native))
         partial = len(selectable) < len(native)
         native = {c: n for c, n in native.items() if c in selectable}
+        if "TINYINT UNSIGNED" in native.values():
+            from .value_diff import mysql_describe
+
+            tiny = [c for c, n in native.items() if n == "TINYINT UNSIGNED"]
+            native = mysql_tinyint1_unsigned(native, mysql_describe(spec["url"], f"SELECT {', '.join(f'`{c}`' for c in tiny)} FROM `{schema or db}`.`{leaf}`"))
         text_decimal = {c for c, n in native.items() if _mysql_scanner_text_decimal(n)}
         invisible = ora.rows(
             "SELECT * FROM mysql_query('my', " + _lit(
@@ -700,7 +717,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             "SELECT * FROM mssql_scan('ms', " + _lit(
                 "SELECT COLUMN_NAME, UPPER(DATA_TYPE) + CASE WHEN DATA_TYPE IN ('decimal', 'numeric') THEN "
                 "'(' + CAST(NUMERIC_PRECISION AS varchar) + ',' + CAST(NUMERIC_SCALE AS varchar) + ')' "
-                "WHEN DATA_TYPE IN ('datetime2', 'datetimeoffset') THEN '(' + CAST(DATETIME_PRECISION AS varchar) + ')' "
+                f"WHEN DATA_TYPE IN ({', '.join(_lit(t) for t in MSSQL_SCALED_TYPES)}) THEN '(' + CAST(DATETIME_PRECISION AS varchar) + ')' "
                 "WHEN CHARACTER_MAXIMUM_LENGTH > 0 AND DATA_TYPE <> 'hierarchyid' THEN '(' + CAST(CHARACTER_MAXIMUM_LENGTH AS varchar) + ')' "
                 "ELSE '' END FROM INFORMATION_SCHEMA.COLUMNS "
                 f"WHERE TABLE_SCHEMA = {_lit(sch)} AND TABLE_NAME = {_lit(leaf)}"
@@ -2324,12 +2341,13 @@ def _self_test() -> None:
     q_spec = {"engine": "mysql", "url": "mysql://u:p@h:3306/db", "database": "db", "table": "", "query": "SELECT id, created_at_dt AS created_at, created_at_ts AS created_at_tz FROM t ORDER BY id"}
     assert plain_projection(q_spec["query"]) is None, "an aliased query is not a plain projection"
     real_describe = getattr(value_diff, "mysql_describe", None)
-    value_diff.mysql_describe = lambda url, sql: [("id", 8, 0), ("created_at", 12, 6), ("created_at_tz", 7, 6)]
+    value_diff.mysql_describe = lambda url, sql: [("id", 8, 0, 20), ("created_at", 12, 6, 26), ("created_at_tz", 7, 6, 26)]
     try:
         q_native = _source(None, q_spec, {})[2]
     finally:
         value_diff.mysql_describe = real_describe
     assert q_native == {"created_at": "DATETIME(6)", "created_at_tz": "TIMESTAMP(6)"}, f"a MySQL query's temporal columns carry the type of its result metadata: {q_native}"
+    assert mysql_tinyint1_unsigned({"a": "TINYINT UNSIGNED", "b": "TINYINT UNSIGNED", "c": "TINYINT", "d": "INT UNSIGNED"}, [("a", 1, 0, 1), ("b", 1, 0, 3), ("c", 1, 0, 1), ("d", 3, 0, 1)]) == {"a": "TINYINT(1) UNSIGNED", "b": "TINYINT UNSIGNED", "c": "TINYINT", "d": "INT UNSIGNED"}, "only an unsigned tinyint the wire reports one digit wide is the ledger's TINYINT(1) UNSIGNED"
     my_batch = globals()["ledger"]("mysql", "batch")[0]
     pin = lambda nat: grade_findings({**clean, "pairs": [["c", "TIMESTAMP", "c", "TIMESTAMP WITH TIME ZONE"]]}, my_batch, set(), {"c": nat} if nat else {}, True)  # noqa: E731
     assert not pin(q_native["created_at_tz"]), "a query's TIMESTAMP column is graded by its ledger row, not as the scanner's naive reading"
@@ -2426,6 +2444,7 @@ def _self_test() -> None:
     assert unpinned_loss("TIMESTAMP WITH TIME ZONE", "VARCHAR") is None and unpinned_loss("TIMESTAMP", "VARCHAR") is not None
     assert norm_native("DATETIME2(7)") == "DATETIME2" and norm_native("DATETIMEOFFSET(7)") == "DATETIMEOFFSET"
     assert norm_native("DATETIME2(6)") == "DATETIME2(6)" and norm_native("DATETIME2(3)") == "DATETIME2(3)"
+    assert norm_native("time(7)") == "TIME" and norm_native("time(3)") == "TIME(3)", "a SQL Server TIME keeps its scale below 7"
     assert arrow_to_duck('Timestamp(µs, "UTC")', set()) == "TIMESTAMP WITH TIME ZONE"
     assert arrow_to_duck('Timestamp(ns, "UTC")', set()) == "VARCHAR", "a zoned nanosecond part is read as exact text"
     assert arrow_to_duck("Time64(ns)", set()) == "VARCHAR", "a nanosecond time part is read as exact text"
@@ -2453,6 +2472,7 @@ def _self_test() -> None:
     _key_absent_self_test()
     _mssql_query_projection_self_test()
     _mysql_server_render_self_test()
+    _mssql_scaled_native_self_test()
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
     _numeric_cursor_bound_self_test()
@@ -2553,6 +2573,16 @@ def _mssql_query_projection_self_test() -> None:
     dt = {"v": "DATETIME", "w": "DATETIME"}
     got = _mssql_column_renders(dt, renders, {"V": "text", "w": "timestamp"})
     assert got == {"v": MSSQL_TEXT_RENDER["DATETIME"], "w": renders["DATETIME"]}, f"only the column declared text is read as the server's text: {got}"
+
+
+def _mssql_scaled_native_self_test() -> None:
+    """Every SQL Server ledger row declared with a fractional-second scale is a type the catalog read spells with its scale, so no scaled column reads as the bare row."""
+    for mode in ("batch", "cdc"):
+        rows, _ = ledger("mssql", mode)
+        scaled = {n for n in rows if re.fullmatch(r"(SMALL)?(TIME|DATETIME\w*)\(\d\)", n)}
+        assert scaled, f"the mssql {mode} ledger has no scaled temporal row"
+        bare = {n for n in scaled if n.split("(")[0].lower() not in MSSQL_SCALED_TYPES}
+        assert not bare, f"mssql {mode} ledger rows the catalog read does not spell with a scale: {sorted(bare)}"
 
 
 def _mysql_server_render_self_test() -> None:

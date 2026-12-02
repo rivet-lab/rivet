@@ -94,8 +94,8 @@ fn check(receiver: &str, got: Grid, want: Grid) {
 pub(crate) fn clickhouse_rows_json(sql: &str) -> Grid {
     let body = {
         let resp = reqwest::blocking::Client::new()
-            .post(CLICKHOUSE_HTTP_URL)
-            .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+            .post(CLICKHOUSE_HTTP_URL.get())
+            .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
             .body(sql.to_string())
             .send()
             .expect("post to clickhouse");
@@ -119,8 +119,8 @@ impl ChDb {
     pub(crate) fn new() -> Self {
         let name = unique_name("vrl_chdb");
         let resp = reqwest::blocking::Client::new()
-            .post(CLICKHOUSE_HTTP_URL)
-            .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+            .post(CLICKHOUSE_HTTP_URL.get())
+            .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
             .body(format!("CREATE DATABASE {name}"))
             .send()
             .expect("post to clickhouse");
@@ -132,8 +132,8 @@ impl ChDb {
 impl Drop for ChDb {
     fn drop(&mut self) {
         let _ = reqwest::blocking::Client::new()
-            .post(CLICKHOUSE_HTTP_URL)
-            .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+            .post(CLICKHOUSE_HTTP_URL.get())
+            .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
             .body(format!("DROP DATABASE IF EXISTS {}", self.0))
             .send();
     }
@@ -157,7 +157,7 @@ fn a_text_declared_column_loads_into_clickhouse_as_the_server_text() {
             db.0
         ));
     rig.run_ok();
-    rig.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    rig.load_ok(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let got = clickhouse_rows_json(&format!(
         "SELECT {} FROM {}.{table} ORDER BY id FORMAT JSONCompact",
         select_list(),
