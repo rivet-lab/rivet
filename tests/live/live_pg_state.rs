@@ -590,11 +590,7 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
     assert_eq!(s.count_chunk_tasks_total("run-2").unwrap(), 2);
 }
 
-/// Setup sees a state that does not answer: with `RIVET_STATE_URL` pointing at a closed port,
-/// `rivet check` exits non-zero instead of printing `Looks good.`, `rivet doctor` fails its
-/// State check, and `rivet init -o` writes no config; with the stand's state all three are
-/// green and doctor names the backend. Before the fix init and check exited 0 and doctor did
-/// not look at the state (client simulation on 0.32.0, D2).
+/// Setup refuses a state that does not answer: check by `RIVET_STATE_BACKEND_FAILED`, doctor at its State check, init writing no config.
 #[test]
 #[ignore]
 fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
@@ -622,7 +618,7 @@ fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
     assert!(!check.status.success(), "{}", text(&check));
     assert!(!text(&check).contains("Looks good"), "{}", text(&check));
     assert!(
-        text(&check).contains("RIVET_CLI_CHECK_REPORTED_ERRORS"),
+        text(&check).contains("RIVET_STATE_BACKEND_FAILED"),
         "{}",
         text(&check)
     );
