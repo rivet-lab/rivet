@@ -36,7 +36,7 @@ fn quality(value: &str) -> String {
 }
 
 fn mongo(page: &str) -> String {
-    "source:\n  type: mongo\n  url: \"mongodb://u:p@localhost:1/db\"\n  mongo: { page_size: PAGE }\nexports:\n  - name: t\n    table: c\n    format: parquet\n    destination: { type: local, path: ./out }\n"
+    "source:\n  type: mongo\n  url: \"mongodb://u:p@localhost:1/db?serverSelectionTimeoutMS=300\"\n  mongo: { page_size: PAGE }\nexports:\n  - name: t\n    table: c\n    format: parquet\n    destination: { type: local, path: ./out }\n"
         .replace("PAGE", page)
 }
 

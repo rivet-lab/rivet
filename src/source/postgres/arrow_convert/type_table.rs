@@ -52,27 +52,27 @@ fn table() -> Vec<Case> {
         case(
             "bool",
             of(&Type::BOOL),
-            "bool | Boolean | native | exact | reads bool",
+            "bool | Boolean | native | exact | reads bool,string",
         ),
         case(
             "int2",
             of(&Type::INT2),
-            "int16 | Int16 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2)",
+            "int16 | Int16 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2),string",
         ),
         case(
             "int4",
             of(&Type::INT4),
-            "int32 | Int32 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2)",
+            "int32 | Int32 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2),string",
         ),
         case(
             "int8",
             of(&Type::INT8),
-            "int64 | Int64 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2)",
+            "int64 | Int64 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2),string",
         ),
         case(
             "oid",
             of(&Type::OID),
-            "int64 | Int64 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2)",
+            "int64 | Int64 | native | exact | reads int16,int32,int64,decimal(18,2),decimal(50,2),string",
         ),
         case(
             "float4",
@@ -222,7 +222,7 @@ fn table() -> Vec<Case> {
         case(
             "xml (unmapped)",
             of(&Type::XML),
-            "unsupported(xml) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(xml) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "ts vector (unmapped)",

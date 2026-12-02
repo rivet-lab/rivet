@@ -159,10 +159,10 @@ impl Warehouse {
     }
 
     /// The environment `rivet load` needs for this warehouse's `load:` line.
-    pub fn load_envs(&self) -> &'static [(&'static str, &'static str)] {
+    pub fn load_envs(&self) -> Vec<(&'static str, &'static str)> {
         match self.kind {
-            WarehouseKind::ClickHouse => &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)],
-            _ => &[],
+            WarehouseKind::ClickHouse => vec![(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
+            _ => Vec::new(),
         }
     }
 
@@ -171,7 +171,7 @@ impl Warehouse {
         if !self.loads() {
             return String::new();
         }
-        let out = rig.load_args_env(&[], self.load_envs());
+        let out = rig.load_args_env(&[], &self.load_envs());
         let said = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

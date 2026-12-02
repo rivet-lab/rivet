@@ -114,7 +114,12 @@ pub(crate) fn refuse_override_wire_mismatch(
     for (table, query) in report_units(export, config_dir, params)? {
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
-            source::cdc::stream_override_refusal(src.as_mut(), &query, &overrides)?;
+            source::cdc::stream_override_refusal(
+                config.source.source_type.into(),
+                src.as_mut(),
+                &query,
+                &overrides,
+            )?;
             continue;
         }
         source::refuse_override_wire_mismatch(

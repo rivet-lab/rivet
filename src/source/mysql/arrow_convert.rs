@@ -1780,7 +1780,7 @@ mod roast_mysql_bit_decode_tests {
 
     /// How long any socket in the fake harness waits.
     const FAKE_IO_TIMEOUT: Duration = Duration::from_secs(1);
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1878,7 +1878,7 @@ mod roast_mysql_bit_decode_tests {
     }
 
     /// Serve one connection whose first COM_QUERY returns one `BIT(width)` column holding `values` as raw big-endian bytes.
-    fn serve_bit_rows(listener: TcpListener, width: u32, values: Vec<Vec<u8>>) {
+    fn serve_bit_rows(listener: crate::test_stub::Listener, width: u32, values: Vec<Vec<u8>>) {
         let (mut s, _) = listener.accept().expect("fake MySQL server: accept");
         s.set_read_timeout(Some(FAKE_IO_TIMEOUT)).unwrap();
         s.set_write_timeout(Some(FAKE_IO_TIMEOUT)).unwrap();
@@ -1909,7 +1909,7 @@ mod roast_mysql_bit_decode_tests {
 
     /// Read `values` back through the product's batch path from a fake server holding a `BIT(width)` column.
     fn read_bit_column(width: u32, values: Vec<Vec<u8>>) -> (DataType, arrow::array::ArrayRef) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake MySQL server");
+        let listener = crate::test_stub::bind();
         let port = listener.local_addr().expect("local_addr").port();
         let server = std::thread::spawn(move || serve_bit_rows(listener, width, values));
         let opts = OptsBuilder::new()
@@ -1972,7 +1972,7 @@ mod roast_mysql_bit_decode_tests {
     }
 
     /// Serve exactly one connection: handshake, auth OK, then answer the first COM_QUERY with one BIT(16) row whose raw wire bytes are [0x31, 0x32].
-    fn serve_one_bit16_query(listener: TcpListener) {
+    fn serve_one_bit16_query(listener: crate::test_stub::Listener) {
         let (mut s, _) = listener.accept().expect("fake MySQL server: accept");
         s.set_read_timeout(Some(FAKE_IO_TIMEOUT)).unwrap();
         s.set_write_timeout(Some(FAKE_IO_TIMEOUT)).unwrap();
@@ -1992,7 +1992,7 @@ mod roast_mysql_bit_decode_tests {
     }
 
     /// Serve one connection whose single result set has `defs.len()` columns and exactly one all-NULL row.
-    fn serve_one_metadata_query(listener: TcpListener, defs: Vec<Vec<u8>>) {
+    fn serve_one_metadata_query(listener: crate::test_stub::Listener, defs: Vec<Vec<u8>>) {
         let (mut s, _) = listener.accept().expect("fake MySQL server: accept");
         s.set_read_timeout(Some(FAKE_IO_TIMEOUT)).unwrap();
         s.set_write_timeout(Some(FAKE_IO_TIMEOUT)).unwrap();
@@ -2039,7 +2039,7 @@ mod roast_mysql_bit_decode_tests {
 
     /// Serve one connection speaking the BINARY (prepared-statement) protocol.
     fn serve_one_binary_query(
-        listener: TcpListener,
+        listener: crate::test_stub::Listener,
         defs: Vec<Vec<u8>>,
         rows: Vec<Vec<Option<Vec<u8>>>>,
     ) {
@@ -2101,7 +2101,7 @@ mod roast_mysql_bit_decode_tests {
 
     /// Fetch real `mysql::Row`s over the BINARY protocol.
     fn fetch_binary_rows(defs: Vec<Vec<u8>>, cells: Vec<Vec<Option<Vec<u8>>>>) -> Vec<mysql::Row> {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake MySQL server");
+        let listener = crate::test_stub::bind();
         let port = listener.local_addr().expect("local_addr").port();
         let server = std::thread::spawn(move || serve_one_binary_query(listener, defs, cells));
 
@@ -2126,7 +2126,7 @@ mod roast_mysql_bit_decode_tests {
 
     /// Drive a set of column definitions through a real `mysql::Conn` and return the `(native_type_name, rivet_type)` pair rivet derives for each.
     fn map_columns(defs: Vec<Vec<u8>>) -> Vec<(String, RivetType)> {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake MySQL server");
+        let listener = crate::test_stub::bind();
         let port = listener.local_addr().expect("local_addr").port();
         let server = std::thread::spawn(move || serve_one_metadata_query(listener, defs));
 
@@ -3069,7 +3069,7 @@ mod roast_mysql_bit_decode_tests {
 
     #[test]
     fn roast_mysql_bit16_decodes_as_big_endian_bits_not_ascii_digits() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake MySQL server");
+        let listener = crate::test_stub::bind();
         let port = listener.local_addr().expect("local_addr").port();
         let server = std::thread::spawn(move || serve_one_bit16_query(listener));
 

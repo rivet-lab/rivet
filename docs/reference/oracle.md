@@ -122,7 +122,9 @@ CLOB); no live cell runs them, because the test stand's Oracle image has no Spat
 unaliased `ROWID` in a `query:` is refused too — alias it.
 
 BC dates keep their calendar fields (Oracle `-0001-06-15` is `0001-06-15 BC` in
-Parquet); dates before 1582-10-15 are not converted from Oracle's Julian calendar.
+Parquet); dates before 1582-10-15 are not converted from Oracle's Julian calendar. A
+keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value as a timestamp
+(the session formats have no year before 1), and a parallel keyset whose key range starts before year 1 reads in one range.
 
 ## Known limits
 

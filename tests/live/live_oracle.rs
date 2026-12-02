@@ -2696,7 +2696,7 @@ fn an_ltz_value_stored_outside_the_range_is_refused_by_code_and_a_query_without_
     );
 }
 
-/// An LTZ value Oracle stored outside its range is refused by code under every override that reads it, never delivered a year off as text, JSON or a date.
+/// An LTZ value Oracle stored outside its range is refused by code under every override that reads it, never delivered a year off as text or a date, and `json`, which never reads an LTZ column, is refused at the type before the value is read.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn an_ltz_value_outside_the_range_is_refused_by_code_under_every_override_that_reads_it() {
@@ -2721,22 +2721,21 @@ fn an_ltz_value_outside_the_range_is_refused_by_code_under_every_override_that_r
         1,
         "TO_TIMESTAMP_TZ('-4712-01-01 00:00:00 +00:00','SYYYY-MM-DD HH24:MI:SS TZH:TZM')",
     );
-    for (table, declared) in [
-        (ceiling.name(), "text"),
-        (ceiling.name(), "json"),
-        (ceiling.name(), "timestamp_ns"),
-        (ceiling.name(), "date"),
-        (floor.name(), "text"),
-        (floor.name(), "date"),
+    let value = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    let type_level = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+    for (table, declared, refusal) in [
+        (ceiling.name(), "text", value),
+        (ceiling.name(), "json", type_level),
+        (ceiling.name(), "timestamp_ns", value),
+        (ceiling.name(), "date", value),
+        (floor.name(), "text", value),
+        (floor.name(), "date", value),
     ] {
         let out = tempfile::tempdir().unwrap();
         let rig = Rig::oracle_batch(table)
             .export_line(&format!("columns: {{L: {declared}}}"))
             .dest_path(out.path().to_path_buf());
-        assert_refused(
-            &rig.run(),
-            Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
-        );
+        assert_refused(&rig.run(), refusal);
         assert!(
             files_with_extension(out.path(), "parquet").is_empty(),
             "{table} as {declared}: nothing is written before the refusal"

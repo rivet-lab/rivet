@@ -21,7 +21,7 @@ const R_PLAN: &str =
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
-const R_PRIOR: &str = "2026-11-10: check, doctor and plan pass over stored state run refuses (a cursor another destination or export owns, a lost CDC checkpoint); closes when the pre-run commands read state and checkpoint through run's guard";
+const R_PRIOR: &str = "2026-12-02: check and doctor pass a lost CDC checkpoint that run refuses (RIVET_SOURCE_CDC_CHECKPOINT_INVALID); closes when plan_run reads the checkpoint through run's refuse_lost_file_anchor and the Postgres slot check";
 const R_UNCODED: &str = "2026-11-10: run or a pre-run command refuses without a RIVET_ code, so the pair cannot agree on the stop; closes when each refusal is raised through its coded seam";
 const R_URL: &str = "2026-11-10: check passes a mongodb URL without a database that run refuses as invalid; closes when check parses the source URL through run's parser";
 const R_STRICT_TYPE: &str = "2026-11-10: check --strict refuses an unsafe type mapping run delivers; closes when run and check --strict read one type-safety verdict";
@@ -111,10 +111,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_WRAP,
     ),
     (
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_WRAP,
-    ),
-    (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_WRAP,
     ),
@@ -159,23 +155,7 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_PRIOR,
     ),
     (
-        "check-run pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_DESTINATION_MISMATCH]",
-        R_PRIOR,
-    ),
-    (
-        "check-run pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_OWNER_MISMATCH]",
-        R_PRIOR,
-    ),
-    (
         "check-strict-run pre[exit=0 code=-] run[exit=5 code=RIVET_SOURCE_CDC_CHECKPOINT_INVALID]",
-        R_PRIOR,
-    ),
-    (
-        "check-strict-run pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_DESTINATION_MISMATCH]",
-        R_PRIOR,
-    ),
-    (
-        "check-strict-run pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_OWNER_MISMATCH]",
         R_PRIOR,
     ),
     (
@@ -195,28 +175,12 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_PRIOR,
     ),
     (
-        "doctor-run pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_DESTINATION_MISMATCH]",
-        R_PRIOR,
-    ),
-    (
-        "doctor-run pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_OWNER_MISMATCH]",
-        R_PRIOR,
-    ),
-    (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_URL_INVALID]",
         R_WRAP,
     ),
     (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
         R_WRAP,
-    ),
-    (
-        "plan-apply pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_DESTINATION_MISMATCH]",
-        R_PRIOR,
-    ),
-    (
-        "plan-apply pre[exit=0 code=-] run[exit=5 code=RIVET_STATE_CURSOR_OWNER_MISMATCH]",
-        R_PRIOR,
     ),
     (
         "plan-apply pre[exit=1 code=-] run[exit=1 code=-]",
@@ -888,7 +852,7 @@ fn stand_free_url(e: SourceType) -> &'static str {
         SourceType::Mysql => "mysql://rivet:rivet@127.0.0.1:1/rivet",
         SourceType::Mssql => "sqlserver://sa:x@127.0.0.1:1/master",
         SourceType::Oracle => "oracle://rivet:rivet@127.0.0.1:1/FREEPDB1",
-        SourceType::Mongo => "mongodb://127.0.0.1:1/pm",
+        SourceType::Mongo => "mongodb://127.0.0.1:1/pm?serverSelectionTimeoutMS=300",
     }
 }
 
