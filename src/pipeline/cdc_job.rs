@@ -1448,7 +1448,7 @@ mod tests {
     ) -> (crate::config::Config, ExportConfig, StateStore, String) {
         let out = dir.path().join("out");
         let yaml = format!(
-            "source:\n  type: mongo\n  url: \"mongodb://u:p@127.0.0.1:1/app\"\nexports:\n  - name: o\n    \
+            "source:\n  type: mongo\n  url: \"mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\nexports:\n  - name: o\n    \
              table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      checkpoint: ./cdc/o.ckpt\n      \
              initial: snapshot\n    destination: {{ type: local, path: \"{}\" }}\n",
             out.display()
