@@ -7775,6 +7775,19 @@ seeds:
       clickhouse:
         cells: ["lib:an_echoed_basic_credential_is_not_printed", "lib:a_registered_value_is_masked_in_its_base64_at_every_alignment"]
 
+  - name: url-userinfo-password-not-registered
+    class: "a Secret that holds a URL registers neither the password of its userinfo as written nor percent-decoded, so the Basic Authorization header an HTTP client builds from that userinfo (base64 of user:decoded-password) that a ClickHouse endpoint echoes in its 401 body reaches stderr and --summary-output verbatim"
+    history: "gate hosted half run 46625091982 on 322f389c, 2026-12-01: no_secret_in_output postgres/load load:url-userinfo staged-hostile FAIL LEAK on stderr and --summary-output, after the base64 forms of a registered password shipped in 1e877c32"
+    scope: target
+    switch: url-userinfo-password-not-registered
+    engines:
+      bigquery:
+        na: "BigQuery authenticates with a Bearer token and takes no URL userinfo, so no request carries a userinfo password"
+      snowflake:
+        na: "Snowflake authenticates with a Bearer JWT and takes no URL userinfo, so no request carries a userinfo password"
+      clickhouse:
+        cells: ["lib:a_url_userinfo_password_is_masked_in_the_basic_header_it_becomes", "lib:every_scheme_registers_the_decoded_password_of_its_userinfo"]
+
   - name: registered-anchor-masked
     class: "a registered credential equal to a scanner anchor (a URL scheme such as `postgres`, a key such as `signature` or `db.password`) is masked before the URL, keyword and query scanners run, so the anchor becomes `***` (or, for a percent-encoded key or a value straddling the anchor, is cut) and the scanner leaves ANOTHER credential after it in clear"
     history: "independent verifier on PR 1146 head cd495ddb, 2026-11-21: registered `postgres` printed `***://rivet:StatePw1146x@db...` where main printed `postgres://REDACTED@...`; same for `signature` and `db.password`"
