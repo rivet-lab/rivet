@@ -93,6 +93,14 @@ pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow
     )
 }
 
+/// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
+pub(crate) fn refuse_a_partial_image(engine: CdcEngine, image: RowImage) -> Result<()> {
+    match image {
+        RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
+        RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
+    }
+}
+
 /// `Some((values, names))` when the image an event prints or writes, or its before image, carries a different number of values than the names it travels under, a PARTIAL image.
 pub(crate) fn named_image_arity_mismatch(ev: &ChangeEvent) -> Option<(usize, usize)> {
     let image = ev.image_names.as_deref().and_then(|names| {
@@ -842,6 +850,7 @@ impl CdcEngine {
         tls: Option<&crate::config::TlsConfig>,
         tables: &[String],
         drain: DrainMode,
+        capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match self {
@@ -872,7 +881,16 @@ impl CdcEngine {
                 crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
                     .map(|_| ())
             }
-            Self::Mssql | Self::Mongo => Ok(()),
+            Self::Mssql => match capture_instance {
+                Some(ci) => crate::source::mssql::cdc::refuse_partial_row_image(
+                    url,
+                    ci,
+                    tls,
+                    columns_from_grants,
+                ),
+                None => Ok(()),
+            },
+            Self::Mongo => Ok(()),
         }
     }
 
@@ -3756,7 +3774,7 @@ mod grants_prerequisite_tests {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
         let said = CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, true)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, true)
             .unwrap_err();
         assert!(
             format!("{said:#}")
@@ -3765,7 +3783,34 @@ mod grants_prerequisite_tests {
             "{said:#}"
         );
         CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, false)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, false)
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod partial_image_refusal_tests {
+    use super::*;
+
+    /// Only a partial image is refused, with the engine's label, the cause and the coded prerequisite class.
+    #[test]
+    fn only_a_partial_image_is_refused_before_the_stream_opens() {
+        refuse_a_partial_image(CdcEngine::Mssql, RowImage::Whole).unwrap();
+        refuse_a_partial_image(
+            CdcEngine::Mysql,
+            RowImage::KeyOnlyDeletes { why: "k".into() },
+        )
+        .unwrap();
+        let err = refuse_a_partial_image(
+            CdcEngine::Mssql,
+            RowImage::Partial {
+                why: "2 of 3 columns".into(),
+            },
+        )
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let said = format!("{err:#}");
+        assert!(said.contains("2 of 3 columns"), "{said}");
+        assert!(said.contains(CdcEngine::Mssql.label()), "{said}");
     }
 }
