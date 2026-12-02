@@ -111,10 +111,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_WRAP,
     ),
     (
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
-        R_WRAP,
-    ),
-    (
         "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_WRAP,
     ),
