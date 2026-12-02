@@ -1702,7 +1702,7 @@ mod load_report_tests {
 
 #[cfg(test)]
 mod doctor_run_plan_tests {
-    /// `doctor` plans each batch export, then each CDC stream, in config order, each under its own export name.
+    /// `doctor` plans each batch export, then asks each CDC stream its capture prerequisites (an unreachable source refuses) and its override check, each under its own export name.
     #[test]
     fn doctor_plans_a_batch_export_then_a_cdc_stream_each_under_its_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -1722,6 +1722,6 @@ mod doctor_run_plan_tests {
             .iter()
             .map(|(n, v)| (n.as_str(), v.is_ok()))
             .collect();
-        assert_eq!(seen, [("nightly", true), ("feed", true)]);
+        assert_eq!(seen, [("nightly", true), ("feed", false), ("feed", true)]);
     }
 }
