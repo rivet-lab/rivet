@@ -980,7 +980,7 @@ fn pg_bc_keys_deliver_the_source_over(rows: i64, extra: &[&str]) {
             SqlEngine::Pg,
             case,
             extra,
-            "the DuckDB postgres scanner reads a BC date or timestamp as AD; the cell reads every key back through a second PostgreSQL client",
+            "accepted 2026-12-02, closed when the oracle reads BC dates: the DuckDB postgres scanner reads a BC date or timestamp as AD; the cell reads every key back through a second PostgreSQL client",
             the_delivered_bc_keys_are_the_sources,
         );
     }
@@ -1131,7 +1131,7 @@ fn an_implicit_date_text_cursor_resumes_oracle() {
                 "SELECT ID, TO_CHAR(K) AS DT, K||'' AS CAT FROM {table}"
             ))
             .export_line("cursor_column: DT"),
-        "the oracle reads the source query under the default NLS formats (02-JAN-24), the run under rivet's session pin",
+        "accepted 2026-12-02, closed when the oracle reads a source query under the session NLS formats: it reads 02-JAN-24 where the run delivers 2024-01-02",
     );
     let first = rig.run();
     assert!(
@@ -1235,7 +1235,7 @@ fn a_bare_number_keyset_key_delivers_the_seeded_ids_once_in_parallel_oracle() {
     );
 }
 
-/// The rig with the rig oracle off, for a source the oracle's own read cannot compare; `why` is the gap.
+/// The rig with the rig oracle off, for a source the oracle's own read cannot compare; `why` is the gap, accepted by the owner 2026-12-02 for the Oracle implicit-NLS cell and the PG BC cells.
 fn without_oracle(rig: Rig, why: &str) -> Rig {
     rig.no_oracle(why)
 }
