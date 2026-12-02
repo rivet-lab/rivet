@@ -160,7 +160,14 @@ pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,
-            &format!("state: cannot open {}", db_path.display()),
+            &if state_dir_exists(db_path) {
+                format!("state: cannot open {}", db_path.display())
+            } else {
+                format!(
+                    "state: cannot open {}: its directory does not exist, so no state can be kept there; create the directory or point RIVET_STATE_URL at one that exists",
+                    db_path.display()
+                )
+            },
             e,
         )
     })?;
@@ -281,6 +288,12 @@ fn refuse_a_state_left_behind(beside: &std::path::Path, target: &std::path::Path
     )
 }
 
+/// Whether the directory a SQLite state file lives in exists.
+fn state_dir_exists(path: &std::path::Path) -> bool {
+    path.parent()
+        .is_some_and(|d| d.as_os_str().is_empty() || d.is_dir())
+}
+
 /// The value of `RIVET_STATE_URL`, when it is set.
 pub(crate) fn state_url_var() -> Option<crate::secret::Secret> {
     std::env::var("RIVET_STATE_URL").ok().map(Into::into)
@@ -342,10 +355,19 @@ impl StateStore {
         Self::open_sqlite(config_path)
     }
 
-    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet is `None` and is not created.
+    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created.
     pub fn open_if_present(config_path: &str) -> Result<Option<Self>> {
-        if !Self::names_a_server() && !Self::state_db_path(config_path).exists() {
-            return Ok(None);
+        if !Self::names_a_server() {
+            let path = Self::state_db_path(config_path);
+            if !path.exists()
+                && seeded!(
+                    "setup-green-over-dead-state-sqlite",
+                    true,
+                    state_dir_exists(&path)
+                )
+            {
+                return Ok(None);
+            }
         }
         Self::open(config_path).map(Some)
     }
@@ -415,10 +437,7 @@ impl StateStore {
                     path.display()
                 );
             }
-        } else if !path
-            .parent()
-            .is_some_and(|d| d.as_os_str().is_empty() || d.is_dir())
-        {
+        } else if !state_dir_exists(&path) {
             crate::rivet_bail!(
                 crate::error::codes::STATE_BACKEND_FAILED,
                 "state(sqlite): the directory of `{}` does not exist, so no state can be kept there",
@@ -705,7 +724,7 @@ mod empty_state_path_guard {
 
 #[cfg(test)]
 mod tests {
-    /// A reader's open creates no SQLite file, returns `None` while none exists, and opens the one that does.
+    /// A reader's open creates no SQLite file, returns `None` while none exists in an existing directory, refuses a missing directory, and opens the file that does exist.
     #[test]
     fn open_if_present_creates_nothing_and_opens_what_exists() {
         let dir = tempfile::tempdir().unwrap();
@@ -716,6 +735,21 @@ mod tests {
         assert!(!dir.path().join(".rivet_state.db").exists());
         StateStore::open(cfg).unwrap();
         assert!(StateStore::open_if_present(cfg).unwrap().is_some());
+
+        let gone = dir.path().join("missing").join("c.yaml");
+        let err = StateStore::open_if_present(gone.to_str().unwrap())
+            .err()
+            .expect("a state in a directory that does not exist is refused, not absent");
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_STATE_NOT_WRITABLE"),
+            "{err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("its directory does not exist"),
+            "{err:#}"
+        );
+        assert!(!dir.path().join("missing").exists());
     }
 
     /// Round-10 mutants: the NOTADB `||` in the migrate-lock error split was un-graded.

@@ -435,7 +435,10 @@ seeds:
         cells: [check_doctor_and_init_refuse_a_state_that_does_not_answer]
       sqlite-state:
         switch: setup-green-over-dead-state-sqlite
-        cells: ["lib:a_sqlite_probe_names_the_file_and_refuses_what_it_cannot_read"]
+        cells:
+          - check_doctor_and_init_refuse_a_state_that_does_not_answer
+          - "lib:a_sqlite_probe_names_the_file_and_refuses_what_it_cannot_read"
+          - "lib:open_if_present_creates_nothing_and_opens_what_exists"
   - name: remote-pg-state-plaintext-refused
     class: "a PostgreSQL state on a non-loopback host without TLS cannot be used: `?sslmode=disable` in RIVET_STATE_URL is ignored and every command is refused through the source TLS gate (`source.tls`, RIVET_STATE_BACKEND_FAILED, exit 1)"
     history: "client simulation on 0.32.0, 2026-10-18 (D1): postgres:16 without ssl as the shared state; measured on main 8afde974: both URLs refused RIVET_STATE_BACKEND_FAILED exit 1"
