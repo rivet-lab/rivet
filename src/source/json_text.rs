@@ -206,7 +206,10 @@ mod tests {
     use proptest::prelude::*;
 
     fn serde_says(text: &str) -> bool {
-        serde_json::from_str::<serde_json::Value>(text).is_ok()
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(_) => true,
+            Err(e) => e.to_string().starts_with("number out of range"),
+        }
     }
 
     #[test]
