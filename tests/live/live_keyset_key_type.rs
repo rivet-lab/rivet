@@ -866,6 +866,15 @@ fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_mysql()
     );
 }
 
+/// A text key of row `i` that reads as a date before year 1: signed 2 BC for the first twenty rows, then year 0000.
+fn date_shaped_text(i: i64) -> String {
+    let (year, n) = match i <= 20 {
+        true => ("-0001", i),
+        false => ("0000", i - 20),
+    };
+    format!("{year}-{:02}-{:02}", 1 + (n - 1) / 28, 1 + (n - 1) % 28)
+}
+
 /// The PostgreSQL key types the cursor reads.
 fn pg_cursor_keys() -> Vec<KeyKind> {
     vec![
@@ -880,6 +889,11 @@ fn pg_cursor_keys() -> Vec<KeyKind> {
         ("PostgreSQL date", "DATE", |i| {
             format!("DATE '2024-01-01' + {i}")
         }),
+        (
+            "PostgreSQL text shaped like BC and year-0000 dates",
+            "TEXT",
+            |i| format!("'{}'", date_shaped_text(i)),
+        ),
         ("PostgreSQL uuid", "UUID", |i| {
             format!("('00000000-0000-0000-0000-' || lpad(to_hex({i}), 12, '0'))::uuid")
         }),
@@ -952,6 +966,11 @@ fn oracle_cursor_keys() -> Vec<KeyKind> {
         ("Oracle DATE", "DATE", |i| {
             format!("DATE '2024-01-01' + {i}")
         }),
+        (
+            "Oracle VARCHAR2(40) shaped like BC timestamps",
+            "VARCHAR2(40)",
+            |i| format!("'{}T00:00:00.000000'", date_shaped_text(i)),
+        ),
         ("Oracle DATE across BC", "DATE", |i| {
             format!("TO_DATE('-0003-01-01', 'SYYYY-MM-DD') + {i} * 120")
         }),
@@ -966,11 +985,27 @@ fn oracle_cursor_keys() -> Vec<KeyKind> {
     ]
 }
 
+/// The Oracle date and timestamp keys read as the text `columns: {K: string}` delivers them.
+#[cfg(feature = "oracle")]
+fn oracle_string_override_keys() -> Vec<KeyKind> {
+    oracle_cursor_keys()
+        .into_iter()
+        .filter(|(label, ..)| label.contains("DATE") || label.contains("TIMESTAMP(6)"))
+        .filter(|(label, ..)| !label.contains("VARCHAR2"))
+        .collect()
+}
+
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle() {
     key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Oracle, &oracle_cursor_keys());
+    key_types_deliver_the_seeded_ids_over(
+        SqlEngine::Oracle,
+        &oracle_string_override_keys(),
+        12,
+        &["columns: {K: string}"],
+    );
 }
 
 #[cfg(feature = "oracle")]
@@ -982,6 +1017,12 @@ fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle(
         &oracle_cursor_keys(),
         40,
         &["parallel: 3"],
+    );
+    key_types_deliver_the_seeded_ids_over(
+        SqlEngine::Oracle,
+        &oracle_string_override_keys(),
+        40,
+        &["parallel: 3", "columns: {K: string}"],
     );
 }
 

@@ -8285,21 +8285,43 @@ seeds:
       oracle:
         na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"
   - name: keyset-far-year-seek-literal
-    class: "a keyset, range-chunk or incremental seek value that is a BC or past-9999 date or timestamp is inlined as the astronomical text rivet rendered, which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
-    history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed by pg_seek_text and oracle_seek_text at the one seam inline_literal and cursor_rhs share"
+    class: "a keyset, range-chunk or incremental cursor value of a date or timestamp key before year 1 is rendered as chrono's astronomical text, which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
+    history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed where the cursor value is rendered from the Arrow type (render_cursor_value), in the form the source engine parses"
     scope: source
     switch: keyset-far-year-seek-literal
     engines:
       postgres:
-        cells: ["lib:far_year_seek_values_take_each_engines_own_form"]
+        cells: ["lib:a_bc_date_key_renders_in_the_form_its_engine_parses"]
       oracle:
         cells:
           - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
           - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
-          - "lib:far_year_seek_values_take_each_engines_own_form"
+          - "lib:a_bc_date_key_renders_in_the_form_its_engine_parses"
       mysql:
-        na: "MySQL holds no BC year and its seek literal is a bound parameter the server converts; the patched arms (PostgreSQL, Oracle) do not run, and the neighbour keys stay byte-identical (lib:seek_values_next_to_a_far_year_are_unchanged)"
+        na: "MySQL holds no BC year, so the patched arms (PostgreSQL, Oracle) do not run; its dates stay chrono text (lib:dates_next_to_year_one_render_as_they_did)"
       mssql:
         na: "SQL Server date types start at 0001-01-01, so no BC value exists; the patched arms (PostgreSQL, Oracle) do not run"
       mongo:
-        na: "MongoDB keyset paging is not a SQL path; inline_literal is unreachable for it"
+        na: "MongoDB keyset paging is not a SQL path; no cursor value is rendered from an Arrow date for it"
+  - name: keyset-text-key-read-as-date
+    class: "a text key whose values look like BC or year-0000 dates is re-spelled as the date the engine would hold, so the seek value is not the key the page ended on and rows are skipped or the page fails"
+    history: "2026-12-02, #1241: the first fix rewrote seek values by their text shape, so a PostgreSQL text key `-0001-04-26` lost rows with exit 0 and an Oracle VARCHAR2 key failed with ORA-01841; the cursor value is now decided by the Arrow type, and a Utf8 key is the text the source returned"
+    scope: source
+    switch: keyset-text-key-read-as-date
+    engines:
+      postgres:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres
+          - "lib:a_text_key_that_reads_as_a_date_renders_verbatim"
+      oracle:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
+          - "lib:a_text_key_that_reads_as_a_date_renders_verbatim"
+      mysql:
+        na: "MySQL holds no BC year, so the seeded rewrite is the identity there (bc_year_text returns None); the text stays verbatim (lib:a_text_key_that_reads_as_a_date_renders_verbatim)"
+      mssql:
+        na: "SQL Server holds no BC year, so the seeded rewrite is the identity there; the text stays verbatim (lib:a_text_key_that_reads_as_a_date_renders_verbatim)"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path; no cursor value is rendered from an Arrow string for it"

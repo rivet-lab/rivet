@@ -7,14 +7,18 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
+use chrono::Datelike;
+
+use crate::config::SourceType;
 
 /// Return the last row's value of `cursor_column` as a normalized string.
 pub(crate) fn extract_last_cursor_value(
     batch: &RecordBatch,
     cursor_column: &str,
     schema: &SchemaRef,
+    source: SourceType,
 ) -> Option<String> {
-    extract_cursor_value_at(batch, cursor_column, schema, true)
+    extract_cursor_value_at(batch, cursor_column, schema, true, source)
 }
 
 /// First NON-NULL cursor value of the batch.
@@ -22,14 +26,15 @@ pub(crate) fn extract_first_cursor_value(
     batch: &RecordBatch,
     cursor_column: &str,
     schema: &SchemaRef,
+    source: SourceType,
 ) -> Option<String> {
     seeded!(
         "first-cursor-value-is-a-constant",
         {
-            let _ = extract_cursor_value_at(batch, cursor_column, schema, false);
+            let _ = extract_cursor_value_at(batch, cursor_column, schema, false, source);
             Some("xyzzy".into())
         },
-        extract_cursor_value_at(batch, cursor_column, schema, false)
+        extract_cursor_value_at(batch, cursor_column, schema, false, source)
     )
 }
 
@@ -38,6 +43,7 @@ fn extract_cursor_value_at(
     cursor_column: &str,
     schema: &SchemaRef,
     from_end: bool,
+    source: SourceType,
 ) -> Option<String> {
     let col_idx = schema.index_of(cursor_column).ok()?;
     let array = batch.column(col_idx);
@@ -47,7 +53,7 @@ fn extract_cursor_value_at(
     } else {
         (0..batch.num_rows()).find(|&i| !array.is_null(i))?
     };
-    render_cursor_value(array, last_row)
+    render_cursor_value(array, last_row, source)
 }
 
 /// The last (or first) row's composite key as a JSON array of its column values; `None` when any is unreadable.
@@ -56,6 +62,7 @@ pub(crate) fn extract_key_tuple(
     columns: &[&str],
     schema: &SchemaRef,
     from_end: bool,
+    source: SourceType,
 ) -> Option<String> {
     let row = if from_end {
         batch.num_rows().checked_sub(1)?
@@ -66,14 +73,64 @@ pub(crate) fn extract_key_tuple(
         .iter()
         .map(|c| {
             let array = batch.column(schema.index_of(c).ok()?);
-            (!array.is_null(row)).then(|| render_cursor_value(array, row))?
+            (!array.is_null(row)).then(|| render_cursor_value(array, row, source))?
         })
         .collect::<Option<Vec<String>>>()?;
     serde_json::to_string(&values).ok()
 }
 
-/// The value at `last_row` of a cursor-typed array as a normalized string; `None` for an unsupported type.
-fn render_cursor_value(array: &arrow::array::ArrayRef, last_row: usize) -> Option<String> {
+/// The year of a date or timestamp before year 1, in the text `source` reads back; `None` for a year from 1 or an engine that holds no such date.
+fn bc_year_text(
+    source: SourceType,
+    date: chrono::NaiveDate,
+    clock: Option<&str>,
+) -> Option<String> {
+    if date.year() > 0 {
+        return None;
+    }
+    let (y, m, d) = (1 - date.year(), date.month(), date.day());
+    match (source, clock) {
+        (SourceType::Postgres, None) => Some(format!("{y:04}-{m:02}-{d:02} BC")),
+        (SourceType::Postgres, Some(c)) => Some(format!("{y:04}-{m:02}-{d:02} {c} BC")),
+        (SourceType::Oracle, None) => Some(format!("-{y:04}-{m:02}-{d:02}")),
+        (SourceType::Oracle, Some(c)) => Some(format!("-{y:04}-{m:02}-{d:02}T{c}")),
+        _ => None,
+    }
+}
+
+/// A date or timestamp of `dt` as text: the engine's own BC form before year 1, chrono's ISO text otherwise.
+fn instant_text(source: SourceType, dt: chrono::NaiveDateTime, fraction_digits: u8) -> String {
+    let clock = match fraction_digits {
+        9 => dt.format("%H:%M:%S%.9f"),
+        _ => dt.format("%H:%M:%S%.6f"),
+    }
+    .to_string();
+    seeded!(
+        "keyset-far-year-seek-literal",
+        None,
+        bc_year_text(source, dt.date(), Some(&clock))
+    )
+    .unwrap_or_else(|| format!("{}T{clock}", dt.date()))
+}
+
+/// The seeded defect: a text key that reads as a date is re-spelled as the date the engine would hold.
+#[cfg(feature = "seeded")]
+fn utf8_read_as_date(source: SourceType, text: &str) -> String {
+    let parsed = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+        .map(|dt| (dt.date(), Some(dt.format("%H:%M:%S%.6f").to_string())))
+        .or_else(|_| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map(|date| (date, None)));
+    parsed
+        .ok()
+        .and_then(|(date, clock)| bc_year_text(source, date, clock.as_deref()))
+        .unwrap_or_else(|| text.to_string())
+}
+
+/// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
+fn render_cursor_value(
+    array: &arrow::array::ArrayRef,
+    last_row: usize,
+    source: SourceType,
+) -> Option<String> {
     match array.data_type() {
         DataType::Int16 => Some(
             array
@@ -123,13 +180,17 @@ fn render_cursor_value(array: &arrow::array::ArrayRef, last_row: usize) -> Optio
                 .downcast_ref::<arrow::array::Decimal128Array>()?
                 .value_as_string(last_row),
         ),
-        DataType::Utf8 => Some(
-            array
+        DataType::Utf8 => {
+            let text = array
                 .as_any()
                 .downcast_ref::<StringArray>()?
-                .value(last_row)
-                .to_string(),
-        ),
+                .value(last_row);
+            Some(seeded!(
+                "keyset-text-key-read-as-date",
+                utf8_read_as_date(source, text),
+                text.to_string()
+            ))
+        }
         DataType::Timestamp(TimeUnit::Microsecond, _) => {
             let micros = array
                 .as_any()
@@ -138,7 +199,7 @@ fn render_cursor_value(array: &arrow::array::ArrayRef, last_row: usize) -> Optio
             let secs = micros.div_euclid(1_000_000);
             let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
-            Some(dt.format("%Y-%m-%dT%H:%M:%S%.6f").to_string())
+            Some(instant_text(source, dt.naive_utc(), 6))
         }
         DataType::Timestamp(TimeUnit::Nanosecond, _) => {
             let nanos = array
@@ -148,7 +209,7 @@ fn render_cursor_value(array: &arrow::array::ArrayRef, last_row: usize) -> Optio
             let secs = nanos.div_euclid(1_000_000_000);
             let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
-            Some(dt.format("%Y-%m-%dT%H:%M:%S%.9f").to_string())
+            Some(instant_text(source, dt.naive_utc(), 9))
         }
         DataType::Date32 => {
             let days = array
@@ -157,7 +218,14 @@ fn render_cursor_value(array: &arrow::array::ArrayRef, last_row: usize) -> Optio
                 .value(last_row);
             let date =
                 chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
-            Some(date.to_string())
+            Some(
+                seeded!(
+                    "keyset-far-year-seek-literal",
+                    None,
+                    bc_year_text(source, date, None)
+                )
+                .unwrap_or_else(|| date.to_string()),
+            )
         }
         DataType::FixedSizeBinary(16) => {
             let bytes = array
@@ -225,7 +293,7 @@ mod tests {
             let array = new_null_array(&data_type, 1);
             assert_eq!(
                 cursor_renders(&data_type),
-                render_cursor_value(&array, 0).is_some(),
+                render_cursor_value(&array, 0, SourceType::Mysql).is_some(),
                 "{rivet_type:?} lands as {data_type:?}"
             );
         }
@@ -247,11 +315,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_key_tuple(&batch, &["id", "kind"], &schema, true),
+            extract_key_tuple(&batch, &["id", "kind"], &schema, true, SourceType::Mysql),
             Some(r#"["2","z"]"#.into())
         );
         assert_eq!(
-            extract_key_tuple(&batch, &["id", "kind"], &schema, false),
+            extract_key_tuple(&batch, &["id", "kind"], &schema, false, SourceType::Mysql),
             Some(r#"["1","a\"b"]"#.into())
         );
         let nulls = RecordBatch::try_new(
@@ -263,15 +331,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_key_tuple(&nulls, &["id", "kind"], &schema, true),
+            extract_key_tuple(&nulls, &["id", "kind"], &schema, true, SourceType::Mysql),
             None
         );
         assert_eq!(
-            extract_key_tuple(&batch.slice(0, 0), &["id", "kind"], &schema, true),
+            extract_key_tuple(
+                &batch.slice(0, 0),
+                &["id", "kind"],
+                &schema,
+                true,
+                SourceType::Mysql
+            ),
             None
         );
         assert_eq!(
-            extract_key_tuple(&batch.slice(0, 0), &["id", "kind"], &schema, false),
+            extract_key_tuple(
+                &batch.slice(0, 0),
+                &["id", "kind"],
+                &schema,
+                false,
+                SourceType::Mysql
+            ),
             None
         );
     }
@@ -285,7 +365,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("30".into())
         );
     }
@@ -298,7 +378,7 @@ mod tests {
         let arr = Decimal128Array::from(vec![1, big]).with_data_type(dt);
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(arr)]).unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("12345678901234567890123".into())
         );
     }
@@ -312,7 +392,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "k", &schema),
+            extract_last_cursor_value(&batch, "k", &schema, SourceType::Mysql),
             Some("0.10000000149011612".into()),
             "MySQL compares FLOAT with a string as DOUBLE; the bound must equal the widened row"
         );
@@ -327,7 +407,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("200".into())
         );
     }
@@ -341,7 +421,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("3".into())
         );
     }
@@ -356,7 +436,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some(big.to_string())
         );
     }
@@ -373,7 +453,7 @@ mod tests {
             vec![Arc::new(Float64Array::from(vec![1.5, 2.7]))],
         )
         .unwrap();
-        let val = extract_last_cursor_value(&batch, "score", &schema).unwrap();
+        let val = extract_last_cursor_value(&batch, "score", &schema, SourceType::Mysql).unwrap();
         assert!(val.starts_with("2.7"), "got: {val}");
     }
 
@@ -386,7 +466,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "key", &schema),
+            extract_last_cursor_value(&batch, "key", &schema, SourceType::Mysql),
             Some("zzz".into())
         );
     }
@@ -404,7 +484,7 @@ mod tests {
             vec![Arc::new(TimestampMicrosecondArray::from(vec![micros]))],
         )
         .unwrap();
-        let val = extract_last_cursor_value(&batch, "ts", &schema).unwrap();
+        let val = extract_last_cursor_value(&batch, "ts", &schema, SourceType::Mysql).unwrap();
         assert!(
             val.starts_with("2023-11-14T22:13:20"),
             "unexpected ts: {val}"
@@ -424,7 +504,7 @@ mod tests {
             vec![Arc::new(TimestampNanosecondArray::from(vec![nanos]))],
         )
         .unwrap();
-        let val = extract_last_cursor_value(&batch, "ts", &schema).unwrap();
+        let val = extract_last_cursor_value(&batch, "ts", &schema, SourceType::Mysql).unwrap();
         assert_eq!(
             val, "2023-11-14T22:13:20.123456700",
             "ns precision lost: {val}"
@@ -441,9 +521,151 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "d", &schema),
+            extract_last_cursor_value(&batch, "d", &schema, SourceType::Mysql),
             Some("2024-01-01".into())
         );
+    }
+
+    /// Days since 1970-01-01 of the proleptic Gregorian date `y-m-d`.
+    fn days_of(y: i32, m: u32, d: u32) -> i32 {
+        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        (chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap() - epoch).num_days() as i32
+    }
+
+    fn render_date(source: SourceType, days: i32) -> Option<String> {
+        render_cursor_value(&(Arc::new(Date32Array::from(vec![days])) as _), 0, source)
+    }
+
+    fn render_micros(source: SourceType, y: i32, m: u32, d: u32, us: u32) -> Option<String> {
+        let dt = chrono::NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_micro_opt(1, 2, 3, us)
+            .unwrap();
+        let micros = dt.and_utc().timestamp_micros();
+        render_cursor_value(
+            &(Arc::new(TimestampMicrosecondArray::from(vec![micros])) as _),
+            0,
+            source,
+        )
+    }
+
+    fn render_nanos(source: SourceType, y: i32, m: u32, d: u32) -> Option<String> {
+        let dt = chrono::NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_nano_opt(1, 2, 3, 123_456_789)
+            .unwrap();
+        let nanos = dt.and_utc().timestamp_nanos_opt().unwrap();
+        render_cursor_value(
+            &(Arc::new(TimestampNanosecondArray::from(vec![nanos])) as _),
+            0,
+            source,
+        )
+    }
+
+    /// A date or timestamp before year 1 is spelled the way each engine reads it back (Oracle has no year 0, so chrono 0 is -0001).
+    #[test]
+    fn a_bc_date_key_renders_in_the_form_its_engine_parses() {
+        let bc = days_of(-1, 4, 26);
+        let year_zero = days_of(0, 1, 1);
+        assert_eq!(
+            render_date(SourceType::Postgres, bc).unwrap(),
+            "0002-04-26 BC"
+        );
+        assert_eq!(
+            render_date(SourceType::Postgres, year_zero).unwrap(),
+            "0001-01-01 BC"
+        );
+        assert_eq!(render_date(SourceType::Oracle, bc).unwrap(), "-0002-04-26");
+        assert_eq!(
+            render_date(SourceType::Oracle, year_zero).unwrap(),
+            "-0001-01-01"
+        );
+        assert_eq!(
+            render_micros(SourceType::Postgres, -1, 4, 26, 456).unwrap(),
+            "0002-04-26 01:02:03.000456 BC"
+        );
+        assert_eq!(
+            render_micros(SourceType::Oracle, 0, 1, 1, 456).unwrap(),
+            "-0001-01-01T01:02:03.000456"
+        );
+    }
+
+    /// Every other date and timestamp, and a BC one on an engine that holds none, renders exactly as it did before the dialect was a parameter.
+    #[test]
+    fn dates_next_to_year_one_render_as_they_did() {
+        let every = [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ];
+        for source in every {
+            for (y, m, d) in [(1, 1, 1), (1970, 1, 1), (2024, 2, 29), (9999, 12, 31)] {
+                assert_eq!(
+                    render_date(source, days_of(y, m, d)).unwrap(),
+                    chrono::NaiveDate::from_ymd_opt(y, m, d)
+                        .unwrap()
+                        .to_string(),
+                    "{source:?} {y}-{m}-{d}"
+                );
+                assert_eq!(
+                    render_micros(source, y, m, d, 456).unwrap(),
+                    format!("{y:04}-{m:02}-{d:02}T01:02:03.000456"),
+                    "{source:?} {y}-{m}-{d}"
+                );
+            }
+        }
+        for source in every {
+            for (y, m, d) in [(1970, 1, 1), (2024, 2, 29)] {
+                assert_eq!(
+                    render_nanos(source, y, m, d).unwrap(),
+                    format!("{y:04}-{m:02}-{d:02}T01:02:03.123456789"),
+                    "{source:?} {y}-{m}-{d}"
+                );
+            }
+        }
+        for source in [SourceType::Mysql, SourceType::Mssql] {
+            assert_eq!(
+                render_date(source, days_of(-1, 4, 26)).unwrap(),
+                "-0001-04-26"
+            );
+            assert_eq!(render_date(source, days_of(0, 1, 1)).unwrap(), "0000-01-01");
+            assert_eq!(
+                render_micros(source, -1, 4, 26, 456).unwrap(),
+                "-0001-04-26T01:02:03.000456"
+            );
+        }
+    }
+
+    /// A text key is delivered byte for byte on every engine, whatever it looks like.
+    #[test]
+    fn a_text_key_that_reads_as_a_date_renders_verbatim() {
+        let texts = [
+            "-0001-04-26",
+            "0000-01-01",
+            "-0001-04-26T00:00:00.000000",
+            "0000-01-01T00:00:00.000000",
+            "0002-04-26 BC",
+            "2024-01-01",
+            "abc",
+            "O'Brien",
+            "",
+        ];
+        for source in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for text in texts {
+                let array: arrow::array::ArrayRef = Arc::new(StringArray::from(vec![text]));
+                assert_eq!(
+                    render_cursor_value(&array, 0, source).as_deref(),
+                    Some(text),
+                    "{source:?} {text:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -458,7 +680,7 @@ mod tests {
         let arr = FixedSizeBinaryArray::try_from_iter(std::iter::once(bytes.to_vec())).unwrap();
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(arr)]).unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("00000000-0000-0000-0000-00000000000a".into())
         );
     }
@@ -475,7 +697,10 @@ mod tests {
             FixedSizeBinaryArray::try_from_iter(std::iter::once(vec![1u8, 2, 3, 4, 5, 6, 7, 8]))
                 .unwrap();
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(arr)]).unwrap();
-        assert_eq!(extract_last_cursor_value(&batch, "id", &schema), None);
+        assert_eq!(
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
+            None
+        );
     }
 
     /// A NULL in the last row must not hide the value above it.
@@ -488,7 +713,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("1".to_string())
         );
     }
@@ -509,7 +734,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "id", &schema),
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("7".to_string())
         );
     }
@@ -523,7 +748,10 @@ mod tests {
             vec![Arc::new(Int64Array::from(vec![None, None]))],
         )
         .unwrap();
-        assert_eq!(extract_last_cursor_value(&batch, "id", &schema), None);
+        assert_eq!(
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
+            None
+        );
     }
 
     #[test]
@@ -532,7 +760,7 @@ mod tests {
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1]))])
             .unwrap();
         assert_eq!(
-            extract_last_cursor_value(&batch, "nonexistent", &schema),
+            extract_last_cursor_value(&batch, "nonexistent", &schema, SourceType::Mysql),
             None
         );
     }
@@ -545,7 +773,10 @@ mod tests {
             vec![Arc::new(Int64Array::from(Vec::<i64>::new()))],
         )
         .unwrap();
-        assert_eq!(extract_last_cursor_value(&batch, "id", &schema), None);
+        assert_eq!(
+            extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
+            None
+        );
     }
 
     #[test]
@@ -560,7 +791,10 @@ mod tests {
             vec![Arc::new(BinaryArray::from(vec![b"hello".as_slice()]))],
         )
         .unwrap();
-        assert_eq!(extract_last_cursor_value(&batch, "bin", &schema), None);
+        assert_eq!(
+            extract_last_cursor_value(&batch, "bin", &schema, SourceType::Mysql),
+            None
+        );
     }
 
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
@@ -568,7 +802,6 @@ mod tests {
     /// Every type the keyset seam admits has a cursor arm; the renderable types it still refuses are named.
     #[test]
     fn a_key_the_seam_admits_is_a_key_the_cursor_renders() {
-        use crate::config::SourceType;
         use crate::source::keyset_key::{KeyShape, keyset_key_refusal};
         use crate::types::RivetType;
         let renderable_but_refused = |source: SourceType, t: &RivetType| match t {
@@ -592,7 +825,7 @@ mod tests {
                 let m = mapping_of(t.clone());
                 let rendered = m.arrow_type.as_ref().and_then(|dt| {
                     let array = arrow::array::new_null_array(dt, 1);
-                    render_cursor_value(&array, 0)
+                    render_cursor_value(&array, 0, source)
                 });
                 match keyset_key_refusal(source, &m, None, KeyShape::Single) {
                     None => assert!(
