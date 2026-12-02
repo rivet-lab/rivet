@@ -21,7 +21,6 @@ pub(crate) enum Expect {
     RefusedByType,
     Json,
     ValueRefused,
-    ValueRefusedOnBatch,
 }
 
 pub(crate) struct Case {
@@ -100,12 +99,22 @@ pub(crate) const CASES: &[Case] = &[
     c(Mysql, "time", "TIME", "'03:04:05'", Refused),
     c(Mysql, "enum", "ENUM('a','b')", "'a'", ValueRefused),
     c(Mysql, "set", "SET('a','b')", "'a,b'", ValueRefused),
-    c(Mysql, "binary", "BINARY(4)", "X'01020304'", ValueRefused),
-    c(Mysql, "bit", "BIT(8)", "b'101'", ValueRefusedOnBatch),
     c(Mysql, "char", "CHAR(8)", "'abc'", ValueRefused),
     c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
-    c(Mysql, "blob json", "BLOB", "X'7B2261223A317D'", Json),
+    c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJsonCdcSplit),
+    c(Mysql, "bit8", "BIT(8)", "b'00000101'", NeverJsonCdcSplit),
+    c(Mysql, "bit64", "BIT(64)", "b'101'", NeverJsonCdcSplit),
+    c(Mysql, "binary", "BINARY(4)", "X'01020304'", NeverJson),
+    c(Mysql, "varbinary", "VARBINARY(8)", "X'01020304'", NeverJson),
+    c(Mysql, "tinyblob", "TINYBLOB", "X'01020304'", NeverJson),
+    c(Mysql, "blob", "BLOB", "X'7B2261223A317D'", NeverJson),
+    c(Mysql, "mediumblob", "MEDIUMBLOB", "X'01020304'", NeverJson),
+    c(Mysql, "longblob", "LONGBLOB", "X'01020304'", NeverJson),
+    c(Mysql, "varchar json", "VARCHAR(64)", "'{\"a\":1}'", Json),
+    c(Mysql, "text json", "TEXT", "'{\"a\":1}'", Json),
+    c(Mysql, "longtext json", "LONGTEXT", "'{\"a\":1}'", Json),
+    c(Mysql, "json", "JSON", "'{\"a\":1}'", Json),
     c(Mysql, "tinyint1", "TINYINT(1)", "1", Json),
     c(Mysql, "int", "INT", "7", Json),
     c(Mysql, "decimal", "DECIMAL(10,2)", "12.50", Json),
@@ -228,14 +237,6 @@ pub(crate) const CASES: &[Case] = &[
         "INTERVAL '1 02:03:04' DAY TO SECOND",
         NeverJson,
     ),
-    c(Oracle, "raw", "RAW(16)", "HEXTORAW('0102')", ValueRefused),
-    c(
-        Oracle,
-        "blob",
-        "BLOB",
-        "UTL_RAW.CAST_TO_RAW('{\"a\":1}')",
-        ValueRefused,
-    ),
     c(
         Oracle,
         "xmltype",
@@ -246,6 +247,20 @@ pub(crate) const CASES: &[Case] = &[
     c(Oracle, "number", "NUMBER(10,2)", "12.5", Json),
     c(Oracle, "integer", "NUMBER(10)", "7", Json),
     c(Oracle, "binary_double", "BINARY_DOUBLE", "1.5", Json),
+    c(
+        Oracle,
+        "raw",
+        "RAW(8)",
+        "HEXTORAW('0102')",
+        NeverJsonCdcSplit,
+    ),
+    c(
+        Oracle,
+        "blob",
+        "BLOB",
+        "TO_BLOB(HEXTORAW('0102'))",
+        NeverJson,
+    ),
     c(Oracle, "clob json", "CLOB", "'{\"a\":1}'", Json),
     c(Oracle, "varchar2 json", "VARCHAR2(64)", "'{\"a\":1}'", Json),
 ];
@@ -406,7 +421,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         );
         let want = match case.expect {
             Json => DELIVERED.to_string(),
-            ValueRefused | ValueRefusedOnBatch => VALUE_REFUSED.to_string(),
+            ValueRefused => VALUE_REFUSED.to_string(),
             _ => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
@@ -415,7 +430,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             }
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused | RefusedByType => !said.contains(&remedy),
-            Json | ValueRefused | ValueRefusedOnBatch => true,
+            Json | ValueRefused => true,
         };
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
@@ -579,7 +594,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         let (line, said) = stream_outcome(case);
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
-            Json | ValueRefusedOnBatch => (DELIVERED.to_string(), true),
+            Json => (DELIVERED.to_string(), true),
             ValueRefused => (VALUE_REFUSED.to_string(), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
             NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {

@@ -7759,6 +7759,19 @@ seeds:
       clickhouse:
         cells: ["lib:an_echoed_basic_credential_is_not_printed", "lib:a_registered_value_is_masked_in_its_base64_at_every_alignment"]
 
+  - name: url-userinfo-password-not-registered
+    class: "a Secret that holds a URL registers neither the password of its userinfo as written nor percent-decoded, so the Basic Authorization header an HTTP client builds from that userinfo (base64 of user:decoded-password) that a ClickHouse endpoint echoes in its 401 body reaches stderr and --summary-output verbatim"
+    history: "gate hosted half run 46625091982 on 322f389c, 2026-12-01: no_secret_in_output postgres/load load:url-userinfo staged-hostile FAIL LEAK on stderr and --summary-output, after the base64 forms of a registered password shipped in 1e877c32"
+    scope: target
+    switch: url-userinfo-password-not-registered
+    engines:
+      bigquery:
+        na: "BigQuery authenticates with a Bearer token and takes no URL userinfo, so no request carries a userinfo password"
+      snowflake:
+        na: "Snowflake authenticates with a Bearer JWT and takes no URL userinfo, so no request carries a userinfo password"
+      clickhouse:
+        cells: ["lib:a_url_userinfo_password_is_masked_in_the_basic_header_it_becomes", "lib:every_scheme_registers_the_decoded_password_of_its_userinfo"]
+
   - name: registered-anchor-masked
     class: "a registered credential equal to a scanner anchor (a URL scheme such as `postgres`, a key such as `signature` or `db.password`) is masked before the URL, keyword and query scanners run, so the anchor becomes `***` (or, for a percent-encoded key or a value straddling the anchor, is cut) and the scanner leaves ANOTHER credential after it in clear"
     history: "independent verifier on PR 1146 head cd495ddb, 2026-11-21: registered `postgres` printed `***://rivet:StatePw1146x@db...` where main printed `postgres://REDACTED@...`; same for `signature` and `db.password`"
@@ -7840,6 +7853,22 @@ seeds:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+  - name: json-override-over-bytes-read
+    class: "the MySQL and Oracle override tables list `json` as a readable target of a bit, a binary, a varbinary, a blob, a RAW and a BLOB, so `check` and `run` accept a `columns: {c: json}` override over a column that delivers raw bytes or a bit pattern and write a Parquet column of non-JSON text (a MySQL `bit` is one raw byte on batch and `5` on the stream, a binary is its bytes, an Oracle RAW and LONG RAW and BLOB are hex on batch)"
+    history: "2026-11-30: owner order, fix by classes, after the SQL Server xml, UDT and sql_variant refusal (#1291): a json override over MySQL bit, binary, varbinary and the blob family and over Oracle RAW and BLOB was accepted by check and run and delivered non-JSON text"
+    scope: source
+    switch: json-override-over-bytes-read
+    engines:
+      postgres:
+        na: "PostgreSQL bytea is refused under json by its own reader of the override table; the switch sits in the MySQL and Oracle readers"
+      mysql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql]
+      mssql:
+        na: "SQL Server varbinary, binary, image and bit are refused under json by its own reader; the switch sits in the MySQL and Oracle readers"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
   - name: mssql-opaque-text-json-read
     class: "the SQL Server table lists `json` as a readable target of `xml`, a CLR UDT (`geometry`, `geography`, `hierarchyid`) and `sql_variant`, which share the string kind with `nvarchar`, so `check` and `run` accept a `columns: {c: json}` override whose text is XML, the hex of serialized bytes or the text of any base type, on batch and on both CDC legs, and write a Parquet JSON column no receiver can read"
     history: "2026-11-30: a json override over SQL Server xml, geometry, geography, hierarchyid and sql_variant was accepted by check and run and delivered non-JSON text (xml `<a>1</a>`, a UDT as hex, a sql_variant date as `1999-01-02`); v0.33.0 refused only an xml column holding a non-NULL value and delivered the UDTs and sql_variant under json; the table now refuses all three by the native type, a new stop in 0.34"
@@ -7889,7 +7918,7 @@ seeds:
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
   - name: json-override-skips-bytes-routing
-    class: "a json override over a PostgreSQL bytea column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
+    class: "a json override over a bytea, a binary or varbinary or a MySQL bit column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
     history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
     scope: source
     switch: json-override-skips-bytes-routing
@@ -7897,13 +7926,13 @@ seeds:
       postgres:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
       mysql:
-        na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
       mssql:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
       mongo:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
-        na: "Oracle reads RAW and BLOB under json, so the routed pair is delivered and the unrouted one is the same"
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
@@ -7913,13 +7942,13 @@ seeds:
       postgres:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
       mysql:
-        na: "text over a MySQL date, datetime or timestamp is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
       mssql:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
       mongo:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
-        na: "text over an Oracle DATE or TIMESTAMP* is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement and the gate grades no split by it (a column check reports exact that a run refuses by a value is a split, known-red or fixed)"

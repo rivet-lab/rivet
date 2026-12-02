@@ -817,6 +817,10 @@ fn mysql_run_export(
 }
 
 impl super::Source for MysqlSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Mysql)
+    }
+
     fn introspect_for_chunking(
         &mut self,
         qualified_table: &str,
