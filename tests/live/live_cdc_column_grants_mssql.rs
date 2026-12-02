@@ -71,7 +71,6 @@ fn seeded_table(label: &str) -> String {
 
 /// Capture instance `ci` of `dbo.table` over `columns` (`None`: every column), with no gating role.
 fn capture(table: &str, ci: &str, columns: Option<&str>) {
-    enable_cdc_db();
     let list = columns
         .map(|c| format!(", @captured_column_list = N'{c}'"))
         .unwrap_or_default();
