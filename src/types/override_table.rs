@@ -314,7 +314,10 @@ pub(crate) fn override_is_read(
         "json-override-over-never-json-read",
         t == Json && is_never_json(s),
         false
-    ) || seeded!(
+    ) {
+        return true;
+    }
+    if seeded!(
         "json-override-over-bytes-read",
         t == Json && is_never_json_bytes(engine, native, src),
         false
