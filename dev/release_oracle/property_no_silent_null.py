@@ -181,8 +181,8 @@ def server_text_graded(engine: str, delivery: str) -> bool:
 
 
 def server_text_of(url: str, table: str, column: str, n_rows: int) -> list[str | None] | None:
-    """The source's own output text of each seeded value by id (PostgreSQL `format('%s')`, which keeps an inet's host form where `::text` adds `/32`; NULL is read through `::text`, since a composite's `IS NULL` is true for ROW(NULL,NULL)), the expectation of a column delivered as server text; None when unreadable."""
-    p = cdc._psql(url, "-Atc", f"SELECT id, {column}::text IS NULL, format('%s', {column}) FROM {table} ORDER BY id")
+    """The source's own output text of each seeded value by id (PostgreSQL `format('%s')`, with NULL read through `num_nonnulls`, so a composite ROW(NULL,NULL) is its text and an inet keeps its host form); None when unreadable."""
+    p = cdc._psql(url, "-Atc", f"SELECT id, num_nonnulls({column}) = 0, format('%s', {column}) FROM {table} ORDER BY id")
     rows = [line.split("|", 2) for line in p.out.splitlines() if line.strip()] if p.ok else []
     if len(rows) != n_rows or any(len(r) != 3 for r in rows):
         return None
@@ -1458,7 +1458,7 @@ def server_text_self_test() -> None:
     finally:
         cdc._psql = real
     assert got == ["(,)", None], got
-    assert "c::text IS NULL" in sent[0] and "c IS NULL" not in sent[0].replace("c::text IS NULL", ""), "a composite ROW(NULL,NULL) is a value: `IS NULL` is true for it, `::text IS NULL` is not"
+    assert "num_nonnulls(c) = 0" in sent[0] and "::text" not in sent[0] and "c IS NULL" not in sent[0], "a composite ROW(NULL,NULL) is a value: `IS NULL` is true for it and `::text` would extend an inet with a host mask"
 
 
 def self_test() -> None:
