@@ -205,10 +205,29 @@ mod tests {
     use super::is_json_text;
     use proptest::prelude::*;
 
+    /// serde_json's verdict with a number past f64 read as the number it is: the error stops serde at the number and hides what follows.
     fn serde_says(text: &str) -> bool {
-        match serde_json::from_str::<serde_json::Value>(text) {
-            Ok(_) => true,
-            Err(e) => e.to_string().starts_with("number out of range"),
+        let mut t = text.to_string();
+        loop {
+            let Err(e) = serde_json::from_str::<serde_json::Value>(&t) else {
+                return true;
+            };
+            if !e.to_string().starts_with("number out of range") {
+                return false;
+            }
+            let line_start: usize = t
+                .split_inclusive('\n')
+                .take(e.line() - 1)
+                .map(str::len)
+                .sum();
+            let mut end = line_start + e.column();
+            while t.as_bytes().get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+            let start = t[..end]
+                .trim_end_matches(|c: char| c.is_ascii_digit() || ".eE+-".contains(c))
+                .len();
+            t.replace_range(start..end, "null");
         }
     }
 
@@ -281,6 +300,18 @@ mod tests {
         assert!(!is_json_text(&deep[1..]));
         assert!(is_json_text("1e999"));
         assert!(is_json_text("[-1e999, 123456789012345678901234567890]"));
+    }
+
+    #[test]
+    fn a_number_past_f64_does_not_hide_the_syntax_error_after_it() {
+        for bad in ["1e5011.5", "1e501{", "[1e999,]", "[1e999 2]", "1e999x"] {
+            assert!(!is_json_text(bad), "{bad:?}");
+            assert!(!serde_says(bad), "{bad:?} (the oracle)");
+        }
+        for ok in ["1e999", "[1e999, -1e999]", "{\"a\":1e5011}\n"] {
+            assert!(is_json_text(ok), "{ok:?}");
+            assert!(serde_says(ok), "{ok:?} (the oracle)");
+        }
     }
 
     fn token() -> impl Strategy<Value = &'static str> {
