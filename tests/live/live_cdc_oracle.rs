@@ -106,14 +106,17 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
     // is on nightly's Linux runner. The DuckDB oracle above already covers the core
     // "an external engine reads the CDC parquet correctly" claim.
     let reachable = std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8123".parse().unwrap(),
+        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
+            .expect("clickhouse address")
+            .next()
+            .expect("clickhouse address"),
         std::time::Duration::from_secs(1),
     )
     .is_ok();
     if reachable {
         let rel = container.trim_start_matches("/work/");
         let cj = clickhouse_run_sql_json(&format!(
-            "SELECT toString(amount) AS amount, toString(n) AS n, meta FROM file('{rel}/*.parquet', 'Parquet') WHERE id = 1"
+            "SELECT toString(amount) AS amount, toString(n) AS n, toString(meta) AS meta FROM file('{rel}/*.parquet', 'Parquet') WHERE id = 1"
         ));
         assert_eq!(
             cj[0]["amount"].as_str().unwrap(),
@@ -286,7 +289,10 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
     ];
 
     let ch_alive = std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:8123".parse().unwrap(),
+        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
+            .expect("clickhouse address")
+            .next()
+            .expect("clickhouse address"),
         std::time::Duration::from_secs(1),
     )
     .is_ok();

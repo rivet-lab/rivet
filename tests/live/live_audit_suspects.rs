@@ -1038,17 +1038,18 @@ fn mssql_batch_decimal_and_uuid_overrides_on_other_wire_types_keep_their_values(
     );
 }
 
-/// A `string` override on a SQL Server int fails naming the column instead of stringifying it.
+/// A `string` override on a SQL Server int delivers the server's text of the value.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn mssql_a_string_override_on_an_int_column_is_refused_by_name() {
-    let said = Rig::mssql_batch(&unique_name("aud_msstr"))
+fn mssql_a_string_override_on_an_int_column_is_delivered_as_the_servers_text() {
+    let rig = Rig::mssql_batch(&unique_name("aud_msstr"))
         .query("SELECT 1 AS id, CAST(7 AS int) AS n")
         .export_line("columns:")
-        .export_line("  n: string")
-        .run_expect_fail();
-    assert!(
-        said.contains("column `n` is int4 (read as int32) and `columns:` declares it string"),
+        .export_line("  n: string");
+    let said = rig.run_ok_capture();
+    assert_eq!(
+        dir_parquet_distinct_strings(&rig.out_dir(), "n"),
+        std::collections::BTreeSet::from(["7".to_string()]),
         "{said}"
     );
 }

@@ -541,6 +541,25 @@ fn snapshot_leg(
     Ok(synth)
 }
 
+/// Refuse a source the capture open of `export` would refuse, asked by `run`, `check`, `plan` and `doctor` through this one function.
+pub(crate) fn refuse_unmet_prerequisites(config: &Config, export: &ExportConfig) -> Result<()> {
+    let cdc = export.cdc.clone().unwrap_or_default();
+    let (tables, _) = cdc_tables(export)?;
+    let url = config.source.resolve_url()?;
+    CdcEngine::from(config.source.source_type).refuse_unmet_prerequisites(
+        url.expose(),
+        config.source.tls.as_ref(),
+        &tables,
+        seeded!(
+            "bounded-standby-refused-after-the-baseline",
+            DrainMode::Continuous,
+            DrainMode::from_until_current(cdc.until_current)
+        ),
+        cdc.capture_instance.as_deref(),
+        config.source.columns_from_grants(),
+    )
+}
+
 /// The baseline legs `run` would execute, read from the destination's `_SUCCESS` marker alone, with no state opened.
 pub(crate) fn pending_snapshot_legs(
     config: &Config,
@@ -646,17 +665,7 @@ pub(super) fn initial_snapshot_pending(
     };
     let (pending_idx, prior) = snapshot_plan(&done_flags, ckpt_resume);
     if writes_before_the_drain(&pending_idx) {
-        engine.refuse_unmet_prerequisites(
-            url.expose(),
-            tls,
-            &tables,
-            seeded!(
-                "bounded-standby-refused-after-the-baseline",
-                DrainMode::Continuous,
-                DrainMode::from_until_current(cdc.until_current)
-            ),
-            config.source.columns_from_grants(),
-        )?;
+        refuse_unmet_prerequisites(config, export)?;
     }
 
     let recipes = crate::config::resolve_backfill(export, &config.exports)

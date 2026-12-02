@@ -296,6 +296,30 @@ scenarios:
     mongo:    { test: doctor_is_not_green_where_the_cdc_run_refuses_a_standalone_mongo }
     oracle:   { test: doctor_is_not_green_where_the_cdc_run_refuses_a_table_without_all_column_logging_oracle }
 
+  - id: check_doctor_run_refuse_a_partial_cdc_row_image
+    what: "`check`, `doctor` and `run` refuse a CDC export whose source writes a partial row image, with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and the same text, before the first write: a server at `binlog_row_image` MINIMAL or NOBLOB (MySQL), a capture instance that does not carry every column of the table (SQL Server); one function (CdcEngine::refuse_unmet_prerequisites) asked by plan_run for check and doctor and by the run before its baseline"
+    postgres: { na: "logical decoding sends the whole row; the prerequisites it asks (wal_level, a standby drain) are graded by doctor_cdc_prerequisite" }
+    mysql:    { test: a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql }
+    mssql:    { test: a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql }
+    mongo:    { na: "a MongoDB change event has no row-image setting" }
+    oracle:   { na: "the redo image is decided by supplemental logging, asked by oracle::cdc::prerequisites and graded by doctor_cdc_prerequisite" }
+
+  - id: check_doctor_run_refuse_a_capture_instance_that_misses_a_column_by_name
+    what: "a SQL Server capture instance is judged against the table by column NAME: a column added after another was dropped leaves the counts equal and the new column uncaptured, and `check`, `doctor` and `run` refuse it with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) like any partial instance, while a drop alone is accepted"
+    postgres: { na: "logical decoding sends the whole row; there is no capture instance" }
+    mysql:    { na: "the binlog row image is a server setting, not a per-table column list" }
+    mssql:    { test: a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql }
+    mongo:    { na: "a MongoDB change event has no capture instance" }
+    oracle:   { na: "supplemental logging is declared per table, not as a column list the table can drift from" }
+
+  - id: doctor_names_a_capture_instance_the_capture_job_has_not_reached
+    what: "`rivet doctor` tells three states of a SQL Server capture instance apart, each with its cause and remedy: an instance `cdc.change_tables` holds that the login may read but whose minimum LSN is still NULL names the capture job and `sp_cdc_start_job` after a bounded wait; an instance the login may not read (outside the gating role or without SELECT on a captured column) says `this login cannot read it` at once with the grants to give; a name the catalog does not hold says `cdc.change_tables has no capture instance with this name` at once with the `sp_cdc_enable_table` hint"
+    postgres: { na: "there is no capture instance catalog; the slot check names an absent slot itself" }
+    mysql:    { na: "there is no capture instance; the binlog is the log" }
+    mssql:    { test: doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql }
+    mongo:    { na: "a MongoDB change stream has no capture instance" }
+    oracle:   { na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites" }
+
   - id: mongo_page_size_remedy
     what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan"
     postgres: { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }

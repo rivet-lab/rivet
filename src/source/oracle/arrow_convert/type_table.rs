@@ -213,17 +213,17 @@ fn table() -> Vec<Case> {
         case(
             "blob",
             of(OraKind::Blob, "blob", 0, 0),
-            "binary | Binary | native | exact | reads string,binary,json,uuid",
+            "binary | Binary | native | exact | reads string,binary,uuid",
         ),
         case(
             "raw",
             of(OraKind::Raw, "raw", 0, 0),
-            "binary | Binary | native | exact | reads string,binary,json,uuid",
+            "binary | Binary | native | exact | reads string,binary,uuid",
         ),
         case(
             "long raw",
             of(OraKind::Raw, "long_raw", 0, 0),
-            "binary | Binary | native | exact | reads string,binary,json,uuid",
+            "binary | Binary | native | exact | reads string,binary,uuid",
         ),
         case(
             "bfile",
