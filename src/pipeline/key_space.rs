@@ -2,7 +2,7 @@
 
 /// The `parts - 1` values that cut `lo..hi` into even steps of the key's own value space; empty when the shape has no such steps.
 pub(crate) fn split(lo: &str, hi: &str, parts: usize) -> Vec<String> {
-    if parts < 2 {
+    if parts < 2 || before_year_one(lo) || before_year_one(hi) {
         return Vec::new();
     }
     ints(lo, hi, parts)
@@ -10,6 +10,17 @@ pub(crate) fn split(lo: &str, hi: &str, parts: usize) -> Vec<String> {
         .or_else(|| uuids(lo, hi, parts))
         .or_else(|| stamps(lo, hi, parts))
         .unwrap_or_else(|| text(lo, hi, parts))
+}
+
+/// True when `s` is the chrono text of a date or timestamp in year 0 or below, which no engine reads back as the year it names.
+pub(crate) fn before_year_one(s: &str) -> bool {
+    seeded!(
+        "keyset-sampler-cuts-bc-range",
+        false,
+        s.strip_prefix('-')
+            .is_some_and(|rest| stamp(rest).is_some())
+            || (s.starts_with("0000-") && stamp(s).is_some())
+    )
 }
 
 /// How a key is read as one ordered integer: its own value, or a uuid's 128 bits without the lowest one.
@@ -274,13 +285,43 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Axis, split};
+    use super::{Axis, before_year_one, split};
 
     const ST: crate::config::SourceType = crate::config::SourceType::Postgres;
 
     /// Owned strings for a comparison.
     fn v(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A range that starts before year 1 is cut nowhere, and the dates next to it are cut as they were.
+    #[test]
+    fn a_date_range_from_before_year_one_is_not_cut() {
+        for lo in [
+            "-0001-08-05",
+            "0000-08-04",
+            "-0001-08-05 01:02:03.456",
+            "-0001-08-24T01:02:03.456789",
+            "-0001-08-05 01:02:03.456+00",
+        ] {
+            assert!(before_year_one(lo), "{lo}");
+            assert_eq!(split(lo, "2024-01-01", 4), Vec::<String>::new(), "{lo}");
+            assert_eq!(split("1990-01-01", lo, 4), Vec::<String>::new(), "{lo}");
+        }
+        for ad in [
+            "0001-01-01",
+            "0001-01-01T00:00:00.000000",
+            "2024-01-01",
+            "-5",
+            "abc",
+        ] {
+            assert!(!before_year_one(ad), "{ad}");
+        }
+        assert_eq!(
+            split("0001-01-01", "0001-01-05", 4),
+            v(&["0001-01-02", "0001-01-03", "0001-01-04"])
+        );
+        assert_eq!(split("-10", "10", 2), v(&["0"]));
     }
 
     #[test]

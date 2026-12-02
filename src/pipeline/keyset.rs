@@ -429,6 +429,27 @@ pub(crate) fn sample_key_boundaries(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
+    let bounds = read_key_boundaries(src, plan, key, parts, int_parts, floor, ceil)?;
+    if bounds.iter().any(|b| super::key_space::before_year_one(b)) {
+        log::warn!(
+            "export '{}': parallel keyset cannot cut a key range at a date before year 1, which no engine reads back from the text of a boundary; the keys stay in one range: data is complete, with fewer workers.",
+            plan.export_name
+        );
+        return Ok(Vec::new());
+    }
+    Ok(bounds)
+}
+
+/// The boundaries the sampler read, before the year-1 guard.
+fn read_key_boundaries(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    key: &str,
+    parts: usize,
+    int_parts: usize,
+    floor: Option<&str>,
+    ceil: Option<&str>,
+) -> Result<Vec<String>> {
     let st = plan.source.source_type;
     let base = &plan.base_query;
     let k = crate::sql::quote_ident(st, key);
