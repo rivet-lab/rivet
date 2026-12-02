@@ -570,6 +570,15 @@ impl OracleEngine {
         }
     }
 
+    /// The server's own cast of `{c}` to text, for a column the scanner would read as a number.
+    pub fn cast_text(self) -> &'static str {
+        match self {
+            Self::Postgres | Self::PostgresCdc => "{c}::text",
+            Self::MysqlCdc | Self::MysqlMain => "CAST({c} AS CHAR)",
+            _ => panic!("{self:?} has no text cast"),
+        }
+    }
+
     /// SQL that makes this engine's data readable, and the table expression to read
     /// FROM. MongoDB has no `ATTACH` — its extension exposes the `mongo_scan(uri,
     /// db, collection)` table function instead — so the two are returned together

@@ -46,19 +46,43 @@ fn token(refresh: bool) -> Option<String> {
     Some(tok)
 }
 
-/// The warehouse project and bucket (super::registry::warehouse) when a Google credential is at hand, else `None` after a skip naming what is missing.
+/// The warehouse project and bucket the environment names when a Google credential is at hand, else `None` after a skip naming what is missing.
 pub fn warehouse_or_skip(label: &str) -> Option<(String, String)> {
-    let (project, bucket) = super::registry::warehouse();
-    if token(false).is_none() {
-        super::skip_needs(
-            super::Need::Credential,
-            &format!(
-                "{label}: no Google credential for BIGQUERY_TEST_PROJECT={project} (`gcloud auth print-access-token` failed: run `gcloud auth login` and `gcloud auth application-default login`)"
-            ),
-        );
-        return None;
+    match super::registry::warehouse() {
+        Ok((project, bucket)) => {
+            google_credential_or_skip(label, &format!("BIGQUERY_TEST_PROJECT={project}"))
+                .then_some((project, bucket))
+        }
+        Err(var) => {
+            super::skip_needs(
+                super::Need::Credential,
+                &format!(
+                    "{label}: {var} unset (BigQuery and GCS cells run only in the release gate, set RIVET_WAREHOUSE_LIVE=bigquery to force)"
+                ),
+            );
+            None
+        }
     }
-    Some((project, bucket))
+}
+
+/// The staging bucket of a Snowflake cell when a Google credential is at hand, else `None` after a skip.
+pub fn staging_bucket_or_skip(label: &str) -> Option<String> {
+    let bucket = super::registry::staging_bucket();
+    google_credential_or_skip(label, &format!("RIVET_TEST_GCS_BUCKET={bucket}")).then_some(bucket)
+}
+
+/// Whether `gcloud` hands out a token; a skip naming `what` when it does not.
+fn google_credential_or_skip(label: &str, what: &str) -> bool {
+    if token(false).is_some() {
+        return true;
+    }
+    super::skip_needs(
+        super::Need::Credential,
+        &format!(
+            "{label}: no Google credential for {what} (`gcloud auth print-access-token` failed: run `gcloud auth login` and `gcloud auth application-default login`)"
+        ),
+    );
+    false
 }
 
 /// (status, JSON body) of one authorised request, or None when it could not be made;
@@ -415,6 +439,33 @@ fn urlencode(s: &str) -> String {
 }
 
 #[test]
+fn the_registry_alone_never_names_a_warehouse() {
+    let none = |_: &str| None;
+    assert_eq!(
+        super::registry::named_warehouse(none),
+        Err("BIGQUERY_TEST_PROJECT")
+    );
+    let project_only = |v: &str| (v == "BIGQUERY_TEST_PROJECT").then(|| "p".to_string());
+    assert_eq!(
+        super::registry::named_warehouse(project_only),
+        Err("RIVET_TEST_GCS_BUCKET")
+    );
+    let empty = |_: &str| Some(String::new());
+    assert_eq!(
+        super::registry::named_warehouse(empty),
+        Err("BIGQUERY_TEST_PROJECT")
+    );
+    let both = |v: &str| Some(format!("{v}-x"));
+    assert_eq!(
+        super::registry::named_warehouse(both),
+        Ok((
+            "BIGQUERY_TEST_PROJECT-x".to_string(),
+            "RIVET_TEST_GCS_BUCKET-x".to_string()
+        ))
+    );
+}
+
+#[test]
 fn urlencode_escapes_all_but_the_unreserved_set_in_upper_case_hex() {
     assert_eq!(
         urlencode("a b/%é~._-+&=?#:@\u{1F600}"),
@@ -438,7 +489,7 @@ pub struct BqLive {
 }
 
 impl BqLive {
-    /// The registry's warehouse (env overrides it), or `None` with a skip note when no Google credential is at hand; the dataset is this test's own disposable one unless `RIVET_TEST_BQ_DATASET` names a shared one.
+    /// The warehouse the environment names, or `None` with a skip note when none is named or no Google credential is at hand; the dataset is this test's own disposable one unless `RIVET_TEST_BQ_DATASET` names a shared one.
     pub fn from_env(label: &str) -> Option<Self> {
         let (project, bucket) = warehouse_or_skip(label)?;
         let unique = super::unique_name(label);

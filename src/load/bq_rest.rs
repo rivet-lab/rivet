@@ -1060,7 +1060,7 @@ mod tests {
     /// A request through the shared client ends at `HTTP_TIMEOUT`.
     #[test]
     fn the_shared_client_gives_up_on_a_silent_server_at_the_http_timeout() {
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a silent port");
+        let silent = crate::test_stub::bind();
         let url = format!("http://{}/", silent.local_addr().unwrap());
         let http = super::shared_http().expect("the shared client");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1504,7 +1504,7 @@ mod tests {
     /// A job that never finishes ends the WAIT, not the process.
     #[test]
     fn a_job_that_never_finishes_ends_the_wait_with_a_typed_timeout() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a stub port");
+        let listener = crate::test_stub::bind();
         let addr = listener.local_addr().expect("the stub's address");
         std::thread::spawn(move || {
             use std::io::{Read, Write};
@@ -2342,7 +2342,7 @@ pub(crate) mod stand {
         pub(crate) fn start(
             script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static,
         ) -> Self {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the stand");
+            let listener = crate::test_stub::bind();
             let endpoint = format!(
                 "http://{}",
                 listener.local_addr().expect("the stand's port")

@@ -1,6 +1,6 @@
 //! A live Snowflake target for a rig: the `load:` line, and the cleanup of what a cell created.
 
-use super::bigquery::{gcs_delete_prefix, gcs_list, gcs_put, warehouse_or_skip};
+use super::bigquery::{gcs_delete_prefix, gcs_list, gcs_put, staging_bucket_or_skip};
 
 /// One cell's Snowflake target: a schema the stand owns and the cell's own GCS prefix.
 pub struct SfLive {
@@ -37,7 +37,7 @@ impl SfLive {
             );
             return None;
         };
-        let (_, bucket) = warehouse_or_skip(label)?;
+        let bucket = staging_bucket_or_skip(label)?;
         let need = |k: &str| {
             var(k).unwrap_or_else(|| panic!("{k} must be set beside RIVET_SF_CONNECTION"))
         };

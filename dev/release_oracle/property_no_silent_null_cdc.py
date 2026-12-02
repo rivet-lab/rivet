@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import itertools
 import json
 import os
@@ -25,16 +26,18 @@ from .property_no_silent_null import CDC_DIFFERS, DELIVERED, EMPTY, IGNORED, NOT
 
 SCENARIO = "no_silent_null_cdc"
 TABLE = "pm_no_silent_null_c"
+TEXT_REPL = "max text repl size (B)"
 CDC_STAND = {
     "postgres": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
     "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
     "mssql": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
     "oracle": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
-    "mongo": None,
+    "mongo": "mongodb://127.0.0.1:27018/rivet?directConnection=true",
 }
 DML_STAND = {"oracle": nsn.STAND["oracle"]}
 STAND_DROPPED = re.compile(r"DPY-600[05]|Listener refused|Login timeout|Lost connection|Can't connect", re.I)
-MONGO_NOT_GRADED = "MongoDB CDC delivers each change as the one `document` blob the batch grid grades; there is no typed column to cross"
+MONGO_LEGS = (("snapshot", ""), ("update", "update"), ("delete", "delete"), ("insert", "insert"))
+MONGO_TOUCH = {"nsn_touched": 1}
 GROUP = 8
 UNITS_PER_ROUND = {"postgres": 8}
 WORKERS = 6
@@ -140,17 +143,12 @@ def sql(engine: str, url: str, stmt: str) -> core.Proc:
     return p
 
 
-def exec_all(engine: str, url: str, stmts: list[str], image: str = "", leg: str = "", t: str = "", n: int = 0) -> None:
+def exec_all(engine: str, url: str, stmts: list[str], leg: str = "", t: str = "", n: int = 0) -> None:
     """Run statements on the source; SQL Server then waits for the change row of the last write of `leg`; raises on the first refusal."""
-    if engine == "mysql" and image:
-        p = sql(engine, url, f"SET SESSION binlog_row_image = {image}; " + " ".join(s + ";" for s in stmts))
+    for s in stmts:
+        p = sql(engine, url, s + ";")
         if not p.ok:
-            raise RuntimeError(f"mysql refused the {image} DML: {p.out.strip()[:300]}")
-    else:
-        for s in stmts:
-            p = sql(engine, url, s + ";")
-            if not p.ok:
-                raise RuntimeError(f"{engine} refused `{s[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
+            raise RuntimeError(f"{engine} refused `{s[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
     if engine == "mssql" and leg:
         op, row_id, _ = expected(leg, n)[-1]
         if not cdc._wait_mssql_captured(url, f"dbo_{t}", op, row_id):
@@ -166,6 +164,42 @@ def capture_on(engine: str, url: str, t: str) -> list[str]:
     if engine == "mssql":
         return [f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
+
+
+class TextReplError(RuntimeError):
+    """The stand's `max text repl size` could not be read or changed."""
+
+
+@contextlib.contextmanager
+def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
+    """SQL Server: lift `max text repl size` for the whole grid, then put the stand's own value back."""
+    if engine != "mssql":
+        yield
+        return
+    p = sql(engine, url, f"SET NOCOUNT ON; SELECT CONVERT(varchar(20), value_in_use) FROM sys.configurations WHERE name = '{TEXT_REPL}'")
+    prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"-?\d+", x.strip())), None)
+    if prev is None:
+        raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: {p.out.strip()[:200]}")
+    try:
+        if prev != "-1":
+            set_text_repl(engine, url, "-1")
+        yield
+    except BaseException as e:
+        if prev != "-1":
+            try:
+                set_text_repl(engine, url, prev)
+            except TextReplError as r:
+                e.add_note(f"restore failed, the stand may still hold `{TEXT_REPL}` = -1: {str(r)[:100]}")
+        raise
+    if prev != "-1":
+        set_text_repl(engine, url, prev)
+
+
+def set_text_repl(engine: str, url: str, value: str) -> None:
+    """One `max text repl size` change, raised when the stand refuses it."""
+    p = sql(engine, url, f"EXEC sys.sp_configure '{TEXT_REPL}', {value}; RECONFIGURE")
+    if not p.ok:
+        raise TextReplError(f"mssql refused `{TEXT_REPL}` = {value}: {p.out.strip()[:200]}")
 
 
 def wait_capture(engine: str, url: str, t: str) -> None:
@@ -219,15 +253,68 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
     return counts
 
 
-def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None) -> Result | None:
-    """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code; a format refusal is the format's, not the change stream's."""
-    if u.target != "none" or c.cdc is None or (stop is not None and (stop.klass or stop.code in nsn.TYPE_REFUSALS)):
+DDL_STOP = {"mssql": ("RIVET_SOURCE_CDC_PREREQUISITE", "Re-enable the table with the full column list")}
+IMAGE_STOP = {"mysql": ("RIVET_SOURCE_CDC_PREREQUISITE", "binlog_row_image = FULL")}
+
+
+def judge_declared_stop(cell: str, code: str, remedy: str, p: core.Proc, stop: Result | None) -> Result:
+    """A leg the engine's contract answers with a stop: the declared code with check refusing alike and the remedy named; a delivery, another code or a stop with no remedy is a CDC_VERDICT_DIFFERS."""
+    if stop is None:
+        return Result(cell, DELIVERED, CDC_DIFFERS, f"the contract is a stop with [{code}], the leg delivered")
+    if stop.klass:
         return stop
-    if c.cdc.kind == te.REFUSE:
+    if stop.code != code:
+        return Result(cell, REFUSED, CDC_DIFFERS, f"the contract is a stop with [{code}], the leg stopped with [{stop.code}]", stop.code)
+    if remedy not in p.stderr + p.stdout:
+        return Result(cell, REFUSED, CDC_DIFFERS, f"the stop with [{code}] names no remedy: `{remedy}` is missing", stop.code)
+    return stop
+
+
+def declared_stop(engine: str, leg: str, tag: str) -> tuple[str, str] | None:
+    """The (code, remedy) the contract declares for a leg: every leg of a round under a non-default row image, and every DDL leg from `added` on, which run on one table that keeps `nsn_add` while an instance lacks it."""
+    if tag and engine in IMAGE_STOP:
+        return IMAGE_STOP[engine]
+    kinds = ddl_kinds()
+    return DDL_STOP.get(engine) if leg in kinds[kinds.index("added"):] else None
+
+
+@contextlib.contextmanager
+def row_image_global(engine: str, url: str, image: str) -> Iterator[None]:
+    """MySQL: hold the server's global `binlog_row_image` at `image` for one round, then put the stand's own value back."""
+    if engine != "mysql" or not image:
+        yield
+        return
+    p = sql(engine, url, "SELECT @@global.binlog_row_image;")
+    prev = next((x.strip() for x in p.out.splitlines() if re.fullmatch(r"[A-Z]+", x.strip())), None)
+    if prev is None:
+        raise RuntimeError(f"mysql `binlog_row_image` could not be read: {p.out.strip()[:200]}")
+    set_row_image(engine, url, image)
+    try:
+        yield
+    finally:
+        set_row_image(engine, url, prev)
+
+
+def set_row_image(engine: str, url: str, value: str) -> None:
+    """One global `binlog_row_image` change, raised when the stand refuses it."""
+    p = sql(engine, url, f"SET GLOBAL binlog_row_image = {value};")
+    if not p.ok:
+        raise RuntimeError(f"mysql refused `binlog_row_image` = {value}: {p.out.strip()[:200]}")
+
+
+def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None, leg: str = "snapshot") -> Result | None:
+    """The ledger's CDC verdict of column c against how a no-override leg stopped: `exact` never stops unless the row's `refuses` names that code (the snapshot export is batch's), `refuse:CODE` stops with that code, and a `cdc_delete` code stops every leg of the stream run, which carries the delete; a format refusal is the format's, not the change stream's."""
+    if u.target != "none" or c.cdc is None:
+        return stop
+    want = te.Verdict(te.REFUSE, code=c.cdc_delete) if c.cdc_delete and leg != "snapshot" else c.cdc
+    split = want.kind == te.REFUSE and stop is not None and stop.klass == nsn.SPLIT and stop.verdict == REFUSED
+    if stop is not None and ((stop.klass and not split) or stop.code in nsn.TYPE_REFUSALS):
+        return stop
+    if want.kind == te.REFUSE:
         if stop is None:
-            return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg delivered")
-        if stop.code != c.cdc.code:
-            return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{c.cdc.code}`, the leg stopped with [{stop.code}]", stop.code)
+            return Result(cell, DELIVERED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg delivered")
+        if stop.code != want.code:
+            return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: refuse:{want.code}`, the leg stopped with [{stop.code}]", stop.code)
         return stop
     if stop is not None and not (c.refuses is not None and stop.code == c.refuses.code):
         return Result(cell, REFUSED, CDC_DIFFERS, f"the ledger says `cdc: exact`, the leg stopped with [{stop.code}]: {stop.detail}"[:300], stop.code)
@@ -279,7 +366,11 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             cell = f"{engine}/{c.native}->{u.target}/cdc-{leg}{tag}/{u.fmt}"
             p, check = runs.get(leg_run(leg)), checks.get(leg_run(leg), checks.get("snapshot"))
             stop = nsn.grade_stop(cell, p, check, c.name) if p is not None else Result(cell, REFUSED, NOT_GRADED, "the run of this leg never started")
-            stop = judge_stop(c, u, cell, stop)
+            declared = declared_stop(engine, leg, tag)
+            if declared and p is not None:
+                stop = judge_declared_stop(cell, *declared, p, stop)
+            else:
+                stop = judge_stop(c, u, cell, stop, leg)
             if stop:
                 out.append(stop)
                 continue
@@ -360,10 +451,10 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
 
     try:
         each("snapshot")
-        exec_all(engine, dml_url, dml(engine, cols, t, n), image, "delete", t, n)
+        exec_all(engine, dml_url, dml(engine, cols, t, n), "delete", t, n)
         each("stream")
         for kind in ddl_kinds():
-            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), image, kind, t, n)
+            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), kind, t, n)
             each(kind)
     except RuntimeError as e:
         note = f"the round's source DML was refused: {e}"[:300]
@@ -378,8 +469,8 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
 
 
 def stops_alone(c: Col) -> bool:
-    """Whether the ledger says a run holding column c stops: the change stream refuses it (`cdc: refuse:CODE`) or its snapshot export is refused as batch refuses it (`refuses`)."""
-    return c.refuses is not None or (c.cdc is not None and c.cdc.kind == te.REFUSE)
+    """Whether the ledger says a run holding column c stops: the change stream refuses it (`cdc: refuse:CODE`, or `cdc_delete` on the stream run's delete) or its snapshot export is refused as batch refuses it (`refuses`)."""
+    return c.refuses is not None or bool(c.cdc_delete) or (c.cdc is not None and c.cdc.kind == te.REFUSE)
 
 
 def groups(cols: list[Col]) -> list[list[Col]]:
@@ -435,20 +526,133 @@ def attributed(engine: str, r: int, group: list[Col], units: list[Unit], image: 
     return [x for c in group for x in run_round(engine, next(solo), [c], solo_units(units, c), image, work)]
 
 
+def mongo_leg_bad(op: str, rows: list[dict], n: int) -> list[tuple[str, str]]:
+    """(class, detail) of one Mongo change-stream leg among all delivered rows: n changes of kind `op`, each `_id` once and carrying its own document, every `document` graded as batch grades it, an update's document carrying the write."""
+    from . import type_matrix as tm
+
+    mine = [r for r in rows if (r.get("__op") or "") == op]
+    if len(mine) != n:
+        return [(EMPTY, f"{len(mine)} of {n} `{op or 'snapshot'}` changes delivered")]
+    bad: list[tuple[str, str]] = []
+    n_of = {str(d["_id"]): d["n"] for d in (*tm.mongo_grid()[0], *tm.mongo_long()[0])}
+    if len({r.get("_id") for r in mine}) != n:
+        bad.append((WRONG, "an `_id` was delivered twice or not at all"))
+    for r in mine if op != "delete" else []:
+        try:
+            doc = json.loads(r["document"]) if isinstance(r.get("document"), str) else None
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict) or "n" not in doc:
+            bad.append((NULLED, f"change {r.get('_id')} delivered a NULL, unreadable or n-less document"))
+            continue
+        if type(doc["n"]) is not int:
+            bad.append((WRONG, f"change {r.get('_id')} delivered `n` as {doc['n']!r}, not the plain number batch delivers"))
+            continue
+        if n_of.get(str(r.get("_id"))) != doc["n"]:
+            bad.append((WRONG, f"change {r.get('_id')} delivered the document of `n` {doc['n']}, not the grid's document for that `_id`"))
+            continue
+        if op == "update" and any(type(doc.get(k)) is not int or doc[k] != v for k, v in MONGO_TOUCH.items()):
+            bad.append((WRONG, f"change {r.get('_id')} is an update whose document does not carry the write {MONGO_TOUCH}"))
+        bad += tm.mongo_grid_verdict(r["document"], doc["n"], stream=True)
+    return bad
+
+
+def mongo_cdc_config(d: Path, fmt: str) -> str:
+    """The Mongo change-stream export of the grid collection, its checkpoint and output beside the config."""
+    exp = {"name": "nsn", "table": nsn.TABLE, "mode": "cdc", "format": fmt,
+           "cdc": {"initial": "snapshot", "until_current": True, "checkpoint": str(d / "cdc.ckpt")},
+           "destination": {"type": "local", "path": str(d / "out")}}
+    return yaml.safe_dump({"source": {"type": "mongo", "url_env": "RIVET_NSN_URL"}, "exports": [exp]}, sort_keys=False)
+
+
+def mongo_write(url: str, leg: str, docs: list[dict]) -> None:
+    """The write a Mongo leg reads back: update every document, delete every document, insert `docs` (the snapshot leg adds the long ones to the seeded grid)."""
+    from pymongo import MongoClient
+
+    with MongoClient(url, serverSelectionTimeoutMS=5000) as client:
+        coll = client.get_default_database()[nsn.TABLE]
+        if leg == "update":
+            coll.update_many({}, {"$set": MONGO_TOUCH})
+        elif leg == "delete":
+            coll.delete_many({})
+        elif leg in ("snapshot", "insert") and docs:
+            coll.insert_many(docs)
+
+
+def run_mongo(work: Path, url: str) -> list[Result]:
+    """The grid collection through the change stream: the snapshot, then an update, a delete and an insert of every document; each format's whole output is read once by the second reader and graded by change kind."""
+    from . import type_matrix as tm
+
+    longs = tm.mongo_long()[0]
+    docs = [*tm.mongo_grid()[0], *longs]
+    n = nsn.mongo_seed(url) + len(longs)
+    mongo_write(url, "snapshot", longs)
+    env = {"RIVET_NSN_URL": url}
+    fmts = nsn.axes()["formats"]
+    dirs, checks, runs = {}, {}, {}
+    for fmt in fmts:
+        dirs[fmt] = work / fmt
+        shutil.rmtree(dirs[fmt], ignore_errors=True)
+        dirs[fmt].mkdir(parents=True)
+        (dirs[fmt] / f"{fmt}.yaml").write_text(mongo_cdc_config(dirs[fmt], fmt))
+        checks[fmt] = nsn.rivet(["check", "-c", str(dirs[fmt] / f"{fmt}.yaml"), "--type-report", "--json"], env, dirs[fmt])
+    for leg, _ in MONGO_LEGS:
+        mongo_write(url, leg, docs if leg == "insert" else [])
+        for fmt in fmts:
+            runs[fmt, leg] = nsn.rivet(["run", "-c", str(dirs[fmt] / f"{fmt}.yaml")], env, dirs[fmt])
+    out: list[Result] = []
+    for fmt in fmts:
+        try:
+            got, err = nsn.READER(dirs[fmt] / "out", fmt, ""), ""
+        except Exception as e:
+            got, err = None, f"the second reader failed: {type(e).__name__}: {e}"[:300]
+        rows = [] if got is None else got[1]
+        for leg, op in MONGO_LEGS:
+            out.append(grade_mongo_leg(f"mongo/document->none/cdc-{leg}/{fmt}", runs[fmt, leg], checks[fmt], rows, err, op, n))
+        if stray := len(rows) - sum(len([r for r in rows if (r.get("__op") or "") == op]) for _, op in MONGO_LEGS):
+            out.append(Result(f"mongo/document->none/cdc-stray/{fmt}", DELIVERED, WRONG, f"{stray} changes of a kind no leg wrote"))
+    return out
+
+
+def grade_mongo_leg(cell: str, p: core.Proc, check: core.Proc, rows: list[dict], err: str, op: str, n: int) -> Result:
+    """One Mongo change-stream leg: a coded refusal, or `n` changes of kind `op` whose documents the second reader finds whole."""
+    stop = nsn.grade_stop(cell, p, check, "document")
+    if stop:
+        return stop
+    if err:
+        return Result(cell, DELIVERED, NOT_GRADED, err)
+    bad = mongo_leg_bad(op, rows, n)
+    if bad:
+        klass = EMPTY if any(k == EMPTY for k, _ in bad) else NULLED if any(k == NULLED for k, _ in bad) else WRONG
+        return Result(cell, DELIVERED, klass, f"{len(bad)} faults: {[d for _, d in bad][:3]}")
+    return Result(cell, DELIVERED, "")
+
+
 def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]:
-    """Every round of one engine; MongoDB is NOT_GRADED with its reason."""
-    if CDC_STAND[engine] is None:
-        return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, MONGO_NOT_GRADED)]
+    """Every round of one engine; a Mongo stand that is down, or an mssql stand whose text setting cannot be driven, is NOT_GRADED with its reason."""
     untrusted = nsn.reader_trusted(nsn.READER)
     if untrusted:
         return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, untrusted)]
+    if engine == "mongo":
+        try:
+            return run_mongo(work, CDC_STAND[engine])
+        except Exception as e:
+            return [Result("mongo/*/cdc-*", REFUSED, NOT_GRADED, f"the Mongo replica set could not be driven: {type(e).__name__}: {e}"[:300])]
+        finally:
+            with contextlib.suppress(Exception):
+                mongo_write(CDC_STAND[engine], "delete", [])
     cols = nsn.columns(engine)
     results: list[Result] = []
     plan = rounds(engine, cols)
     solo = itertools.count(len(plan))
-    for r, (group, units, image) in enumerate(plan):
-        results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
-        progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    try:
+        with text_repl_unlimited(engine, CDC_STAND[engine]):
+            for r, (group, units, image) in enumerate(plan):
+                with row_image_global(engine, CDC_STAND[engine], image):
+                    results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
+                progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
+    except TextReplError as e:
+        results.append(Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, " ".join([str(e)[:150], *getattr(e, "__notes__", [])])[:300]))
     return results
 
 
@@ -461,6 +665,42 @@ def verify_no_silent_null_cdc(led: Ledger) -> None:
         nsn.record(led, engine, results, scenario=SCENARIO, cause=SkipCause.ENV if CDC_STAND.get(engine) else SkipCause.REDUCED,
                    target=CDC_STAND.get(engine) or engine)
         led.ok(f"{engine}: {len(results)} cdc cells in {time.time() - t0:.0f}s")
+
+
+def mongo_self_test() -> bool:
+    """Grade the Mongo leg grader: a faithful change passes, a lost field, a wrong op, a missing change, a repeated or foreign `_id`, a mistyped `n` and an update that did not land fail; False when bson is not installed."""
+    exp = yaml.safe_load(mongo_cdc_config(Path("/x"), "csv"))["exports"][0]
+    assert exp["mode"] == "cdc" and exp["cdc"]["checkpoint"] == "/x/cdc.ckpt" and exp["destination"]["path"] == "/x/out", exp
+    try:
+        from bson import json_util
+    except ImportError:
+        return False
+    from . import type_matrix as tm
+
+    docs = tm.mongo_grid()[0]
+    wired = lambda d: json_util.dumps(d, json_options=json_util.RELAXED_JSON_OPTIONS)
+    rows = [{"_id": str(d["_id"]), "__op": "insert", "document": wired(d)} for d in docs]
+    assert mongo_leg_bad("insert", rows, len(docs)) == [], "a faithful change stream owes nothing"
+    assert mongo_leg_bad("update", rows, len(docs))[0][0] == EMPTY, "the changes of another kind are no change of this one"
+    assert mongo_leg_bad("insert", rows[1:], len(docs))[0][0] == EMPTY, "a missing change is EMPTY"
+    assert mongo_leg_bad("insert", [rows[0], *rows[:-1]], len(docs)), "a repeated `_id` is wrong"
+    first = docs[0]
+    lost_name = sorted(k for k in first if k.startswith("c"))[0]
+    dropped = [{**rows[0], "document": wired({k: v for k, v in first.items() if k != lost_name})}, *rows[1:]]
+    assert any(k == NULLED for k, _ in mongo_leg_bad("insert", dropped, len(docs))), "a field the stream dropped is NULLED"
+    assert any(k == NULLED for k, _ in mongo_leg_bad("insert", [{**rows[0], "document": None}, *rows[1:]], len(docs))), "a NULL document is NULLED"
+    for odd in ({"$numberInt": "1"}, 987654, 1.0, True):
+        moved = [{**rows[0], "document": wired({**first, "n": odd})}, *rows[1:]]
+        assert any(k == WRONG for k, _ in mongo_leg_bad("insert", moved, len(docs))), f"an `n` of {odd!r} is no document the grid wrote"
+    swapped = [{**rows[0], "document": rows[1]["document"]}, *rows[1:]]
+    assert any(k == WRONG and "not the grid's document" in d for k, d in mongo_leg_bad("insert", swapped, len(docs))), "a document delivered under another document's `_id` is wrong"
+    landed = [{**r, "__op": "update", "document": wired({**d, **MONGO_TOUCH})} for r, d in zip(rows, docs)]
+    assert mongo_leg_bad("update", landed, len(docs)) == [], "an update that landed owes nothing"
+    stale = [{**r, "__op": "update"} for r in rows]
+    assert any(k == WRONG and "does not carry the write" in d for k, d in mongo_leg_bad("update", stale, len(docs))), "an update whose document is the pre-image did not land"
+    gone = [{"_id": r["_id"], "__op": "delete", "document": None} for r in rows]
+    assert mongo_leg_bad("delete", gone, len(docs)) == [], "a delete carries no document to grade"
+    return True
 
 
 def self_test() -> None:
@@ -510,6 +750,88 @@ def self_test() -> None:
         nsn.read_parts = saved
     assert [r.klass for r in counted] == [""] * len(legs()), [(r.cell, r.klass, r.detail) for r in counted]
     assert {r.cell.split("/")[2] for r in miscounted if r.klass == NULLED} == {"cdc-insert", "cdc-update"}, [(r.cell, r.klass) for r in miscounted]
+    seen: list[str] = []
+    saved_sql = nsn.sql
+
+    def stand(prev: str):
+        def fake(engine: str, url: str, stmt: str) -> core.Proc:
+            seen.append(stmt)
+            return nsn._proc(0, f"{prev}\n" if "sys.configurations" in stmt else "")
+        return fake
+
+    nsn.sql = stand("65536")
+    saved_round, saved_attr, saved_trust = globals()["run_round"], globals()["attributed"], nsn.reader_trusted
+    try:
+        try:
+            with text_repl_unlimited("mssql", "u"):
+                seen.append("BODY")
+                raise ValueError
+        except ValueError:
+            pass
+        assert [x.split("'")[-1].split(";")[0] if "sp_configure" in x else x[:4] for x in seen[1:]] == [", -1", "BODY", ", 65536"], seen
+        seen.clear()
+        nsn.sql = stand("-1")
+        with text_repl_unlimited("mssql", "u"):
+            pass
+        assert len(seen) == 1 and "sys.configurations" in seen[0], "a stand already at -1 is neither changed nor restored"
+        seen.clear()
+        with text_repl_unlimited("postgres", "u"):
+            pass
+        assert not seen, "only SQL Server has the setting"
+        globals()["run_round"], globals()["attributed"], nsn.reader_trusted = (lambda *a: []), (lambda *a: [Result("mssql/c->t/cdc-insert/parquet", DELIVERED, "")]), (lambda reader: "")
+
+        def broken(read_ok: bool, set_ok: bool, restore_ok: bool):
+            def fake(engine: str, url: str, stmt: str) -> core.Proc:
+                if "sys.configurations" in stmt:
+                    return nsn._proc(0, "65536\n") if read_ok else nsn._proc(1, "Login failed for user")
+                ok = restore_ok if seen else set_ok
+                seen.append(stmt)
+                return nsn._proc(0 if ok else 1, "" if ok else "Msg 15123 refused")
+            return fake
+
+        for read_ok, set_ok, restore_ok, cells, why in ((False, True, True, 1, "could not be read"), (True, False, True, 1, "refused"), (True, True, False, None, "refused"), (True, False, False, 1, "may still hold")):
+            seen.clear()
+            nsn.sql = broken(read_ok, set_ok, restore_ok)
+            rs = run_engine("mssql", Path("/x"))
+            assert rs[-1].verdict == REFUSED and rs[-1].klass == NOT_GRADED and why in rs[-1].detail and rs[-1].cell == "mssql/*/cdc-*", (read_ok, set_ok, restore_ok, rs)
+            assert cells is None or len(rs) == cells, "a stand that cannot be driven grades no round"
+            assert cells == 1 or any(r.verdict == DELIVERED for r in rs), "a restore that fails keeps the graded rounds"
+        for exc in (RuntimeError("round"), KeyboardInterrupt()):
+            for restore_ok in (True, False):
+                seen.clear()
+                nsn.sql = broken(True, True, restore_ok)
+
+                def boom(*a, exc=exc):
+                    raise exc
+
+                globals()["run_round"] = boom
+                try:
+                    run_engine("mssql", Path("/x"))
+                except BaseException as e:
+                    assert e is exc, f"the round's own {exc!r} is what escapes, got {e!r} (restore_ok={restore_ok})"
+                    assert any("may still hold" in n for n in getattr(e, "__notes__", [])) is (not restore_ok), f"a failed restore is noted on the round's exception, a good one is not: {getattr(e, '__notes__', [])}"
+                else:
+                    raise AssertionError(f"a round that raised {exc!r} must not end as a NOT_GRADED row (restore_ok={restore_ok})")
+        seen.clear()
+
+        def interrupted(engine: str, url: str, stmt: str) -> core.Proc:
+            if "sys.configurations" in stmt:
+                return nsn._proc(0, "65536\n")
+            seen.append(stmt)
+            if len(seen) == 1:
+                raise KeyboardInterrupt
+            return nsn._proc(0, "")
+
+        nsn.sql = interrupted
+        try:
+            with text_repl_unlimited("mssql", "u"):
+                raise AssertionError("an interrupt while the setting is raised must not reach the body")
+        except KeyboardInterrupt:
+            pass
+        assert len(seen) == 2 and seen[1].endswith("65536; RECONFIGURE"), f"an interrupt right after the raise still restores: {seen}"
+    finally:
+        nsn.sql = saved_sql
+        globals()["run_round"], globals()["attributed"], nsn.reader_trusted = saved_round, saved_attr, saved_trust
     exact_c, gone_c = Col("e00", "INT", "Int32", "int", ("1",), cdc=te.EXACT_V), Col("g00", "XML", "Utf8", "text", ("'<a/>'",), cdc=te.parse_verdict("refuse:RIVET_X", te.EXTRACT))
     assert [[c.name for c in g] for g in groups([exact_c, gone_c, exact_c])] == [["e00", "e00"], ["g00"]], "a column the change stream refuses is its own round"
     batch_c = Col("b00", "NUMERIC", "Utf8", "text", ("'1'",), cdc=te.EXACT_V, refuses=te.parse_verdict("refuse:RIVET_X@extract", te.EXTRACT))
@@ -522,11 +844,43 @@ def self_test() -> None:
     assert judge_stop(batch_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "batch's refusal names another code"
     assert judge_stop(gone_c, none, "cell", None).klass == CDC_DIFFERS, "the ledger says refuse, the leg delivered"
     assert judge_stop(gone_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "the ledger names another code"
+    lob_c = Col("l00", "TEXT", "Utf8", "text", ("'a'",), cdc=te.EXACT_V, cdc_delete="RIVET_X")
+    assert [[c.name for c in g] for g in groups([exact_c, lob_c, exact_c])] == [["e00", "e00"], ["l00"]], "a column whose delete refuses is its own round"
+    assert judge_stop(lob_c, none, "cell", None, "snapshot") is None and judge_stop(lob_c, none, "cell", stop, "snapshot").klass == CDC_DIFFERS, "the snapshot leg of a cdc_delete column is exact"
+    assert all(judge_stop(lob_c, none, "cell", stop, leg) is stop for leg in ("insert", "update", "delete")), "the stream run carries the delete, so its legs stop with the code"
+    assert all(judge_stop(lob_c, none, "cell", None, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a delete that delivers where the ledger says it refuses"
+    assert judge_stop(lob_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y"), "delete").klass == CDC_DIFFERS, "the delete refuses with another code"
+    split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
+    assert all(judge_stop(lob_c, none, "cell", split_x, leg) is split_x for leg in ("insert", "update", "delete")), "a check/run split with the ledger's code stays the accepted split"
+    assert all(judge_stop(lob_c, none, "cell", split_y, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a split with another code than the ledger's is no longer absorbed by the split class"
+    assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS and judge_stop(exact_c, none, "cell", split_y) is split_y, "an exact column's split is unchanged"
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")
     assert judge_stop(exact_c, none, "cell", crash) is crash and judge_stop(gone_c, none, "cell", crash) is crash, "a crash keeps its own class"
     assert judge_stop(exact_c, Unit("float8", exact_c, "parquet"), "cell", stop) is stop, "an override unit may refuse"
     fmt = Result("cell", REFUSED, "", "", nsn.TYPE_REFUSALS[0])
     assert judge_stop(exact_c, none, "cell", fmt) is fmt and judge_stop(gone_c, none, "cell", fmt) is fmt, "a format refusal is no verdict on the change stream"
+    ddl_stop = Result("cell", REFUSED, "", "", "RIVET_SOURCE_CDC_PREREQUISITE")
+    said = nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] " + DDL_STOP["mssql"][1])
+    code, remedy = declared_stop("mssql", "added", "")
+    assert judge_declared_stop("cell", code, remedy, said, ddl_stop) is ddl_stop, "the declared stop with its remedy is the contract"
+    assert judge_declared_stop("cell", code, remedy, said, None).klass == CDC_DIFFERS, "a delivery where the contract stops"
+    assert judge_declared_stop("cell", code, remedy, said, Result("cell", REFUSED, "", "", "RIVET_Y")).klass == CDC_DIFFERS, "another code"
+    assert judge_declared_stop("cell", code, remedy, nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop with no remedy"
+    split = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_SOURCE_CDC_PREREQUISITE")
+    assert judge_declared_stop("cell", code, remedy, said, split) is split, "a check/run split keeps its class"
+    assert declared_stop("mssql", "stream", "") is None and declared_stop("mysql", "stream", "") is None, "a leg no contract declares is graded by the ledger"
+    assert declared_stop("mysql", "stream", "@MINIMAL") == IMAGE_STOP["mysql"] and declared_stop("mssql", "stream", "@MINIMAL") is None, "every leg of an image round is the image contract's"
+    img_said = nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] Set `binlog_row_image = FULL` and re-run")
+    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, ddl_stop) is ddl_stop, "a stop under a non-default image that names the setting"
+    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, split) is split, "a check that read FULL where the run refuses stays a split"
+    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop that does not name the setting"
+    product = (nsn.ROOT / "src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "src/source/mssql/cdc.rs").read_text())
+    assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
+    assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
+    assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
+    assert all("binlog_row_image" in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
+    assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
     assert rs[0].klass == CDC_DIFFERS and rs[0].verdict == REFUSED, rs[0]
     rs = grade_unit("mysql", none, [gone_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
@@ -553,7 +907,9 @@ def self_test() -> None:
         rows = [{"id": i, "__op": op or None, "t00": delivered} for leg in legs() for op, i, _ in expected(leg, 1)]
         nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "t00": "TIMESTAMP" if target == "timestamp" else "TIMESTAMP WITH TIME ZONE", "__op": "VARCHAR"}, rows, 1)
         try:
-            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, {k: ok for k in ("snapshot", "stream", *ddl_kinds())}, {"snapshot": report(fidelity)}, d, "")
+            stops = {k: DDL_STOP["mssql"] for k in ddl_kinds() if declared_stop("mssql", k, "")}
+            runs = {k: nsn._proc(5, f"[{stops[k][0]}] {stops[k][1]}") if k in stops else ok for k in ("snapshot", "stream", *ddl_kinds())}
+            return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, runs, {"snapshot": report(fidelity)} | {k: nsn._proc(1, f"[{stops[k][0]}]") for k in stops}, d, "")
         finally:
             nsn.read_parts = saved
 
@@ -596,21 +952,36 @@ def self_test() -> None:
     cdc._wait_mssql_captured = lambda url, ci, op, row_id: waits.append((ci, op, row_id)) or bool(row_id != 2002)
     globals()["sql"] = lambda *_a, **_k: nsn._proc(0)
     try:
-        exec_all("mssql", "u", ["x"], "", "removed", "t", 3)
-        exec_all("mssql", "u", ["x"], "", "delete", "t", 3)
+        exec_all("mssql", "u", ["x"], "removed", "t", 3)
+        exec_all("mssql", "u", ["x"], "delete", "t", 3)
         exec_all("mssql", "u", ["x"])
-        exec_all("postgres", "u", ["x"], "", "removed", "t", 3)
+        exec_all("postgres", "u", ["x"], "removed", "t", 3)
+        asked_sql = []
+        globals()["sql"] = lambda e, u, q: asked_sql.append(q) or nsn._proc(0, "FULL\n" if q.startswith("SELECT") else "")
+        with row_image_global("mysql", "u", "MINIMAL"):
+            asked_sql.append("round")
+        try:
+            with row_image_global("mysql", "u", "NOBLOB"):
+                raise KeyError("round failed")
+        except KeyError:
+            pass
+        with row_image_global("mysql", "u", ""), row_image_global("mssql", "u", "MINIMAL"):
+            pass
+        assert asked_sql == ["SELECT @@global.binlog_row_image;", "SET GLOBAL binlog_row_image = MINIMAL;", "round", "SET GLOBAL binlog_row_image = FULL;",
+                             "SELECT @@global.binlog_row_image;", "SET GLOBAL binlog_row_image = NOBLOB;", "SET GLOBAL binlog_row_image = FULL;"], f"the global image is held for the round and put back, also when the round fails: {asked_sql}"
+        globals()["sql"] = lambda *_a, **_k: nsn._proc(0)
         assert waits == [("dbo_t", "insert", 2003), ("dbo_t", "delete", 3)], f"a leg waits for the change row of its last write: {waits}"
         try:
-            exec_all("mssql", "u", ["x"], "", "type_changed", "t", 3)
+            exec_all("mssql", "u", ["x"], "type_changed", "t", 3)
         except RuntimeError as e:
             assert "type_changed" in str(e), e
         else:
             raise AssertionError("a change row that never lands is a refusal, not a graded run")
     finally:
         cdc._wait_mssql_captured, globals()["sql"] = real_wait, real_sql
+    mongo_ran = mongo_self_test()
     shutil.rmtree(d, ignore_errors=True)
-    print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}")
+    print(f"no_silent_null_cdc self-test ok: legs {legs()}, row images {row_images()}; mongo grader {'ran' if mongo_ran else 'NOT RUN (no pymongo)'}")
 
 
 def main() -> int:
@@ -634,6 +1005,7 @@ def main() -> int:
         results += rs
         for k, g in nsn.summary(name, rs).items():
             print(f"{name:9} {k or 'ok':18} {len(g)}")
+        print("\n".join(nsn.known_red_lines(name, rs, SCENARIO)))
     lines = [nsn.verdict_line(r).replace(nsn.SCENARIO, SCENARIO, 1) for r in sorted(results, key=lambda r: r.cell)]
     print("\n".join([*lines, nsn.summary_line(results).replace(nsn.SCENARIO, SCENARIO, 1)]))
     if ns.out:

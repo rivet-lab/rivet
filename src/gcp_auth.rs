@@ -1749,7 +1749,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let uri = format!("http://{}/token", listener.local_addr().unwrap());
         let hits = Arc::new(AtomicUsize::new(0));
         let served = Arc::clone(&hits);
@@ -1808,7 +1808,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Barrier};
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let uri = format!("http://{}/token", listener.local_addr().unwrap());
         let hits = Arc::new(AtomicUsize::new(0));
         let served = Arc::clone(&hits);
@@ -2032,7 +2032,7 @@ mod token_endpoint_tests {
 
     fn dropping_listener(dropped: usize) -> String {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let url = format!("http://{}/token", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for (n, stream) in listener.incoming().flatten().enumerate() {
@@ -2065,7 +2065,7 @@ mod token_endpoint_tests {
     #[test]
     fn an_unreachable_token_endpoint_stops_unavailable() {
         let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let l = crate::test_stub::bind();
             l.local_addr().unwrap().port()
         };
         let url = format!("http://127.0.0.1:{port}/token");
@@ -2213,7 +2213,7 @@ mod token_endpoint_tests {
     /// A local endpoint that writes `reply` (nothing when empty) and then stalls or drops the connection.
     fn silent_listener(reply: &'static [u8]) -> String {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
@@ -2243,7 +2243,7 @@ mod token_endpoint_tests {
     #[test]
     fn a_send_that_could_not_connect_alone_is_transient() {
         let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let l = crate::test_stub::bind();
             l.local_addr().unwrap().port()
         };
         let err = reqwest::blocking::Client::new()

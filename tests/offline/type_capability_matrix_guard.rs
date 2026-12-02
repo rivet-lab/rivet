@@ -11,6 +11,8 @@ use super::chunking_matrix_guard::{enum_variants, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "src/types/delivery.rs";
+/// The SQL Server types the DuckDB scanner cannot read: the oracle's source read closes the connection unless the row renders them server-side.
+const SCANNER_BLIND_MSSQL: [&str; 4] = ["SQL_VARIANT", "HIERARCHYID", "GEOMETRY", "GEOGRAPHY"];
 /// The `render.canon` values the parity driver implements, read from the driver's own canon module.
 #[allow(dead_code)]
 #[path = "../common/canon.rs"]
@@ -153,9 +155,7 @@ fn row_violations(doc: &Value) -> Vec<String> {
             bad.extend(render_violations(&engine, &at, render));
         }
         let (mut seen, mut arrow_rows) = (BTreeSet::new(), Vec::new());
-        let engine_rows = rows(doc, &engine);
-        let delivers = engine_rows.iter().any(|(_, r)| !r["delivery"].is_null());
-        for (native, r) in engine_rows {
+        for (native, r) in rows(doc, &engine) {
             let at = format!("engines.{engine}.rows[{native}]");
             if !seen.insert(native.clone()) {
                 bad.push(format!("{at}: listed twice"));
@@ -173,10 +173,18 @@ fn row_violations(doc: &Value) -> Vec<String> {
                      refuses; a row with `edges` and no delivery is matrix-only)"
                 ));
             }
+            if engine == "mssql"
+                && SCANNER_BLIND_MSSQL.contains(&native.as_str())
+                && !matrix_only
+                && r["render"]["server"].as_str().is_none()
+            {
+                bad.push(format!(
+                    "{at}: the DuckDB scanner cannot read this type; the row needs `render.server`"
+                ));
+            }
             bad.extend(edge_violations(&at, r));
             bad.extend(cdc_violations(&at, r));
             bad.extend(csv_violations(&at, r));
-            bad.extend(na_violations(&at, r, delivers));
             for key in r.as_mapping().into_iter().flat_map(|m| m.keys()) {
                 let key = key.as_str().unwrap_or("");
                 if !ROW_KEYS.contains(&key) {
@@ -242,19 +250,25 @@ fn row_violations(doc: &Value) -> Vec<String> {
             for key in ["render", "today_render"] {
                 bad.extend(render_violations(&engine, &at, &r[key]));
             }
-            let duck = if r["today_render"].is_null() {
-                r["render"]["duck"].as_str().or(renders[d]["duck"].as_str())
+            let (duck, rendered) = if r["today_render"].is_null() {
+                (
+                    r["render"]["duck"].as_str().or(renders[d]["duck"].as_str()),
+                    d,
+                )
             } else {
-                r["today_render"]["duck"].as_str()
+                (
+                    r["today_render"]["duck"].as_str(),
+                    r["today_delivery"].as_str().unwrap_or(d),
+                )
             };
-            if duck == Some("arrow") {
+            if duck == Some("arrow") && !rendered.starts_with("Decimal256(") {
                 arrow_rows.push(native);
             }
         }
-        if arrow_rows.len() > usize::from(engine == "postgres") {
+        if !arrow_rows.is_empty() {
             bad.push(format!(
-                "engines.{engine}: `duck: arrow` (Arrow's display instead of DuckDB) is for one \
-                 postgres row at most, here {arrow_rows:?}"
+                "engines.{engine}: `duck: arrow` (Arrow's display instead of DuckDB) is for a \
+                 Decimal256 delivery only, here {arrow_rows:?}"
             ));
         }
     }
@@ -380,6 +394,14 @@ fn canonical_decimal64(t: &str) -> String {
     }
 }
 
+/// Whether a defect leg's `type` is the one refusal the resolver emits (a registered code) or the type it builds for the row's own delivery.
+fn defect_target_known(forms: &BTreeSet<String>, leg: &str, delivery: &str, got: &str) -> bool {
+    match got.strip_prefix("refuse:") {
+        Some(code) => got == LOAD_UNMAPPED && rivet::error::codes::ALL.iter().any(|c| c.id == code),
+        None => expected_leg(leg, forms, delivery) == got,
+    }
+}
+
 /// Every delivering row whose `clickhouse`, `bigquery` or `snowflake` leg is absent or names a type the resolver does not build for its delivery (and, on a `known_defect` row, for its `today_delivery`).
 fn leg_violations(doc: &Value) -> Vec<String> {
     let forms = keys(doc, "forms");
@@ -398,10 +420,29 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                     ));
                     continue;
                 };
+                if !r[leg]["defect"].is_null() {
+                    if !defect_target_known(&forms, leg, d, got) {
+                        bad.push(format!(
+                            "{at}.type: `{got}` is neither the resolver's registered refusal `{LOAD_UNMAPPED}` nor the type `rivet load` builds for this row's delivery"
+                        ));
+                    }
+                    let built =
+                        expected_leg(leg, &forms, r["today_delivery"].as_str().unwrap_or(d));
+                    match r[leg]["today"].as_str() {
+                        Some(today) if today != built => bad.push(format!(
+                            "{at}.today: `{today}`, `rivet load` builds `{built}`"
+                        )),
+                        Some(today) if got == today => bad.push(format!(
+                            "{at}.type: `{got}` is what `rivet load` builds today, the target must differ"
+                        )),
+                        _ => {}
+                    }
+                    continue;
+                }
                 if got != want {
                     bad.push(format!("{at}.type: `{got}`, `rivet load` builds `{want}`"));
                 }
-                if r["known_defect"].is_null() || !r[leg]["defect"].is_null() {
+                if r["known_defect"].is_null() {
                     continue;
                 }
                 let Some(td) = r["today_delivery"].as_str() else {
@@ -446,48 +487,30 @@ fn every_ledger_row_has_a_sample_and_a_real_delivery() {
     assert!(bad.is_empty(), "{LEDGER}:\n{}", bad.join("\n"));
 }
 
+/// A Mongo row is a BSON type inside the one `document` column: every row delivers that JSON blob and the change stream carries it as batch does.
+#[test]
+fn every_mongo_row_delivers_the_json_document_blob_alike_on_the_change_stream() {
+    let doc = ledger();
+    let bad: Vec<String> = rows(&doc, "mongo")
+        .into_iter()
+        .filter(|(_, r)| {
+            r["delivery"].as_str() != Some("arrow.json") || r["cdc"].as_str() != Some("exact")
+        })
+        .map(|(native, _)| native)
+        .collect();
+    assert_eq!(
+        bad,
+        Vec::<String>::new(),
+        "engines.mongo rows without `delivery: arrow.json` and `cdc: exact`"
+    );
+}
+
 /// The rows the parity driver expects to miss their ADR target, as `engine:native`
 /// (` (ClickHouse)` for a clickhouse.defect). Named and marked are the same set: a fix
 /// deletes its line here, and a new defect is fixed, not added here.
 const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
-    "postgres:INET",
-    "postgres:CIDR",
 ]; // ratchet-pin: end
-
-/// A row that never delivers carries `na:` dated and without `delivery`; an engine with no delivering row needs it on every row.
-fn na_violations(at: &str, r: &Value, engine_delivers: bool) -> Vec<String> {
-    let mut bad = Vec::new();
-    match r["na"].as_str() {
-        None if !r["na"].is_null() => bad.push(format!("{at}: `na:` is a string")),
-        None if !engine_delivers => bad.push(format!(
-            "{at}: the engine delivers no row, so every row needs a dated `na:` reason"
-        )),
-        None => {}
-        Some(why) => {
-            let dated = why.split_once(": ").is_some_and(|(d, rest)| {
-                !rest.is_empty()
-                    && d.len() == 10
-                    && d.bytes().enumerate().all(|(i, b)| {
-                        if i == 4 || i == 7 {
-                            b == b'-'
-                        } else {
-                            b.is_ascii_digit()
-                        }
-                    })
-            });
-            if !dated {
-                bad.push(format!(
-                    "{at}: `na:` starts with a `YYYY-MM-DD: ` date and gives a reason"
-                ));
-            }
-            if !r["delivery"].is_null() {
-                bad.push(format!("{at}: `na:` belongs to a row without `delivery`"));
-            }
-        }
-    }
-    bad
-}
 
 /// The fields a ledger row may carry.
 const ROW_KEYS: [&str; 18] = [
@@ -506,9 +529,9 @@ const ROW_KEYS: [&str; 18] = [
     "refuses",
     "cdc",
     "cdc_reason",
+    "cdc_delete",
     "csv",
     "csv_reason",
-    "na",
 ];
 
 /// The fields of an edge written as a mapping: its literal and a verdict per stage or target.
@@ -564,9 +587,9 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
     let mut bad = Vec::new();
     let reason = r["cdc_reason"].as_str();
     if r["delivery"].is_null() {
-        if !r["cdc"].is_null() || reason.is_some() {
+        if !r["cdc"].is_null() || reason.is_some() || !r["cdc_delete"].is_null() {
             bad.push(format!(
-                "{at}: `cdc:` belongs to a row with `delivery`; a matrix-only row has no CDC parity"
+                "{at}: `cdc:`, `cdc_reason:` and `cdc_delete:` belong to a row with `delivery`; a matrix-only row has no CDC parity"
             ));
         }
         return bad;
@@ -576,10 +599,26 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
             "{at}: a row with `delivery` needs `cdc:`, `exact` (as batch) or `refuse:CODE` with a dated `cdc_reason:`"
         )];
     };
+    if let Some(delete) = r["cdc_delete"]
+        .as_str()
+        .or_else(|| (!r["cdc_delete"].is_null()).then_some(""))
+    {
+        let code = delete.strip_prefix("refuse:").unwrap_or("");
+        if verdict != "exact"
+            || !rivet::error::codes::ALL.iter().any(|c| c.id == code)
+            || !reason.is_some_and(dated_reason)
+        {
+            bad.push(format!(
+                "{at}: `cdc_delete:` is `refuse:CODE` (a registered code) beside `cdc: exact`, with a dated `cdc_reason: \"YYYY-MM-DD: why\"`"
+            ));
+        }
+    }
     match verdict.strip_prefix("refuse:") {
         None if verdict == "exact" => {
-            if reason.is_some() {
-                bad.push(format!("{at}: `cdc_reason:` belongs beside `cdc: refuse:CODE`"));
+            if reason.is_some() && r["cdc_delete"].is_null() {
+                bad.push(format!(
+                    "{at}: `cdc_reason:` belongs beside `cdc: refuse:CODE` or `cdc_delete:`"
+                ));
             }
         }
         None => bad.push(format!(
@@ -621,19 +660,27 @@ fn csv_text_delivery(delivery: &str) -> bool {
         || delivery.starts_with("Timestamp(ns")
 }
 
+/// Whether `w` opens with a `YYYY-MM-DD:` date and says something after it.
+fn dated_reason(w: &str) -> bool {
+    let d = w.as_bytes();
+    d.len() > 11
+        && d[..10].iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && d[10] == b':'
+}
+
 /// Every error in a row's `csv:` decision: a row whose delivery CSV writes as text carries `csv: text` and a dated `csv_reason`, and no other row does.
 fn csv_violations(at: &str, r: &Value) -> Vec<String> {
     let mut bad = Vec::new();
     let text_row = r["delivery"].as_str().is_some_and(csv_text_delivery);
     match (r["csv"].as_str(), text_row) {
         (Some("text"), true) => {
-            let dated = r["csv_reason"].as_str().is_some_and(|w| {
-                let d = w.as_bytes();
-                d.len() > 11
-                    && d[..10].iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
-                    && d[10] == b':'
-            });
-            if !dated {
+            if !r["csv_reason"].as_str().is_some_and(dated_reason) {
                 bad.push(format!("{at}: `csv: text` needs `csv_reason: \"YYYY-MM-DD: why\"`"));
             }
         }
@@ -715,9 +762,9 @@ fn marked(doc: &Value) -> BTreeSet<String> {
     out
 }
 
-/// Every marker of `doc` that `KNOWN_DEFECTS` does not name, and every name with no marker left.
-fn known_defect_violations(doc: &Value) -> Vec<String> {
-    let named: BTreeSet<String> = KNOWN_DEFECTS.iter().map(|s| s.to_string()).collect();
+/// Every marker of `doc` that `named` does not name, and every name with no marker left.
+fn known_defects_against(doc: &Value, named: &[&str]) -> Vec<String> {
+    let named: BTreeSet<String> = named.iter().map(|s| s.to_string()).collect();
     let marked = marked(doc);
     marked
         .symmetric_difference(&named)
@@ -731,11 +778,25 @@ fn known_defect_violations(doc: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Every marker of `doc` that `KNOWN_DEFECTS` does not name, and every name with no marker left.
+fn known_defect_violations(doc: &Value) -> Vec<String> {
+    known_defects_against(doc, KNOWN_DEFECTS)
+}
+
 #[test]
 fn known_defect_rows_only_shrink() {
     let bad = known_defect_violations(&ledger());
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+#[test]
+fn the_ledger_marks_no_known_defect() {
+    assert_eq!(KNOWN_DEFECTS.len(), 0);
+    assert_eq!(marked(&ledger()), BTreeSet::new());
+}
+
+/// The rows `ledger_with_marked_inet` marks, as `KNOWN_DEFECTS` would spell them.
+const MARKED_FIXTURE: &[&str] = &["postgres:INET", "postgres:CIDR"];
 
 /// The mapping of `engine`'s row `native`, for a test to edit.
 fn row_mut<'a>(doc: &'a mut Value, engine: &str, native: &str) -> &'a mut serde_yaml_ng::Mapping {
@@ -748,15 +809,40 @@ fn row_mut<'a>(doc: &'a mut Value, engine: &str, native: &str) -> &'a mut serde_
         .unwrap_or_else(|| panic!("no {engine} row {native}"))
 }
 
+/// The ledger with PostgreSQL INET and CIDR declared as marked rows (ADR target `inet_text`, shipped `server_text`), the fixture the known-defect tests edit.
+fn ledger_with_marked_inet() -> Value {
+    let mut doc = ledger();
+    for native in ["INET", "CIDR"] {
+        let row = row_mut(&mut doc, "postgres", native);
+        row.insert("delivery".into(), "inet_text".into());
+        row.insert("today_delivery".into(), "server_text".into());
+        row.insert(
+            "known_defect".into(),
+            "synthetic fixture for the guard tests: ADR-0038 step 1".into(),
+        );
+    }
+    for (native, leg, today) in [
+        ("INET", "clickhouse", "Nullable(String)"),
+        ("CIDR", "clickhouse", "Nullable(String)"),
+        ("INET", "bigquery", "STRING"),
+        ("CIDR", "bigquery", "STRING"),
+        ("INET", "snowflake", "TEXT"),
+        ("CIDR", "snowflake", "TEXT"),
+    ] {
+        leg_mut(&mut doc, "postgres", native, leg).insert("today".into(), today.into());
+    }
+    doc
+}
+
 #[test]
 fn a_known_defect_moved_to_another_row_is_refused() {
-    let mut doc = ledger();
+    let mut doc = ledger_with_marked_inet();
     let marker = row_mut(&mut doc, "postgres", "INET")
         .remove("known_defect")
         .unwrap();
     row_mut(&mut doc, "mysql", "DATETIME(6)").insert("known_defect".into(), marker);
     assert_eq!(
-        known_defect_violations(&doc),
+        known_defects_against(&doc, MARKED_FIXTURE),
         [
             "mysql:DATETIME(6): a new known defect, blessed into the ledger instead of fixed",
             "postgres:INET: fixed, its marker is gone — delete its KNOWN_DEFECTS line"
@@ -767,19 +853,19 @@ fn a_known_defect_moved_to_another_row_is_refused() {
 
 #[test]
 fn a_fixed_defect_left_in_known_defects_is_refused() {
-    let mut doc = ledger();
+    let mut doc = ledger_with_marked_inet();
     row_mut(&mut doc, "postgres", "INET")
         .remove("known_defect")
         .unwrap();
     assert_eq!(
-        known_defect_violations(&doc),
+        known_defects_against(&doc, MARKED_FIXTURE),
         ["postgres:INET: fixed, its marker is gone — delete its KNOWN_DEFECTS line"]
     );
 }
 
 #[test]
 fn a_known_defect_without_today_delivery_is_refused() {
-    let mut doc = ledger();
+    let mut doc = ledger_with_marked_inet();
     row_mut(&mut doc, "postgres", "INET")
         .remove("today_delivery")
         .unwrap();
@@ -843,7 +929,7 @@ fn a_delivering_row_without_a_warehouse_leg_is_refused() {
 
 #[test]
 fn a_leg_today_the_resolver_does_not_build_is_refused() {
-    let mut doc = ledger();
+    let mut doc = ledger_with_marked_inet();
     leg_mut(&mut doc, "postgres", "CIDR", "bigquery").insert("today".into(), "INT64".into());
     leg_mut(&mut doc, "postgres", "INET", "snowflake")
         .remove("today")
@@ -876,7 +962,11 @@ fn a_leg_today_without_a_marker_or_an_unknown_leg_field_is_refused() {
 #[test]
 fn a_matrix_only_row_without_edges_is_refused() {
     let mut doc = ledger();
-    row_mut(&mut doc, "mongo", "int").remove("edges").unwrap();
+    let row = row_mut(&mut doc, "mongo", "int");
+    for key in ["edges", "delivery"] {
+        row.remove(key).unwrap();
+    }
+    row.insert("sample".into(), Value::Sequence(Vec::new()));
     let bad = row_violations(&doc);
     assert!(
         bad.iter()
@@ -972,40 +1062,11 @@ fn a_cdc_verdict_off_the_grammar_or_without_its_reason_is_refused() {
 }
 
 #[test]
-fn a_row_of_an_engine_that_never_delivers_needs_a_dated_na_reason() {
-    let mut doc = ledger();
-    row_mut(&mut doc, "mongo", "int").remove("na").unwrap();
-    let bad = row_violations(&doc);
-    assert!(
-        bad.iter()
-            .any(|b| b.contains("rows[int]") && b.contains("needs a dated `na:` reason")),
-        "{bad:?}"
-    );
-    row_mut(&mut doc, "mongo", "int").insert("na".into(), "no date".into());
-    let bad = row_violations(&doc);
-    assert!(
-        bad.iter()
-            .any(|b| b.contains("rows[int]") && b.contains("starts with a `YYYY-MM-DD: ` date")),
-        "{bad:?}"
-    );
-}
-
-#[test]
-fn an_na_reason_on_a_delivering_row_is_refused() {
-    let mut doc = ledger();
-    row_mut(&mut doc, "postgres", "TEXT").insert("na".into(), "2026-11-22: x".into());
-    let bad = row_violations(&doc);
-    assert!(
-        bad.iter()
-            .any(|b| b.contains("rows[TEXT]") && b.contains("belongs to a row without `delivery`")),
-        "{bad:?}"
-    );
-}
-
-#[test]
 fn a_matrix_only_row_with_a_cdc_verdict_is_refused() {
     let mut doc = ledger();
-    row_mut(&mut doc, "mongo", "int").insert("cdc".into(), "exact".into());
+    row_mut(&mut doc, "mongo", "int")
+        .remove("delivery")
+        .unwrap();
     let bad = row_violations(&doc);
     assert!(
         bad.iter()
@@ -1091,7 +1152,7 @@ fn the_oracle_cdc_type_table_is_covered_by_ledger_rows() {
 }
 
 #[test]
-fn duck_arrow_is_one_postgres_row_at_most() {
+fn duck_arrow_is_for_a_decimal256_delivery_only() {
     let arrow = || -> Value { serde_yaml_ng::from_str("{duck: arrow}").unwrap() };
     let mut doc = ledger();
     row_mut(&mut doc, "mysql", "DOUBLE").insert("render".into(), arrow());
@@ -1102,6 +1163,116 @@ fn duck_arrow_is_one_postgres_row_at_most() {
         .collect();
     assert_eq!(bad.len(), 2, "{bad:?}");
     assert!(bad[0].starts_with("engines.mysql:") && bad[1].starts_with("engines.postgres:"));
+}
+
+#[test]
+fn a_scanner_blind_mssql_row_without_a_server_render_is_refused() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "mssql", "SQL_VARIANT").remove("render");
+    let bad: Vec<String> = row_violations(&doc)
+        .into_iter()
+        .filter(|b| b.contains("cannot read this type"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert!(bad[0].starts_with("engines.mssql.rows[SQL_VARIANT]:"));
+}
+
+#[test]
+fn a_today_render_is_exempt_by_the_delivery_it_grades_not_the_declared_one() {
+    let mut doc = ledger();
+    let row = row_mut(&mut doc, "postgres", "NUMERIC(76,0)");
+    row.insert("known_defect".into(), "x".into());
+    row.insert("today_delivery".into(), "Float64".into());
+    row.insert(
+        "today_render".into(),
+        serde_yaml_ng::from_str("{duck: arrow}").unwrap(),
+    );
+    let bad: Vec<String> = row_violations(&doc)
+        .into_iter()
+        .filter(|b| b.contains("duck: arrow"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+/// The ledger with a synthetic defect leg on postgres NUMERIC(38,38) snowflake, the fixture the leg-defect tests edit.
+fn ledger_with_leg_defect() -> Value {
+    let mut doc = ledger();
+    leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake").insert(
+        "defect".into(),
+        "2026-11-29: synthetic leg-defect fixture for the guard tests".into(),
+    );
+    doc
+}
+
+#[test]
+fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
+    let mut doc = ledger_with_leg_defect();
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "NUMBER(38,0)".into());
+    let bad = leg_violations(&doc);
+    let want = "engines.postgres.rows[NUMERIC(38,38)].snowflake.today: `NUMBER(38,0)`, `rivet load` builds `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`";
+    assert!(bad.iter().any(|b| b == want), "{bad:?}");
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert(
+        "today".into(),
+        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+    );
+    leg.insert(
+        "type".into(),
+        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+    );
+    let bad = leg_violations(&doc);
+    assert!(
+        bad.iter().any(|b| b.contains("the target must differ")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
+    for target in [
+        "refuse:RIVET_NO_SUCH_CODE",
+        "refuse:RIVET_CONFIG_NO_EXPORTS",
+        "refuse:RIVET_LOAD_WAREHOUSE_REJECTED",
+        "refuse:",
+        "NUMBER(38,99)",
+        "garbage",
+        "BOOLEAN",
+        "TEXT",
+        "VARIANT",
+        "FLOAT",
+        "NUMBER(38,0)",
+    ] {
+        let mut doc = ledger_with_leg_defect();
+        let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+        leg.insert("type".into(), target.into());
+        let bad = leg_violations(&doc);
+        assert!(
+            bad.iter().any(|b| b.contains(&format!(
+                ".snowflake.type: `{target}` is neither the resolver's registered refusal"
+            ))),
+            "{target}: {bad:?}"
+        );
+    }
+    let bad = leg_violations(&ledger());
+    assert!(
+        !bad.iter().any(|b| b.contains("is neither the resolver's")),
+        "the ledger's own refusal leg: {bad:?}"
+    );
+    let mut doc = ledger_with_leg_defect();
+    let row = row_mut(&mut doc, "postgres", "NUMERIC(38,38)");
+    row.insert("today_delivery".into(), "Float64".into());
+    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
+    leg.insert("today".into(), "FLOAT".into());
+    leg.insert(
+        "type".into(),
+        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+    );
+    let bad = leg_violations(&doc);
+    assert!(
+        !bad.iter().any(|b| b.contains("is neither the resolver's")),
+        "{bad:?}"
+    );
 }
 
 const FIDELITY: &str = "docs/cdc-type-fidelity-matrix.yaml";
@@ -1160,15 +1331,34 @@ fn the_cdc_fidelity_matrix_names_exactly_the_ledger_known_defects() {
 
 #[test]
 fn a_known_defect_fixed_in_the_ledger_only_is_refused() {
-    let mut doc = ledger();
-    row_mut(&mut doc, "postgres", "INET")
-        .remove("known_defect")
+    let mut named = fidelity();
+    let cell = named["scenarios"]
+        .as_sequence_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|sc| sc["id"] == "type_network")
+        .and_then(|sc| sc["postgres"].as_mapping_mut())
         .unwrap();
+    cell.insert(
+        "known_defect".into(),
+        serde_yaml_ng::from_str("[INET]").unwrap(),
+    );
     assert_eq!(
-        fidelity_violations(&doc, &fidelity()),
+        fidelity_violations(&ledger(), &named),
         [format!(
             "postgres:INET: {FIDELITY} names a known_defect the ledger does not mark"
         )]
+    );
+}
+
+#[test]
+fn a_known_defect_no_fidelity_cell_names_is_refused() {
+    assert_eq!(
+        fidelity_violations(&ledger_with_marked_inet(), &fidelity()),
+        [
+            format!("postgres:CIDR: a ledger known_defect no {FIDELITY} cell names"),
+            format!("postgres:INET: a ledger known_defect no {FIDELITY} cell names"),
+        ]
     );
 }
 
@@ -1198,6 +1388,43 @@ fn a_csv_text_row_without_its_decision_or_a_stray_one_is_refused() {
 }
 
 #[test]
+fn an_unregistered_undated_or_stray_cdc_delete_is_refused() {
+    let mut doc = ledger();
+    let ok = "refuse:RIVET_SOURCE_CDC_PREREQUISITE";
+    row_mut(&mut doc, "mssql", "TEXT").insert("cdc_delete".into(), "refuse:RIVET_NO_SUCH".into());
+    row_mut(&mut doc, "mssql", "NTEXT").remove("cdc_reason");
+    row_mut(&mut doc, "mssql", "CHAR(10)").insert("cdc_delete".into(), ok.into());
+    row_mut(&mut doc, "mssql", "VARCHAR(20)").insert("cdc_delete".into(), ok.into());
+    row_mut(&mut doc, "mssql", "VARCHAR(20)").insert("cdc_reason".into(), "undated".into());
+    let gone = row_mut(&mut doc, "mssql", "IMAGE");
+    gone.insert(
+        "cdc".into(),
+        "refuse:RIVET_SOURCE_VALUE_UNREPRESENTABLE".into(),
+    );
+    let matrix_only = row_mut(&mut doc, "mysql", "FLOAT");
+    matrix_only.remove("delivery");
+    matrix_only.remove("cdc");
+    matrix_only.insert("cdc_delete".into(), ok.into());
+    let bad = row_violations(&doc);
+    let refusal = "`cdc_delete:` is `refuse:CODE` (a registered code) beside `cdc: exact`, with a dated `cdc_reason: \"YYYY-MM-DD: why\"`";
+    let stray = "`cdc:`, `cdc_reason:` and `cdc_delete:` belong to a row with `delivery`; a matrix-only row has no CDC parity";
+    for (row, want) in [
+        ("TEXT", refusal),
+        ("NTEXT", refusal),
+        ("IMAGE", refusal),
+        ("CHAR(10)", refusal),
+        ("VARCHAR(20)", refusal),
+        ("FLOAT", stray),
+    ] {
+        assert!(
+            bad.iter()
+                .any(|b| b.contains(&format!("rows[{row}]")) && b.contains(want)),
+            "{row}: {bad:?}"
+        );
+    }
+}
+
+#[test]
 fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_decision() {
     let doc = ledger();
     let mut deciding = 0;
@@ -1210,7 +1437,7 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
         }
     }
     assert_eq!(
-        deciding, 12,
-        "ten PostgreSQL rows, DATETIME2, DATETIMEOFFSET"
+        deciding, 27,
+        "twenty-two PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
     );
 }

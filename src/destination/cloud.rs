@@ -625,7 +625,7 @@ mod tests {
         use std::io::{Read, Write};
         let mut list_statuses: std::collections::VecDeque<u16> =
             list_statuses.iter().copied().collect();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = crate::test_stub::bind();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let listings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = std::sync::Arc::clone(&listings);
