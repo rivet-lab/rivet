@@ -481,6 +481,15 @@ pub(super) fn pg_delivery(mapping: TypeMapping, overridden: bool) -> TypeMapping
     }
 }
 
+/// The refusal line of a column with no Arrow field: the mapping's own reason, else the generic unmapped one.
+fn unmapped_column_line(name: &str, pg_type: &str, rivet: &RivetType) -> String {
+    let reason = match rivet {
+        RivetType::Unsupported { reason, .. } => reason.as_str(),
+        _ => crate::types::override_table::PG_UNMAPPED_REASON,
+    };
+    format!("  • {name} (PG type '{pg_type}'): {reason}")
+}
+
 /// Build an Arrow `Schema` from PostgreSQL `Column` descriptors by routing each column through the `SourceColumn → RivetType → TypeMapping → Field` pipeline.
 pub(super) fn pg_columns_to_schema(
     columns: &[postgres::Column],
@@ -494,14 +503,10 @@ pub(super) fn pg_columns_to_schema(
         match build_arrow_field(&mapping) {
             Some(field) => fields.push(field),
             None => {
-                let reason = match &mapping.rivet_type {
-                    RivetType::Unsupported { reason, .. } => reason.as_str(),
-                    _ => crate::types::override_table::PG_UNMAPPED_REASON,
-                };
-                errors.push(format!(
-                    "  • {} (PG type '{}'): {reason}",
+                errors.push(unmapped_column_line(
                     col.name(),
-                    col.type_().name()
+                    col.type_().name(),
+                    &mapping.rivet_type,
                 ));
             }
         }
@@ -1870,7 +1875,9 @@ mod type_table;
 
 #[cfg(test)]
 mod type_map_tests {
-    use super::{bare_numeric, pg_column_rivet_type, pg_common_kind, pg_type_to_rivet};
+    use super::{
+        bare_numeric, pg_column_rivet_type, pg_common_kind, pg_type_to_rivet, unmapped_column_line,
+    };
     use crate::types::kind::CommonKind;
     use crate::types::{RivetType, TimeUnit as RivetTimeUnit};
     use postgres::types::Type;
@@ -2009,6 +2016,29 @@ mod type_map_tests {
             ),
             other => panic!("TIMESTAMPTZ mapped to {other:?}"),
         }
+    }
+
+    /// A refused column names the mapping's own reason, not the generic unmapped one; a mapping without a reason takes the generic one.
+    #[test]
+    fn refusal_line_carries_the_mappings_own_reason() {
+        let generic = crate::types::override_table::PG_UNMAPPED_REASON;
+        let own = RivetType::Unsupported {
+            native_type: "numeric".into(),
+            reason: "precision/scale unavailable from query metadata".into(),
+        };
+        let line = unmapped_column_line("amount", "numeric", &own);
+        assert_eq!(
+            line,
+            "  • amount (PG type 'numeric'): precision/scale unavailable from query metadata"
+        );
+        assert!(
+            !line.contains(generic),
+            "generic reason replaced the own one: {line}"
+        );
+        assert_eq!(
+            unmapped_column_line("flag", "bool", &RivetType::Bool),
+            format!("  • flag (PG type 'bool'): {generic}")
+        );
     }
 
     /// NUMERIC without declared precision is Unsupported ON PURPOSE, and the reason must stay actionable.
