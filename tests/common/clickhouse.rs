@@ -44,8 +44,10 @@ pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
     };
 
     let resp = reqwest::blocking::Client::new()
-        .post(format!("{CLICKHOUSE_HTTP_URL}/?database={CLICKHOUSE_DB}"))
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .post(format!(
+            "{CLICKHOUSE_HTTP_URL}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1"
+        ))
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(final_sql)
         .send()
         .expect("post to clickhouse");
@@ -84,4 +86,106 @@ pub fn clickhouse_parse_describe(described: Vec<serde_json::Value>) -> HashMap<S
             )
         })
         .collect()
+}
+
+/// A Parquet column whose plain-read ClickHouse type depends on the server version.
+#[derive(Clone, Copy, Debug)]
+pub enum Autoload {
+    NaiveTimestamp(u8),
+    Uuid,
+    Json,
+}
+
+/// First `(major, minor)` that reads a naive Parquet timestamp as `DateTime64(p, 'UTC')` (measured 24.8, 25.8, 26.3, 26.8, 26.10 on 2026-12-01).
+const NAIVE_TIMESTAMP_UTC_FROM: (u32, u32) = (26, 3);
+/// First `(major, minor)` that reads a Parquet UUID as `UUID`, not `FixedString(16)`.
+const UUID_NATIVE_FROM: (u32, u32) = (26, 8);
+/// First `(major, minor)` that reads a JSON-annotated Parquet column as `JSON`, not `String`.
+const JSON_NATIVE_FROM: (u32, u32) = (25, 8);
+
+/// The `DESCRIBE` type of `a` on a server of `version`.
+pub fn autoload_type(a: Autoload, version: (u32, u32)) -> String {
+    match a {
+        Autoload::NaiveTimestamp(p) if version >= NAIVE_TIMESTAMP_UTC_FROM => {
+            format!("Nullable(DateTime64({p}, 'UTC'))")
+        }
+        Autoload::NaiveTimestamp(p) => format!("Nullable(DateTime64({p}))"),
+        Autoload::Uuid if version >= UUID_NATIVE_FROM => "Nullable(UUID)".into(),
+        Autoload::Uuid => "Nullable(FixedString(16))".into(),
+        Autoload::Json if version >= JSON_NATIVE_FROM => "Nullable(JSON)".into(),
+        Autoload::Json => "Nullable(String)".into(),
+    }
+}
+
+/// `(major, minor)` of a `SELECT version()` answer such as `26.8.43.13`; any other shape panics.
+pub fn parse_server_version(text: &str) -> (u32, u32) {
+    let mut parts = text.trim().split('.');
+    let mut next = || parts.next().and_then(|p| p.parse::<u32>().ok());
+    match (next(), next()) {
+        (Some(major), Some(minor)) => (major, minor),
+        _ => panic!("clickhouse answered `{text}` to SELECT version(): not major.minor.*"),
+    }
+}
+
+/// The connected server's `(major, minor)`, asked once.
+pub fn clickhouse_server_version() -> (u32, u32) {
+    static VERSION: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let rows = clickhouse_run_sql_json("SELECT version() AS v");
+        parse_server_version(rows[0]["v"].as_str().expect("version() is text"))
+    })
+}
+
+/// The `SETTINGS` clause that makes a plain Parquet read hand a JSON-annotated column back as its text, empty where the server never types one natively.
+pub fn clickhouse_json_as_text_settings() -> &'static str {
+    if clickhouse_server_version() >= JSON_NATIVE_FROM {
+        " SETTINGS input_format_parquet_enable_json_parsing = 0"
+    } else {
+        ""
+    }
+}
+
+/// SQL text of the UUID column `col` as its dashed lowercase form; `hex` gives the same digits for `FixedString(16)` and `UUID`.
+pub fn clickhouse_uuid_text_sql(col: &str) -> String {
+    let h = format!("lower(hex({col}))");
+    format!(
+        "concat(substring({h}, 1, 8), '-', substring({h}, 9, 4), '-', substring({h}, 13, 4), '-', substring({h}, 17, 4), '-', substring({h}, 21, 12))"
+    )
+}
+
+/// Panic once, naming the server version and every column of `fixed` or `versioned` whose autoloaded type differs from the expectation.
+pub fn assert_autoload_types(
+    actual: &HashMap<String, String>,
+    fixed: &[(&str, &str)],
+    versioned: &[(&str, Autoload)],
+) {
+    assert_autoload_types_at(clickhouse_server_version(), actual, fixed, versioned);
+}
+
+/// [`assert_autoload_types`] for a given server `version`.
+pub fn assert_autoload_types_at(
+    version: (u32, u32),
+    actual: &HashMap<String, String>,
+    fixed: &[(&str, &str)],
+    versioned: &[(&str, Autoload)],
+) {
+    let wanted = fixed.iter().map(|(c, t)| (*c, t.to_string())).chain(
+        versioned
+            .iter()
+            .map(|(c, a)| (*c, autoload_type(*a, version))),
+    );
+    let bad: Vec<String> = wanted
+        .filter_map(|(col, want)| match actual.get(col) {
+            None => Some(format!("`{col}`: missing from DESCRIBE")),
+            Some(got) if *got != want => Some(format!("`{col}`: expected {want}, got {got}")),
+            Some(_) => None,
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "clickhouse {}.{} autoload types differ:\n{}\nactual: {actual:?}",
+        version.0,
+        version.1,
+        bad.join("\n")
+    );
 }

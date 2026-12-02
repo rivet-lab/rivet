@@ -158,7 +158,7 @@ fn table() -> Vec<Case> {
         case(
             "varbinary",
             of(MYSQL_TYPE_VAR_STRING, BIN, 255, none, 0),
-            "binary | Binary | native | exact | reads bool,string,binary,json,uuid",
+            "binary | Binary | native | exact | reads bool,string,binary,uuid",
         ),
         case(
             "char",
@@ -168,7 +168,7 @@ fn table() -> Vec<Case> {
         case(
             "binary",
             of(MYSQL_TYPE_STRING, BIN, 10, none, 0),
-            "binary | Binary | native | exact | reads bool,string,binary,json,uuid",
+            "binary | Binary | native | exact | reads bool,string,binary,uuid",
         ),
         case(
             "enum",
@@ -193,7 +193,7 @@ fn table() -> Vec<Case> {
         case(
             "blob",
             of(MYSQL_TYPE_BLOB, BIN, 65535, none, 0),
-            "binary | Binary | native | exact | reads bool,string,binary,json,uuid",
+            "binary | Binary | native | exact | reads bool,string,binary,uuid",
         ),
         case(
             "text",
@@ -203,17 +203,17 @@ fn table() -> Vec<Case> {
         case(
             "tinyblob",
             of(MYSQL_TYPE_TINY_BLOB, BIN, 255, none, 0),
-            "binary | Binary | native | exact | reads bool,string,binary,json,uuid",
+            "binary | Binary | native | exact | reads bool,string,binary,uuid",
         ),
         case(
             "mediumblob",
             of(MYSQL_TYPE_MEDIUM_BLOB, BIN, 16_777_215, none, 0),
-            "binary | Binary | native | exact | reads bool,string,binary,json,uuid",
+            "binary | Binary | native | exact | reads bool,string,binary,uuid",
         ),
         case(
             "longblob",
             of(MYSQL_TYPE_LONG_BLOB, BIN, u32::MAX, none, 0),
-            "binary | Binary | native | exact | reads bool,string,binary,json,uuid",
+            "binary | Binary | native | exact | reads bool,string,binary,uuid",
         ),
         case(
             "longtext",
@@ -263,17 +263,17 @@ fn table() -> Vec<Case> {
         case(
             "bit(1)",
             of(MYSQL_TYPE_BIT, BIN, 1, UNSIGNED, 0),
-            "bool | Boolean | native | exact | reads bool,int64,string,binary,json # under-change",
+            "bool | Boolean | native | exact | reads bool,int64,string,binary # under-change",
         ),
         case(
             "bit(16)",
             of(MYSQL_TYPE_BIT, BIN, 16, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads int64,string,binary,json # under-change",
+            "int64 | Int64 | native | exact | reads int64,string,binary # under-change",
         ),
         case(
             "bit(64)",
             of(MYSQL_TYPE_BIT, BIN, 64, UNSIGNED, 0),
-            "uint64 | UInt64 | native | exact | reads int64,uint64,string,binary,json",
+            "uint64 | UInt64 | native | exact | reads int64,uint64,string,binary",
         ),
         case(
             "geometry",

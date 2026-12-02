@@ -6317,26 +6317,30 @@ fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
     );
 }
 
-/// Sets `binlog_row_metadata` on the server at `root_url` and restores the prior value on drop.
-pub(crate) struct RowMetadata(String, String);
+/// Sets a global MySQL variable on the server at `root_url` and restores the prior value on drop.
+pub(crate) struct RowMetadata(String, String, String);
 
 impl RowMetadata {
     pub(crate) fn set(root_url: &str, to: &str) -> Self {
+        Self::set_variable(root_url, "binlog_row_metadata", to)
+    }
+
+    pub(crate) fn set_variable(root_url: &str, name: &str, to: &str) -> Self {
         let mut c = mysql::Conn::new(mysql::Opts::from_url(root_url).unwrap()).expect("root conn");
         let was: String = c
-            .query_first("SELECT @@GLOBAL.binlog_row_metadata")
-            .expect("read binlog_row_metadata")
+            .query_first(format!("SELECT @@GLOBAL.{name}"))
+            .expect("read the variable")
             .expect("a value");
-        c.query_drop(format!("SET GLOBAL binlog_row_metadata={to}"))
-            .expect("SET GLOBAL binlog_row_metadata");
-        Self(root_url.to_string(), was)
+        c.query_drop(format!("SET GLOBAL {name}={to}"))
+            .expect("SET GLOBAL");
+        Self(root_url.to_string(), name.to_string(), was)
     }
 }
 
 impl Drop for RowMetadata {
     fn drop(&mut self) {
         if let Ok(mut c) = mysql::Conn::new(mysql::Opts::from_url(&self.0).unwrap()) {
-            let _ = c.query_drop(format!("SET GLOBAL binlog_row_metadata={}", self.1));
+            let _ = c.query_drop(format!("SET GLOBAL {}={}", self.1, self.2));
         }
     }
 }

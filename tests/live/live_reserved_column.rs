@@ -30,7 +30,7 @@ fn reserved_column_is_refused(e: SqlEngine, kind: WarehouseKind, column: &str) {
     let before = w.fingerprint(&rig, &table);
 
     for attempt in 1..=2 {
-        let out = rig.cli_env(&["load"], w.load_envs());
+        let out = rig.cli_env(&["load"], &w.load_envs());
         assert_refused(&out, RESERVED);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -93,7 +93,7 @@ fn reserved_column_is_refused_by_compact(e: SqlEngine, kind: WarehouseKind, colu
     rig.run_ok();
     let before = w.fingerprint(&rig, &table);
 
-    let out = rig.cli_env(&["compact"], w.load_envs());
+    let out = rig.cli_env(&["compact"], &w.load_envs());
     assert_refused(&out, RESERVED);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(

@@ -74,14 +74,10 @@ def rows() -> list[tuple[str, str, str]]:
 
 
 def _warehouse() -> tuple[str, str, str]:
-    """(BigQuery project, GCS bucket, location): the gate's override, else dev/stand/registry.yaml."""
+    """(BigQuery project, GCS bucket, location): the BQ_ORACLE_* env a gate or RIVET_WAREHOUSE_LIVE fills, empty project and bucket otherwise."""
     from ..pytools import registry
 
-    if hasattr(registry, "warehouse"):
-        return registry.warehouse()
-    reg = registry.load()
-    return (os.environ.get("BQ_ORACLE_PROJECT") or reg["bigquery"]["project"],
-            os.environ.get("BQ_ORACLE_BUCKET") or reg["gcs"]["bucket"], reg["bigquery"]["location"])
+    return os.environ.get("BQ_ORACLE_PROJECT", ""), os.environ.get("BQ_ORACLE_BUCKET", ""), registry.load()["bigquery"]["location"]
 
 
 def _ch(sql: str) -> str | None:
@@ -186,6 +182,8 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
         return led.skipped(engine, "-", scen, store, f"{name}: `rivet init` scaffolds no line for this "
                            "arm's guard, so no generated config reaches it", "no init line", cause=SkipCause.DESIGN)
     proj, bucket, location = _warehouse()
+    if not (proj and bucket):
+        return led.skipped(engine, "-", scen, store, f"{name}: no BQ_ORACLE_PROJECT / BQ_ORACLE_BUCKET (the cell stages on GCS)", "no gcs", cause=SkipCause.ENV)
     tag = f"{engine[:2]}{mode[:2].lower()}{'k' if guard else ''}{target[:2]}_{os.getpid()}"
     from .upgrade import _case
 
@@ -288,7 +286,13 @@ def matrix_cells(led: Ledger, prev: Path, root: Path, engines: tuple[str, ...] =
 
 
 def _self_test() -> None:
-    """The arm parser reads main's and the Mongo-resume branch's shapes; the opt-in and verdict readers are strict."""
+    """The arm parser reads main's and the Mongo-resume branch's shapes; the opt-in and verdict readers are strict; no env names no warehouse."""
+    from unittest import mock
+
+    with mock.patch.dict(os.environ, {"BQ_ORACLE_PROJECT": "", "BQ_ORACLE_BUCKET": ""}):
+        assert _warehouse()[:2] == ("", ""), "the registry alone must never name the warehouse an upgrade cell writes to"
+    with mock.patch.dict(os.environ, {"BQ_ORACLE_PROJECT": "p", "BQ_ORACLE_BUCKET": "b"}):
+        assert _warehouse()[:2] == ("p", "b")
     main = """pub fn load_mode_of(export: &crate::config::ExportConfig) -> LoadMode {
     match export.mode {
         crate::config::ExportMode::Cdc => LoadMode::Cdc,

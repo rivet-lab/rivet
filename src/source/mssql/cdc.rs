@@ -9,7 +9,9 @@ use tiberius::{Client, ColumnData, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::Compat;
 
-use super::arrow_convert::{cell_text, numeric_to_decimal_string, renders_as_text};
+use super::arrow_convert::{
+    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text,
+};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -18,20 +20,25 @@ use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Positio
 use crate::source::require_tls_or_loopback;
 use crate::types::hex_bytes;
 
-/// The query for the captured vs expected column count of the capture instance rivet reads, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
+/// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
 fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> String {
     let all = match readable {
         Some(n) => n.to_string(),
         None => "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id)".into(),
     };
+    let carried = seeded!(
+        "mssql-row-image-counts-columns",
+        "(SELECT COUNT(*) FROM cdc.captured_columns cc WHERE cc.object_id = ct.object_id)",
+        "(SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id \
+          AND sc.name IN (SELECT cc.column_name FROM cdc.captured_columns cc \
+                          WHERE cc.object_id = ct.object_id))"
+    );
     format!(
-        "SELECT t.name + ':' + CAST(COUNT(cc.column_name) AS varchar(12)) + '/' + \
+        "SELECT t.name + ':' + CAST({carried} AS varchar(12)) + '/' + \
                 CAST({all} AS varchar(12)) \
          FROM cdc.change_tables ct \
          JOIN sys.tables t ON t.object_id = ct.source_object_id \
-         JOIN cdc.captured_columns cc ON cc.object_id = ct.object_id \
-         WHERE ct.capture_instance = '{ci}' \
-         GROUP BY t.name, t.object_id",
+         WHERE ct.capture_instance = '{ci}'",
         ci = capture_instance.replace('\'', "''"),
     )
 }
@@ -106,6 +113,86 @@ pub(crate) fn row_image_verdict(
             short.join(", ")
         ),
     }
+}
+
+/// The first column of a query's rows as text; `None` when the query fails.
+fn first_column_on(
+    rt: &tokio::runtime::Runtime,
+    client: &mut Client<Compat<TcpStream>>,
+    sql: String,
+) -> Option<Vec<String>> {
+    let rows = rt
+        .block_on(async { client.simple_query(sql).await?.into_first_result().await })
+        .ok()?;
+    Some(
+        rows.iter()
+            .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
+            .collect(),
+    )
+}
+
+/// The row-image verdict of a capture instance from the answers of `ask`, counting columns only when `count_columns`.
+fn row_image_with(
+    ask: &mut dyn FnMut(String) -> Option<Vec<String>>,
+    capture_instance: &str,
+    readable: Option<usize>,
+    count_columns: bool,
+) -> crate::source::cdc::RowImage {
+    let named = if count_columns {
+        match ask(row_image_sql(capture_instance, readable)) {
+            Some(named) => named,
+            None => return crate::source::cdc::RowImage::Whole,
+        }
+    } else {
+        Vec::new()
+    };
+    let lossy = ask(lossy_columns_sql(capture_instance)).unwrap_or_default();
+    row_image_verdict(&named, &lossy, readable.is_some())
+}
+
+/// The refusal of a partial row image from the answers of `ask`; the column count is asked unless `columns_from: grants` judges the readable columns instead.
+fn refuse_partial_with(
+    ask: &mut dyn FnMut(String) -> Option<Vec<String>>,
+    capture_instance: &str,
+    columns_from_grants: bool,
+) -> Result<()> {
+    crate::source::cdc::refuse_a_partial_image(
+        crate::source::cdc::CdcEngine::Mssql,
+        row_image_with(ask, capture_instance, None, !columns_from_grants),
+    )
+}
+
+/// Refuse a capture instance whose image the run's open refuses, asked on its own connection before any baseline is written.
+pub(crate) fn refuse_partial_row_image(
+    url: &str,
+    capture_instance: &str,
+    tls: Option<&TlsConfig>,
+    columns_from_grants: bool,
+) -> Result<()> {
+    require_tls_or_loopback(url, tls)?;
+    let p = crate::source::mssql::parse_mssql_url(url)?;
+    let cfg = MssqlCdcConfig {
+        host: p.host,
+        port: p.port,
+        database: p.database,
+        user: p.user,
+        password: p.password,
+        capture_instance: capture_instance.to_string(),
+        from_lsn: None,
+        checkpoint_identity: None,
+    };
+    let rt = crate::source::driver_runtime(
+        "mssql cdc",
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+    )?;
+    let mut client = rt.block_on(connect(&cfg, tls))?;
+    refuse_partial_with(
+        &mut |sql| first_column_on(&rt, &mut client, sql),
+        capture_instance,
+        columns_from_grants,
+    )
 }
 
 /// Build one poll's T-SQL.
@@ -694,6 +781,7 @@ impl MssqlChangeStream {
                 max_lsn = Some(lsn.clone());
             }
             let Some(op) = map_op(op_code) else { continue };
+            refuse_legacy_lob_delete(op, r, &self.schema, &self.table)?;
             let (before, after) = if op.values_live_in_before() {
                 (Some(values), None)
             } else {
@@ -771,33 +859,18 @@ impl ChangeStream for MssqlChangeStream {
             return RowImage::Whole;
         }
         let readable = self.readable_count();
-        let sql = row_image_sql(&self.capture_instance, readable);
-        let Self { rt, client, .. } = self;
-        let rows = rt.block_on(async { client.simple_query(sql).await?.into_first_result().await });
-        let Ok(rows) = rows else {
-            return RowImage::Whole;
-        };
-        let named: Vec<String> = rows
-            .iter()
-            .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
-            .collect();
-        let lossy_sql = lossy_columns_sql(&self.capture_instance);
-        let Self { rt, client, .. } = self;
-        let lossy = rt
-            .block_on(async {
-                client
-                    .simple_query(lossy_sql)
-                    .await?
-                    .into_first_result()
-                    .await
-            })
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        row_image_verdict(&named, &lossy, readable.is_some())
+        let Self {
+            rt,
+            client,
+            capture_instance,
+            ..
+        } = self;
+        row_image_with(
+            &mut |sql| first_column_on(rt, client, sql),
+            capture_instance,
+            readable,
+            true,
+        )
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {
@@ -871,6 +944,23 @@ impl ChangeStream for MssqlChangeStream {
 fn drained_frontier(exhausted: bool, bound: Option<&str>, from: Option<&str>) -> Option<String> {
     let (b, f) = (bound?.to_ascii_lowercase(), from?.to_ascii_lowercase());
     (exhausted && b.len() == f.len() && b > f).then_some(b)
+}
+
+/// Refuse a delete row whose captured columns include `text`, `ntext` or `image`, which the change table holds as NULL on a delete.
+fn refuse_legacy_lob_delete(op: ChangeOp, r: &Row, schema: &str, table: &str) -> Result<()> {
+    if op != ChangeOp::Delete || seeded!("cdc-legacy-lob-delete-null", true, false) {
+        return Ok(());
+    }
+    let cols: Vec<String> = r
+        .columns()
+        .iter()
+        .filter(|c| !c.name().starts_with("__$") && has_no_delete_image(c.column_type()))
+        .map(|c| c.name().to_string())
+        .collect();
+    if cols.is_empty() {
+        return Ok(());
+    }
+    Err(crate::source::cdc::lob_delete_refusal(schema, table, &cols))
 }
 
 /// `__$operation` → canonical op.
@@ -1078,7 +1168,7 @@ mod tests {
         let probe = crate::source::mssql::MssqlCdcProbe {
             cdc_enabled: true,
             max_lsn_hex: Some("0x0000002D000000D80194".into()),
-            instance_min_lsn: None,
+            instance: crate::source::mssql::InstanceState::Unscanned,
             agent_running: None,
         };
         let anchor = super::probe_max_lsn(&probe).unwrap();
@@ -1499,7 +1589,7 @@ mod tests {
     fn the_row_image_query_names_the_capture_instance_and_escapes_it() {
         let sql = row_image_sql("dbo_orders", None);
         assert!(
-            sql.contains("WHERE ct.capture_instance = 'dbo_orders' GROUP BY t.name, t.object_id"),
+            sql.contains("WHERE ct.capture_instance = 'dbo_orders'"),
             "{sql}"
         );
         assert!(
@@ -1511,13 +1601,26 @@ mod tests {
     /// The denominator is the table's column count, or the readable count under `columns_from: grants`.
     #[test]
     fn the_row_image_query_counts_against_the_table_or_the_readable_columns() {
-        assert!(
-            row_image_sql("ci", None)
-                .contains("CAST((SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id) AS varchar(12))")
-        );
+        let table = "'/' + CAST((SELECT COUNT(*) FROM sys.columns sc WHERE sc.object_id = t.object_id) AS varchar(12))";
+        assert!(row_image_sql("ci", None).contains(table));
         let grants = row_image_sql("ci", Some(2));
         assert!(grants.contains("'/' + CAST(2 AS varchar(12))"), "{grants}");
-        assert!(!grants.contains("sys.columns"), "{grants}");
+        assert!(!grants.contains(table), "{grants}");
+    }
+
+    /// The numerator counts the table's columns the instance carries by NAME, so a column added after a dropped one cannot pass for it.
+    #[test]
+    fn the_row_image_query_counts_the_tables_columns_the_instance_carries_by_name() {
+        for sql in [row_image_sql("ci", None), row_image_sql("ci", Some(2))] {
+            assert!(
+                sql.contains(
+                    "AND sc.name IN (SELECT cc.column_name FROM cdc.captured_columns cc \
+                          WHERE cc.object_id = ct.object_id)"
+                ),
+                "{sql}"
+            );
+            assert!(!sql.contains("GROUP BY"), "{sql}");
+        }
     }
 
     /// Under `columns_from: grants` a capture of exactly the readable columns is whole and any other count is partial.
@@ -1577,6 +1680,95 @@ mod tests {
             }
             other => panic!("partial capture must refuse, got {other:?}"),
         }
+    }
+
+    /// The pre-baseline refusal asks the column count unless `columns_from: grants` judges the readable columns, and always asks the codepage.
+    #[test]
+    fn the_partial_image_refusal_counts_columns_without_the_grants_policy_only() {
+        let run = |columns: &str, lossy: &[&str], grants: bool| {
+            let mut asked = Vec::new();
+            let out = refuse_partial_with(
+                &mut |sql: String| {
+                    let codepage = sql.contains("COLLATIONPROPERTY");
+                    asked.push(codepage);
+                    Some(if codepage {
+                        lossy.iter().map(|c| c.to_string()).collect()
+                    } else {
+                        vec![columns.to_string()]
+                    })
+                },
+                "dbo_t",
+                grants,
+            );
+            (out, asked)
+        };
+        let (out, asked) = run("t:2/3", &[], false);
+        let why = format!("{:#}", out.expect_err("a partial capture must refuse"));
+        assert!(why.contains("t (2 of 3 columns)"), "{why}");
+        assert_eq!(asked, [false, true], "counts columns, then the codepage");
+        let (out, asked) = run("t:3/3", &[], false);
+        assert!(out.is_ok(), "a full capture passes: {out:?}");
+        assert_eq!(asked, [false, true]);
+        let (out, asked) = run("t:2/3", &[], true);
+        assert!(out.is_ok(), "under grants the column count is not asked");
+        assert_eq!(asked, [true], "only the codepage is asked");
+        for grants in [false, true] {
+            let (out, _) = run("t:3/3", &["dbo.t.v"], grants);
+            let why = format!("{:#}", out.expect_err("a lossy codepage must refuse"));
+            assert!(why.contains("dbo.t.v"), "{why}");
+        }
+        let mut dead = |_: String| None;
+        assert!(
+            refuse_partial_with(&mut dead, "dbo_t", false).is_ok(),
+            "an unanswered query is no evidence of a partial image"
+        );
+    }
+
+    /// A delete row refuses by code only when it carries a legacy LOB column; the meta columns never count.
+    #[test]
+    fn a_delete_row_with_a_legacy_lob_column_is_refused_by_code() {
+        use tiberius::ColumnType;
+        let row = |cols: &[(&str, ColumnType)]| {
+            let mut b = Row::builder();
+            for (n, t) in cols {
+                b = b.column(*n, *t, ColumnData::I32(None));
+            }
+            b.build()
+        };
+        for lob in [ColumnType::Text, ColumnType::NText, ColumnType::Image] {
+            let r = row(&[("id", ColumnType::Intn), ("body", lob)]);
+            let err = refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").unwrap_err();
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            );
+            assert!(err.to_string().contains("dbo.t") && err.to_string().contains("body"));
+            for op in [ChangeOp::Insert, ChangeOp::Update] {
+                assert!(refuse_legacy_lob_delete(op, &r, "dbo", "t").is_ok());
+            }
+        }
+        for kept in [
+            ColumnType::BigVarChar,
+            ColumnType::NVarchar,
+            ColumnType::BigVarBin,
+            ColumnType::Xml,
+        ] {
+            let r = row(&[("id", ColumnType::Intn), ("body", kept)]);
+            assert!(refuse_legacy_lob_delete(ChangeOp::Delete, &r, "dbo", "t").is_ok());
+        }
+        let mixed = row(&[
+            ("id", ColumnType::Intn),
+            ("t", ColumnType::Text),
+            ("v", ColumnType::BigVarChar),
+            ("nt", ColumnType::NText),
+            ("x", ColumnType::Xml),
+            ("im", ColumnType::Image),
+        ]);
+        let err = refuse_legacy_lob_delete(ChangeOp::Delete, &mixed, "dbo", "t").unwrap_err();
+        assert!(
+            err.to_string().contains("legacy column(s) t, nt, im:"),
+            "{err}"
+        );
     }
 
     /// Every `__$operation` code, both directions.
