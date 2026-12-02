@@ -2029,6 +2029,59 @@ fn check_names_the_strategy_run_uses(engine: SqlEngine) {
     assert_eq!(chunk_parts, 8, "the run writes one part per chunk of five");
 }
 
+/// RESULTS 20 (stale estimate): `mode: chunked` over a table whose catalog estimate is stale and below `chunk_size` is still range-chunked by `check` and by `run`.
+fn a_stale_low_estimate_does_not_run_chunked_as_one_pass(engine: SqlEngine) {
+    let (table, _guard) = keyed_table_with_stale_estimate(engine, "oc_staleest", 5, ROWS);
+    let (check, chunk_parts) = check_then_run(
+        engine
+            .rig(&table)
+            .mode("chunked")
+            .export_line("chunk_size: 5"),
+    );
+    if !matches!(engine, SqlEngine::Mysql | SqlEngine::Mssql) {
+        assert!(
+            check.contains("Row estimate: ~5 "),
+            "fixture: the catalog still estimates the five rows it was analyzed over\n{check}"
+        );
+    }
+    assert!(
+        check.contains("Strategy: chunked(") && !check.contains("Strategy: full-scan"),
+        "`check` names the range chunking for a table of {ROWS} rows and chunk_size 5\n{check}"
+    );
+    assert_eq!(
+        chunk_parts, 8,
+        "the run writes one part per chunk of five, whatever the catalog estimated\n{check}"
+    );
+}
+
+/// An `(id, v)` table of `ids 1..=n` whose catalog estimate stays at the `analyzed` rows it was last analyzed over.
+fn keyed_table_with_stale_estimate(
+    engine: SqlEngine,
+    tag: &str,
+    analyzed: i64,
+    n: i64,
+) -> (String, Box<dyn std::any::Any>) {
+    engine.alive();
+    let (id, v, int) = (engine.col("id"), engine.col("v"), engine.int64());
+    let key = if engine.folds_upper() {
+        "NUMBER(18)"
+    } else {
+        int
+    };
+    let (table, guard) = engine.create(tag, &format!("{id} {key} PRIMARY KEY, {v} {int} NOT NULL"));
+    match engine {
+        SqlEngine::Mysql => engine.exec(&format!("ALTER TABLE {table} STATS_AUTO_RECALC = 0")),
+        SqlEngine::Pg => engine.exec(&format!(
+            "ALTER TABLE {table} SET (autovacuum_enabled = false)"
+        )),
+        _ => {}
+    }
+    insert_ids(engine, &table, 1..=analyzed);
+    engine.refresh_row_estimate(&table);
+    insert_ids(engine, &table, analyzed + 1..=n);
+    (table, guard)
+}
+
 /// What `check` printed for `rig`, then how many range-chunk parts its `run` wrote (0 for one unchunked pass).
 fn check_then_run(rig: Rig) -> (String, usize) {
     let c = rig.run_after(&["check"], &[], Pairing::SameRefusal);
@@ -4528,6 +4581,31 @@ fn check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle() {
     check_names_the_strategy_run_uses(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_postgres() {
+    a_stale_low_estimate_does_not_run_chunked_as_one_pass(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mysql() {
+    a_stale_low_estimate_does_not_run_chunked_as_one_pass(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql() {
+    a_stale_low_estimate_does_not_run_chunked_as_one_pass(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
+    a_stale_low_estimate_does_not_run_chunked_as_one_pass(SqlEngine::Oracle);
 }
 
 #[test]

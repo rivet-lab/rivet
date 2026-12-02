@@ -786,6 +786,28 @@ seeds:
       lib:
         cells:
           - "lib:a_chunked_shape_is_validated_whatever_the_row_estimate"
+  - name: chunked-stale-estimate-trusted
+    class: "a plan decision taken from a catalog estimate that nothing confirms: a `mode: chunked` export over a table of several chunks whose catalog estimate was stale and below `chunk_size` ran as one unchunked pass (`Strategy: full-scan`), and `check` and `run` disagreed from one planning to the next as the statistics moved"
+    history: "2026-12-02 - Nightly Live 46898200691: check_names_the_strategy_run_uses_for_chunked_with_no_column_mysql read `Row estimate: ~5` over 40 rows; RED on main with a table analyzed over 5 rows and filled to 40 (PostgreSQL, MySQL and Oracle; SQL Server's estimate is exact)"
+    scope: source
+    switch: chunked-stale-estimate-trusted
+    engines:
+      postgres:
+        cells:
+          - a_stale_low_estimate_does_not_run_chunked_as_one_pass_postgres
+      mysql:
+        cells:
+          - a_stale_low_estimate_does_not_run_chunked_as_one_pass_mysql
+      mssql:
+        na: "SQL Server's estimate is the exact `sys.partitions.rows`, so no estimate is stale and the seeded plan equals the good one (a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql passes on both)"
+      mongo:
+        na: "a Mongo export has no `mode: chunked`"
+      oracle:
+        cells:
+          - a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle
+      lib:
+        cells:
+          - "lib:a_stale_low_estimate_does_not_downgrade_chunked_to_one_pass"
   - name: marker-without-manifest-read-as-legacy
     class: "a verifier that reads the absence of its evidence as an older format: `rivet validate` took a prefix with no manifest for a pre-manifest export and exited 0, although `_SUCCESS`, which is written only after the manifest, was there"
     history: "2026-10-09 - sabotage matrix, part 1 (#486) - manifest.json removed from a complete export: `validate` printed `status: legacy_run`, exit 0, on PostgreSQL, MySQL, SQL Server and MongoDB"
