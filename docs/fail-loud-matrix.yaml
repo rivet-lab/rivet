@@ -57,7 +57,7 @@ scenarios:
     oracle:   { test: a_declared_override_delivers_the_source_or_refuses_by_code_oracle }
 
   - id: json_override_over_never_json_text_refused
-    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; on SQL Server also xml, a CLR UDT and a sql_variant) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before; OPEN GAP: a type that can hold JSON but whose value is not JSON (PostgreSQL inet, MySQL enum) is not refused here and is delivered as text, the value-level refusal is #1257"
+    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before; OPEN GAP: a type that can hold JSON but whose value is not JSON (PostgreSQL inet, MySQL enum) is not refused here and is delivered as text, the value-level refusal is #1257"
     postgres: { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres }
     mysql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql }
     mssql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql }
@@ -73,18 +73,34 @@ scenarios:
     oracle:   { test: oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it }
 
   - id: override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline
-    what: "a PostgreSQL date, time, timestamp, timestamptz or array column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
-    postgres: { test: a_pending_baseline_declared_text_over_a_server_text_column_is_refused_and_its_remedy_delivers_postgres }
+    what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
+    postgres: { test: a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres }
     mysql:    { na: "the server-text projection of a declared text column is a PostgreSQL batch path (col::text); MySQL reads its temporal values through its own converter on every leg" }
-    mssql:    { na: "SQL Server refuses a datetime2 under a text override on every leg (mssql_a_datetime2_declared_text_is_one_refusal_on_batch_and_cdc), so no server text reaches a baseline" }
+    mssql:    { na: "SQL Server refuses a datetime2 under a text override on a CDC baseline and on a stream-only export (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg), so no server text reaches a baseline" }
     mongo:    { na: "a document source takes no per-column text override" }
     oracle:   { na: "the Oracle baseline and the stream render a date through one stamp (oracle_cdc_timestamp9_is_delivered_as_batch_delivers_it); there is no server-text projection" }
+
+  - id: override_text_over_a_typed_column_is_admitted_where_one_spelling_is_proven
+    what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30"
+    postgres: { test: a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres }
+    mysql:    { na: "the MySQL override table is not changed by this class; it admitted text over a number on every leg already" }
+    mssql:    { test: a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column }
+    mongo:    { na: "a document source takes no per-column text override" }
+    oracle:   { na: "the Oracle override table is not changed by this class; it admitted text over a NUMBER on every leg already" }
+
+  - id: override_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline
+    what: "a PostgreSQL bytea, real or double precision column, or a SQL Server bit, float, real, time, binary, varbinary or image column, declared `text` under `columns:` on a batch export or a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) naming the column, the wire type and the remedy, because the change stream renders these cells in its own form (bytes as UTF-8 or `\\x` hex, a float through Rust's shortest decimal, a bit as true/false, a time with nine fraction digits) while the server's text is another; a stream-only export is admitted as before and keeps the stream's own form"
+    postgres: { test: a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres }
+    mysql:    { na: "the MySQL override table is not changed by this class" }
+    mssql:    { test: a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline }
+    mongo:    { na: "a document source takes no per-column text override" }
+    oracle:   { na: "the Oracle override table is not changed by this class" }
 
   - id: override_text_baseline_check_that_could_not_run_warns
     what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN"
     postgres: { test: an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect }
     mysql:    { na: "the text-declaration check is a PostgreSQL guard; a MySQL baseline leg has no server-text projection to check" }
-    mssql:    { na: "SQL Server refuses a datetime2 under a text override on every leg, so there is no declaration the check could miss" }
+    mssql:    { na: "SQL Server refuses a datetime2 under a text override on a CDC baseline and on a stream-only export, so there is no declaration the check could miss" }
     mongo:    { na: "a document source takes no per-column text override" }
     oracle:   { na: "there is no server-text projection on Oracle, so no declaration for the check to read" }
 
@@ -256,9 +272,17 @@ scenarios:
     oracle:   { na: "same source-agnostic load path" }
 
   - id: override_text_over_a_date_time_is_refused_on_a_pending_mssql_cdc_baseline
-    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; a stream-only export and the batch export are not refused"
+    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; the batch export is not refused, and a stream-only export is refused the same (override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export)"
     postgres: { na: "the PostgreSQL pending-baseline refusal is a separate guard in its own change" }
     mysql:    { na: "the MySQL override table is not changed by this class" }
     mssql:    { test: a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
+    mongo:    { na: "a document source takes no per-column text override" }
+    oracle:   { na: "the Oracle override table is not changed by this class" }
+
+  - id: override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export
+    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a stream-only CDC export is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, as the pending baseline leg refuses it, because batch delivers the server's own text while the change stream renders the same cell in its own form; a datetime2 or datetimeoffset message names the timestamp or timestamp_tz declaration that delivers the full range at microseconds on the stream"
+    postgres: { na: "the PostgreSQL stream-only refusal is a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres; this row is the SQL Server date-time class" }
+    mysql:    { na: "the MySQL override table is not changed by this class" }
+    mssql:    { test: a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
     mongo:    { na: "a document source takes no per-column text override" }
     oracle:   { na: "the Oracle override table is not changed by this class" }

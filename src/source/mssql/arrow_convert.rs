@@ -47,6 +47,11 @@ pub(crate) fn renders_as_text(ct: ColumnType) -> bool {
     )
 }
 
+/// A legacy LOB type whose CDC change-table cell is NULL on a delete: `text`, `ntext` and `image`.
+pub(crate) fn has_no_delete_image(ct: ColumnType) -> bool {
+    matches!(ct, ColumnType::Text | ColumnType::NText | ColumnType::Image)
+}
+
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
 fn utf8_is_rendered(ct: ColumnType) -> bool {
     renders_as_text(ct)
@@ -57,6 +62,15 @@ fn utf8_is_rendered(ct: ColumnType) -> bool {
                 | ColumnType::Datetimen
                 | ColumnType::Datetime2
                 | ColumnType::DatetimeOffsetn
+                | ColumnType::Int1
+                | ColumnType::Int2
+                | ColumnType::Int4
+                | ColumnType::Int8
+                | ColumnType::Intn
+                | ColumnType::Decimaln
+                | ColumnType::Numericn
+                | ColumnType::Money
+                | ColumnType::Money4
         )
 }
 
@@ -1485,19 +1499,30 @@ mod tests {
         }
     }
 
-    /// A `string` override on an int column fails naming the column, never a stringified value.
+    /// A `string` override on a float column fails naming the column; on an int column it delivers the server's text.
     #[test]
-    fn a_string_override_on_an_int_column_is_refused() {
-        let rows = [Row::builder()
-            .column("n", ColumnType::Int4, ColumnData::I32(Some(7)))
-            .build()];
+    fn a_string_override_is_refused_on_a_float_column_and_read_on_an_int_column() {
         let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Utf8, true)]));
+        let float = [Row::builder()
+            .column("n", ColumnType::Float8, ColumnData::F64(Some(1.5)))
+            .build()];
         let err =
-            mssql_rows_to_record_batch(&schema, &rows, None, &ColumnOverrides::new()).unwrap_err();
+            mssql_rows_to_record_batch(&schema, &float, None, &ColumnOverrides::new()).unwrap_err();
         assert!(
             format!("{err:#}").contains("column `n` is declared text"),
             "{err:#}"
         );
+        let int = [Row::builder()
+            .column("n", ColumnType::Int4, ColumnData::I32(Some(7)))
+            .build()];
+        let batch =
+            mssql_rows_to_record_batch(&schema, &int, None, &ColumnOverrides::new()).unwrap();
+        let col = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "7");
     }
 
     /// Only sql_variant, CLR UDT and xml columns ride as text; a native text or int column does not.
@@ -2360,9 +2385,9 @@ mod error_code_tests {
         }
     }
 
-    /// A nanosecond refusal over a `datetimeoffset` says what `text` and `timestamp_tz` keep on a stream-only CDC export; over a `datetime2` it does not.
+    /// A nanosecond refusal over a `datetimeoffset` says what `timestamp_tz` keeps and drops; over a `datetime2` it does not.
     #[test]
-    fn the_nanosecond_refusal_says_what_a_stream_only_export_keeps_only_over_a_datetimeoffset() {
+    fn the_nanosecond_refusal_says_what_timestamp_tz_drops_only_over_a_datetimeoffset() {
         use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
         let dt2 = DateTime2::new(Date::new(839_692), Time::new(1, 7));
         let ts = |tz: Option<&str>| DataType::Timestamp(TimeUnit::Nanosecond, tz.map(Into::into));
@@ -2380,7 +2405,7 @@ mod error_code_tests {
             None,
         );
         assert!(
-            plain.contains("`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline)"),
+            plain.contains("`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike)"),
             "{plain}"
         );
         let offset = refusal(
@@ -2390,11 +2415,11 @@ mod error_code_tests {
         );
         assert!(
             offset.ends_with(
-                "`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
+                "`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`."
             ),
             "{offset}"
         );
-        assert!(!plain.contains("without its offset"), "{plain}");
+        assert!(!plain.contains("drops a finer part"), "{plain}");
     }
 
     /// A native column (no `columns:` override) whose cell the builder cannot read is an internal stop, never a blame on the operator.

@@ -368,7 +368,7 @@ preflights:
     backends: [sqlite]
     status: test        # verify_nextest_grading (dev/release_oracle/core.py) — runs at the start of every gate; also `--self-test`
   - id: run_strict
-    what: "`rivet run --strict` (ADR-0038 step 2), the one `run` flag the blessed postgres chain cannot carry because it has no lossy column: an Oracle TIMESTAMP(9) export is refused before any part with RIVET_TYPE_UNSAFE_MAPPING naming the column, with the exit class `check --type-report --strict` gives, and is refused the same way without --strict until the column is declared (`timestamp_ns` or `timestamp`), after which the row lands. Oracles: the Parquet on disk read by DuckDB — never rivet's report."
+    what: "`rivet run --strict` (ADR-0038 step 2), the one `run` flag the blessed postgres chain cannot carry because it has no lossy column: an undeclared Oracle TIMESTAMP(9) export is delivered as nanosecond text with or without --strict (check and run agree), a declared `timestamp` is refused before any part with RIVET_TYPE_UNSAFE_MAPPING naming the column only under --strict, with the exit class `check --type-report --strict` gives, and a declared `timestamp_ns` lands under neither. Oracles: the Parquet on disk read by DuckDB — never rivet's report."
     backends: [sqlite]
     status: test        # verify_run_strict (dev/release_oracle/blessed_flow.py) — runs tests/live/live_type_policy.rs's batch cells through the Rig against the gate binary; needs cargo and the stand's oracle (:1521), SKIP naming it when down
   - id: clickhouse_load

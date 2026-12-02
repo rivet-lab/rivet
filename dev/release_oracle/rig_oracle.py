@@ -512,7 +512,17 @@ def mysql_query_native(url: str, query: str) -> dict:
     """`{column: declared type in the ledger's spelling}` of a MySQL query's TIMESTAMP and DATETIME columns, from the query's result metadata; the scanner cannot tell the two apart."""
     from .value_diff import mysql_describe
 
-    return {n: MYSQL_TEMPORAL[code] + (f"({fsp})" if fsp else "") for n, code, fsp in mysql_describe(url, query) if code in MYSQL_TEMPORAL}
+    return {n: MYSQL_TEMPORAL[code] + (f"({fsp})" if fsp else "") for n, code, fsp, _ in mysql_describe(url, query) if code in MYSQL_TEMPORAL}
+
+
+#: The MySQL field type code of TINYINT.
+MYSQL_TINY = 1
+
+
+def mysql_tinyint1_unsigned(native: dict, described: list) -> dict:
+    """`native` with each `TINYINT UNSIGNED` column whose result metadata is one digit wide named `TINYINT(1) UNSIGNED`: the catalog and the scanner drop that width, the wire keeps it and rivet reads it as a Boolean."""
+    one = {n for n, code, _, length in described if code == MYSQL_TINY and length == 1}
+    return {c: "TINYINT(1) UNSIGNED" if t == "TINYINT UNSIGNED" and c in one else t for c, t in native.items()}
 
 
 #: SQL Server renders of a column declared `text`, which deliver the server's own text where the ledger's render of the native type would not.
@@ -646,6 +656,11 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         selectable = _mysql_selectable(ora, schema or db, leaf, list(native))
         partial = len(selectable) < len(native)
         native = {c: n for c, n in native.items() if c in selectable}
+        if "TINYINT UNSIGNED" in native.values():
+            from .value_diff import mysql_describe
+
+            tiny = [c for c, n in native.items() if n == "TINYINT UNSIGNED"]
+            native = mysql_tinyint1_unsigned(native, mysql_describe(spec["url"], f"SELECT {', '.join(f'`{c}`' for c in tiny)} FROM `{schema or db}`.`{leaf}`"))
         text_decimal = {c for c, n in native.items() if _mysql_scanner_text_decimal(n)}
         invisible = ora.rows(
             "SELECT * FROM mysql_query('my', " + _lit(
@@ -2326,12 +2341,13 @@ def _self_test() -> None:
     q_spec = {"engine": "mysql", "url": "mysql://u:p@h:3306/db", "database": "db", "table": "", "query": "SELECT id, created_at_dt AS created_at, created_at_ts AS created_at_tz FROM t ORDER BY id"}
     assert plain_projection(q_spec["query"]) is None, "an aliased query is not a plain projection"
     real_describe = getattr(value_diff, "mysql_describe", None)
-    value_diff.mysql_describe = lambda url, sql: [("id", 8, 0), ("created_at", 12, 6), ("created_at_tz", 7, 6)]
+    value_diff.mysql_describe = lambda url, sql: [("id", 8, 0, 20), ("created_at", 12, 6, 26), ("created_at_tz", 7, 6, 26)]
     try:
         q_native = _source(None, q_spec, {})[2]
     finally:
         value_diff.mysql_describe = real_describe
     assert q_native == {"created_at": "DATETIME(6)", "created_at_tz": "TIMESTAMP(6)"}, f"a MySQL query's temporal columns carry the type of its result metadata: {q_native}"
+    assert mysql_tinyint1_unsigned({"a": "TINYINT UNSIGNED", "b": "TINYINT UNSIGNED", "c": "TINYINT", "d": "INT UNSIGNED"}, [("a", 1, 0, 1), ("b", 1, 0, 3), ("c", 1, 0, 1), ("d", 3, 0, 1)]) == {"a": "TINYINT(1) UNSIGNED", "b": "TINYINT UNSIGNED", "c": "TINYINT", "d": "INT UNSIGNED"}, "only an unsigned tinyint the wire reports one digit wide is the ledger's TINYINT(1) UNSIGNED"
     my_batch = globals()["ledger"]("mysql", "batch")[0]
     pin = lambda nat: grade_findings({**clean, "pairs": [["c", "TIMESTAMP", "c", "TIMESTAMP WITH TIME ZONE"]]}, my_batch, set(), {"c": nat} if nat else {}, True)  # noqa: E731
     assert not pin(q_native["created_at_tz"]), "a query's TIMESTAMP column is graded by its ledger row, not as the scanner's naive reading"

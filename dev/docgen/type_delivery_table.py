@@ -30,8 +30,8 @@ def row_cells(engine: str, r: dict) -> list[str]:
     kd = bool(r.get("known_defect"))
     batch = cell(r.get("delivery"), r.get("today_delivery"), kd)
     cdc = f"`{esc(r['cdc'])}`" if r.get("cdc") else GAP
-    if r.get("cdc_caveat"):
-        cdc += f"; not on every change: {esc(str(r['cdc_caveat']).split(': ', 1)[-1])}"
+    if r.get("cdc_delete"):
+        cdc += f"; a delete is refused (`{esc(r['cdc_delete'].removeprefix('refuse:'))}`): {esc(str(r['cdc_reason']).split(': ', 1)[-1])}"
     legs = []
     for leg in LEGS:
         m = r.get(leg) or {}

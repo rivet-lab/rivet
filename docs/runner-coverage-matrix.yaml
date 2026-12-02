@@ -631,6 +631,15 @@ scenarios:
     mongo_parallel: { na: "a Mongo export's schema is the fixed {_id, document, meta} shape: no column type reaches the format or the type mapping" }
     cdc:            { test: a_pending_baseline_wire_mismatch_is_refused_by_check_postgres }
 
+  - id: check_doctor_ask_the_cdc_prerequisites_run_asks
+    what: "every selected `mode: cdc` export, with or without a baseline, is asked the capture prerequisites its run refuses by (RIVET_SOURCE_CDC_PREREQUISITE and the engine's own refusals) by `check` and `doctor` through `plan_run`, before any read, by the one function `cdc_job::refuse_unmet_prerequisites` that `run` asks before its baseline; a source that asks nothing (MongoDB without `columns_from: grants`) adds no verdict, and `plan` reads no CDC export"
+    single:         { na: "a batch export has no capture prerequisite" }
+    chunked:        { na: "a batch export has no capture prerequisite" }
+    chunked_checkpoint: { na: "a batch export has no capture prerequisite" }
+    keyset:         { na: "a batch export has no capture prerequisite" }
+    mongo_parallel: { na: "a batch export has no capture prerequisite" }
+    cdc:            { test: a_stream_only_cdc_export_is_asked_the_runs_prerequisites }
+
   - id: check_refuses_an_override_it_could_not_admit
     what: "an export that declares `columns:` and whose source connection failed is refused by `check`, `doctor` and `plan` with RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export and the driver's words, never passed as a plan whose overrides were not checked against the catalog; an export with no `columns:` plans as before and a `columns_from: grants` export still stops on the connect error (one seam: `plan_and_admit`, reached through `plan_run`, for a batch export and for the pending baseline leg of a `mode: cdc` export)"
     single:         { test: an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan }

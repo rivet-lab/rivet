@@ -128,7 +128,7 @@ fn check_without_a_load_block_never_asks_the_warehouse() {
 const CH_PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 fn clickhouse_load(database: &str) -> String {
-    clickhouse_load_as(database, CLICKHOUSE_USER)
+    clickhouse_load_as(database, CLICKHOUSE_USER.get())
 }
 
 fn clickhouse_load_as(database: &str, user: &str) -> String {
@@ -141,8 +141,8 @@ fn clickhouse_load_as(database: &str, user: &str) -> String {
 /// One ClickHouse statement on the stand; a panic naming the SQL when it fails.
 fn ch(sql: &str) {
     let resp = reqwest::blocking::Client::new()
-        .post(CLICKHOUSE_HTTP_URL)
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .post(CLICKHOUSE_HTTP_URL.get())
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(sql.to_string())
         .send()
         .expect("post to clickhouse");
@@ -215,7 +215,7 @@ fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
     require_alive(LiveService::ClickHouse);
     let missing = unique_name("rivet_chcheck_missing");
     let (rig, _table) = staged_rig(&clickhouse_load(&missing));
-    let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)];
+    let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
     let check = rig.cli_env(&["check"], &envs);
     let check_err = stderr_of(&check);
     assert_eq!(check.status.code(), Some(1), "{check_err}");
@@ -237,7 +237,7 @@ fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
 /// The HTTP status and the typed `X-ClickHouse-Exception-Code` the server answers `sql` with for `user`.
 fn ch_answer_as(user: &str, password: &str, sql: &str) -> (u16, Option<u32>) {
     let resp = reqwest::blocking::Client::new()
-        .post(CLICKHOUSE_HTTP_URL)
+        .post(CLICKHOUSE_HTTP_URL.get())
         .basic_auth(user, Some(password))
         .body(sql.to_string())
         .send()
@@ -311,8 +311,8 @@ fn printed_grant(stderr: &str) -> String {
 /// What the stand's administrator reads back for `sql`.
 fn ch_read(sql: &str) -> String {
     let resp = reqwest::blocking::Client::new()
-        .post(CLICKHOUSE_HTTP_URL)
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .post(CLICKHOUSE_HTTP_URL.get())
+        .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(sql.to_string())
         .send()
         .expect("post to clickhouse");
@@ -332,7 +332,7 @@ fn check_passes_a_clickhouse_database_the_server_holds() {
     require_alive(LiveService::ClickHouse);
     let db = ChDb::created("rivet_chcheck_held");
     let (rig, _table) = staged_rig(&clickhouse_load(&db.0));
-    let out = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD)]);
+    let out = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
     let err = stderr_of(&out);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(!err.contains("could not confirm"), "{err}");
