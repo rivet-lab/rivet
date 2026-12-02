@@ -319,6 +319,26 @@ def _nightly_gate_stages_self_test() -> None:
     print(f"self-test ok: {ran} Nightly Gate part(s) run the per-run gate and select no devbox-half stage")
 
 
+def _warehouse_lines_self_test() -> None:
+    """The full and island gates fill the cloud env as a gate; a run that gave anything up fills it as an ordinary run."""
+    from unittest import mock
+    from ..pytools import warehouse_env
+    with mock.patch.dict(os.environ, {"RIVET_GATE_STATE_URL": "postgresql://state.invalid/rivet"}):
+        for target, want in (("release-oracle-full", True), ("release-oracle-island", True), ("release-oracle-full", False)):
+            argv = make_gate_argv(target)
+            assert argv is not None, f"{target} does not run the gate"
+            ns = parse_args(argv if want else [*argv, "--no-cloud"])
+            with mock.patch.object(warehouse_env, "env_lines", lambda gate: [gate]):
+                assert _warehouse_lines(ns) == [want], f"`make {target}` (gate: {want}) fills the cloud env as a gate: {not want}"
+
+
+def _cloud_entries_self_test() -> None:
+    """The cloud env seam and the registry of cloud entry points pass their own self-tests in the CI step that runs this one."""
+    from ..pytools import cloud_entries, warehouse_env
+    assert warehouse_env.self_test() == 0, "warehouse_env --self-test fails"
+    assert cloud_entries.self_test() == 0, "cloud_entries --self-test fails"
+
+
 def _gate_kind_self_test() -> None:
     """Only `make release-oracle-full`'s and `make release-oracle-island`'s arguments make their record kind; each escape, a missing recall or a narrowed scope makes a run reduced."""
     import re
@@ -1033,6 +1053,8 @@ def _stages_self_test() -> None:
     _first_red_self_test()
     _tree_identity_self_test()
     _gate_kind_self_test()
+    _warehouse_lines_self_test()
+    _cloud_entries_self_test()
     _halves_self_test()
     _nightly_gate_stages_self_test()
     release_path.hygiene_self_test()
@@ -2532,14 +2554,11 @@ def _hold_gate_lock():
 
 
 def _warehouse_lines(ns: argparse.Namespace) -> list[str]:
-    """Fill the BigQuery/GCS and Snowflake env (dev/pytools/warehouse_env.py): always on a release run, else as the branch's changes call for; the lines saying which."""
+    """Fill the BigQuery/GCS and Snowflake env (dev/pytools/warehouse_env.py): both on a release gate, else only a warehouse RIVET_WAREHOUSE_LIVE names; the lines saying which."""
     from .core import TAG_GATES
     from ..pytools import warehouse_env
 
-    if gate_kind(ns) in TAG_GATES:
-        return [warehouse_env.bigquery(), warehouse_env.snowflake()]
-    paths = warehouse_env.changed_paths()
-    return [warehouse_env.fill("bigquery", paths), warehouse_env.fill("snowflake", paths)]
+    return warehouse_env.env_lines(gate_kind(ns) in TAG_GATES)
 
 
 def apply_run_policy(ns: argparse.Namespace) -> list[str]:

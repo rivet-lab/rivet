@@ -28,15 +28,15 @@ pub(crate) fn check_and_run_refuse_alike_of(rig: &Rig, name: &str, want: Refused
 
 #[test]
 #[ignore = "live: postgres"]
-fn check_refuses_an_int4_column_declared_string_postgres() {
+fn check_refuses_a_float8_column_declared_string_postgres() {
     require_alive(LiveService::Postgres);
     let name = unique_name("ovw_wire_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
-        .query("SELECT id, quantity, price, status FROM orders")
+        .query("SELECT CAST(1.5 AS DOUBLE PRECISION) AS n")
         .mode("full")
         .export_line("columns:")
-        .export_line("  quantity: \"string\"")
+        .export_line("  n: \"string\"")
         .dest_path(out.path().to_path_buf());
     check_and_run_refuse_alike(rig, &name);
 }
@@ -78,12 +78,12 @@ fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres() {
 
 #[test]
 #[ignore = "live: mssql"]
-fn check_refuses_an_int_column_declared_string_mssql() {
+fn check_refuses_a_float_column_declared_string_mssql() {
     require_alive(LiveService::Mssql);
     let name = unique_name("ovw_wire_ms");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mssql_batch(&name)
-        .query("SELECT CAST(7 AS INT) AS n")
+        .query("SELECT CAST(7 AS FLOAT) AS n")
         .mode("full")
         .export_line("columns:")
         .export_line("  n: \"string\"")

@@ -90,11 +90,12 @@ pub(crate) struct Case {
     unrecorded: Option<String>,
 }
 
-/// What a `rivet cdc` invocation adds to its equivalent config: its `--max-events` cap, and whether it printed NDJSON (no `--output`).
+/// What a `rivet cdc` invocation adds to its equivalent config: its `--max-events` cap, whether it printed NDJSON (no `--output`), and whether `--checkpoint` named its stream.
 #[derive(Clone, Copy)]
 struct CdcCli {
     max_events: Option<usize>,
     ndjson: bool,
+    named: bool,
 }
 
 /// The config a `rivet cdc` invocation is equivalent to (src/cli/dispatch.rs `dispatch_cdc`): one export per `--table`, its stream named by `--slot` (PostgreSQL) or `--checkpoint`; a run with no checkpoint is a stream of its own, anchored at its open.
@@ -136,12 +137,12 @@ fn cdc_cli_config(
         );
     }
     let output = one("--output");
+    let images = image_dir();
     let cli = CdcCli {
         max_events: one("--max-events").and_then(|n| n.parse().ok()),
         ndjson: output.is_none(),
+        named: one("--checkpoint").is_some(),
     };
-    let images = image_dir();
-    let named = one("--checkpoint").is_some();
     let checkpoint = one("--checkpoint").unwrap_or_else(|| {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -167,7 +168,6 @@ fn cdc_cli_config(
                 "cdc": {
                     "slot": one("--slot").unwrap_or_else(|| "rivet_slot".into()),
                     "checkpoint": checkpoint,
-                    "checkpoint_named": named,
                     "capture_instance": one("--capture-instance"),
                 },
                 "destination": {"type": "local", "path": dest},
@@ -176,7 +176,27 @@ fn cdc_cli_config(
         .collect();
     let cfg = serde_json::json!({"source": {"type": engine, field: raw}, "exports": exports});
     let cfg = serde_yaml_ng::to_value(cfg).map_err(|e| e.to_string())?;
+    for e in cfg["exports"].as_sequence().into_iter().flatten() {
+        if let Err(why) = as_export_config(e) {
+            panic!(
+                "rig oracle: the config a `rivet cdc` run is graded as is not a config rivet reads: {why}"
+            );
+        }
+    }
     Ok((cfg, cli))
+}
+
+/// Every value `argv` gives the flag `long` (or `short`), as `--flag v` or `--flag=v`.
+fn flag_values(argv: &[String], long: &str, short: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, a) in argv.iter().enumerate() {
+        if a == long || a == short {
+            out.extend(argv.get(i + 1).cloned());
+        } else if let Some(v) = a.strip_prefix(&format!("{long}=")) {
+            out.push(v.to_string());
+        }
+    }
+    out
 }
 
 /// The directory the oracle keeps its source images and stream records in.
@@ -338,17 +358,7 @@ fn parse(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) -> Option<C
         return None;
     }
     let cdc_cli = verb == "cdc";
-    let flag = |long: &str, short: &str| -> Vec<String> {
-        let mut out = Vec::new();
-        for (i, a) in argv.iter().enumerate() {
-            if a == long || a == short {
-                out.extend(argv.get(i + 1).cloned());
-            } else if let Some(v) = a.strip_prefix(&format!("{long}=")) {
-                out.push(v.to_string());
-            }
-        }
-        out
-    };
+    let flag = |long: &str, short: &str| flag_values(argv, long, short);
     let cwd = cwd
         .map(Path::to_path_buf)
         .unwrap_or_else(|| std::env::current_dir().expect("cwd"));
@@ -865,7 +875,7 @@ impl Case {
                 "slot": e.get("cdc").and_then(|c| s(c, "slot")),
                 "checkpoint": self
                     .checkpoint(e)
-                    .filter(|_| e.get("cdc").and_then(|c| c.get("checkpoint_named")).and_then(|v| v.as_bool()) != Some(false))
+                    .filter(|_| self.cli.is_none_or(|c| c.named))
                     .map(|p| p.display().to_string()),
             })
             .as_object()
@@ -1411,6 +1421,15 @@ fn resolve_placeholders(e: &mut Value, date: &str) {
     }
 }
 
+/// An export as rivet's config reads it; the NDJSON a `rivet cdc` run prints is not a file format, so it reads as the default.
+fn as_export_config(e: &Value) -> Result<rivet::config::ExportConfig, serde_yaml_ng::Error> {
+    let mut e = e.clone();
+    if s(&e, "format") == Some("ndjson") {
+        e["format"] = "parquet".into();
+    }
+    serde_yaml_ng::from_value(e)
+}
+
 /// The `columns:` an export's output is typed by: its own over its backfill recipes' (rivet's `effective_columns`) for a CDC stream.
 fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, String> {
     let mut out: Vec<(String, Option<String>)> = Vec::new();
@@ -1423,7 +1442,7 @@ fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, S
             .map_or(&[][..], Vec::as_slice);
         let exports: Vec<rivet::config::ExportConfig> = raw
             .iter()
-            .filter_map(|x| serde_yaml_ng::from_value(x.clone()).ok())
+            .filter_map(|x| as_export_config(x).ok())
             .collect();
         let mut mine = match exports.iter().find(|x| x.name == name) {
             Some(m) => m.clone(),
@@ -1432,14 +1451,10 @@ fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, S
                     .iter()
                     .find(|x| s(x, "name") == Some(name))
                     .unwrap_or(stream);
-                return Err(
-                    match serde_yaml_ng::from_value::<rivet::config::ExportConfig>(own.clone()) {
-                        Err(why) => {
-                            format!("CDC export `{name}` does not parse as an export: {why}")
-                        }
-                        Ok(_) => format!("CDC export `{name}` is not in the config's exports"),
-                    },
-                );
+                return Err(match as_export_config(own) {
+                    Err(why) => format!("CDC export `{name}` does not parse as an export: {why}"),
+                    Ok(_) => format!("CDC export `{name}` is not in the config's exports"),
+                });
             }
         };
         mine.columns.clear();
@@ -2028,6 +2043,59 @@ fn a_cdc_stream_is_typed_by_its_backfill_recipes_columns_under_its_own() {
         "u's recipe declares nothing: {:?}",
         typed(&u)
     );
+}
+
+#[test]
+fn every_shape_of_rivet_cdc_is_graded_as_a_config_rivet_reads() {
+    let url = "postgresql://u:p@h:5432/d";
+    let shapes: [&[&str]; 5] = [
+        &["--table", "t", "--slot", "s", "--output", "/o"],
+        &[
+            "--table",
+            "t",
+            "--checkpoint",
+            "/c",
+            "--output",
+            "/o",
+            "--format",
+            "csv",
+            "--max-events",
+            "2",
+        ],
+        &["--table", "t", "--checkpoint", "/c"],
+        &[
+            "--table",
+            "a",
+            "--table",
+            "b",
+            "--slot",
+            "s",
+            "--capture-instance",
+            "ci",
+            "--output",
+            "/o",
+        ],
+        &["--table", "t", "--stream"],
+    ];
+    for tail in shapes {
+        let argv: Vec<String> = ["cdc", "--source", url]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .map(String::from)
+            .collect();
+        let (cfg, cli) = cdc_cli_config(
+            &|long, short| flag_values(&argv, long, short),
+            &[],
+            Path::new("."),
+        )
+        .unwrap_or_else(|why| panic!("{tail:?}: {why}"));
+        let named = tail.contains(&"--checkpoint");
+        assert_eq!(cli.named, named, "{tail:?}");
+        assert!(
+            cfg["exports"][0]["cdc"].get("checkpoint_named").is_none(),
+            "{tail:?}: a marker only the harness reads must not sit in the config rivet parses"
+        );
+    }
 }
 
 /// A marker for the verdict-reader tests: one export, one class.

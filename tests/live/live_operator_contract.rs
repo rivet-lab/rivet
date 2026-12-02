@@ -2635,7 +2635,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_mssql() {
     let table = unique_name("oc_rel");
     let ci = format!("dbo_{table}");
     mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, v INT); \
+        "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, v FLOAT); \
          INSERT INTO dbo.{table} VALUES (1, 11), (2, 12), (3, 13), (4, 14), (5, 15)"
     ));
     let _table = MssqlCdcTable {
@@ -4262,7 +4262,6 @@ fn mssql_stdout_table(tag: &str, captured: Option<&str>) -> (String, String, Mss
         table: table.clone(),
         ci: ci.clone(),
     };
-    enable_cdc_db();
     let list = captured.map_or(String::new(), |c| format!(", @captured_column_list=N'{c}'"));
     mssql_cdc_exec(&format!(
         "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
