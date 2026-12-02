@@ -93,6 +93,14 @@ pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow
     )
 }
 
+/// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
+pub(crate) fn refuse_a_partial_image(engine: CdcEngine, image: RowImage) -> Result<()> {
+    match image {
+        RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
+        RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
+    }
+}
+
 /// `Some((values, names))` when the image an event prints or writes, or its before image, carries a different number of values than the names it travels under, a PARTIAL image.
 pub(crate) fn named_image_arity_mismatch(ev: &ChangeEvent) -> Option<(usize, usize)> {
     let image = ev.image_names.as_deref().and_then(|names| {
@@ -842,6 +850,7 @@ impl CdcEngine {
         tls: Option<&crate::config::TlsConfig>,
         tables: &[String],
         drain: DrainMode,
+        capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match self {
@@ -872,7 +881,16 @@ impl CdcEngine {
                 crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
                     .map(|_| ())
             }
-            Self::Mssql | Self::Mongo => Ok(()),
+            Self::Mssql => match capture_instance {
+                Some(ci) => crate::source::mssql::cdc::refuse_partial_row_image(
+                    url,
+                    ci,
+                    tls,
+                    columns_from_grants,
+                ),
+                None => Ok(()),
+            },
+            Self::Mongo => Ok(()),
         }
     }
 
@@ -1215,6 +1233,7 @@ pub(crate) fn create_change_stream(
 
 /// Resolve CDC tables' column type mappings from the source.
 pub(crate) struct CdcSchemaResolver<'s> {
+    engine: CdcEngine,
     src: ResolverSource<'s>,
 }
 
@@ -1237,6 +1256,7 @@ impl CdcSchemaResolver<'static> {
     ) -> Result<Self> {
         let src = crate::source::connect(engine.source_type(), url, tls, None)?;
         Ok(Self {
+            engine,
             src: ResolverSource::Own(src),
         })
     }
@@ -1244,8 +1264,12 @@ impl CdcSchemaResolver<'static> {
 
 impl<'s> CdcSchemaResolver<'s> {
     /// Resolve on a connection the run already holds.
-    pub(crate) fn lent(src: &'s mut (dyn crate::source::Source + 'static)) -> Self {
+    pub(crate) fn lent(
+        engine: CdcEngine,
+        src: &'s mut (dyn crate::source::Source + 'static),
+    ) -> Self {
         Self {
+            engine,
             src: ResolverSource::Lent(src),
         }
     }
@@ -1307,6 +1331,7 @@ impl<'s> CdcSchemaResolver<'s> {
             }
         }
         refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
+        refuse_stream_text_declaration(self.engine, &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1353,6 +1378,7 @@ pub(crate) fn retype_for_stream(
 
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
 pub(crate) fn stream_override_refusal(
+    engine: CdcEngine,
     src: &mut dyn crate::source::Source,
     query: &str,
     overrides: &crate::types::ColumnOverrides,
@@ -1361,9 +1387,28 @@ pub(crate) fn stream_override_refusal(
         return Ok(());
     };
     refuse_by_override_table(src, query, &mappings, overrides)?;
+    refuse_stream_text_declaration(engine, &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
+}
+
+/// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
+pub(crate) fn refuse_stream_text_declaration(
+    engine: CdcEngine,
+    detected: &[crate::types::TypeMapping],
+    overrides: &crate::types::ColumnOverrides,
+) -> Result<()> {
+    use crate::types::override_table as table;
+    if seeded!("cdc-stream-text-declaration-admitted", true, false) {
+        return Ok(());
+    }
+    let engine = match engine {
+        CdcEngine::Postgres => table::Engine::Postgres,
+        CdcEngine::Mssql => table::Engine::Mssql,
+        CdcEngine::Mysql | CdcEngine::Mongo | CdcEngine::Oracle => return Ok(()),
+    };
+    table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -1831,7 +1876,7 @@ mod mod_decisions {
             let overrides: ColumnOverrides =
                 declared.into_iter().map(|t| ("c".to_string(), t)).collect();
             let mut src = Fine(source, finer.iter().map(|c| c.to_string()).collect());
-            CdcSchemaResolver::lent(&mut src)
+            CdcSchemaResolver::lent(CdcEngine::Mssql, &mut src)
                 .resolve("dbo.t", &overrides, None)
                 .unwrap()[0]
                 .fidelity
@@ -3510,6 +3555,7 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod override_table_tests {
+    use super::CdcEngine;
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
     struct TableSource(Vec<TypeMapping>);
@@ -3566,8 +3612,13 @@ mod override_table_tests {
             super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
                 .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        let err =
-            super::stream_override_refusal(&mut src, "q", &declared(RivetType::Int64)).unwrap_err();
+        let err = super::stream_override_refusal(
+            CdcEngine::Mysql,
+            &mut src,
+            "q",
+            &declared(RivetType::Int64),
+        )
+        .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
             .expect("a string override is not the table's pair");
@@ -3582,6 +3633,103 @@ mod override_table_tests {
     fn routed(m: TypeMapping, target: RivetType) -> bool {
         let mut src = TableSource(vec![m.clone()]);
         super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+    }
+
+    fn stream_text_refused(engine: CdcEngine, m: TypeMapping) -> Option<String> {
+        let err = super::refuse_stream_text_declaration(engine, &[m], &declared(RivetType::Text))
+            .err()?;
+        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+        Some(format!("{err:#}"))
+    }
+
+    /// A stream export declaring text over a column the batch reader delivers as the server's text is refused by code with the baseline's remedy, and a column the stream renders as the batch does is not.
+    #[test]
+    fn a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses() {
+        use crate::types::{RivetType as T, TimeUnit};
+        let stamp = |zone: Option<&str>| T::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: zone.map(Into::into),
+        };
+        let stamp_ns = |zone: Option<&str>| T::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            timezone: zone.map(Into::into),
+        };
+        let list = |inner: T| T::List {
+            inner: Box::new(inner),
+        };
+        let numeric = |precision, scale| T::Decimal { precision, scale };
+        for (engine, native, t) in [
+            (CdcEngine::Postgres, "date", T::Date),
+            (CdcEngine::Postgres, "timestamp", stamp(None)),
+            (CdcEngine::Postgres, "timestamptz", stamp(Some("UTC"))),
+            (CdcEngine::Postgres, "_int4", list(T::Int32)),
+            (CdcEngine::Mssql, "date", T::Date),
+            (CdcEngine::Mssql, "guid", T::Uuid),
+            (CdcEngine::Mssql, "datetime2", stamp(None)),
+            (CdcEngine::Mssql, "datetime2", stamp_ns(None)),
+            (CdcEngine::Mssql, "datetimen", stamp(None)),
+            (CdcEngine::Mssql, "datetime4", stamp(None)),
+            (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
+            (CdcEngine::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
+        ] {
+            let said = stream_text_refused(engine, column(native, t))
+                .unwrap_or_else(|| panic!("{engine:?} {native} was admitted"));
+            assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
+        }
+        let said = stream_text_refused(CdcEngine::Postgres, column("date", T::Date)).unwrap();
+        assert!(
+            said.contains("column 'v' is declared text over a `date` column, which a batch export delivers as the server's own text while the change stream renders the same cell in its own form")
+                && said.contains("no row was delivered. Remove `v` from `columns:`"),
+            "{said}"
+        );
+        for (native, t, range) in [
+            ("datetime2", stamp_ns(None), "timestamp"),
+            ("datetimeoffsetn", stamp_ns(Some("UTC")), "timestamp_tz"),
+        ] {
+            let said = stream_text_refused(CdcEngine::Mssql, column(native, t)).unwrap();
+            assert!(
+                said.contains("and the baseline and the stream both deliver the `")
+                    && said.contains(&format!(
+                        "; if the column holds a value outside 1677-09-21..2262-04-11, declare `v: {range}` instead, which delivers the full range at microseconds on both."
+                    )),
+                "{said}"
+            );
+        }
+        let said = stream_text_refused(CdcEngine::Mssql, column("datetimen", stamp(None))).unwrap();
+        assert!(!said.contains("1677-09-21"), "{said}");
+        for (engine, native, t) in [
+            (CdcEngine::Postgres, "uuid", T::Uuid),
+            (CdcEngine::Postgres, "varchar", T::String),
+            (CdcEngine::Postgres, "numeric", numeric(10, 2)),
+            (CdcEngine::Postgres, "_numeric", list(numeric(10, 2))),
+            (
+                CdcEngine::Postgres,
+                "_numeric",
+                list(T::Unsupported {
+                    native_type: "numeric".into(),
+                    reason: String::new(),
+                }),
+            ),
+            (CdcEngine::Mssql, "nvarchar", T::String),
+            (CdcEngine::Mssql, "intn", T::Int32),
+            (CdcEngine::Mysql, "date", T::Date),
+            (CdcEngine::Oracle, "DATE", stamp(None)),
+            (CdcEngine::Mongo, "date", T::Date),
+        ] {
+            assert_eq!(
+                stream_text_refused(engine, column(native, t)),
+                None,
+                "{engine:?} {native}"
+            );
+        }
+        assert!(
+            super::refuse_stream_text_declaration(
+                CdcEngine::Postgres,
+                &[column("date", T::Date)],
+                &declared(T::Date)
+            )
+            .is_ok()
+        );
     }
 
     /// A json override goes to the batch table over a type whose text is never JSON and over a MySQL TIME, and over nothing else.
@@ -3626,7 +3774,7 @@ mod grants_prerequisite_tests {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
         let said = CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, true)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, true)
             .unwrap_err();
         assert!(
             format!("{said:#}")
@@ -3635,7 +3783,34 @@ mod grants_prerequisite_tests {
             "{said:#}"
         );
         CdcEngine::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, false)
+            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, false)
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod partial_image_refusal_tests {
+    use super::*;
+
+    /// Only a partial image is refused, with the engine's label, the cause and the coded prerequisite class.
+    #[test]
+    fn only_a_partial_image_is_refused_before_the_stream_opens() {
+        refuse_a_partial_image(CdcEngine::Mssql, RowImage::Whole).unwrap();
+        refuse_a_partial_image(
+            CdcEngine::Mysql,
+            RowImage::KeyOnlyDeletes { why: "k".into() },
+        )
+        .unwrap();
+        let err = refuse_a_partial_image(
+            CdcEngine::Mssql,
+            RowImage::Partial {
+                why: "2 of 3 columns".into(),
+            },
+        )
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        let said = format!("{err:#}");
+        assert!(said.contains("2 of 3 columns"), "{said}");
+        assert!(said.contains(CdcEngine::Mssql.label()), "{said}");
     }
 }

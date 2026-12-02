@@ -110,16 +110,15 @@ impl NanosSource {
     fn text_scope(self) -> &'static str {
         match self {
             Self::Mssql => {
-                " `text` is for a batch export and a stream-only CDC export (SQL Server refuses it \
-                 on a CDC baseline); a `mode: cdc` export that takes a baseline declares `timestamp` \
-                 or `timestamp_tz`."
+                " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
+                 the baseline leg and on a stream-only export alike); a `mode: cdc` export declares \
+                 `timestamp` or `timestamp_tz`."
             }
             Self::MssqlOffset => {
-                " `text` is for a batch export and a stream-only CDC export (SQL Server refuses it \
-                 on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text \
-                 without its offset, and `text` is the only declaration there that keeps the \
-                 instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part \
-                 silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
+                " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
+                 the baseline leg and on a stream-only export alike). `timestamp_tz` keeps \
+                 microseconds and drops a finer part silently; a `mode: cdc` export declares \
+                 `timestamp_tz`."
             }
             Self::Oracle => "",
         }
@@ -369,13 +368,13 @@ mod tests {
                 .unwrap_err();
         assert_eq!(
             format!("{err:#}"),
-            "mssql: column `event_ts` holds 2300-01-01 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`. `text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a `mode: cdc` export that takes a baseline declares `timestamp` or `timestamp_tz`."
+            "mssql: column `event_ts` holds 2300-01-01 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`. `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`."
         );
     }
 
-    /// A `datetimeoffset` refusal advises `text` for a batch and a stream-only export and says what each declaration keeps; its head is the SQL Server one.
+    /// A `datetimeoffset` refusal advises `text` for a batch export only and says what `timestamp_tz` keeps; its head is the SQL Server one.
     #[test]
-    fn the_datetimeoffset_nanosecond_refusal_says_what_text_and_timestamp_tz_keep_on_a_stream_only_export()
+    fn the_datetimeoffset_nanosecond_refusal_says_text_is_a_batch_declaration_and_what_timestamp_tz_keeps()
      {
         let when = at(2300, 1, 1, 0, 0, 0, 0);
         let plain = timestamp_nanos_or_refuse(when, NanosSource::Mssql, "event_ts").unwrap_err();
@@ -387,7 +386,7 @@ mod tests {
         assert_eq!(head(&plain), head(&offset));
         assert!(
             offset.ends_with(
-                " `text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a stream-only CDC export delivers a datetimeoffset as UTC text without its offset, and `text` is the only declaration there that keeps the instant to 100 ns. `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export that takes a baseline declares `timestamp_tz`."
+                " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`."
             ),
             "{offset}"
         );
@@ -433,7 +432,7 @@ mod tests {
                         "Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp`"
                     )
                     && text.contains(
-                        "`text` is for a batch export and a stream-only CDC export (SQL Server refuses it on a CDC baseline); a `mode: cdc` export that takes a baseline declares `timestamp` or `timestamp_tz`."
+                        "`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`."
                     ),
                 "{text}"
             );

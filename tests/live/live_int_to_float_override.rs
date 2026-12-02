@@ -534,7 +534,7 @@ const EXPECTED: [[&str; 4]; 14] = [
     [D, D, R, D],
     [D, D, R, D],
     [U, W, R, W],
-    [D, W, W, D],
+    [D, D, D, D],
     [W, W, R, W],
     [W, W, R, W],
     [W, W, R, W],

@@ -1300,7 +1300,7 @@ fn bytes_to_recoverable_string(b: &[u8]) -> String {
     }
 }
 
-/// The cell a text column stores for a date or timestamp: Oracle and MySQL print it as their batch export prints it, every other engine and target are untouched.
+/// The cell a text column stores for a date, timestamp or uuid: Oracle and MySQL print the date as their batch export prints it, PostgreSQL prints the uuid as the server does, every other engine and target are untouched.
 pub(crate) fn stamp_text(
     engine: crate::source::cdc::CdcEngine,
     dt: &DataType,
@@ -1330,6 +1330,16 @@ pub(crate) fn stamp_text(
                 )
             )
         }
+        (CdcEngine::Postgres, DataType::Utf8 | DataType::LargeUtf8, RivetValue::Bytes(b)) => {
+            match <[u8; 16]>::try_from(b.as_slice()) {
+                Ok(u) => seeded!(
+                    "cdc-uuid-text-one-spelling",
+                    RivetValue::Bytes(b),
+                    RivetValue::Bytes(crate::types::uuid36(&u).into_bytes())
+                ),
+                Err(_) => RivetValue::Bytes(b),
+            }
+        }
         (_, _, v) => v,
     }
 }
@@ -1350,16 +1360,20 @@ pub(crate) fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
     }
 }
 
-/// Whether an Oracle column of this native type, written into `dt`, needs `stamp_text` (a MySQL date column always carries its fix).
+/// Whether a column of this native type, written into `dt`, needs `stamp_text`: an Oracle date or timestamp, a PostgreSQL uuid (a MySQL date column always carries its fix).
 pub(crate) fn prints_stamp_text(
     engine: crate::source::cdc::CdcEngine,
     native: &str,
     dt: &DataType,
 ) -> bool {
+    use crate::source::cdc::CdcEngine;
     let n = native.to_ascii_uppercase();
-    engine == crate::source::cdc::CdcEngine::Oracle
-        && matches!(dt, DataType::Utf8 | DataType::LargeUtf8)
-        && (n == "DATE" || n.starts_with("TIMESTAMP"))
+    matches!(dt, DataType::Utf8 | DataType::LargeUtf8)
+        && match engine {
+            CdcEngine::Oracle => n == "DATE" || n.starts_with("TIMESTAMP"),
+            CdcEngine::Postgres => n == "UUID",
+            _ => false,
+        }
 }
 
 fn render_str(v: &RivetValue) -> String {
@@ -2430,6 +2444,41 @@ mod tests {
         assert!(err.to_string().contains("1677-09-21..2262-04-11"), "{err}");
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert!(build("c", &dt, &[Some(&cells[1])]).is_ok());
+    }
+
+    /// A PostgreSQL uuid in a text column prints as the server prints it; a binary column, a cell that is not 16 bytes and every other engine are untouched.
+    #[test]
+    fn a_postgres_uuid_in_a_text_column_prints_as_the_server_prints_it() {
+        use crate::source::cdc::CdcEngine;
+        let canonical = "00112233-4455-6677-8899-aabbccddeeff";
+        let bytes: Vec<u8> = (0..16u8).map(|i| i * 0x11).collect();
+        let cell = |b: &[u8]| RivetValue::Bytes(b.to_vec());
+        for dt in [DataType::Utf8, DataType::LargeUtf8] {
+            assert_eq!(
+                stamp_text(CdcEngine::Postgres, &dt, cell(&bytes)),
+                cell(canonical.as_bytes())
+            );
+            assert!(prints_stamp_text(CdcEngine::Postgres, "uuid", &dt));
+            assert!(!prints_stamp_text(CdcEngine::Postgres, "bytea", &dt));
+            assert!(!prints_stamp_text(
+                CdcEngine::Mssql,
+                "uniqueidentifier",
+                &dt
+            ));
+            for other in [CdcEngine::Mysql, CdcEngine::Mssql, CdcEngine::Oracle] {
+                assert_eq!(stamp_text(other, &dt, cell(&bytes)), cell(&bytes));
+            }
+            assert_eq!(
+                stamp_text(CdcEngine::Postgres, &dt, cell(&bytes[..15])),
+                cell(&bytes[..15])
+            );
+        }
+        let binary = DataType::FixedSizeBinary(16);
+        assert!(!prints_stamp_text(CdcEngine::Postgres, "uuid", &binary));
+        assert_eq!(
+            stamp_text(CdcEngine::Postgres, &binary, cell(&bytes)),
+            cell(&bytes)
+        );
     }
 
     /// A MySQL or Oracle date or timestamp in a text column prints as the batch export prints it, and every other engine and target is untouched.

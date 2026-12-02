@@ -65,27 +65,27 @@ fn table() -> Vec<Case> {
         case(
             "int1 (tinyint)",
             of(ColumnType::Int1, None),
-            "int16 | Int16 | native | exact | reads int16,decimal(18,2)",
+            "int16 | Int16 | native | exact | reads int16,decimal(18,2),string",
         ),
         case(
             "int2 (smallint)",
             of(ColumnType::Int2, None),
-            "int16 | Int16 | native | exact | reads int16,decimal(18,2)",
+            "int16 | Int16 | native | exact | reads int16,decimal(18,2),string",
         ),
         case(
             "int4 (int)",
             of(ColumnType::Int4, None),
-            "int32 | Int32 | native | exact | reads int32,decimal(18,2)",
+            "int32 | Int32 | native | exact | reads int32,decimal(18,2),string",
         ),
         case(
             "int8 (bigint)",
             of(ColumnType::Int8, None),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2)",
+            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
         ),
         case(
             "intn",
             of(ColumnType::Intn, None),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2)",
+            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
         ),
         case(
             "float4 (real)",
@@ -105,12 +105,12 @@ fn table() -> Vec<Case> {
         case(
             "money",
             of(ColumnType::Money, None),
-            "decimal(19,4) | Decimal128(19, 4) | native | exact | reads float64,decimal(18,2)",
+            "decimal(19,4) | Decimal128(19, 4) | native | exact | reads float64,decimal(18,2),string",
         ),
         case(
             "money4 (smallmoney)",
             of(ColumnType::Money4, None),
-            "decimal(10,4) | Decimal128(10, 4) | native | exact | reads float64,decimal(18,2)",
+            "decimal(10,4) | Decimal128(10, 4) | native | exact | reads float64,decimal(18,2),string",
         ),
         case(
             "guid (uniqueidentifier)",
@@ -120,12 +120,12 @@ fn table() -> Vec<Case> {
         case(
             "decimaln (no catalog hint)",
             of(ColumnType::Decimaln, None),
-            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads decimal(18,2)",
+            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads decimal(18,2),string",
         ),
         case(
             "numericn (no catalog hint)",
             of(ColumnType::Numericn, None),
-            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads decimal(18,2)",
+            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads decimal(18,2),string",
         ),
         case(
             "daten (date)",
@@ -225,17 +225,17 @@ fn table() -> Vec<Case> {
         case(
             "decimaln(18,2) (catalog hint)",
             of(ColumnType::Decimaln, Some(&decimal(18, 2))),
-            "decimal(18,2) | Decimal128(18, 2) | native | exact | reads decimal(18,2)",
+            "decimal(18,2) | Decimal128(18, 2) | native | exact | reads decimal(18,2),string",
         ),
         case(
             "decimaln(38,10) (catalog hint)",
             of(ColumnType::Decimaln, Some(&decimal(38, 10))),
-            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads decimal(18,2)",
+            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads decimal(18,2),string",
         ),
         case(
             "numericn(10,0) (catalog hint)",
             of(ColumnType::Numericn, Some(&decimal(10, 0))),
-            "decimal(10,0) | Decimal128(10, 0) | native | exact | reads decimal(18,2)",
+            "decimal(10,0) | Decimal128(10, 0) | native | exact | reads decimal(18,2),string",
         ),
         case(
             "datetime2(7) (catalog hint)",

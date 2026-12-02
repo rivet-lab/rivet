@@ -424,8 +424,8 @@ def oracle_describe(url: str, sql: str) -> list[tuple[str, bool, bool]]:
         return [(d[0], d[1] in zoned, d[1] in zoned or d[1] == oracledb.DB_TYPE_TIMESTAMP) for d in cur.description]
 
 
-def mysql_describe(url: str, sql: str) -> list[tuple[str, int, int]]:
-    """`(column name, MySQL field type code, fractional digits)` of the SELECT `sql` from the result metadata of a zero-row read; `[]` for a query whose columns cannot be wrapped (duplicate names)."""
+def mysql_describe(url: str, sql: str) -> list[tuple[str, int, int, int]]:
+    """`(column name, MySQL field type code, fractional digits, display length)` of the SELECT `sql` from the result metadata of a zero-row read; `[]` for a query whose columns cannot be wrapped (duplicate names)."""
     from urllib.parse import unquote, urlsplit
 
     import pymysql
@@ -441,7 +441,7 @@ def mysql_describe(url: str, sql: str) -> list[tuple[str, int, int]]:
             if e.args[0] != 1060:
                 raise
             return []
-        return [(d[0], d[1], d[5]) for d in cur.description]
+        return [(d[0], d[1], d[5], d[3]) for d in cur.description]
 
 
 ORACLE_LOB_BATCH_ROWS = 64
