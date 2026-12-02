@@ -28,10 +28,6 @@ FULL_JOBS = ("live-full", "e2e")
 CALL = "dev.release_oracle.stand_stacks up"
 SERVICE_NAME = re.compile(r"service `([a-z0-9-]+)`|up -d (?:--wait )?([a-z0-9-]+)\"")
 ACTION_LIST = re.compile(r'(core|lean|\*)\) services="([^"]*)"')
-EXEMPT = {
-    ("lean", "mongos"): "2026-11-19: the shard profile is not in the lean stack, a_sharded_mongo_run_* is STAND there; closes when lean starts it or those cells move to the Mongo job",
-    ("full", "mongos"): "2026-11-19: the shard profile is not in the full stack, a_sharded_mongo_run_* is STAND there; closes when full starts it or those cells move to the Mongo job",
-}
 
 
 def profiles_of(stack: str, profiles: dict[str, dict] | None = None, stacks: list[str] | None = None) -> dict[str, dict]:
@@ -85,11 +81,9 @@ def calls_up(workflow: dict, job: str, stack: str) -> bool:
     return any(f"{CALL} {stack}" in (step.get("run") or "") for step in workflow["jobs"][job]["steps"])
 
 
-def gaps(required: set[str], started: dict[str, set[str]], exempt: dict[tuple[str, str], str] = EXEMPT) -> list[str]:
-    """`stack: service` for each required service a stack does not start and no exemption names, and each exemption that no longer applies."""
-    missing = [f"{stack}: {svc}" for stack, have in started.items() for svc in sorted(required - have) if (stack, svc) not in exempt]
-    stale = [f"{stack}: {svc} is exempt but started or not required" for (stack, svc) in exempt if svc in started.get(stack, set()) or svc not in required]
-    return missing + stale
+def gaps(required: set[str], started: dict[str, set[str]]) -> list[str]:
+    """`stack: service` for each required service a stack does not start."""
+    return [f"{stack}: {svc}" for stack, have in started.items() for svc in sorted(required - have)]
 
 
 def live_gaps() -> list[str]:
@@ -115,9 +109,7 @@ def self_test() -> None:
     else:
         raise AssertionError("a stack the registry does not list must be refused")
     assert up("no-such-stack") == 2
-    assert gaps({"x", "y"}, {"lean": {"x", "y", "z"}, "full": {"x"}}, {}) == ["full: y"]
-    assert gaps({"x"}, {"lean": set()}, {("lean", "x"): "dated"}) == [] and gaps({"x"}, {"lean": {"x"}}, {("lean", "x"): "dated"}), "an exemption that no longer applies is a gap"
-    assert gaps(set(), {"lean": set()}, {("lean", "x"): "dated"}), "an exemption for a service no live test requires is a gap"
+    assert gaps({"x", "y"}, {"lean": {"x", "y", "z"}, "full": {"x"}}) == ["full: y"]
     action = {"runs": {"steps": [{"name": "Start services", "run": 'case "$STACK" in\n core) services="p" ;;\n lean) services="p q" ;;\n *) services="p q r" ;;\n esac\n' + CALL + ' "$STACK"'}]}}
     assert action_started(action, "lean", spec) == {"p", "q", "sa", "sb1", "sb2"} and action_started(action, "full", spec) == {"p", "q", "r"}
     action["runs"]["steps"][0]["run"] = action["runs"]["steps"][0]["run"].replace(CALL, "true")
