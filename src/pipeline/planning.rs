@@ -308,12 +308,13 @@ fn plan_and_admit(
 
 /// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
 fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) -> Result<()> {
-    match state {
-        Some(state) if seeded!("check-skips-stored-progress", false, true) => {
-            state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
-        }
-        _ => Ok(()),
+    let Some(state) = state else {
+        return Ok(());
+    };
+    if !seeded!("check-skips-stored-progress", false, true) {
+        return Ok(());
     }
+    state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
 }
 
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
