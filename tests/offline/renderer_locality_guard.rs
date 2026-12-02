@@ -153,6 +153,11 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
         "parses mined text, renders nothing",
     ),
     (
+        "iso_timestamp_nanos",
+        "oracle/mod.rs::before_year_one",
+        "parses a seek value into a bind, renders nothing",
+    ),
+    (
         "time_beyond_day",
         "mysql/arrow_convert.rs::fmt_micros_as_time",
         "refusal message text",
