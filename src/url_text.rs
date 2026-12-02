@@ -267,6 +267,15 @@ mod authority_tests {
     }
 
     #[test]
+    fn the_userinfo_password_forms_hold_each_distinct_wire_form_once() {
+        let forms = |url| userinfo_password_forms(url);
+        assert_eq!(forms("postgresql://u:plain@h/db"), vec!["plain"]);
+        assert_eq!(forms("postgresql://u:p%40ss@h/db"), vec!["p%40ss", "p@ss"]);
+        assert_eq!(forms("postgresql://u:p%FFx@h/db"), vec!["p%FFx"]);
+        assert!(forms("postgresql://u@h/db").is_empty());
+    }
+
+    #[test]
     fn a_host_list_is_names_with_numeric_ports() {
         for ok in ["h", "h:5432", "h:", "[::1]", "[::1]:5432", "a:1,b,c:3", ""] {
             assert!(is_host_list(ok), "{ok:?}");
