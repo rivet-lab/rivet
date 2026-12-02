@@ -46,6 +46,8 @@ pub(crate) struct ExportSink {
     pub(in crate::pipeline) cursor_column: Option<String>,
     /// The composite key's columns after `cursor_column`; when non-empty the cursor is a JSON tuple.
     pub(in crate::pipeline) cursor_rest: Vec<String>,
+    /// The engine the run reads: the cursor's date and timestamp text is the form it parses back.
+    source_type: crate::config::SourceType,
     /// The `columns:` override keys, checked against the result's spelling at `on_schema`.
     override_columns: Vec<String>,
     /// Columns the settle window compares; must be date/timestamp.
@@ -405,6 +407,7 @@ impl ExportSink {
                 ExtractionStrategy::Keyset(k) => k.key_rest.clone(),
                 _ => Vec::new(),
             },
+            source_type: plan.source.source_type,
             override_columns: plan.column_overrides.keys().cloned().collect(),
             settle_columns: plan
                 .strategy
@@ -932,16 +935,18 @@ impl BatchSink for ExportSink {
                 .chain(self.cursor_rest.iter().map(String::as_str))
                 .collect();
             if self.first_cursor_value.is_none() {
-                self.first_cursor_value = extract_key_tuple(batch, &columns, schema, false);
+                self.first_cursor_value =
+                    extract_key_tuple(batch, &columns, schema, false, self.source_type);
             }
-            if let Some(v) = extract_key_tuple(batch, &columns, schema, true) {
+            if let Some(v) = extract_key_tuple(batch, &columns, schema, true, self.source_type) {
                 self.last_cursor_value = Some(v);
             }
         } else if let (Some(col), Some(schema)) = (&self.cursor_column, &self.schema) {
             if self.first_cursor_value.is_none() {
-                self.first_cursor_value = extract_first_cursor_value(batch, col, schema);
+                self.first_cursor_value =
+                    extract_first_cursor_value(batch, col, schema, self.source_type);
             }
-            if let Some(v) = extract_last_cursor_value(batch, col, schema) {
+            if let Some(v) = extract_last_cursor_value(batch, col, schema, self.source_type) {
                 self.last_cursor_value = Some(v);
             }
         }

@@ -140,7 +140,7 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
 }
 
 /// The mining session's datetime formats: `SYYYY` so `MINE_VALUE` keeps a BC year's sign.
-const SIGNED_YEAR_PIN: &[&str] = &[
+pub(super) const SIGNED_YEAR_PIN: &[&str] = &[
     "ALTER SESSION SET NLS_DATE_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS\".000000\"'",
     "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF'",
     "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF TZH:TZM'",

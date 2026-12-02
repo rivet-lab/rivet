@@ -23,8 +23,8 @@ sources:
 
 # Stands the release gate starts itself: compose profile, services to wait for, URL that says it is up.
 gate_profiles:
-  shard:       {services: [mongos],               url: *mongo_shard_url}
-  tz:          {services: [clickhouse-tz],        url: "http://127.0.0.1:8125"}
+  shard:       {services: [mongos],               url: *mongo_shard_url, stacks: [lean, full]}
+  tz:         {services: [clickhouse-tz],        url: "http://127.0.0.1:8125"}
   mysql-stmt:  {services: [mysql-stmt-84-lctn1],  url: "mysql://root@127.0.0.1:3333"}
   mysql-reset: {services: [mysql-reset],          url: "mysql://root:rivet@127.0.0.1:3317", profile: cdc}
   mysql-tz:    {services: [mysql-tz],             url: "mysql://rivet:rivet@127.0.0.1:3397/rivet", profile: tz}

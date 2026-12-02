@@ -225,6 +225,19 @@ impl StateStore {
         Ok(out)
     }
 
+    /// Run `work` inside a unit of work that is always rolled back, so what it decides is read and nothing it would write stays.
+    pub(super) fn rehearsal<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self.in_tx.get() {
+            return work();
+        }
+        self.batch("BEGIN")?;
+        self.in_tx.set(true);
+        let open = OpenTx(self);
+        let out = work();
+        drop(open);
+        out
+    }
+
     /// This process's turn at the SQLite file's write lock (see [`super::write_turn`]).
     pub(super) fn write_turn(&self) -> Option<super::write_turn::Turn> {
         let super::StateRef::Sqlite(db) = &self.state_ref else {
