@@ -6929,6 +6929,23 @@ seeds:
       mongo:
         na: "a MongoDB export has no incremental cursor_column: mode full only"
 
+  - name: check-skips-stored-progress
+    class: "check, doctor and plan pass (exit 0) an export whose stored progress run refuses by code (a cursor written for another column, a cursor delivered to another destination), because they plan without reading the state beside the config that run claims its progress from"
+    history: "issues #1273 #912 #918; RED on main 2026-12-02 by the check_equals_run prior-state cells (check, check --strict, doctor, plan x STATE_CURSOR_OWNER_MISMATCH and STATE_CURSOR_DESTINATION_MISMATCH); fixed in src/pipeline/planning.rs plan_run"
+    scope: source
+    switch: check-skips-stored-progress
+    engines:
+      postgres:
+        cells: [a_stored_cursor_on_another_column_is_refused_postgres, a_stored_cursor_on_another_destination_is_refused_postgres, "lib:plan_run_refuses_the_stored_progress_run_refuses_and_writes_nothing"]
+      mysql:
+        cells: [a_stored_cursor_on_another_column_is_refused_mysql, a_stored_cursor_on_another_destination_is_refused_mysql]
+      mssql:
+        cells: [a_stored_cursor_on_another_column_is_refused_mssql, a_stored_cursor_on_another_destination_is_refused_mssql]
+      oracle:
+        cells: [a_stored_cursor_on_another_column_is_refused_oracle, a_stored_cursor_on_another_destination_is_refused_oracle]
+      mongo:
+        na: "a MongoDB export has no incremental cursor_column: mode full only"
+
   - name: doctor-skips-cursor-admission
     class: "`rivet doctor` passes (exit 0) an incremental export whose cursor_column can hold NULL or has a type the cursor cannot render, while `run`, `check` and `plan` end RIVET_PLAN_CURSOR_NULLABLE or RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED, so the pre-run check does not name what run will do"
     history: "2026-11-12 - owner decision on the 0.33 gate (check_equals_run, doctor-run RED): doctor asks the source through cursor_admission::admission, the admission run uses, and ends with its coded refusal; fixed in src/preflight/doctor.rs"

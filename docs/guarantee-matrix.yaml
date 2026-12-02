@@ -301,6 +301,16 @@ guarantees:
       oracle: { test: a_changed_cursor_column_is_refused_and_walked_out_oracle, asserts: 'Then::Refuses(Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5))' }
       mongo: { test: a_newer_state_schema_is_refused_and_walked_out_mongo, asserts: "refuses_twice_and_walks_out(" }
 
+  - id: check_doctor_and_plan_refuse_a_stored_cursor_run_refuses
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "`check` (with or without `--strict`), `doctor` and `plan` read the progress stored beside the config the way `rivet run` claims it, in a transaction that is rolled back so nothing is written, and stop with the refusal the run would meet"
+    held_by:
+      postgres: { test: a_stored_cursor_on_another_column_is_refused_postgres, asserts: "a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Pg, Drift::Column)" }
+      mysql: { test: a_stored_cursor_on_another_column_is_refused_mysql, asserts: "a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mysql, Drift::Column)" }
+      mssql: { test: a_stored_cursor_on_another_column_is_refused_mssql, asserts: "a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mssql, Drift::Column)" }
+      oracle: { test: a_stored_cursor_on_another_column_is_refused_oracle, asserts: "a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Oracle, Drift::Column)" }
+
   - id: parallel_keyset_reads_every_row_exactly_once
     stated:
       - file: docs/modes/chunked.md
