@@ -163,10 +163,7 @@ pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
             &if state_dir_exists(db_path) {
                 format!("state: cannot open {}", db_path.display())
             } else {
-                format!(
-                    "state: cannot open {}: its directory does not exist, so no state can be kept there; create the directory or point RIVET_STATE_URL at one that exists",
-                    db_path.display()
-                )
+                missing_state_dir_message(db_path)
             },
             e,
         )
@@ -288,6 +285,14 @@ fn refuse_a_state_left_behind(beside: &std::path::Path, target: &std::path::Path
     )
 }
 
+/// The one text every site that meets a SQLite state in a missing directory raises.
+fn missing_state_dir_message(path: &std::path::Path) -> String {
+    format!(
+        "state(sqlite): the directory of `{}` does not exist, so no state can be kept there; create the directory or point RIVET_STATE_URL at one that exists",
+        path.display()
+    )
+}
+
 /// Whether the directory a SQLite state file lives in exists.
 fn state_dir_exists(path: &std::path::Path) -> bool {
     path.parent()
@@ -361,7 +366,7 @@ impl StateStore {
             let path = Self::state_db_path(config_path);
             if !path.exists()
                 && seeded!(
-                    "setup-green-over-dead-state-sqlite",
+                    "setup-green-over-dead-state-sqlite-open",
                     true,
                     state_dir_exists(&path)
                 )
@@ -440,8 +445,8 @@ impl StateStore {
         } else if !state_dir_exists(&path) {
             crate::rivet_bail!(
                 crate::error::codes::STATE_BACKEND_FAILED,
-                "state(sqlite): the directory of `{}` does not exist, so no state can be kept there",
-                path.display()
+                "{}",
+                missing_state_dir_message(&path)
             );
         }
         Ok(format!("sqlite {}", path.display()))
@@ -746,7 +751,7 @@ mod tests {
             "{err:#}"
         );
         assert!(
-            format!("{err:#}").contains("its directory does not exist"),
+            format!("{err:#}").contains("does not exist, so no state can be kept there"),
             "{err:#}"
         );
         assert!(!dir.path().join("missing").exists());

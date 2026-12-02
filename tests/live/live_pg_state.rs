@@ -658,7 +658,7 @@ fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
                 text(&check)
             );
             assert!(
-                text(&check).contains("no_such_dir/s.db: its directory does not exist"),
+                text(&check).contains("no_such_dir/s.db` does not exist, so no state can be kept there; create the directory"),
                 "{}",
                 text(&check)
             );
