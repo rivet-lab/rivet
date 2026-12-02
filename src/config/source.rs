@@ -1070,6 +1070,19 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_host_without_a_userinfo_keeps_an_at_in_its_path() {
+        for (engine, scheme) in KEYED_SCHEMES {
+            let key = |url: &str| source_state_key(engine, url);
+            let name = format!("{engine:?}").to_lowercase();
+            assert_eq!(
+                key(&format!("{scheme}:///a@b/c")),
+                format!("{name}:///a@b/c")
+            );
+            assert_eq!(key(&format!("{scheme}:///a@b")), format!("{name}:///a@b"));
+        }
+    }
+
+    #[test]
     fn a_megabyte_of_separators_in_a_url_is_keyed_in_linear_time() {
         let big = |unit: &str| unit.repeat(1_000_000 / unit.len());
         let started = std::time::Instant::now();
