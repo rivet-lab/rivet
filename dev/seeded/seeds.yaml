@@ -6929,6 +6929,23 @@ seeds:
       mongo:
         na: "a MongoDB export has no incremental cursor_column: mode full only"
 
+  - name: check-skips-stored-progress
+    class: "check, doctor and plan pass (exit 0) an export whose stored progress run refuses by code (a cursor written for another column, a cursor delivered to another destination), because they plan without reading the state beside the config that run claims its progress from"
+    history: "issues #1273 #912 #918; RED on main 2026-12-02 by the check_equals_run prior-state cells (check, check --strict, doctor, plan x STATE_CURSOR_OWNER_MISMATCH and STATE_CURSOR_DESTINATION_MISMATCH); fixed in src/pipeline/planning.rs plan_run"
+    scope: source
+    switch: check-skips-stored-progress
+    engines:
+      postgres:
+        cells: [a_stored_cursor_on_another_column_is_refused_postgres, a_stored_cursor_on_another_destination_is_refused_postgres, "lib:plan_run_refuses_the_stored_progress_run_refuses_and_writes_nothing"]
+      mysql:
+        cells: [a_stored_cursor_on_another_column_is_refused_mysql, a_stored_cursor_on_another_destination_is_refused_mysql]
+      mssql:
+        cells: [a_stored_cursor_on_another_column_is_refused_mssql, a_stored_cursor_on_another_destination_is_refused_mssql]
+      oracle:
+        cells: [a_stored_cursor_on_another_column_is_refused_oracle, a_stored_cursor_on_another_destination_is_refused_oracle]
+      mongo:
+        na: "a MongoDB export has no incremental cursor_column: mode full only"
+
   - name: doctor-skips-cursor-admission
     class: "`rivet doctor` passes (exit 0) an incremental export whose cursor_column can hold NULL or has a type the cursor cannot render, while `run`, `check` and `plan` end RIVET_PLAN_CURSOR_NULLABLE or RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED, so the pre-run check does not name what run will do"
     history: "2026-11-12 - owner decision on the 0.33 gate (check_equals_run, doctor-run RED): doctor asks the source through cursor_admission::admission, the admission run uses, and ends with its coded refusal; fixed in src/preflight/doctor.rs"
@@ -7853,6 +7870,22 @@ seeds:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+  - name: json-override-over-bytes-read
+    class: "the MySQL and Oracle override tables list `json` as a readable target of a bit, a binary, a varbinary, a blob, a RAW and a BLOB, so `check` and `run` accept a `columns: {c: json}` override over a column that delivers raw bytes or a bit pattern and write a Parquet column of non-JSON text (a MySQL `bit` is one raw byte on batch and `5` on the stream, a binary is its bytes, an Oracle RAW and LONG RAW and BLOB are hex on batch)"
+    history: "2026-11-30: owner order, fix by classes, after the SQL Server xml, UDT and sql_variant refusal (#1291): a json override over MySQL bit, binary, varbinary and the blob family and over Oracle RAW and BLOB was accepted by check and run and delivered non-JSON text"
+    scope: source
+    switch: json-override-over-bytes-read
+    engines:
+      postgres:
+        na: "PostgreSQL bytea is refused under json by its own reader of the override table; the switch sits in the MySQL and Oracle readers"
+      mysql:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql]
+      mssql:
+        na: "SQL Server varbinary, binary, image and bit are refused under json by its own reader; the switch sits in the MySQL and Oracle readers"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
   - name: mssql-opaque-text-json-read
     class: "the SQL Server table lists `json` as a readable target of `xml`, a CLR UDT (`geometry`, `geography`, `hierarchyid`) and `sql_variant`, which share the string kind with `nvarchar`, so `check` and `run` accept a `columns: {c: json}` override whose text is XML, the hex of serialized bytes or the text of any base type, on batch and on both CDC legs, and write a Parquet JSON column no receiver can read"
     history: "2026-11-30: a json override over SQL Server xml, geometry, geography, hierarchyid and sql_variant was accepted by check and run and delivered non-JSON text (xml `<a>1</a>`, a UDT as hex, a sql_variant date as `1999-01-02`); v0.33.0 refused only an xml column holding a non-NULL value and delivered the UDTs and sql_variant under json; the table now refuses all three by the native type, a new stop in 0.34"
@@ -7902,7 +7935,7 @@ seeds:
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
   - name: json-override-skips-bytes-routing
-    class: "a json override over a PostgreSQL bytea column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
+    class: "a json override over a bytea, a binary or varbinary or a MySQL bit column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
     history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
     scope: source
     switch: json-override-skips-bytes-routing
@@ -7910,13 +7943,13 @@ seeds:
       postgres:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
       mysql:
-        na: "MySQL reads binary under json, so the routed pair is delivered and the unrouted one is the same"
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
       mssql:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
       mongo:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
-        na: "Oracle reads RAW and BLOB under json, so the routed pair is delivered and the unrouted one is the same"
+        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
@@ -7926,13 +7959,13 @@ seeds:
       postgres:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
       mysql:
-        na: "text over a MySQL date, datetime or timestamp is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
       mssql:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
       mongo:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
-        na: "text over an Oracle DATE or TIMESTAMP* is the same spelling on the baseline leg and the stream, so the seeded remedy is the one printed"
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement and the gate grades no split by it (a column check reports exact that a run refuses by a value is a split, known-red or fixed)"
@@ -8297,3 +8330,84 @@ seeds:
         na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete"
       oracle:
         na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"
+  - name: keyset-far-year-seek-literal
+    class: "a keyset, range-chunk or incremental cursor value of a date or timestamp key before year 1 is sought as the text chrono renders (astronomical years), which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
+    history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed by rendering the PostgreSQL value in its BC text from the Arrow type (bc_year_text) and by binding the Oracle value as the timestamp it names (seek_bind), the session formats staying as they were"
+    scope: source
+    switch: keyset-far-year-seek-literal
+    engines:
+      postgres:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres
+          - "lib:a_bc_date_key_renders_in_the_form_its_engine_parses"
+      oracle:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
+          - "lib:a_seek_value_before_year_one_binds_as_the_timestamp_it_names_and_no_other_does"
+      mysql:
+        na: "MySQL holds no BC year, so the patched arms (PostgreSQL, Oracle) do not run; its dates stay chrono text (lib:dates_next_to_year_one_render_as_they_did)"
+      mssql:
+        na: "SQL Server date types start at 0001-01-01, so no BC value exists; the patched arms (PostgreSQL, Oracle) do not run"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path; no cursor value is rendered from an Arrow date for it"
+  - name: keyset-text-key-read-as-date
+    class: "a text key whose values look like BC or year-0000 dates is re-spelled as the date the engine would hold, so the seek value is not the key the page ended on and rows are skipped or the page fails"
+    history: "2026-12-02, #1241: the first fix rewrote seek values by their text shape, so a PostgreSQL text key `-0001-04-26` lost rows with exit 0 and an Oracle VARCHAR2 key failed with ORA-01841; the cursor value is now decided by the Arrow type, and a Utf8 key is the text the source returned"
+    scope: source
+    switch: keyset-text-key-read-as-date
+    engines:
+      postgres:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres
+          - "lib:a_text_key_that_reads_as_a_date_renders_verbatim"
+      oracle:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
+          - "lib:a_text_key_that_reads_as_a_date_renders_verbatim"
+      mysql:
+        na: "MySQL holds no BC year, so the seeded rewrite is the identity there (bc_year_text returns None); the text stays verbatim (lib:a_text_key_that_reads_as_a_date_renders_verbatim)"
+      mssql:
+        na: "SQL Server holds no BC year, so the seeded rewrite is the identity there; the text stays verbatim (lib:a_text_key_that_reads_as_a_date_renders_verbatim)"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path; no cursor value is rendered from an Arrow string for it"
+  - name: keyset-sampler-cuts-bc-range
+    class: "the parallel keyset sampler cuts a key range that starts before year 1 into boundaries chrono renders in astronomical years, which PostgreSQL and Oracle do not parse, so the export fails at its first range"
+    history: "2026-12-02, #1241: a parallel keyset over a PostgreSQL date across BC failed with `invalid input syntax for type date` and over an Oracle DATE or TIMESTAMP with ORA-01841; a range that starts before year 1 is now read in one range with a WARN"
+    scope: source
+    switch: keyset-sampler-cuts-bc-range
+    engines:
+      postgres:
+        cells:
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres
+          - "lib:a_date_range_from_before_year_one_is_not_cut"
+      oracle:
+        cells:
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
+          - "lib:a_date_range_from_before_year_one_is_not_cut"
+      mysql:
+        na: "MySQL holds no BC year, so a MySQL key range never starts before year 1 and the guard does not fire (lib:a_date_range_from_before_year_one_is_not_cut)"
+      mssql:
+        na: "SQL Server date types start at 0001-01-01, so a range never starts before year 1 and the guard does not fire"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path; no key range is sampled for it"
+  - name: oracle-session-signed-year-pin
+    class: "the Oracle session pins its datetime formats with a signed year, so every implicit DATE or TIMESTAMP to text conversion in a query (TO_CHAR(K), K||'') delivers a leading blank, and a text cursor on it stops matching the stored cursor and silently reads nothing"
+    history: "2026-12-02, #1241: the first fix signed the session year to read BC keys; an incremental `cursor_column` on TO_CHAR(K) then delivered ` 2024-01-02T..` and the next run delivered 0 of 10 new rows with exit 0; the session formats stay unsigned and the BC seek is bound as a timestamp"
+    scope: source
+    switch: oracle-session-signed-year-pin
+    engines:
+      postgres:
+        na: "PostgreSQL has no Oracle session formats; the pin is Oracle's"
+      oracle:
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
+      mysql:
+        na: "MySQL has no Oracle session formats; the pin is Oracle's"
+      mssql:
+        na: "SQL Server has no Oracle session formats; the pin is Oracle's"
+      mongo:
+        na: "MongoDB has no Oracle session formats; the pin is Oracle's"

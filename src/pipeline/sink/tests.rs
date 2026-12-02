@@ -692,6 +692,7 @@ fn minimal_sink() -> ExportSink {
         part_rows: 0,
         cursor_column: None,
         cursor_rest: Vec::new(),
+        source_type: crate::config::SourceType::Mysql,
         override_columns: Vec::new(),
         settle_columns: Vec::new(),
         last_cursor_value: None,

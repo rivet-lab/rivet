@@ -17,7 +17,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB};
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
-use crate::types::{ColumnOverrides, TypeMapping};
+use crate::types::{ColumnOverrides, RivetType, TypeMapping};
 
 /// `oracledb::Error` implements only `Debug`; lift it into anyhow.
 pub(crate) trait Ora<T> {
@@ -210,6 +210,10 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
     for sql in SESSION_PIN {
         conn.execute(sql, &[]).ora()?;
     }
+    let signed_year: &[&str] = seeded!("oracle-session-signed-year-pin", cdc::SIGNED_YEAR_PIN, &[]);
+    for sql in signed_year {
+        conn.execute(sql, &[]).ora()?;
+    }
     Ok(conn)
 }
 
@@ -361,6 +365,8 @@ struct Projection {
     sql: String,
     /// Each exported column's declared type (before re-projection).
     native: Vec<String>,
+    /// The DATE and TIMESTAMP columns by name.
+    date_columns: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
     /// Some column is fetched as a LOB, so the row width is unknown until rows arrive.
@@ -478,13 +484,101 @@ impl OracleSource {
             }
             return Err(e);
         }
+        let date_columns = metas
+            .iter()
+            .filter(|m| matches!(OraKind::of(m), OraKind::Date | OraKind::Timestamp))
+            .map(|m| m.name().to_string())
+            .collect();
         Ok(Projection {
             sql,
             native,
+            date_columns,
             empty_flags,
             has_lob: metas.iter().any(|m| OraKind::of(m).fetched_as_lob()),
         })
     }
+}
+
+/// A seek value as it is bound: text, or the timestamp it names when it is before year 1 and the key is a DATE or TIMESTAMP.
+enum SeekBind {
+    Text(String),
+    Stamp(OracleTimestamp),
+}
+
+impl SeekBind {
+    /// The driver value bound to the placeholder.
+    fn as_db(&self) -> &dyn oracledb::ToDbValue {
+        match self {
+            Self::Text(v) => v,
+            Self::Stamp(t) => t,
+        }
+    }
+}
+
+/// How the stored seek value of a key column is spelled: a date or timestamp read as itself (chrono years, 0 is 1 BC), one delivered as text (Oracle years, no year 0), or any other key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeekKey {
+    Other,
+    Dated,
+    DatedAsText,
+}
+
+impl SeekKey {
+    /// The spelling for the key of `request`, read from the columns the query describes.
+    fn of(request: &ExportRequest<'_>, date_columns: &[String]) -> Self {
+        let Some(plan) = request.incremental else {
+            return Self::Other;
+        };
+        let column = &plan.primary_column;
+        if plan.mode != crate::config::IncrementalCursorMode::SingleColumn
+            || !date_columns.contains(column)
+        {
+            return Self::Other;
+        }
+        match request.column_overrides.get(column) {
+            Some(RivetType::String | RivetType::Text) => Self::DatedAsText,
+            _ => Self::Dated,
+        }
+    }
+}
+
+/// The bind for a seek value: a date key's value before year 1 is its Oracle timestamp (no year 0), every other value is its text.
+fn seek_bind(value: &str, key: SeekKey) -> SeekBind {
+    seeded!(
+        "keyset-far-year-seek-literal",
+        SeekBind::Text(value.to_string()),
+        before_year_one(value, key)
+            .map_or_else(|| SeekBind::Text(value.to_string()), SeekBind::Stamp)
+    )
+}
+
+/// The Oracle timestamp of a value before year 1 stored for a DATE or TIMESTAMP key.
+fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
+    use chrono::{Datelike, Timelike};
+    if key == SeekKey::Other {
+        return None;
+    }
+    let t = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        })?;
+    let year = match key {
+        SeekKey::Dated if t.year() <= 0 => t.year() - 1,
+        SeekKey::DatedAsText if t.year() < 0 => t.year(),
+        _ => return None,
+    };
+    Some(OracleTimestamp::new_timestamp(
+        i16::try_from(year).ok()?,
+        u8::try_from(t.month()).ok()?,
+        u8::try_from(t.day()).ok()?,
+        u8::try_from(t.hour()).ok()?,
+        u8::try_from(t.minute()).ok()?,
+        u8::try_from(t.second()).ok()?,
+        t.nanosecond(),
+    ))
 }
 
 /// One row cell as text, whatever its type — for scalar catalog probes.
@@ -558,11 +652,13 @@ impl OracleSource {
             }
             _ => e,
         };
-        let cursor = match &built.cursor_param {
-            Some(v) => {
-                let bind: &dyn oracledb::ToDbValue = v;
-                stmt.query(&[bind]).ora().map_err(timed_out)?
-            }
+        let seek_key = SeekKey::of(request, &projection.date_columns);
+        let seek = built
+            .cursor_param
+            .as_deref()
+            .map(|v| seek_bind(v, seek_key));
+        let cursor = match &seek {
+            Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
             None => stmt.query(&[]).ora().map_err(timed_out)?,
         };
         let Some((row_index, metas)) = result_columns(
@@ -701,6 +797,10 @@ fn result_columns<M: Clone>(
 }
 
 impl Source for OracleSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Oracle)
+    }
+
     fn introspect_for_chunking(
         &mut self,
         qualified_table: &str,
@@ -1001,6 +1101,71 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
+    use super::{SeekBind, SeekKey, seek_bind};
+
+    /// The timestamp a seek value binds as, or `None` when it binds as its text.
+    fn stamp_of(value: &str, key: SeekKey) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
+        match seek_bind(value, key) {
+            SeekBind::Stamp(t) => Some((
+                t.year(),
+                t.month(),
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second(),
+                t.nanoseconds(),
+            )),
+            SeekBind::Text(v) => {
+                assert_eq!(v, value);
+                None
+            }
+        }
+    }
+
+    /// A DATE or TIMESTAMP key's value before year 1 binds as an Oracle timestamp (no year 0), and every other value binds as its text.
+    #[test]
+    fn a_seek_value_before_year_one_binds_as_the_timestamp_it_names_and_no_other_does() {
+        let dated = SeekKey::Dated;
+        assert_eq!(
+            stamp_of("-0001-08-24T01:02:03.456789", dated),
+            Some((-2, 8, 24, 1, 2, 3, 456_789_000))
+        );
+        assert_eq!(
+            stamp_of("-0001-08-24", dated),
+            Some((-2, 8, 24, 0, 0, 0, 0))
+        );
+        assert_eq!(
+            stamp_of("0000-01-01T00:00:00.000000", dated),
+            Some((-1, 1, 1, 0, 0, 0, 0))
+        );
+        assert_eq!(
+            stamp_of("-0003-01-01T00:00:00.000000", SeekKey::DatedAsText),
+            Some((-3, 1, 1, 0, 0, 0, 0))
+        );
+        assert_eq!(
+            stamp_of("0000-01-01T00:00:00.000000", SeekKey::DatedAsText),
+            None
+        );
+        assert_eq!(
+            stamp_of("-0001-12-31T23:59:59.999999", SeekKey::DatedAsText),
+            Some((-1, 12, 31, 23, 59, 59, 999_999_000))
+        );
+        for key in [SeekKey::Dated, SeekKey::DatedAsText] {
+            for value in [
+                "0001-01-01T00:00:00.000000",
+                "2024-02-29T01:02:03.000000",
+                "9999-12-31T23:59:59.999999",
+                "-5",
+                "abc",
+                "",
+            ] {
+                assert_eq!(stamp_of(value, key), None, "{key:?} {value}");
+            }
+        }
+        for value in ["-0001-08-24T01:02:03.456789", "0000-01-01T00:00:00.000000"] {
+            assert_eq!(stamp_of(value, SeekKey::Other), None, "text key {value}");
+        }
+    }
 
     /// A catalog TIMESTAMP is finer than a microsecond from its seventh fractional digit.
     #[test]
