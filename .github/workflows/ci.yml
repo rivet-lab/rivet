@@ -436,8 +436,8 @@ jobs:
             say cache miss
             rm -rf .mutants-cache
           fi
-          # Shards = ceil(N / 10).
-          SHARD_N=$(( (N + 9) / 10 ))
+          SHARD_N=$(( (N + 3) / 4 ))
+          [ "$SHARD_N" -le 20 ] || SHARD_N=20
           say shard_n "$SHARD_N"
           if [ "$CACHE" = miss ] && [ "$SHARD_N" -gt 0 ] && [ "$READY" != "true" ]; then
             say held true
@@ -488,7 +488,7 @@ jobs:
           key: mutants
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
-          tool: cargo-mutants
+          tool: cargo-mutants,cargo-nextest@0.9.138
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mutants-plan
@@ -511,7 +511,7 @@ jobs:
           # scope never silently narrows if a module moves back.
           rc=0
           cargo mutants --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 -- --lib --bins || rc=$?
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest -- --lib --bins || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"
