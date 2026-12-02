@@ -46,7 +46,7 @@ Row estimates come from `ALL_TABLES.NUM_ROWS` and need no extra grant.
 rivet pins its own session so values never depend on database or client
 defaults: `TIME_ZONE = '+00:00'`, `NLS_CALENDAR = GREGORIAN`,
 `NLS_NUMERIC_CHARACTERS = '.,'`, ISO `NLS_DATE_FORMAT` / `NLS_TIMESTAMP_FORMAT` /
-`NLS_TIMESTAMP_TZ_FORMAT`, and `NLS_SORT = NLS_COMP = BINARY` (so a keyset or
+`NLS_TIMESTAMP_TZ_FORMAT` with a signed year (`SYYYY`, so a BC key's seek text `-0002-04-26T00:00:00.000000` is read as 2 BC), and `NLS_SORT = NLS_COMP = BINARY` (so a keyset or
 cursor seek compares keys the way `ORDER BY` sorts them, even under a logon
 trigger that makes the session linguistic).
 
@@ -122,7 +122,8 @@ CLOB); no live cell runs them, because the test stand's Oracle image has no Spat
 unaliased `ROWID` in a `query:` is refused too — alias it.
 
 BC dates keep their calendar fields (Oracle `-0001-06-15` is `0001-06-15 BC` in
-Parquet); dates before 1582-10-15 are not converted from Oracle's Julian calendar.
+Parquet); dates before 1582-10-15 are not converted from Oracle's Julian calendar. A
+keyset over a BC `DATE` or `TIMESTAMP` key pages through the BC values.
 
 ## Known limits
 
