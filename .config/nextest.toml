@@ -85,6 +85,7 @@ filter = 'test(/_oracle$/)'
 test-group = 'oracle'
 
 [profile.pr]
+junit = { path = "junit.xml" }
 retries = 0
 fail-fast = false
 slow-timeout = { period = "300s", terminate-after = 4 }
