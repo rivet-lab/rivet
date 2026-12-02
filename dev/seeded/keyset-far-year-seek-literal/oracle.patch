@@ -1,0 +1,13 @@
+diff --git a/src/source/query.rs b/src/source/query.rs
+index 996ee44e..331f8a5c 100644
+--- a/src/source/query.rs
++++ b/src/source/query.rs
+@@ -547,7 +547,7 @@ fn pg_seek_text(value: &str) -> String {
+ 
+ /// The Oracle signed-year text of a BC timestamp seek value (Oracle has no year 0, so chrono 0 is -1); `None` for every other text.
+ fn oracle_seek_text(value: &str) -> Option<String> {
+-    let far = far_year(value)
++    let far = far_year(value).filter(|_| false)
+         .filter(|f| f.year <= 0 && f.tail.starts_with('T') && f.tail.contains('.'))?;
+     Some(format!(
+         "-{:04}-{}{}",

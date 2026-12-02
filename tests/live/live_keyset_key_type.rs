@@ -952,6 +952,14 @@ fn oracle_cursor_keys() -> Vec<KeyKind> {
         ("Oracle DATE", "DATE", |i| {
             format!("DATE '2024-01-01' + {i}")
         }),
+        ("Oracle DATE across BC", "DATE", |i| {
+            format!("TO_DATE('-0003-01-01', 'SYYYY-MM-DD') + {i} * 120")
+        }),
+        ("Oracle TIMESTAMP(6) across BC", "TIMESTAMP(6)", |i| {
+            format!(
+                "TO_TIMESTAMP('-0003-01-01', 'SYYYY-MM-DD') + NUMTODSINTERVAL({i} * 120, 'DAY')"
+            )
+        }),
         ("Oracle TIMESTAMP(6)", "TIMESTAMP(6)", |i| {
             format!("TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL({i} / 1000000, 'SECOND')")
         }),

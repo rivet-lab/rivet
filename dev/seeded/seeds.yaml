@@ -8284,3 +8284,23 @@ seeds:
         na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete"
       oracle:
         na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it"
+  - name: keyset-far-year-seek-literal
+    class: "a keyset, range-chunk or incremental seek value that is a BC or past-9999 date or timestamp is inlined as the astronomical text rivet rendered, which PostgreSQL and Oracle do not parse, so the export fails midway at the page after the first BC key"
+    history: "2026-12-02, #1241: a PostgreSQL date key across 0001-01-01 BC failed at the second page with `invalid input syntax for type date: \"-0001-04-26\"` and an Oracle timestamp key with ORA-01841; fixed by pg_seek_text and oracle_seek_text at the one seam inline_literal and cursor_rhs share"
+    scope: source
+    engines:
+      postgres:
+        patch: keyset-far-year-seek-literal/postgres.patch
+        cells: ["lib:far_year_seek_values_take_each_engines_own_form"]
+      oracle:
+        patch: keyset-far-year-seek-literal/oracle.patch
+        cells:
+          - keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle
+          - keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle
+          - "lib:far_year_seek_values_take_each_engines_own_form"
+      mysql:
+        na: "MySQL holds no BC year and its seek literal is a bound parameter the server converts; the patched arms (PostgreSQL, Oracle) do not run, and the neighbour keys stay byte-identical (lib:seek_values_next_to_a_far_year_are_unchanged)"
+      mssql:
+        na: "SQL Server date types start at 0001-01-01, so no BC value exists; the patched arms (PostgreSQL, Oracle) do not run"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path; inline_literal is unreachable for it"

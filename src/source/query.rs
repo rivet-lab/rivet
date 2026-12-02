@@ -409,9 +409,15 @@ pub(crate) struct KeyOf<'a> {
 pub(crate) fn inline_literal(source_type: SourceType, value: &str, of: KeyOf) -> String {
     match source_type {
         SourceType::Mysql => escape_mysql_literal(value),
-        SourceType::Postgres => escape_pg_literal(value),
+        SourceType::Postgres => escape_pg_literal(&pg_seek_text(value)),
         SourceType::Mssql => mssql_cursor_literal(value, of),
-        SourceType::Oracle => escape_oracle_literal(value),
+        SourceType::Oracle => match oracle_seek_text(value) {
+            Some(text) => format!(
+                "TO_TIMESTAMP({}, '{ORACLE_SIGNED_TIMESTAMP_FORMAT}')",
+                escape_oracle_literal(&text)
+            ),
+            None => escape_oracle_literal(value),
+        },
         SourceType::Mongo => unreachable!(
             "inline_literal: MongoDB keyset paging is not a SQL path (guarded by full-mode-only validation)"
         ),
@@ -445,13 +451,110 @@ pub(crate) fn first_row_probe_sql(source_type: SourceType, base: &str) -> String
 fn cursor_rhs(source_type: SourceType, value: &str, of: KeyOf) -> (String, Option<String>) {
     match source_type {
         SourceType::Mysql => ("?".to_string(), Some(value.to_string())),
-        SourceType::Postgres => (escape_pg_literal(value), None),
+        SourceType::Postgres => (escape_pg_literal(&pg_seek_text(value)), None),
         SourceType::Mssql => (mssql_cursor_literal(value, of), None),
-        SourceType::Oracle => (":1".to_string(), Some(value.to_string())),
+        SourceType::Oracle => match oracle_seek_text(value) {
+            Some(text) => (
+                format!("TO_TIMESTAMP(:1, '{ORACLE_SIGNED_TIMESTAMP_FORMAT}')"),
+                Some(text),
+            ),
+            None => (":1".to_string(), Some(value.to_string())),
+        },
         SourceType::Mongo => unreachable!(
             "cursor_rhs: MongoDB incremental cursor is not a SQL path (guarded by full-mode-only validation)"
         ),
     }
+}
+
+/// Oracle's signed-year timestamp input format, the one that reads a BC year.
+const ORACLE_SIGNED_TIMESTAMP_FORMAT: &str = "SYYYY-MM-DD\"T\"HH24:MI:SS.FF";
+
+/// A date or timestamp text whose chrono year is BC (zero or below) or past 9999: the year, the `MM-DD` and the time tail.
+struct FarYear<'a> {
+    year: i64,
+    month_day: &'a str,
+    tail: &'a str,
+}
+
+/// The fields of `value` when it is a date or timestamp text with a year outside 1..=9999, else `None`.
+fn far_year(value: &str) -> Option<FarYear<'_>> {
+    let (negative, body) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value.strip_prefix('+').unwrap_or(value)),
+    };
+    let (digits, rest) = body.split_once('-')?;
+    if digits.len() < 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let magnitude: i64 = digits.parse().ok()?;
+    let year = if negative { -magnitude } else { magnitude };
+    if (1..=9999).contains(&year) {
+        return None;
+    }
+    let month_day = rest.get(..5)?;
+    let (month, day) = month_day.split_once('-')?;
+    let in_range = |text: &str, top: u8| {
+        text.len() == 2
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && (1..=top).contains(&text.parse::<u8>().unwrap_or(0))
+    };
+    if !(in_range(month, 12) && in_range(day, 31)) {
+        return None;
+    }
+    let tail = rest.get(5..)?;
+    (tail.is_empty() || is_time_tail(tail)).then_some(FarYear {
+        year,
+        month_day,
+        tail,
+    })
+}
+
+/// True for `T` or a space, then `hh:mm:ss`, an optional `.digits` and an optional `+hh[:mm]` or `-hh[:mm]` zone.
+fn is_time_tail(tail: &str) -> bool {
+    let Some(clock) = tail.strip_prefix(['T', ' ']) else {
+        return false;
+    };
+    let shape = |text: &str, mask: &[u8]| {
+        text.len() == mask.len()
+            && text.bytes().zip(mask).all(|(b, m)| match m {
+                b'9' => b.is_ascii_digit(),
+                _ => b == *m,
+            })
+    };
+    let (time, zone) = match clock.find(['+', '-']) {
+        Some(at) => clock.split_at(at),
+        None => (clock, ""),
+    };
+    let (hms, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let zone_ok = zone.is_empty() || shape(&zone[1..], b"99") || shape(&zone[1..], b"99:99");
+    shape(hms, b"99:99:99")
+        && !fraction.is_empty()
+        && fraction.bytes().all(|b| b.is_ascii_digit())
+        && zone_ok
+}
+
+/// The PostgreSQL text of a seek value: a BC year spelled `YYYY-MM-DD[ time] BC` and a year past 9999 unsigned, every other text as it is.
+fn pg_seek_text(value: &str) -> String {
+    let Some(far) = far_year(value) else {
+        return value.to_string();
+    };
+    let tail = far.tail.replacen('T', " ", 1);
+    match far.year {
+        y if y <= 0 => format!("{:04}-{}{tail} BC", 1 - y, far.month_day),
+        y => format!("{y}-{}{tail}", far.month_day),
+    }
+}
+
+/// The Oracle signed-year text of a BC timestamp seek value (Oracle has no year 0, so chrono 0 is -1); `None` for every other text.
+fn oracle_seek_text(value: &str) -> Option<String> {
+    let far = far_year(value)
+        .filter(|f| f.year <= 0 && f.tail.starts_with('T') && f.tail.contains('.'))?;
+    Some(format!(
+        "-{:04}-{}{}",
+        1 - far.year,
+        far.month_day,
+        far.tail
+    ))
 }
 
 /// Quote `s` as an Oracle VARCHAR2 literal (`'` doubled).
@@ -845,6 +948,113 @@ mod tests {
         assert_eq!(escape_pg_literal("O'Brien"), r"E'O\'Brien'");
         assert_eq!(escape_pg_literal(r"C:\tmp"), r"E'C:\\tmp'");
         assert_eq!(escape_pg_literal(r"'; DROP --"), r"E'\'; DROP --'");
+    }
+
+    const SEEK_KEY: KeyOf<'static> = KeyOf {
+        base: "SELECT * FROM t",
+        expr: "k",
+    };
+
+    /// A BC or past-9999 year reaches PostgreSQL and Oracle in the form each server parses.
+    #[test]
+    fn far_year_seek_values_take_each_engines_own_form() {
+        let pg = |v: &str| inline_literal(SourceType::Postgres, v, SEEK_KEY);
+        assert_eq!(pg("-0001-04-26"), "E'0002-04-26 BC'");
+        assert_eq!(pg("0000-01-01"), "E'0001-01-01 BC'");
+        assert_eq!(
+            pg("-0002-11-30T01:02:03.000456"),
+            "E'0003-11-30 01:02:03.000456 BC'"
+        );
+        assert_eq!(pg("+10000-01-02"), "E'10000-01-02'");
+        assert_eq!(
+            pg("12345-01-02T00:00:00.000000"),
+            "E'12345-01-02 00:00:00.000000'"
+        );
+        let or = |v: &str| inline_literal(SourceType::Oracle, v, SEEK_KEY);
+        assert_eq!(
+            or("-0001-04-26T00:00:00.000000"),
+            "TO_TIMESTAMP('-0002-04-26T00:00:00.000000', 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF')"
+        );
+        assert_eq!(
+            or("0000-01-01T00:00:00.000000000"),
+            "TO_TIMESTAMP('-0001-01-01T00:00:00.000000000', 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF')"
+        );
+        let (rhs, bind) = cursor_rhs(SourceType::Oracle, "-0001-04-26T00:00:00.000000", SEEK_KEY);
+        assert_eq!(rhs, "TO_TIMESTAMP(:1, 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF')");
+        assert_eq!(bind.as_deref(), Some("-0002-04-26T00:00:00.000000"));
+        let (rhs, bind) = cursor_rhs(SourceType::Postgres, "-0001-04-26", SEEK_KEY);
+        assert_eq!((rhs.as_str(), bind), ("E'0002-04-26 BC'", None));
+    }
+
+    /// Every seek value that is not a far-year date or timestamp text reaches the server exactly as before.
+    #[test]
+    fn seek_values_next_to_a_far_year_are_unchanged() {
+        let neighbours = [
+            "2024-03-15",
+            "0001-01-01",
+            "9999-12-31",
+            "0001-01-01T00:00:00.000000",
+            "9999-12-31T23:59:59.999999",
+            "1970-01-01 00:00:00+00",
+            "-5",
+            "-0001",
+            "-0001-04",
+            "-0001-04-2",
+            "-0001-04-26x",
+            "-0001-04-26 Tuesday",
+            "-0001-04-26T",
+            "0000-aa-bb",
+            "abc-0001-04-26",
+            "O'Brien",
+            r"C:\tmp",
+            "'; DROP --",
+            "-é-0001-04-26",
+            "-0001-04-é",
+            "0000-00-00",
+            "0000-13-01",
+            "-0001-02-32",
+            "-0001-00-10",
+            "-0001-0é-26",
+            "-0001-04-26Tééé:00",
+            "",
+        ];
+        for v in neighbours {
+            for ty in [SourceType::Mysql, SourceType::Postgres, SourceType::Oracle] {
+                let expected = match ty {
+                    SourceType::Mysql => escape_mysql_literal(v),
+                    SourceType::Postgres => escape_pg_literal(v),
+                    _ => escape_oracle_literal(v),
+                };
+                assert_eq!(inline_literal(ty, v, SEEK_KEY), expected, "{ty:?} {v:?}");
+                let (rhs, bind) = cursor_rhs(ty, v, SEEK_KEY);
+                match ty {
+                    SourceType::Postgres => assert_eq!((rhs, bind), (escape_pg_literal(v), None)),
+                    SourceType::Mysql => {
+                        assert_eq!((rhs.as_str(), bind), ("?", Some(v.to_string())))
+                    }
+                    _ => assert_eq!((rhs.as_str(), bind), (":1", Some(v.to_string()))),
+                }
+            }
+        }
+    }
+
+    /// A BC date key on Oracle (a timestamp text without a fraction) and on MySQL and SQL Server keeps its old form.
+    #[test]
+    fn far_year_text_is_left_alone_where_the_engine_cannot_hold_it() {
+        for v in ["-0001-04-26", "0000-01-01T00:00:00"] {
+            assert_eq!(
+                inline_literal(SourceType::Mysql, v, SEEK_KEY),
+                escape_mysql_literal(v)
+            );
+            assert_eq!(
+                inline_literal(SourceType::Oracle, v, SEEK_KEY),
+                escape_oracle_literal(v)
+            );
+            assert_eq!(
+                inline_literal(SourceType::Mssql, v, SEEK_KEY),
+                mssql_cursor_literal(v, SEEK_KEY)
+            );
+        }
     }
 
     #[test]
