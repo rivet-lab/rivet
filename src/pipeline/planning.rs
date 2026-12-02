@@ -327,7 +327,13 @@ pub(crate) fn plan_run(
     cdc_baseline: bool,
 ) -> Result<Vec<(String, Result<PlannedExport>)>> {
     let exports = select_exports(config, export_name, config_dir, params)?;
-    let state = StateStore::open_beside_if_present(config_dir)?;
+    let state = seeded!(
+        "setup-green-over-dead-state-postgres",
+        StateStore::open_beside_if_present(config_dir)
+            .ok()
+            .flatten(),
+        StateStore::open_beside_if_present(config_dir)?
+    );
     let mut src = match crate::source::create_source(&config.source) {
         Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
