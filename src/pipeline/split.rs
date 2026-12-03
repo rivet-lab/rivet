@@ -571,12 +571,21 @@ pub(crate) fn skip_completed(
                          manifest copy is present)",
                         e.name
                     ),
-                    Some(false) => forget_stale_unit_checkpoints(
-                        state,
-                        &config.source.state_key(),
-                        std::slice::from_ref(&e),
-                        true,
-                    )?,
+                    Some(false) => {
+                        let source = config.source.state_key();
+                        let _lease = crate::pipeline::chunked::claim_export_progress(
+                            state,
+                            &e.name,
+                            &source,
+                            "drop the unit's stale chunk checkpoint",
+                        )?;
+                        forget_stale_unit_checkpoints(
+                            state,
+                            &source,
+                            std::slice::from_ref(&e),
+                            true,
+                        )?;
+                    }
                     None => {}
                 }
                 delivered != Some(true)
@@ -886,6 +895,23 @@ mod tests {
             serde_json::to_vec(&m).unwrap(),
         )
         .unwrap();
+        let live = crate::state::StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        let held =
+            crate::pipeline::chunked::try_run_lease(&live, "orders#0", &config.source.state_key())
+                .unwrap();
+        let refused = skip_completed(
+            &config,
+            Some(&realized),
+            &mut synthesize(&giant, "id", &["10".into()]),
+            &crate::state::StateStore::open_at_path(&dir.path().join("state.db")).unwrap(),
+        )
+        .unwrap_err();
+        assert!(held.is_some(), "fixture: the lease is held");
+        assert!(
+            format!("{refused:#}").contains("cannot drop the unit's stale chunk checkpoint"),
+            "{refused:#}"
+        );
+        drop(held);
         for (boundary, expected) in [
             ("20", vec!["orders#1"]),
             ("10", vec!["orders#0", "orders#1"]),
