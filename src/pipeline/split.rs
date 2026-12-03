@@ -881,7 +881,7 @@ mod tests {
         );
     }
 
-    /// The newer copy of every ordinal wins whatever order the destination lists them in.
+    /// The newer copy of every ordinal wins whatever order the destination lists them in, sorted, created or hashed.
     #[test]
     fn the_newer_copy_wins_for_every_ordinal_under_any_listing_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -911,13 +911,16 @@ mod tests {
         };
         for ord in 0..n {
             let right = (ord + 1 < n).then(|| format!("k{:02}", ord + 1));
-            write(format!("n{ord}"), ord, right, "2026-08-21T00:05:00Z");
-            write(
-                format!("o{ord}"),
-                ord,
-                Some(format!("z{ord:02}")),
-                "2026-08-21T00:00:00Z",
-            );
+            let newer = (right, "2026-08-21T00:05:00Z");
+            let older = (Some(format!("z{ord:02}")), "2026-08-21T00:00:00Z");
+            let order = if ord % 2 == 0 {
+                [newer, older]
+            } else {
+                [older, newer]
+            };
+            for (slot, (hi, fin)) in order.into_iter().enumerate() {
+                write(format!("{}{ord:02}", ["a", "b"][slot]), ord, hi, fin);
+            }
         }
         assert!(completed_units_tile(&dest, "orders"));
     }
