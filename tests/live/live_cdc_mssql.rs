@@ -3196,5 +3196,6 @@ fn mssql_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
             changes += 1;
             wait_for_capture(&ci, changes);
         },
+        None,
     );
 }

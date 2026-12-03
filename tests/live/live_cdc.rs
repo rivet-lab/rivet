@@ -9289,6 +9289,7 @@ fn pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
         Rig::pg_cdc(&t[0], &slot),
         "id",
         &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+        None,
     );
 }
 
@@ -9300,6 +9301,7 @@ fn mysql_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
         Rig::mysql_cdc(&t[0]),
         "id",
         &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+        None,
     );
 }
 

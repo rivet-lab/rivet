@@ -1906,6 +1906,7 @@ fn oracle_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
         Rig::oracle_cdc(tables[0].name()),
         "ID",
         &mut |op| ora_exec(&op.sql(&t[0])),
+        None,
     );
 }
 

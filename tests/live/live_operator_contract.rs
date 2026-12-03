@@ -357,6 +357,7 @@ pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
     rig: Rig,
     key: &str,
     exec: &mut dyn FnMut(Churn),
+    hold: Option<&WireHold>,
 ) {
     (1..=30).for_each(|id| exec(Churn::Insert(id)));
     let rig = first_snapshot_rig(
@@ -367,25 +368,45 @@ pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
     let snap = rig.out_dir().join("snapshot");
     let mut run = rig.spawn_args_env(&["--reconcile"], &[("RUST_LOG", "debug")]);
     let t0 = std::time::Instant::now();
-    while !run.stderr_so_far().contains("parquet row_group_rows=") {
+    while !hold.map_or_else(
+        || run.stderr_so_far().contains("parquet row_group_rows="),
+        |h| h.holds(1),
+    ) {
         assert!(
             run.try_wait().expect("try_wait").is_none() && t0.elapsed().as_secs() < 120,
-            "fixture: the snapshot leg never opened its result\n{}",
+            "fixture: the snapshot leg never reached the point between its read and its count\n{}",
             run.stderr_so_far()
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     exec(Churn::Delete(1));
+    if let Some(h) = hold {
+        h.release();
+    }
     let failed = run.wait_with_output().expect("reap the --reconcile run");
     let marker_left = snap.join("_SUCCESS").exists();
     exec(Churn::Insert(100));
     let next = rig.run();
     exec(Churn::Insert(101));
     let last = rig.run();
-    let delivered = delivered_keys(&rig.out_dir(), key);
-    let missing: Vec<i64> = (1..=30)
+    let mut retaken: Vec<i64> = Rig::manifest_parts_in(&snap)
+        .iter()
+        .flat_map(|p| keys_and_ops(p, key))
+        .map(|(id, _)| id)
+        .collect();
+    retaken.sort_unstable();
+    let stream: Vec<(i64, String)> = parts_below(&rig.out_dir())
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .map(|(id, op)| (id, op.expect("a change part carries __op")))
+        .collect();
+    let delete_delivered = stream.contains(&(1, "delete".to_string()));
+    let missing: Vec<i64> = (2..=30)
         .chain([100, 101])
-        .filter(|id| !delivered.contains(&id.to_string()))
+        .filter(|id| {
+            !retaken.contains(id) && !stream.iter().any(|(k, op)| k == id && op != "delete")
+        })
         .collect();
     assert_eq!(
         (
@@ -394,10 +415,21 @@ pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
             marker_left,
             next.status.code(),
             last.status.code(),
+            retaken,
+            delete_delivered,
             missing
         ),
-        (Some(3), true, false, Some(0), Some(0), Vec::new()),
-        "(failed run exit, by --reconcile, _SUCCESS after it, next run exit, last run exit, keys missing)\n{}\n{}",
+        (
+            Some(3),
+            true,
+            false,
+            Some(0),
+            Some(0),
+            (2..=30).chain([100]).collect(),
+            true,
+            Vec::new()
+        ),
+        "(failed run exit, by --reconcile, _SUCCESS after it, next run exit, last run exit, keys of the canonical snapshot, delete of key 1 in the changes, keys missing)\n{}\n{}",
         text(&failed),
         text(&next)
     );
@@ -487,6 +519,36 @@ fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
     }
     keys.sort_unstable();
     keys
+}
+
+/// The key of every row of one part, with its `__op` where the part has one.
+fn keys_and_ops(part: &std::path::Path, key: &str) -> Vec<(i64, Option<String>)> {
+    use arrow::array::{Array, StringArray};
+    let file = std::fs::File::open(part).expect("a part");
+    parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+        .expect("a parquet part")
+        .build()
+        .expect("a reader")
+        .flat_map(|batch| {
+            let batch = batch.expect("a batch");
+            let text = |name: &str| -> Option<Vec<String>> {
+                let col = batch.column_by_name(name)?;
+                let col =
+                    arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8).expect("text");
+                let col = col.as_any().downcast_ref::<StringArray>().expect("Utf8");
+                Some((0..col.len()).map(|i| col.value(i).to_string()).collect())
+            };
+            let keys = text(key).expect("the key column");
+            let ops = text("__op");
+            keys.iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    let op = ops.as_ref().map(|o| o[i].clone());
+                    (k.parse().expect("an integer key"), op)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Every parquet part under `out`.

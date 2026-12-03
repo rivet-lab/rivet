@@ -1541,21 +1541,31 @@ seeds:
           - oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again
 
   - name: validate-failed-baseline-releases-its-anchor
-    class: "a first CDC run whose baseline wrote its parts and failed `--validate` releases the anchor, so a row deleted before the retry stays in the destination with no delete"
-    history: "see #1337 - found on the fix: `--validate` fails the first snapshot, the slot or checkpoint is released, the retry anchors anew and the failed run's parts keep the deleted row"
+    class: "a first CDC run whose baseline wrote its parts and failed `--validate` or `--reconcile` releases the anchor, so a row deleted before the retry stays in the destination with no delete"
+    history: "see #1337 - found on the fix: `--validate` fails the first snapshot, the slot or checkpoint is released, the retry anchors anew and the failed run's parts keep the deleted row; see #1346 - the same release after a failed `--reconcile`"
     scope: source
     switch: validate-failed-baseline-releases-its-anchor
     engines:
       postgres:
-        cells: [pg_cdc_first_snapshot_that_failed_validate_is_taken_again]
+        cells:
+          - pg_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again
       mysql:
-        cells: [mysql_cdc_first_snapshot_that_failed_validate_is_taken_again]
+        cells:
+          - mysql_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mysql_cdc_first_snapshot_that_failed_reconcile_is_taken_again
       mssql:
-        cells: [mssql_cdc_first_snapshot_that_failed_validate_is_taken_again]
+        cells:
+          - mssql_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mssql_cdc_first_snapshot_that_failed_reconcile_is_taken_again
       mongo:
-        cells: [mongo_cdc_first_snapshot_that_failed_validate_is_taken_again]
+        cells:
+          - mongo_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mongo_cdc_first_snapshot_that_failed_reconcile_is_taken_again
       oracle:
-        cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
+        cells:
+          - oracle_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - oracle_cdc_first_snapshot_that_failed_reconcile_is_taken_again
 
   - name: failed-reconcile-still-publishes-success
     class: "`run --reconcile` fails and still writes `_SUCCESS`, so a CDC snapshot that failed it counts as done and a first run releases its anchor"

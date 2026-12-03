@@ -1347,10 +1347,13 @@ fn mongo_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
         port: mongo_rs_port(),
         db: db.clone(),
     };
+    let hold = WireHold::holding(mongo_rs_port(), the_document_count);
+    hold.arm();
     crate::live_operator_contract::failed_reconcile_first_snapshot_is_taken_again(
-        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(hold.port(), &db)),
         "_id",
         &mut |op| mongo_churn(&m, "a", op),
+        Some(&hold),
     );
 }
 
