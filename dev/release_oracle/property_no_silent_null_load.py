@@ -447,7 +447,8 @@ class Matrix:
     def staged(self, t: Target, prefix: str) -> dict:
         """The export destination of `t` at `prefix`, which the run's cleanup deletes."""
         with self.lock:
-            self.prefixes.append(prefix)
+            if prefix not in self.prefixes:
+                self.prefixes.append(prefix)
         return t.stage(prefix)
 
     @staticmethod
@@ -652,7 +653,7 @@ class Matrix:
         for t in (t for t in self.targets if found and t.name == "bigquery"):
             try:
                 r, s = tmd.stored_cursor(self, t, *found)
-            except Unreachable as e:
+            except (Unreachable, OSError, RuntimeError) as e:
                 r, s = [Result(f"{self.engine}/stored-cursor->{t.name}", REFUSED, NOT_GRADED, str(e)[:300])], []
             out = (out[0] + r, out[1] + s)
         return out
@@ -972,14 +973,31 @@ def self_test_declared_cells(jcol: Column, kcol: Column) -> None:
             assert set(got) == {1, 2, 3, 4} and all(g.refused is not None for g in got.values()), key
             assert (runs["load"] == 1) == (key == "keyset"), f"a keyset table is one load that refuses every id of it, a plain unit bisects: {key} {runs}"
             assert ml.prefixes and all(p.startswith(ml.run) for p in ml.prefixes), "every staged prefix is recorded for cleanup"
+        for col, key in ((kcol, "keyset"), (plain, "plain")):
+            runs.clear()
+            ml = Matrix("postgres", "u", Path(td) / f"x{key}", ("bigquery",))
+            ml.work.mkdir()
+            with mock.patch.object(nsn, "rivet", lambda args, env, cwd: (runs.update({args[0]: runs.get(args[0], 0) + 1}), nsn._proc(1, "error: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE] x"))[1]):
+                ml.extract(Unit(Chunk("t", (col,)), col, (1, 2, 3, 4), False), (1, 2, 3, 4), [BISECT_RUNS])
+            assert (runs["run"] == 1) == (key == "keyset"), f"an export of a keyset table is one run, a plain unit bisects: {key} {runs}"
     with tempfile.TemporaryDirectory() as td, mock.patch.object(nsn, "rivet", lambda args, env, cwd: nsn._proc(0, "")):
         ml = Matrix("postgres", "u", Path(td) / "typed", ("bigquery",))
         ml.work.mkdir()
         t = ml.targets[0]
         t.project, t.dataset, t.location, t.bucket = "p", "d", "US", "b"
-        with mock.patch.object(t, "read_typed", lambda table, col, key="id": ("STRING", {1: "a"})):
+        read: list[str] = []
+        with mock.patch.object(t, "read_typed", lambda table, col, key="id": (read.append(table), ("STRING", {1: "a"}))[1]):
             assert ml.load(t, Unit(Chunk("pm_tm0", (plain,)), plain, (1,), False), (1,), [BISECT_RUNS])[1].value == "a"
-        assert ml.kinds == {("pm_tm0", "c001", "bigquery"): {"STRING"}}, "the column type a load read is recorded"
+            assert ml.load(t, Unit(Chunk("pm_tmk", (kcol,)), kcol, (1,), False), (1,), [BISECT_RUNS])[1].value == "a"
+        assert read[0].startswith("tc_nsn_") and read[1] == "pm_tmk", f"a keyset unit is read from its source table, any other from the table of its load: {read}"
+        assert ml.kinds == {("pm_tm0", "c001", "bigquery"): {"STRING"}, ("pm_tmk", "d001", "bigquery"): {"STRING"}}, "the column type a load read is recorded"
+        spied: list[str] = []
+        real_stage = t.stage
+        with mock.patch.object(t, "stage", lambda p: (spied.append(p), real_stage(p))[1]):
+            refused = {1: Got(refused=te.Verdict(te.REFUSE, code="RIVET_X", stage=te.LOAD))}
+            for c in (plain, kcol):
+                ml.split(t, Unit(Chunk("pm_tm0", (c,)), c, (1,), False), refused)
+        assert spied and set(spied) <= set(ml.prefixes) and ml.prefixes.count(f"{ml.run}/chk") == 1, f"the check's stage is cleaned, once: {spied} {ml.prefixes}"
 
 
 def self_test_verdicts() -> None:
@@ -1013,20 +1031,20 @@ def self_test_verdicts() -> None:
     t.project, t.dataset, t.location, t.bucket = "p", "d", "US", "b"
     code = {"a": "", "b": "RIVET_STATE_CURSOR_DESTINATION_MISMATCH", "c": "RIVET_STATE_CURSOR_OWNER_MISMATCH"}
 
-    def stored(refuse, held=False, said=None):
+    def stored(refuse, left=(), said=None, listing=None):
         def fake(args, env, cwd):
             tag = Path(args[args.index("-c") + 1]).stem
             rc = refuse(tag, args[0])
             return nsn._proc(rc, f"error: [{said or code[tag]}] x" if rc else "")
-        real = nsn.rivet
-        nsn.rivet = fake
-        try:
-            with tempfile.TemporaryDirectory() as td, mock.patch.object(gcp, "bq_tables", lambda p, d: [f"stored_{mm.run}"] if held else []):
-                mm = Matrix("mssql", "u", Path(td), ("bigquery",))
-                mm.targets[0].project, mm.targets[0].dataset, mm.targets[0].location, mm.targets[0].bucket = "p", "d", "US", "b"
-                return tmd.stored_cursor(mm, mm.targets[0], Chunk("pm_tmd", (jcol,)), jcol)
-        finally:
-            nsn.rivet = real
+        asked = []
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(nsn, "rivet", fake), mock.patch.object(gcp, "gcs_list", listing or (lambda b, p: [p + x for x in left])):
+            mm = Matrix("mssql", "u", Path(td), ("bigquery",))
+            mm.targets[0].project, mm.targets[0].dataset, mm.targets[0].location, mm.targets[0].bucket = "p", "d", "US", "b"
+            real_stage = mm.targets[0].stage
+            with mock.patch.object(mm.targets[0], "stage", lambda p: (asked.append(p), real_stage(p))[1]):
+                out = mm.stored([Chunk("pm_tmd", (jcol,))]) if listing else tmd.stored_cursor(mm, mm.targets[0], Chunk("pm_tmd", (jcol,)), jcol)
+            assert set(asked) <= set(mm.prefixes) and (asked or out[0][0].klass == NOT_GRADED), f"every prefix a config stages is one the run deletes: {asked} {mm.prefixes}"
+            return out
     rs, seen = stored(lambda tag, cmd: 0 if tag == "a" else 5)
     assert [(r.cell.split("[")[1].split("]")[0], r.klass) for r in rs] == [("destination", ""), ("column", "")] and [x["status"] for x in seen] == ["PASS", "PASS"], rs
     rs, _ = stored(lambda tag, cmd: 0 if tag == "a" or (tag == "b" and cmd == "check") else 5)
@@ -1035,8 +1053,12 @@ def self_test_verdicts() -> None:
     assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "a refusal with another exit is not the coded one"
     rs, _ = stored(lambda tag, cmd: 1 if tag == "a" and cmd == "run" else 0)
     assert [r.klass for r in rs] == [NOT_GRADED], "a first run that stored no cursor grades nothing"
-    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, held=True)
-    assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "a table BigQuery holds of a refused export is red"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, left=("part-0.parquet",))
+    assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "an object the refused export left at its stage is red"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, left=(tmd.PROBE,))
+    assert [r.klass for r in rs] == ["", ""], "the doctor's probe object is the one thing a refused export may leave"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, listing=mock.Mock(side_effect=RuntimeError("gcs: list refused")))
+    assert [r.klass for r in rs] == [NOT_GRADED], "a stage that cannot be listed grades nothing"
     rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, said="RIVET_SOME_OTHER_CODE")
     assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "exit 5 with another code is not the coded refusal"
     rs, _ = stored(lambda tag, cmd: 1 if tag == "a" and cmd == "check" else 0 if tag == "a" else 5)
