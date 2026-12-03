@@ -376,7 +376,7 @@ rivet apply rivet.yaml
 
 A failing export does not stop its wave-mates: failures are collected and the run exits non-zero with the most stop-worthy error (data-integrity > internal > refusal > schema-drift > retryable > generic).
 
-**Resuming after a partial failure.** Re-run with `rivet apply <config>.yaml --resume`: exports a prior run already completed (their destination carries a `_SUCCESS` marker and their last journaled run did not fail) are **skipped**, and an incomplete chunked export continues from its checkpoint — so recovering a run that failed mid-way does not redo the tables that already succeeded. Without `--resume`, a re-run re-exports everything.
+**Resuming after a partial failure.** Re-run with `rivet apply <config>.yaml --resume`: snapshot exports a prior run already finished (their destination carries a `_SUCCESS` marker, their last journaled run ended and did not fail, and every part `manifest.json` names is in place) are **skipped**, cursor and CDC exports always run, and an incomplete chunked export continues from its checkpoint — so recovering a run that failed mid-way does not redo the tables that already succeeded. Without `--resume`, a re-run re-exports everything.
 
 `partition_by` exports are not expanded in this path yet — use `rivet run` for those.
 

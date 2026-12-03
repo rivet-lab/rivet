@@ -530,8 +530,9 @@ pub enum Commands {
         /// chunk-parallelize internally — still run one at a time.
         #[arg(long)]
         parallel_export_processes: bool,
-        /// Config-wave mode: skip exports a prior run already completed
-        /// (`_SUCCESS` present, last journaled run not failed) and resume incomplete chunked exports from their
+        /// Config-wave mode: skip snapshot exports a prior run finished (`_SUCCESS`
+        /// present, last journaled run ended and not failed, every manifest part in
+        /// place; cursor and CDC exports always run) and resume incomplete chunked exports from their
         /// checkpoints, so a re-run after a partial failure does not redo
         /// finished tables. Independent tables are never re-exported.
         #[arg(long)]

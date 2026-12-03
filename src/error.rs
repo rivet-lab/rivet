@@ -1615,7 +1615,7 @@ pub mod codes {
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
-        "`rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix",
+        "`rivet state reset -c <config> --export <name>` (keyset, and any finished export `--resume` refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run without `--resume`; or export into a fresh prefix",
     );
     /// A manifest at the prefix that does not parse, or is far larger than one rivet writes.
     pub const DEST_CONTROL_ARTIFACT_INVALID: Code = refusal(

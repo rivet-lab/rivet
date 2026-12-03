@@ -36,7 +36,8 @@ To use a different location, point `--config` at the desired directory.
 `--resume` is only meaningful for `chunked` mode **with `chunk_checkpoint: true`**
 (not the default — set it so progress is recorded per chunk). It requires an
 in-progress (not yet completed) checkpoint run in the state file. On a
-`full`/`incremental` export `--resume` has no effect and warns.
+`full`/`incremental` export `--resume` resumes no checkpoint and warns; an
+`incremental` export still delivers its delta.
 
 ### Resume an interrupted export
 

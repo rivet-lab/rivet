@@ -866,6 +866,215 @@ fn resume_force_on(mut rig: Rig) {
     );
 }
 
+const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
+
+/// A cursor export that finished delivers the rows appended since, under `apply --resume` and `run --resume`.
+fn resume_delivers_the_delta(rig: Rig, mut grow: impl FnMut()) {
+    rig.run_ok();
+    grow();
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(applied.status.success(), "{}", text(&applied));
+    grow();
+    let ran = rig.run_args(&["--resume"]);
+    assert!(ran.status.success(), "{}", text(&ran));
+}
+
+/// A finished export a later run was killed over is not finished: `apply --resume` and `run --resume` deliver what that run had not.
+fn resume_after_a_killed_rerun(rig: Rig, mut grow: impl FnMut(), delivered: impl Fn(&Rig, i64)) {
+    rig.run_ok();
+    for (round, entry) in ["apply", "run"].into_iter().enumerate() {
+        grow();
+        let cut = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_file_write");
+        assert!(
+            !cut.status.success(),
+            "fixture: the {entry} round's run dies"
+        );
+        let out = match entry {
+            "apply" => rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            _ => rig.run_args(&["--resume"]),
+        };
+        assert!(out.status.success(), "{entry} --resume: {}", text(&out));
+        delivered(&rig, round as i64 + 1);
+    }
+}
+
+/// `--resume` over a finished snapshot export that lost a part is refused by code under `apply` and `run`, and the printed remedy delivers the source.
+fn resume_over_a_gone_part(mut rig: Rig) {
+    rig.run_ok();
+    let before = Store::Local(rig.out_dir()).files();
+    let intact = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(intact.status.success(), "{}", text(&intact));
+    let parts = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+        files.keys().filter(|k| k.ends_with(".parquet")).count()
+    };
+    assert_eq!(
+        parts(&Store::Local(rig.out_dir()).files()),
+        parts(&before),
+        "an intact finished export gets no new part from apply --resume"
+    );
+    let part = Store::Local(rig.out_dir())
+        .files()
+        .keys()
+        .find(|k| k.ends_with(".parquet"))
+        .cloned()
+        .expect("fixture: a committed part");
+    std::fs::remove_file(rig.out_dir().join(part)).expect("remove the part");
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    for _ in 0..2 {
+        let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+        assert_refused(&applied, PART_GONE);
+    }
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "Run `rivet state reset -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
+        ],
+    );
+}
+
+/// An incremental rig and a `keyset_incremental` rig over `table`.
+fn cursor_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+    ];
+    [
+        engine
+            .rig(table)
+            .mode("incremental")
+            .export_line("cursor_column: id"),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+    ]
+}
+
+/// A range-chunked rig and a keyset rig over `table`, both checkpointed.
+fn checkpoint_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+    ];
+    [
+        range_checkpoint_rig(engine, table),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+    ]
+}
+
+fn resume_delta_sql(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_resdelta", ROWS);
+        let [incremental, keyset] = cursor_rigs(engine, &table);
+        let rig = if i == 0 { incremental } else { keyset };
+        let mut high = ROWS;
+        resume_delivers_the_delta(rig, || {
+            insert_ids(engine, &table, high + 1..=high + 5);
+            high += 5;
+        });
+    }
+}
+
+fn resume_killed_sql(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_reskilled", ROWS);
+        let rig = if i == 0 {
+            engine.rig(&table)
+        } else {
+            range_checkpoint_rig(engine, &table)
+        };
+        let mut high = ROWS;
+        resume_after_a_killed_rerun(
+            rig,
+            || {
+                insert_ids(engine, &table, high + 1..=high + 5);
+                high += 5;
+            },
+            |rig, round| {
+                assert_eq!(
+                    duckdb_declared_dir_id_set(&rig.out_dir()),
+                    (1..=ROWS + 5 * round).collect(),
+                    "round {round}: the manifests declare every source id"
+                );
+            },
+        );
+    }
+}
+
+fn resume_gone_part_sql(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_resgone", ROWS);
+        let [range, keyset] = checkpoint_rigs(engine, &table);
+        resume_over_a_gone_part(if i == 0 { range } else { keyset });
+    }
+
+    let (table, _guard) = range_table(engine, "oc_resgonefull", ROWS);
+    resume_over_a_gone_part(engine.rig(&table));
+}
+
+fn resume_delta_mongo() {
+    let (url, m, _guard) = mongo_db("oc_resdelta", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_delivers_the_delta(rig, || m.append_objectid("t", 5));
+}
+
+fn resume_killed_mongo() {
+    let (url, m, _guard) = mongo_db("oc_reskilled", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t").source_url(&url);
+    resume_after_a_killed_rerun(
+        rig,
+        || m.append_objectid("t", 5),
+        |rig, round| {
+            let declared: usize = declared_parquet_parts(&rig.out_dir())
+                .iter()
+                .map(|p| crate::common::parquet_rows(p))
+                .sum();
+            let runs: i64 = (0..=round).map(|r| ROWS + 5 * r).sum();
+            assert_eq!(
+                declared as i64, runs,
+                "round {round}: every run declared whole"
+            );
+        },
+    );
+}
+
+fn resume_gone_part_mongo() {
+    for options in [None, Some("page_size: 10")] {
+        let (url, _m, _guard) = mongo_db("oc_resgone", ROWS);
+        let rig = Rig::mongo_batch("t").source_url(&url);
+        resume_over_a_gone_part(match options {
+            Some(options) => rig.mongo(options),
+            None => rig,
+        });
+    }
+}
+
 const CHECKPOINT_INVALID: Refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
 const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
 
@@ -1577,7 +1786,7 @@ fn mongo_resume_force() {
     resume_force_on(
         Rig::mongo_batch("t")
             .source_url(&url)
-            .mongo("page_size: 10, resume: true"),
+            .mongo("page_size: 10"),
     );
 }
 
@@ -4664,4 +4873,97 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 #[ignore = "live: requires docker compose mongo-rs"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_delivers_the_rows_a_cursor_export_had_not_postgres() {
+    resume_delta_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_delivers_the_rows_a_cursor_export_had_not_mysql() {
+    resume_delta_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_delivers_the_rows_a_cursor_export_had_not_mssql() {
+    resume_delta_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_delivers_the_rows_a_cursor_export_had_not_oracle() {
+    resume_delta_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo"]
+fn resume_delivers_the_rows_a_cursor_export_had_not_mongo() {
+    resume_delta_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_reruns_the_export_a_killed_run_left_unfinished_postgres() {
+    resume_killed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_reruns_the_export_a_killed_run_left_unfinished_mysql() {
+    resume_killed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_reruns_the_export_a_killed_run_left_unfinished_mssql() {
+    resume_killed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_reruns_the_export_a_killed_run_left_unfinished_oracle() {
+    resume_killed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo"]
+fn resume_reruns_the_export_a_killed_run_left_unfinished_mongo() {
+    resume_killed_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_is_refused_and_walked_out_postgres() {
+    resume_gone_part_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_is_refused_and_walked_out_mysql() {
+    resume_gone_part_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_is_refused_and_walked_out_mssql() {
+    resume_gone_part_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_is_refused_and_walked_out_oracle() {
+    resume_gone_part_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo"]
+fn resume_over_a_gone_part_is_refused_and_walked_out_mongo() {
+    resume_gone_part_mongo();
 }
