@@ -453,6 +453,13 @@ guarantees:
     held_by:
       all: { test: run_validate_gate_gives_the_exit_rivet_validate_gives, asserts: "pass::marker_without_a_manifest" }
 
+  - id: run_validate_checks_the_prefix_of_a_run_that_wrote_no_part
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "A finished run that wrote no part (nothing new since the cursor, an empty source) is checked over the same prefix: it fails the same way, and otherwise records no verdict."
+    held_by:
+      all: { test: a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix, asserts: "manifest_pass_over(local, status, None).validated" }
+
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:
       - file: docs/cloud-destinations.md

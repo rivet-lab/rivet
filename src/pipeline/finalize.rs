@@ -383,17 +383,20 @@ fn write_run_manifest(
     }
 }
 
-/// Whether the manifest pass withdraws a run's `validated: pass`: its verdict fails `rivet validate`.
+/// Whether the manifest pass records `validated: FAIL`: its verdict fails `rivet validate`, and the run had passed or had finished with no file to check.
 pub(super) fn should_downgrade_validated(
     v: &crate::pipeline::validate_manifest::ManifestVerification,
     current: Option<bool>,
+    status: &str,
 ) -> bool {
+    let no_file_checked = current.is_none() && matches!(status, "success" | "skipped");
     seeded!(
         "run-validate-passes-a-failure-without-a-manifest",
         v.manifest_found,
         true
     ) && v.fails_the_exit()
-        && current == Some(true)
+        && (current == Some(true)
+            || seeded!("zero-row-run-validate-never-fails", false, no_file_checked))
 }
 
 /// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
@@ -429,7 +432,7 @@ pub(super) fn finalize_validate_manifest(
     };
 
     v.enforce_content_policy(plan.verify.requires_content());
-    if should_downgrade_validated(&v, summary.validated) {
+    if should_downgrade_validated(&v, summary.validated, &summary.status) {
         summary.validated = Some(false);
     }
     log::info!(
@@ -925,28 +928,39 @@ pub(crate) mod tests {
         };
 
         assert!(
-            should_downgrade_validated(&v(false, true, true), Some(true)),
+            should_downgrade_validated(&v(false, true, true), Some(true), "success"),
             "a FATAL manifest verdict on a run that passed its file check is the whole point"
         );
         assert!(
-            !should_downgrade_validated(&v(true, true, false), Some(true)),
+            !should_downgrade_validated(&v(true, true, false), Some(true), "success"),
             "a passing manifest pass must not fail a run — `delete !` makes it do exactly that"
         );
         assert!(
-            !should_downgrade_validated(&v(false, false, false), Some(true)),
+            !should_downgrade_validated(&v(false, false, false), Some(true), "success"),
             "a LEGACY run has no manifest to be judged by and keeps the verdict it earned"
         );
         assert!(
-            should_downgrade_validated(&v(false, false, true), Some(true)),
+            should_downgrade_validated(&v(false, false, true), Some(true), "success"),
             "a failure recorded without a manifest fails `rivet validate`, so it fails the run"
         );
+        for status in ["success", "skipped"] {
+            assert!(
+                should_downgrade_validated(&v(false, false, true), None, status),
+                "a finished run that checked no file is failed over a failing prefix: {status}"
+            );
+            assert!(
+                !should_downgrade_validated(&v(true, true, false), None, status),
+                "a passing manifest pass records no verdict for a run that checked no file"
+            );
+        }
+        for status in ["failed", "interrupted", "running"] {
+            assert!(
+                !should_downgrade_validated(&v(false, true, true), None, status),
+                "a run that did not finish keeps no verdict: {status}"
+            );
+        }
         assert!(
-            !should_downgrade_validated(&v(false, true, true), None),
-            "there is nothing to downgrade from — writing Some(false) would claim a verdict \
-             the run never reached"
-        );
-        assert!(
-            !should_downgrade_validated(&v(false, true, true), Some(false)),
+            !should_downgrade_validated(&v(false, true, true), Some(false), "success"),
             "already failed; the downgrade is not a second opinion"
         );
     }
@@ -1580,6 +1594,7 @@ pub(crate) mod tests {
     /// Run the manifest pass over `destination` for a run whose per-file verdict was `validated`.
     pub(crate) fn manifest_pass_over(
         destination: DestinationConfig,
+        status: &str,
         validated: Option<bool>,
     ) -> RunSummary {
         let plan = crate::plan::ResolvedRunPlan {
@@ -1587,9 +1602,84 @@ pub(crate) mod tests {
             ..test_plan()
         };
         let mut summary = RunSummary::stub_for_testing("r", String::from("orders"));
+        summary.status = status.into();
         summary.validated = validated;
         finalize_validate_manifest(&plan, &mut summary, "export");
         summary
+    }
+
+    /// A run that wrote no part is failed only over a prefix `rivet validate` fails.
+    #[test]
+    fn a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix() {
+        type Arrange = fn(&std::path::Path);
+        let delivered = |dir: &std::path::Path| {
+            let plan = fin_plan(dir);
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+            std::fs::write(dir.join("part-000001.parquet"), b"1234567").unwrap();
+        };
+        let empty_source = |dir: &std::path::Path| {
+            let plan = fin_plan(dir);
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let mut none = fin_summary(&plan, "success");
+            none.manifest_parts.clear();
+            none.column_checksums.clear();
+            finalize_manifest(&plan, "e", &state, &none, "export");
+        };
+        let cases: [(&str, Option<Arrange>, Arrange, Option<bool>); 8] = [
+            ("intact", Some(delivered), |_| {}, None),
+            ("empty source", Some(empty_source), |_| {}, None),
+            ("never written", None, |_| {}, None),
+            (
+                "manifest and marker removed",
+                Some(delivered),
+                |d| {
+                    std::fs::remove_file(d.join("manifest.json")).unwrap();
+                    std::fs::remove_file(d.join("_SUCCESS")).unwrap();
+                },
+                None,
+            ),
+            (
+                "parts removed",
+                Some(delivered),
+                |d| std::fs::remove_file(d.join("part-000001.parquet")).unwrap(),
+                Some(false),
+            ),
+            (
+                "marker without a manifest",
+                None,
+                marker_without_a_manifest,
+                Some(false),
+            ),
+            (
+                "manifest past the read cap",
+                None,
+                manifest_that_cannot_be_read,
+                Some(false),
+            ),
+            (
+                "orphaned marker after a delivery",
+                Some(delivered),
+                |d| std::fs::remove_file(d.join("manifest.json")).unwrap(),
+                Some(false),
+            ),
+        ];
+        for (name, before, arrange, expected) in cases {
+            for status in ["success", "skipped", "failed"] {
+                let dir = tempfile::tempdir().unwrap();
+                if let Some(before) = before {
+                    before(dir.path());
+                }
+                arrange(dir.path());
+                let local = cfg_local(Some(&dir.path().to_string_lossy()), None);
+                let expected = expected.filter(|_| status != "failed");
+                assert_eq!(
+                    manifest_pass_over(local, status, None).validated,
+                    expected,
+                    "{name}, run status {status}"
+                );
+            }
+        }
     }
 
     /// A local prefix holding `_SUCCESS` and no manifest.
@@ -1604,7 +1694,7 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    /// A verdict reached without a parsed manifest fails the run's pass, and only a pass it had.
+    /// A verdict reached without a parsed manifest fails the run's pass.
     #[test]
     fn the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest() {
         for (arrange, code, wrong) in [
@@ -1623,14 +1713,12 @@ pub(crate) mod tests {
             arrange(dir.path());
             let local = || cfg_local(Some(&dir.path().to_string_lossy()), None);
 
-            let s = manifest_pass_over(local(), Some(true));
+            let s = manifest_pass_over(local(), "success", Some(true));
             let v = s.manifest_verification.as_ref().expect("a verdict");
             assert_eq!(s.validated, Some(false), "{code}");
             assert_eq!(v.failures[0].error_code(), code);
             assert_eq!(v.has_verified_wrong_failure(), wrong, "{code}");
             assert!(!v.manifest_found && !v.legacy_run, "{code}");
-
-            assert_eq!(manifest_pass_over(local(), None).validated, None, "{code}");
         }
     }
 
@@ -1643,7 +1731,7 @@ pub(crate) mod tests {
             credentials_file: Some("/nonexistent/rivet-key.json".into()),
             ..Default::default()
         };
-        let s = manifest_pass_over(unopenable, Some(true));
+        let s = manifest_pass_over(unopenable, "success", Some(true));
         let v = s.manifest_verification.as_ref().expect("a verdict");
         assert_eq!(s.validated, Some(false));
         assert_eq!(

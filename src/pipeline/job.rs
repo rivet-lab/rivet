@@ -2972,7 +2972,7 @@ mod tests {
                 path: Some(dir.path().to_string_lossy().into_owned()),
                 ..Default::default()
             };
-            validate_run_gate(&pass::manifest_pass_over(local, Some(true))).unwrap_err()
+            validate_run_gate(&pass::manifest_pass_over(local, "success", Some(true))).unwrap_err()
         };
         for (arrange, code, exit) in [
             (
@@ -2989,6 +2989,21 @@ mod tests {
             let err = produced(arrange);
             assert_eq!(crate::error::error_code(&err), Some(code), "{err}");
             assert_eq!(crate::error::classify_exit(&err), exit, "{err}");
+        }
+        for status in ["success", "skipped"] {
+            let dir = tempfile::tempdir().unwrap();
+            pass::marker_without_a_manifest(dir.path());
+            let local = crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let err = validate_run_gate(&pass::manifest_pass_over(local, status, None));
+            assert_eq!(
+                crate::error::classify_exit(&err.unwrap_err()),
+                3,
+                "{status}"
+            );
         }
         let said = produced(pass::marker_without_a_manifest).to_string();
         assert!(

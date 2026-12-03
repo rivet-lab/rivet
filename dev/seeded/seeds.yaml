@@ -7343,6 +7343,23 @@ seeds:
       stdout:
         na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
 
+  - name: zero-row-run-validate-never-fails
+    class: "`run --validate` of a run that wrote no part records no verdict and exits 0 where `rivet validate` fails the same prefix: a delivered part removed or renamed, `_SUCCESS` without a manifest, a manifest that cannot be read"
+    history: "pull request 1335 review; reproduced on main 35afed3c on 2026-12-03 (PostgreSQL, MySQL incremental with nothing new over a damaged local prefix: run exit 0, `rivet validate` exit 3 or 1)"
+    scope: destination
+    switch: zero-row-run-validate-never-fails
+    engines:
+      local:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      s3:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      gcs:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      azure:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      stdout:
+        na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
+
   - name: csv-empty-value-written-bare
     class: "the CSV writer writes an empty string or an empty binary as a bare empty field, the same bytes as NULL, so a reader that follows the convention (NULL bare, empty value quoted) reads NULL for a present empty value"
     history: "2026-11-18, hosted gate run 44261857361: the no_silent_null matrix graded a csv blank as NULL for an empty value and could not tell the two apart; the grader now reads NULL bare and an empty value quoted, and this seed holds the writer side"
