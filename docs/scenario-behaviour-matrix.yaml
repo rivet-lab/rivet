@@ -1,0 +1,476 @@
+engines: [postgres, mysql, mssql, mongo, oracle]
+
+destinations: [local, s3, gcs, azure, stdout]
+
+warehouses: [duckdb, clickhouse, bigquery, snowflake]
+
+outcomes:
+  ok: {exit: 0, code: null, at: "src/error.rs:16", has: "`0`  | success"}
+  ok_resumed: {exit: 0, code: null, at: "docs/reference/cli.md:379", has: "Resuming after a partial failure"}
+  ok_unverified: {exit: 0, code: null, at: "docs/reference/cli.md:402", has: "value-checksum re-read of every part"}
+  ok_empty_source: {exit: 0, code: null, at: "docs/reference/cli.md:532", has: "an empty source passes as it passes the run"}
+  ok_unsafe_warn: {exit: 0, code: null, at: "src/cli/args.rs:1567", has: "default: warn and continue"}
+  schema_drift_fail: {exit: 4, code: null, at: "docs/reference/config.md:254", has: "Abort the run with exit code 4"}
+  secret_unset: {exit: 1, code: RIVET_CONFIG_SECRET_UNSET, at: "docs/reference/errors.md:36", has: "RIVET_CONFIG_SECRET_UNSET"}
+  table_not_found: {exit: 1, code: RIVET_SOURCE_TABLE_NOT_FOUND, at: "docs/reference/errors.md:98", has: "RIVET_SOURCE_TABLE_NOT_FOUND"}
+  collection_not_found: {exit: 1, code: RIVET_SOURCE_COLLECTION_NOT_FOUND, at: "docs/reference/errors.md:97", has: "RIVET_SOURCE_COLLECTION_NOT_FOUND"}
+  query_failed: {exit: 1, code: RIVET_SOURCE_QUERY_FAILED, at: "docs/reference/errors.md:200", has: "RIVET_SOURCE_QUERY_FAILED"}
+  connect_failed: {exit: 1, code: RIVET_SOURCE_CONNECT_FAILED, at: "docs/reference/errors.md:199", has: "RIVET_SOURCE_CONNECT_FAILED"}
+  run_units_failed: {exit: 1, code: RIVET_RUN_UNITS_FAILED, at: "docs/reference/errors.md:186", has: "RIVET_RUN_UNITS_FAILED"}
+  output_unwritable: {exit: 1, code: RIVET_CLI_OUTPUT_UNWRITABLE, at: "docs/reference/errors.md:156", has: "RIVET_CLI_OUTPUT_UNWRITABLE"}
+  dest_credentials_invalid: {exit: 1, code: RIVET_DEST_CREDENTIALS_INVALID, at: "docs/reference/errors.md:218", has: "RIVET_DEST_CREDENTIALS_INVALID"}
+  state_file_corrupt: {exit: 1, code: RIVET_STATE_FILE_CORRUPT, at: "docs/reference/errors.md:234", has: "RIVET_STATE_FILE_CORRUPT"}
+  type_unsafe_mapping: {exit: 1, code: RIVET_TYPE_UNSAFE_MAPPING, at: "docs/reference/errors.md:51", has: "RIVET_TYPE_UNSAFE_MAPPING"}
+  manifest_missing: {exit: 1, code: RIVET_DEST_MANIFEST_MISSING, at: "docs/reference/errors.md:178", has: "RIVET_DEST_MANIFEST_MISSING"}
+  init_table_not_found: {exit: 1, code: RIVET_INIT_TABLE_NOT_FOUND, at: "docs/reference/errors.md:224", has: "RIVET_INIT_TABLE_NOT_FOUND"}
+  run_in_progress: {exit: 2, code: RIVET_STATE_RUN_IN_PROGRESS, at: "docs/reference/errors.md:87", has: "RIVET_STATE_RUN_IN_PROGRESS"}
+  validate_failed: {exit: 3, code: RIVET_VALIDATE_FAILED, at: "docs/reference/errors.md:144", has: "RIVET_VALIDATE_FAILED"}
+  load_source_file_mismatch: {exit: 3, code: RIVET_LOAD_SOURCE_FILE_MISMATCH, at: "docs/reference/errors.md:133", has: "RIVET_LOAD_SOURCE_FILE_MISMATCH"}
+  load_empty_run_unsupported: {exit: 5, code: RIVET_LOAD_EMPTY_RUN_UNSUPPORTED, at: "docs/reference/errors.md:120", has: "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED"}
+  committed_part_gone: {exit: 5, code: RIVET_DEST_COMMITTED_PART_GONE, at: "docs/reference/errors.md:183", has: "RIVET_DEST_COMMITTED_PART_GONE"}
+  cdc_checkpoint_invalid: {exit: 5, code: RIVET_SOURCE_CDC_CHECKPOINT_INVALID, at: "docs/reference/errors.md:56", has: "RIVET_SOURCE_CDC_CHECKPOINT_INVALID"}
+  cdc_foreign_checkpoint: {exit: 5, code: RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT, at: "docs/reference/errors.md:54", has: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT"}
+  cdc_checkpoint_shared: {exit: 5, code: RIVET_SOURCE_CDC_CHECKPOINT_SHARED, at: "docs/reference/errors.md:55", has: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED"}
+  cursor_owner_mismatch: {exit: 5, code: RIVET_STATE_CURSOR_OWNER_MISMATCH, at: "docs/reference/errors.md:76", has: "RIVET_STATE_CURSOR_OWNER_MISMATCH"}
+  init_config_exists: {exit: 5, code: RIVET_INIT_CONFIG_EXISTS, at: "docs/reference/errors.md:223", has: "RIVET_INIT_CONFIG_EXISTS"}
+  undefined_no_doc: {undefined: "no document names an exit code or RIVET_ code for this cell"}
+
+situations:
+  - id: clean_first_run
+    what: "first run of an export into an empty destination and empty state"
+    phases: [pre_run, execute, destination, load, init]
+    run: ok
+
+  - id: rerun_nothing_new
+    what: "second run with no source change since the last successful run"
+    phases: [pre_run, execute, destination, load, init]
+    run: ok
+    overrides:
+      plan: undefined_no_doc
+      load: undefined_no_doc
+      init: init_config_exists
+
+  - id: empty_source
+    what: "the export's table or query returns zero rows"
+    phases: [pre_run, execute, destination, load]
+    run: ok_empty_source
+    overrides:
+      load: load_empty_run_unsupported
+
+  - id: new_rows_since_last_run
+    what: "rows appended to the source after a successful run; the next run delivers only them"
+    phases: [pre_run, execute, destination, load]
+    run: ok
+
+  - id: mode_incremental
+    what: "mode: incremental, cursor advances across runs"
+    phases: [pre_run, execute, destination]
+    run: ok
+    na: {mongo: "docs/behaviour-matrix.yaml:32 — Mongo has no SQL cursor-column incremental; keyset resume fills the role"}
+
+  - id: mode_chunked_keyset
+    what: "mode: chunked with chunk_by_key (keyset) or range chunks"
+    phases: [pre_run, execute, destination, reconcile]
+    run: ok
+
+  - id: mode_time_window
+    what: "mode: time_window over a date column"
+    phases: [pre_run, execute, destination]
+    run: ok
+    na: {mongo: "docs/behaviour-matrix.yaml:40 — no SQL date-window mode on Mongo"}
+
+  - id: mode_cdc_drain
+    what: "mode: cdc, one bounded drain to the log end as of open"
+    phases: [pre_run, execute, destination, cdc, load]
+    run: ok
+
+  - id: destination_part_removed
+    what: "a committed part file is deleted from the destination after the run"
+    phases: [execute, destination]
+    run: committed_part_gone
+    overrides:
+      validate_light: validate_failed
+      validate_sample: validate_failed
+      validate_full: validate_failed
+      load: load_source_file_mismatch
+
+  - id: destination_part_renamed
+    what: "a committed part file is renamed in the destination after the run"
+    phases: [execute, destination]
+    run: committed_part_gone
+    overrides:
+      validate_light: validate_failed
+      validate_sample: validate_failed
+      validate_full: validate_failed
+      load: load_source_file_mismatch
+
+  - id: destination_part_corrupted
+    what: "a committed part's bytes differ from the manifest after the run (content changed at rest)"
+    phases: [execute, destination]
+    run: undefined_no_doc
+    overrides:
+      validate_light: ok_unverified
+      validate_sample: ok_unverified
+      validate_full: validate_failed
+      run_validate: validate_failed
+
+  - id: manifest_missing
+    what: "manifest.json absent from the destination prefix"
+    phases: [execute, destination]
+    run: undefined_no_doc
+    overrides:
+      repair: manifest_missing
+
+  - id: success_marker_missing
+    what: "_SUCCESS absent from the destination prefix of a finished run"
+    phases: [execute, destination]
+    run: undefined_no_doc
+
+  - id: crash_mid_run_resume
+    what: "process killed mid-run; the next run or apply --resume continues from the checkpoint"
+    phases: [execute, destination, state, cdc]
+    run: ok_resumed
+    overrides:
+      load: undefined_no_doc
+
+  - id: concurrent_run
+    what: "a second run of the same export while a live rivet process holds its lease"
+    phases: [execute, state, cdc]
+    run: run_in_progress
+    overrides:
+      cdc: undefined_no_doc
+
+  - id: schema_change
+    what: "a column added, removed or retyped in the source; on_schema_drift: fail"
+    phases: [pre_run, execute, destination]
+    run: schema_drift_fail
+    overrides:
+      check: undefined_no_doc
+      check_strict: undefined_no_doc
+      doctor: undefined_no_doc
+      plan: undefined_no_doc
+
+  - id: missing_table
+    what: "export table: names a relation the source does not have"
+    phases: [pre_run, execute, init]
+    run: table_not_found
+    overrides:
+      init: init_table_not_found
+    engine_overrides:
+      mongo: collection_not_found
+
+  - id: missing_column
+    what: "query: references a column the source does not have"
+    phases: [pre_run, execute]
+    run: query_failed
+
+  - id: failing_query
+    what: "query: is rejected by the server (syntax or rights)"
+    phases: [pre_run, execute]
+    run: query_failed
+
+  - id: unreadable_source
+    what: "source URL reaches the host but the login is refused"
+    phases: [pre_run, execute, init, cdc]
+    run: connect_failed
+
+  - id: bad_or_missing_secret
+    what: "a url_env, url_secret or ${VAR} the config names is unset"
+    phases: [pre_run, execute, init, cdc, load]
+    run: secret_unset
+
+  - id: unwritable_destination
+    what: "destination directory or prefix refuses writes"
+    phases: [pre_run, execute, destination]
+    run: output_unwritable
+    target_overrides:
+      local: output_unwritable
+      s3: dest_credentials_invalid
+      gcs: dest_credentials_invalid
+      azure: dest_credentials_invalid
+      stdout: {na: "stdout has no path to refuse; the stream is the destination"}
+
+  - id: lost_checkpoint
+    what: "CDC checkpoint file deleted while the replication slot or change table still exists"
+    phases: [pre_run, execute, cdc]
+    run: cdc_checkpoint_invalid
+
+  - id: foreign_checkpoint
+    what: "CDC checkpoint owned by another export or stream"
+    phases: [execute, cdc, state]
+    run: cdc_foreign_checkpoint
+    overrides:
+      cdc: cdc_checkpoint_shared
+
+  - id: state_db_corrupt
+    what: "state database file is unreadable or not a state database"
+    phases: [execute, state]
+    run: state_file_corrupt
+
+  - id: unsafe_type
+    what: "a column whose type maps lossily and has no lossless text form"
+    phases: [pre_run, execute, load]
+    run: ok_unsafe_warn
+    overrides:
+      run_strict: type_unsafe_mapping
+      check_strict: undefined_no_doc
+      load: undefined_no_doc
+
+commands:
+  - id: run
+    argv: "run --config {config}"
+    phases: [execute]
+    targets: [local, s3, gcs, azure, stdout]
+
+  - id: run_validate
+    argv: "run --config {config} --validate"
+    phases: [execute]
+    targets: [local, s3, gcs, azure]
+    overrides:
+      destination_part_corrupted: validate_failed
+
+  - id: run_strict
+    argv: "run --config {config} --strict"
+    phases: [execute]
+    targets: [local, s3, gcs, azure]
+    overrides:
+      unsafe_type: type_unsafe_mapping
+
+  - id: apply
+    argv: "apply --config {config}"
+    phases: [execute]
+    targets: [local, s3, gcs, azure]
+
+  - id: apply_resume
+    argv: "apply --config {config} --resume"
+    phases: [execute, destination]
+    targets: [local, s3, gcs, azure]
+    overrides:
+      rerun_nothing_new: ok
+      clean_first_run: ok
+      crash_mid_run_resume: ok_resumed
+      destination_part_removed: committed_part_gone
+
+  - id: check
+    argv: "check --config {config}"
+    phases: [pre_run]
+    targets: [local, s3, gcs, azure]
+
+  - id: check_strict
+    argv: "check --config {config} --strict"
+    phases: [pre_run]
+    targets: [local, s3, gcs, azure]
+    overrides:
+      unsafe_type: type_unsafe_mapping
+
+  - id: doctor
+    argv: "doctor --config {config}"
+    phases: [pre_run]
+    targets: [local, s3, gcs, azure]
+
+  - id: plan
+    argv: "plan --config {config}"
+    phases: [pre_run]
+    targets: [local, s3, gcs, azure]
+    overrides:
+      rerun_nothing_new: undefined_no_doc
+
+  - id: validate_light
+    argv: "validate --config {config} --depth light"
+    phases: [destination]
+    targets: [local, s3, gcs, azure]
+    default: undefined_no_doc
+    overrides: &validate_clean
+      clean_first_run: ok
+      rerun_nothing_new: ok
+      empty_source: ok
+      new_rows_since_last_run: ok
+      mode_incremental: ok
+      mode_chunked_keyset: ok
+      mode_time_window: ok
+      mode_cdc_drain: ok
+      destination_part_removed: validate_failed
+      destination_part_renamed: validate_failed
+      destination_part_corrupted: ok_unverified
+
+  - id: validate_sample
+    argv: "validate --config {config} --depth sample"
+    phases: [destination]
+    targets: [local, s3, gcs, azure]
+    default: undefined_no_doc
+    overrides:
+      <<: *validate_clean
+      destination_part_corrupted: ok_unverified
+
+  - id: validate_full
+    argv: "validate --config {config} --depth full"
+    phases: [destination]
+    targets: [local, s3, gcs, azure]
+    default: undefined_no_doc
+    overrides:
+      <<: *validate_clean
+      destination_part_corrupted: validate_failed
+
+  - id: reconcile
+    argv: "reconcile --config {config} --export {export}"
+    phases: [reconcile]
+    targets: [local, s3, gcs, azure]
+    default: undefined_no_doc
+
+  - id: repair
+    argv: "repair --config {config} --export {export}"
+    phases: [destination]
+    targets: [local, s3, gcs, azure]
+    default: undefined_no_doc
+    overrides:
+      manifest_missing: manifest_missing
+
+  - id: load
+    argv: "load --config {config} --export {export}"
+    phases: [load]
+    targets: [duckdb, clickhouse, bigquery, snowflake]
+    default: undefined_no_doc
+    overrides:
+      clean_first_run: ok
+      new_rows_since_last_run: ok
+      empty_source: load_empty_run_unsupported
+      mode_cdc_drain: ok
+      bad_or_missing_secret: secret_unset
+
+  - id: compact
+    argv: "compact --config {config}"
+    phases: [cdc]
+    targets: [duckdb, clickhouse, bigquery, snowflake]
+    default: undefined_no_doc
+    overrides:
+      mode_cdc_drain: ok
+
+  - id: cdc
+    argv: "cdc --source-env {source_env} --checkpoint {checkpoint}"
+    phases: [cdc]
+    targets: [stdout, local]
+    default: undefined_no_doc
+    overrides:
+      mode_cdc_drain: ok
+      crash_mid_run_resume: ok_resumed
+      concurrent_run: undefined_no_doc
+      lost_checkpoint: cdc_checkpoint_invalid
+      foreign_checkpoint: cdc_checkpoint_shared
+      unreadable_source: connect_failed
+      bad_or_missing_secret: secret_unset
+
+  - id: init
+    argv: "init --source-env {source_env} -o {config}"
+    phases: [init]
+    targets: [none]
+    default: undefined_no_doc
+    overrides:
+      clean_first_run: ok
+      rerun_nothing_new: init_config_exists
+      missing_table: init_table_not_found
+      unreadable_source: connect_failed
+      bad_or_missing_secret: secret_unset
+
+  - id: state_show
+    argv: "state show --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: &state_inspect
+      state_db_corrupt: state_file_corrupt
+
+  - id: state_reset
+    argv: "state reset --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_reset_chunks
+    argv: "state reset-chunks --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_accept
+    argv: "state accept --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_files
+    argv: "state files --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_chunks
+    argv: "state chunks --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_progression
+    argv: "state progression --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_runs
+    argv: "state runs --config {config}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_finish_run
+    argv: "state finish-run --config {config} --run-id {run_id}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_copy
+    argv: "state copy --config {config}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_vacuum
+    argv: "state vacuum --config {config}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: state_loads
+    argv: "state loads --config {config}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: metrics
+    argv: "metrics --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+  - id: journal
+    argv: "journal --config {config} --export {export}"
+    phases: [state]
+    targets: [none]
+    default: undefined_no_doc
+    overrides: *state_inspect
+
+out_of_scope:
+  - {command: schema, reason: "emits data-contract JSON; no source, destination or state is read"}
+  - {command: completions, reason: "emits shell completion text; no source, destination or state is read"}
+  - {command: help, reason: "clap help text; no source, destination or state is read"}

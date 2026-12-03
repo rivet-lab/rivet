@@ -158,3 +158,6 @@ CLAUDE.local.md
 
 # Stray compose and build logs dropped in the repo root.
 /target-*.log
+
+# scenario runner output
+scenario-work/
