@@ -741,20 +741,44 @@ pub(crate) fn without_delivering_siblings(
     (kept, delivered)
 }
 
-/// `found` with what each `<export>__snapshot_<table>` baseline leg recorded counted as its export's own.
-pub(crate) fn snapshot_legs_as_their_export(found: Vec<Finding>) -> Vec<Finding> {
-    found
+/// `found` without what each `<export>__snapshot_<table>` baseline leg that recorded success delivered (its state rows and its snapshot directory); returns those legs.
+pub(crate) fn without_delivered_baseline_legs(
+    found: Vec<Finding>,
+    exports: &[(String, Result<PathBuf, String>)],
+) -> (Vec<Finding>, BTreeSet<String>) {
+    let snapshot_dirs = |leg: &str| -> Vec<PathBuf> {
+        if exports.iter().any(|(name, _)| name == leg) {
+            return Vec::new();
+        }
+        exports
+            .iter()
+            .filter_map(|(name, root)| {
+                let table = leg
+                    .strip_prefix(name.as_str())?
+                    .strip_prefix("__snapshot_")?;
+                let root = root.as_ref().ok()?;
+                Some([root.join("snapshot"), root.join(table).join("snapshot")])
+            })
+            .flatten()
+            .collect()
+    };
+    let legs: BTreeSet<String> = found
+        .iter()
+        .filter(|f| f.kind == Leftover::SuccessRecord)
+        .filter_map(|f| f.export.clone())
+        .filter(|leg| !snapshot_dirs(leg).is_empty())
+        .collect();
+    let dirs: Vec<PathBuf> = legs.iter().flat_map(|leg| snapshot_dirs(leg)).collect();
+    let kept = found
         .into_iter()
-        .map(|f| Finding {
-            export: f.export.map(|e| {
-                e.split("__snapshot_")
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-            }),
-            ..f
+        .filter(|f| {
+            !f.export.as_ref().is_some_and(|e| legs.contains(e))
+                && !dirs
+                    .iter()
+                    .any(|d| f.what.starts_with(&format!("{}/", d.display())))
         })
-        .collect()
+        .collect();
+    (kept, legs)
 }
 
 /// `found` with the failed manifest of each export whose run left no part, flush or `file_log` row re-kinded as [`Leftover::ManifestBeforeAWrite`].
@@ -1149,22 +1173,51 @@ mod tests {
     }
 
     #[test]
-    fn a_baseline_leg_that_recorded_success_covers_its_export_and_no_other() {
-        let f = |kind, export: &str| Finding {
-            kind,
-            export: Some(export.into()),
-            what: "x".into(),
-        };
-        let found = vec![
-            f(Leftover::SuccessRecord, "e__snapshot_t"),
-            f(Leftover::OrphanPart, "e"),
-            f(Leftover::OrphanPart, "other"),
+    fn a_delivered_baseline_leg_covers_its_rows_and_snapshot_directory_only() {
+        let exports = vec![
+            ("e".to_string(), Ok(PathBuf::from("/out"))),
+            ("e__snapshot_user".to_string(), Ok(PathBuf::from("/user"))),
         ];
-        let (kept, delivered) =
-            without_delivering_siblings(snapshot_legs_as_their_export(found), true);
-        assert_eq!(delivered.into_iter().collect::<Vec<_>>(), ["e"]);
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0].export.as_deref(), Some("other"));
+        let f = |kind, export: Option<&str>, what: &str| Finding {
+            kind,
+            export: export.map(String::from),
+            what: what.into(),
+        };
+        let leg = Some("e__snapshot_t");
+        let found = vec![
+            f(Leftover::SuccessRecord, leg, "export_metrics + {}"),
+            f(Leftover::FileLog, leg, "file_log + {}"),
+            f(
+                Leftover::SuccessManifest,
+                Some("e"),
+                "/out/t/snapshot/manifest.json added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                Some("e"),
+                "/out/snapshot/p.parquet added",
+            ),
+            f(
+                Leftover::CdcFlush,
+                Some("e"),
+                "/out/t/manifest-r.json added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                Some("e"),
+                "/out/u/snapshot/p.parquet added",
+            ),
+            f(Leftover::CdcCheckpoint, None, "/ck added"),
+            f(Leftover::ResumePoint, Some("e"), "export_state + {}"),
+            f(
+                Leftover::SuccessRecord,
+                Some("e__snapshot_user"),
+                "export_metrics + {}",
+            ),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["e__snapshot_t".to_string()].into());
+        assert_eq!(kept, found[4..].to_vec());
     }
 
     #[test]

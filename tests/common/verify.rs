@@ -676,13 +676,16 @@ impl Case {
         }
         let states: BTreeSet<&String> = scope.exports.iter().map(|(n, _)| n).collect();
         let verdict_exit = declared.contains(&Leftover::DeliveredRun);
-        let found = if verdict_exit {
-            refusal::snapshot_legs_as_their_export(found)
+        let (found, legs) = if verdict_exit {
+            refusal::without_delivered_baseline_legs(found, &scope.exports)
         } else {
-            found
+            (found, BTreeSet::new())
         };
-        let (found, delivered) =
-            refusal::without_delivering_siblings(found, states.len() > 1 || verdict_exit);
+        let (found, mut delivered) = refusal::without_delivering_siblings(
+            found,
+            states.len() > 1 || (verdict_exit && legs.is_empty()),
+        );
+        delivered.extend(legs);
         assert!(
             !verdict_exit || !delivered.is_empty(),
             "a `delivered-run` declaration on a run that recorded no success ({exit}): remove it"

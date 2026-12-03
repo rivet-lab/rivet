@@ -1503,6 +1503,9 @@ fn cdc_outcome_with_legs(
         .find_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)));
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
+            if seeded!("failed-baseline-stream-runs-anyway", true, false) {
+                let _ = stream();
+            }
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = "cdc".into();
             failed.run_id = run_id;

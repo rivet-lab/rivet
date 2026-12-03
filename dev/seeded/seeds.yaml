@@ -1557,6 +1557,23 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
 
+  - name: failed-baseline-stream-runs-anyway
+    class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
+    history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"
+    scope: source
+    switch: failed-baseline-stream-runs-anyway
+    engines:
+      postgres:
+        cells: [pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again]
+      mysql:
+        cells: [mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again]
+      mssql:
+        na: "SQL Server CDC refuses `tables:` (capture instances are per table), so a stream has no other table whose pending change a run after the failed baseline would flush"
+      mongo:
+        cells: [mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again]
+      oracle:
+        cells: [oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again]
+
   - name: failed-validation-advances-cursor
     class: "a run that does not pass `--validate` has already advanced the incremental cursor, so no later run reads its window again"
     history: "see #1337 - 20 rows delivered, 5 added, the second run loses its part and fails `--validate`: exit 3, cursor already past the 5 rows, the third run delivers nothing and exits 0; PG, MySQL, MSSQL, Oracle incremental and keyset_incremental, MongoDB resume"

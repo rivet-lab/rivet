@@ -284,8 +284,16 @@ pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     let rig = delivered_run_may_stay(rig.tables(&[ta, tc, tb]).export_line("verify: content"));
     let out = rig.out_dir().join(tb);
     let snap = out.join("snapshot");
+    exec(ta, Churn::Insert(5));
     let failed = lose_the_failed_validate_snapshot(&rig, &snap);
     rig.run_ok();
+    let mut streamed = delivered_keys(&rig.out_dir().join(ta), key);
+    streamed.dedup();
+    assert_eq!(
+        streamed,
+        ["1", "3", "5"],
+        "the change the stream had pending when the baseline failed reaches the destination\n{failed}"
+    );
     let mut got = delivered_keys(&out, key);
     got.dedup();
     assert_eq!(
