@@ -2975,9 +2975,11 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "`--validate` did not pass for 'orders': verify: content not met — 1 of 1 part(s) only \
-             size-verified (no store checksum); lower max_file_size so parts upload as a single \
-             PUT, or the backend exposes no checksum. The export completed and its manifest is \
-             written; `rivet validate` re-checks the prefix part by part."
+             size-verified (no store checksum). GCS and Azure list an MD5 only for a part uploaded \
+             in one request: raise `destination.oneshot_budget_mb` (default 64) above the size of \
+             the parts uploading at once, or lower `max_file_size`, and run the export again; or \
+             set `verify: size`. The export completed and its manifest is written; `rivet validate` \
+             re-checks the prefix part by part."
         );
 
         s.manifest_verification = Some(verdict(vec![Failure::ManifestReadError {
