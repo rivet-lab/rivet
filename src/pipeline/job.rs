@@ -1538,6 +1538,46 @@ fn record_snapshot_done(
     }
 }
 
+/// Run a CDC export's pending snapshot legs, recording each that succeeded; a serial run stops at the first failure.
+fn run_snapshot_legs(
+    config_path: &str,
+    config: &Config,
+    export_name: &str,
+    pending: &[ExportConfig],
+    state: &StateStore,
+    config_dir: &Path,
+    opts: &RunOptions<'_>,
+) -> Vec<(Result<()>, RunSummary)> {
+    if snapshot_legs_fan_out(opts.parallel_snapshots, pending.len()) {
+        let _flags = super::run::RenderFlags::set(super::run::multi_export_mode(), Some(true));
+        let (harm, _) = super::run::RunHarmBracket::open(&config.source);
+        let legs: Vec<&ExportConfig> = pending.iter().collect();
+        let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
+            let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
+            if outcome.0.is_ok() {
+                record_snapshot_done(own, export_name, synth, &outcome.1);
+            }
+            outcome
+        });
+        harm.close_and_warn(super::run::HarmWindow::Parallel { exports: workers });
+        outcomes
+    } else {
+        let mut done = Vec::with_capacity(pending.len());
+        for synth in pending {
+            let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
+            if outcome.0.is_ok() {
+                record_snapshot_done(state, export_name, synth, &outcome.1);
+            }
+            let stop = outcome.0.is_err();
+            done.push(outcome);
+            if stop {
+                break;
+            }
+        }
+        done
+    }
+}
+
 fn run_export_job_inner(
     config_path: &str,
     config: &Config,
@@ -1626,35 +1666,22 @@ fn run_export_job_inner(
             return (stopped, summary);
         }
         let meta = if pending.is_empty() { meta } else { None };
-        let outcomes = if snapshot_legs_fan_out(opts.parallel_snapshots, pending.len()) {
-            let _flags = super::run::RenderFlags::set(super::run::multi_export_mode(), Some(true));
-            let (harm, _) = super::run::RunHarmBracket::open(&config.source);
-            let legs: Vec<&ExportConfig> = pending.iter().collect();
-            let (outcomes, workers) =
-                super::run::run_export_pool(config_path, &legs, |synth, own| {
-                    let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-                    if outcome.0.is_ok() {
-                        record_snapshot_done(own, &export.name, synth, &outcome.1);
-                    }
-                    outcome
-                });
-            harm.close_and_warn(super::run::HarmWindow::Parallel { exports: workers });
-            outcomes
-        } else {
-            let mut done = Vec::with_capacity(pending.len());
-            for synth in &pending {
-                let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
-                if outcome.0.is_ok() {
-                    record_snapshot_done(state, &export.name, synth, &outcome.1);
-                }
-                let stop = outcome.0.is_err();
-                done.push(outcome);
-                if stop {
-                    break;
-                }
-            }
-            done
-        };
+        let outcomes = run_snapshot_legs(
+            config_path,
+            config,
+            &export.name,
+            &pending,
+            state,
+            config_dir,
+            opts,
+        );
+        let first_run = first_run.filter(|_| {
+            seeded!(
+                "validate-failed-baseline-releases-its-anchor",
+                true,
+                outcomes.iter().all(|(_, leg)| leg.validated != Some(false))
+            )
+        });
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,

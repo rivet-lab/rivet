@@ -1540,6 +1540,23 @@ seeds:
           - oracle_cdc_first_snapshot_that_failed_validate_is_taken_again
           - oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again
 
+  - name: validate-failed-baseline-releases-its-anchor
+    class: "a first CDC run whose baseline wrote its parts and failed `--validate` releases the anchor, so a row deleted before the retry stays in the destination with no delete"
+    history: "see #1337 - found on the fix: `--validate` fails the first snapshot, the slot or checkpoint is released, the retry anchors anew and the failed run's parts keep the deleted row"
+    scope: source
+    switch: validate-failed-baseline-releases-its-anchor
+    engines:
+      postgres:
+        cells: [pg_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      mysql:
+        cells: [mysql_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
+
   - name: failed-validation-advances-cursor
     class: "a run that does not pass `--validate` has already advanced the incremental cursor, so no later run reads its window again"
     history: "see #1337 - 20 rows delivered, 5 added, the second run loses its part and fails `--validate`: exit 3, cursor already past the 5 rows, the third run delivers nothing and exits 0; PG, MySQL, MSSQL, Oracle incremental and keyset_incremental, MongoDB resume"

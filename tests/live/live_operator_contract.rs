@@ -250,6 +250,7 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     let out = rig.out_dir();
     let snap = out.join("snapshot");
     let failed = lose_the_failed_validate_snapshot(&rig, &snap);
+    exec(Churn::Delete(1));
     exec(Churn::Insert(5));
     rig.run_ok();
     exec(Churn::Insert(7));
@@ -259,7 +260,7 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     assert_eq!(
         got,
         ["1", "3", "5", "7"],
-        "every source row reaches the destination after the failed snapshot\n{failed}"
+        "every row and the delete made after the failed snapshot reach the destination\n{failed}"
     );
     assert!(
         snap.join("_SUCCESS").exists(),
@@ -318,11 +319,15 @@ fn lose_the_failed_validate_snapshot(rig: &Rig, snap: &std::path::Path) -> Strin
     text(&failed)
 }
 
-/// Sorted values of column `key` in every part under `out`, as text.
+/// Sorted values of column `key` in every part anywhere under `out`, as text.
 fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
     use arrow::array::{Array, StringArray};
     let mut keys = Vec::new();
-    for b in read_all_parts(out) {
+    let dirs: std::collections::BTreeSet<_> = parts_below(out)
+        .iter()
+        .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    for b in dirs.iter().flat_map(|d| read_all_parts(d)) {
         let col = b.column_by_name(key).expect("the key column");
         let col = arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8).expect("text");
         let col = col.as_any().downcast_ref::<StringArray>().expect("Utf8");

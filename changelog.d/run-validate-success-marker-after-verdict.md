@@ -11,5 +11,7 @@
   never reaches the change stream. **What to do:** fix what the verdict names. A `_SUCCESS` an earlier
   version left after a failed snapshot stays: delete `<destination>/snapshot/_SUCCESS`
   (`<destination>/<table>/snapshot/_SUCCESS` with a `tables:` list) and run again.
+  A first CDC run that fails `--validate` this way keeps the anchor it created (the PostgreSQL slot, which holds WAL until a
+  run succeeds or you drop it, or the checkpoint file), so a row deleted at the source before the retry is delivered as a delete.
 - The `RIVET_SOURCE_CDC_LOG_GAP` refusal for a missing PostgreSQL slot says the export's snapshot is
   on record, not that a prior run completed it.
