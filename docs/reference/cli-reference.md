@@ -58,7 +58,7 @@ Docs: https://github.com/rivet-lab/rivet/blob/main/docs/getting-started.md
 * `check` — Column-type & schema report for each export (needs a working connection; run `doctor` first if it can't connect)
 * `doctor` — Verify source + destination auth/connectivity (run this first)
 * `cdc` — Stream change data capture (CDC) from a source's transaction log
-* `load` — Load an export's Parquet into a warehouse (BigQuery / Snowflake)
+* `load` — Load an export's Parquet into a warehouse (BigQuery / Snowflake / ClickHouse)
 * `compact` — Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer — the billed step of the cycle `run → load → compact`, labelled `rivet_op:merge` per table
 * `state` — Manage export state
 * `completions` — Generate shell completions
@@ -174,7 +174,7 @@ The engine is chosen from the URL scheme: `mysql://` (binlog), `postgresql://` (
 
 ## `rivet load`
 
-Load an export's Parquet into a warehouse (BigQuery / Snowflake)
+Load an export's Parquet into a warehouse (BigQuery / Snowflake / ClickHouse)
 
 The native column schema, target table, partition, and source URIs are all derived from the config's top-level `load:` block — nothing is hand-typed. A multi-table config loads its exports into the shared target on a POOL of up to 16 worker threads, capped at the number of tables; `--pool 1` is the strictly sequential pass. Column types come from the state DB, recorded by each export's last successful `rivet run`; the load never connects to the source.
 
@@ -439,7 +439,7 @@ Generate a config scaffold from a live database (connect + introspect)
 * `--exclude <GLOB>` — Whole-schema only: drop tables/views matching these globs (`*`/`?`) — several after one flag or the flag repeated; `--exclude` wins over `--include`
 * `-o`, `--output <OUTPUT>` — Write output to this file instead of stdout
 * `--discover` — Emit a machine-readable JSON discovery artifact instead of a YAML scaffold. Includes row estimates, size bytes, ranked cursor candidates, chunk candidates, and advisory notes. Mutually exclusive with the YAML-only `--gcs-bucket` / `--s3-bucket` / `--azure-container` flags
-* `--mode <MODE>` — Override the suggested extraction mode for every scaffolded export. `cdc` scaffolds a change-data-capture export (mode: cdc + a cdc: block with engine-specific stream params) instead of a batch query; on MySQL, and on PostgreSQL when every table is in `public`, over two or more tables it writes one batch recipe per table plus one `tables:` stream with `backfill: auto` (one export per table otherwise). Other values (full / incremental / chunked / time_window) just override the auto-suggested mode
+* `--mode <MODE>` — Override the suggested extraction mode for every scaffolded export. `cdc` scaffolds a change-data-capture export (mode: cdc + a cdc: block with engine-specific stream params) instead of a batch query; on MySQL, and on PostgreSQL when every table is in `public`, over two or more tables it writes one batch recipe per table plus one `tables:` stream with `backfill: auto`. A single pageable table gets the paged baseline (`backfill: auto`, no `initial: snapshot`); a single table that cannot be paged gets one export with `cdc.initial: snapshot`. Other values (full / incremental / chunked / time_window) just override the auto-suggested mode
 * `--gcs-bucket <NAME>` — Scaffold `destination: type: gcs` with this bucket (each export gets `prefix: exports/<table>/`). Incompatible with `--s3-bucket` and `--discover`
 * `--gcs-credentials-file <PATH>` — Optional path for `credentials_file:` on GCS scaffolds. Omit entirely to use ADC (`gcloud auth application-default login`) or `GOOGLE_APPLICATION_CREDENTIALS` — no key in YAML
 * `--s3-bucket <NAME>` — Scaffold `destination: type: s3` with this bucket (each export gets `prefix: exports/<table>/`). Incompatible with `--gcs-bucket` and `--discover`

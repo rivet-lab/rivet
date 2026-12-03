@@ -18,7 +18,7 @@ UNEXPECTED_REFUSAL, REFUSAL_GONE, UNEXPECTED_FORM, UNGRADED_VALUE, UNGRADED_SEED
     "UNEXPECTED_REFUSAL", "REFUSAL_GONE", "UNEXPECTED_FORM", "UNGRADED_VALUE", "UNGRADED_SEED")
 TARGET_ORDER = ("duck", "clickhouse", "bigquery", "snowflake")
 LIT_SHOWN = 40
-ONE_PER_TABLE = ("LONG", "LONG RAW")
+ONE_PER_TABLE = nsn.ONE_PER_TABLE
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,13 @@ class Column:
     lits: tuple[str, ...]
     edges: tuple[te.Edge, ...]
     null: te.Edge
+    bq_type: str = ""
+    declared: str = ""
+
+    @property
+    def label(self) -> str:
+        """The native type, with the override or key shape a declared column carries."""
+        return f"{self.native} declared {self.declared}" if self.declared else self.native
 
     def edge_at(self, i: int) -> te.Edge:
         """The edge seeded at id `i` (1-based)."""
@@ -70,21 +77,24 @@ class Unit:
         return f"{self.chunk.table}.{self.col.name}{'@' + str(self.ids[0]) if self.solo else ''}"
 
 
+def column_of(engine: str, name: str, r: dict, declared: str = "") -> Column | None:
+    """One ledger-grammar row as a seeded column, None when it has no literal to seed."""
+    lits = te.lits_of(r)
+    if not lits and not r.get("refuses"):
+        return None
+    by_lit = {e.lit: e for e in te.edges_of(r)}
+    if engine == "mongo" and any(e.solo for e in by_lit.values()):
+        raise ValueError(f"mongo row {r['native_type']!r}: an export reads the whole collection, so no edge can be refused alone")
+    null = next((e for e in by_lit.values() if e.lit.strip().upper() == "NULL"), te.Edge("NULL"))
+    d = r.get("delivery", "")
+    bq = (r.get("bigquery") or {}).get("type", "")
+    return Column(name, r["native_type"], d, nsn.family(r["native_type"], d, engine), te.row_verdict(r), tuple(lits),
+                  tuple(by_lit.get(x, te.Edge(x)) for x in lits), null, "" if bq.startswith("refuse:") else bq, declared)
+
+
 def columns(engine: str) -> list[Column]:
     """Every ledger row of the engine as a column; its index in the ledger names it, so a row added later renames nothing."""
-    out = []
-    for i, r in enumerate(nsn.ledger_rows(engine)):
-        lits = te.lits_of(r)
-        if not lits and not r.get("refuses"):
-            continue
-        by_lit = {e.lit: e for e in te.edges_of(r)}
-        if engine == "mongo" and any(e.solo for e in by_lit.values()):
-            raise ValueError(f"mongo row {r['native_type']!r}: an export reads the whole collection, so no edge can be refused alone")
-        null = next((e for e in by_lit.values() if e.lit.strip().upper() == "NULL"), te.Edge("NULL"))
-        d = r.get("delivery", "")
-        out.append(Column(f"c{i:03d}", r["native_type"], d, nsn.family(r["native_type"], d, engine), te.row_verdict(r), tuple(lits),
-                          tuple(by_lit.get(x, te.Edge(x)) for x in lits), null))
-    return out
+    return [c for i, r in enumerate(nsn.ledger_rows(engine)) if (c := column_of(engine, f"c{i:03d}", r))]
 
 
 def chunks(engine: str) -> list[Chunk]:
@@ -106,6 +116,9 @@ def units(chunk: Chunk) -> list[Unit]:
         if c.whole:
             out.append(Unit(chunk, c, tuple(range(1, n + 1)), True))
             continue
+        if c.declared == "keyset":
+            out.append(Unit(chunk, c, tuple(range(1, n + 1)), False))
+            continue
         solos = [i for i in range(1, n + 1) if c.edge_at(i).solo]
         group = tuple(i for i in range(1, n + 1) if i not in solos) + (chunk.null_id,)
         out.append(Unit(chunk, c, group, False))
@@ -121,6 +134,16 @@ def expected(col: Column, i: int, chunk: Chunk, target: str) -> te.Verdict:
     return e.x if target == "duck" else e.verdict(target)
 
 
+def observe_json(exp, got) -> te.Verdict:
+    """Exact when the delivered text parses to the JSON value of the source text, else its canonical form."""
+    try:
+        if json.loads(got.decode() if isinstance(got, (bytes, bytearray)) else got) == json.loads(exp):
+            return te.Verdict(te.EXACT)
+    except (TypeError, ValueError):
+        pass
+    return te.Verdict(te.FORM, text=te.canon(got))
+
+
 def lit_at(col: Column, i: int, chunk: Chunk) -> str:
     """The source literal at id `i`."""
     return "NULL" if i == chunk.null_id else col.lits[i - 1]
@@ -131,6 +154,8 @@ def observe(engine: str, col: Column, lit: str, got, want: te.Verdict) -> te.Ver
     if engine == "mongo":
         return observe_mongo(col, lit, got, want)
     exp = nsn.parse_lit(engine, lit)
+    if col.declared == "json" and exp is not None and got is not None:
+        return observe_json(exp, got)
     if exp is None:
         return te.Verdict(te.EXACT) if got is None else te.Verdict(te.FORM, text=te.canon(got))
     if got is None:
@@ -256,7 +281,7 @@ def spell(v: te.Verdict) -> str:
 def cell_name(engine: str, col: Column, lit: str, target: str) -> str:
     """`engine/native[literal]->target`, the name a pair carries into the ledger line."""
     shown = lit if len(lit) <= LIT_SHOWN else lit[:LIT_SHOWN] + "~" + str(len(lit))
-    return f"{engine}/{col.native}[{shown}]->{target}"
+    return f"{engine}/{col.label}[{shown}]->{target}"
 
 
 def verdict_json(v: te.Verdict) -> str:
