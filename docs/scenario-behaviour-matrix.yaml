@@ -33,6 +33,8 @@ outcomes:
   cdc_checkpoint_shared: {exit: 5, code: RIVET_SOURCE_CDC_CHECKPOINT_SHARED, at: "docs/reference/errors.md:55", has: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED"}
   cursor_owner_mismatch: {exit: 5, code: RIVET_STATE_CURSOR_OWNER_MISMATCH, at: "docs/reference/errors.md:76", has: "RIVET_STATE_CURSOR_OWNER_MISMATCH"}
   init_config_exists: {exit: 5, code: RIVET_INIT_CONFIG_EXISTS, at: "docs/reference/errors.md:223", has: "RIVET_INIT_CONFIG_EXISTS"}
+  plan_source_unreadable: {exit: 1, code: RIVET_PLAN_SOURCE_UNREADABLE, at: "docs/reference/cli.md:150", has: "RIVET_PLAN_SOURCE_UNREADABLE"}
+  doctor_auth_only: {exit: 0, code: null, at: "docs/reference/cli.md:605", has: "Verify source, state and destination connectivity/auth"}
   undefined_no_doc: {undefined: "no document names an exit code or RIVET_ code for this cell"}
 
 situations:
@@ -267,6 +269,8 @@ commands:
     argv: "doctor --config {config}"
     phases: [pre_run]
     targets: [local, s3, gcs, azure]
+    overrides:
+      missing_table: doctor_auth_only
 
   - id: plan
     argv: "plan --config {config}"
@@ -274,6 +278,7 @@ commands:
     targets: [local, s3, gcs, azure]
     overrides:
       rerun_nothing_new: undefined_no_doc
+      missing_table: plan_source_unreadable
 
   - id: validate_light
     argv: "validate --config {config} --depth light"

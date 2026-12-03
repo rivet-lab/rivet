@@ -184,8 +184,9 @@ def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
     """Run one rivet invocation and record its argv, exit, RIVET_ code and first output lines."""
     proc = subprocess.run([binary, *argv], capture_output=True, text=True, env=env, timeout=900)
     out = (proc.stdout + proc.stderr).splitlines()
-    m = re.search(r"RIVET_[A-Z0-9_]+", "\n".join(out))
-    s = {"argv": argv, "exit": proc.returncode, "rivet_code": m.group(0) if m else None, "first_lines": out[:3]}
+    text = "\n".join(out)
+    code = next((c for c in re.findall(r"RIVET_[A-Z0-9_]+", text) if c in error_codes()), None)
+    s = {"argv": argv, "exit": proc.returncode, "rivet_code": code, "first_lines": out[:3]}
     rec["steps"].append(s)
     return s
 
