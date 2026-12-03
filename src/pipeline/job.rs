@@ -866,12 +866,17 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
     )
 }
 
-/// Whether the incremental cursor may advance: only a successful run whose manifest landed.
-fn cursor_may_advance(status: &str, manifest_gap: &Option<String>) -> bool {
-    status == "success" && manifest_gap.is_none()
+/// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
+fn cursor_may_advance(summary: &RunSummary, manifest_gap: &Option<String>) -> bool {
+    let validated = seeded!(
+        "failed-validation-advances-cursor",
+        true,
+        validate_run_gate(summary).is_ok()
+    );
+    summary.status == "success" && manifest_gap.is_none() && validated
 }
 
-/// Advance the incremental cursor of a run that succeeded with its manifest; the stop a failed store raises, else Ok.
+/// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
 fn settle_incremental_cursor(
     state: &StateStore,
     plan: &ResolvedRunPlan,
@@ -879,11 +884,12 @@ fn settle_incremental_cursor(
     manifest_gap: &Option<String>,
     kind: &str,
 ) -> crate::error::Result<()> {
-    if !cursor_may_advance(&summary.status, manifest_gap) {
+    if !cursor_may_advance(summary, manifest_gap) {
         if summary.cursor_high.is_some() {
             log::error!(
-                "{kind} '{}': incremental cursor NOT advanced — the run did not succeed with a \
-                 manifest, so the next run must re-export this window rather than skip past it",
+                "{kind} '{}': incremental cursor NOT advanced — the run failed, has no manifest or \
+                 did not pass `--validate`, so the next run re-exports this window rather than skip \
+                 past it",
                 summary.export_name,
             );
         }
@@ -1397,6 +1403,9 @@ fn execute_resolved_plan(
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         super::finalize::retire_running_marker(plan, &ledger_run_id);
     }
+    if plan.validate {
+        finalize_validate_manifest(plan, &mut summary, tail.kind);
+    }
     let cursor_gate = settle_incremental_cursor(state, plan, &summary, &manifest_gap, tail.kind);
     let outcome = RunOutcome {
         failed,
@@ -1406,9 +1415,6 @@ fn execute_resolved_plan(
     if let Some(warning) = finalize_keyset_anchor(state, &progress, plan, &summary.run_id, &outcome)
     {
         log::warn!("{warning}");
-    }
-    if plan.validate {
-        finalize_validate_manifest(plan, &mut summary, tail.kind);
     }
     if let Err(e) = state.record_metric_full(&build_metric_row(&summary, plan, &tuning_class)) {
         log::warn!(
@@ -2160,14 +2166,21 @@ mod tests {
     #[test]
     fn a_failed_run_holds_the_incremental_cursor_even_when_its_manifest_landed() {
         let gap = Some("the manifest write FAILED".to_string());
-        assert!(cursor_may_advance("success", &None));
+        let run = |status: &str, validated: Option<bool>| {
+            let mut summary = RunSummary::stub_for_testing("run-1", "orders");
+            summary.status = status.into();
+            summary.validated = validated;
+            summary
+        };
+        assert!(cursor_may_advance(&run("success", None), &None));
+        assert!(cursor_may_advance(&run("success", Some(true)), &None));
         assert!(
-            !cursor_may_advance("failed", &None),
-            "a gate that fails AFTER the write (on_schema_drift: fail, quality) leaves only a \
-             Failed manifest — advancing past its rows loses them"
+            !cursor_may_advance(&run("success", Some(false)), &None),
+            "a run that failed `--validate` exits non-zero: the next run must read its rows again"
         );
-        assert!(!cursor_may_advance("success", &gap));
-        assert!(!cursor_may_advance("failed", &gap));
+        assert!(!cursor_may_advance(&run("failed", None), &None));
+        assert!(!cursor_may_advance(&run("success", None), &gap));
+        assert!(!cursor_may_advance(&run("failed", None), &gap));
     }
 
     /// A run that broke off mid-data.

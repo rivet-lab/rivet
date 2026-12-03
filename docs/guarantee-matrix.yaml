@@ -446,6 +446,17 @@ guarantees:
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "gives the same prefix the same exit class" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "gives the same prefix the same exit class" }
 
+  - id: a_run_that_failed_validate_holds_the_cursor
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "A run that does not pass leaves the incremental, `keyset_incremental` or MongoDB resume cursor where it was, so the next run reads the same window again"
+    held_by:
+      postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres, asserts: "the next run delivers the rows of the run that failed" }
+      mysql: { test: run_validate_failure_holds_the_incremental_cursor_mysql, asserts: "the next run delivers the rows of the run that failed" }
+      mssql: { test: run_validate_failure_holds_the_incremental_cursor_mssql, asserts: "the next run delivers the rows of the run that failed" }
+      mongo: { test: run_validate_failure_holds_the_resume_cursor_mongo, asserts: "the next run delivers the rows of the run that failed" }
+      oracle: { test: run_validate_failure_holds_the_incremental_cursor_oracle, asserts: "the next run delivers the rows of the run that failed" }
+
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:
       - file: docs/cloud-destinations.md

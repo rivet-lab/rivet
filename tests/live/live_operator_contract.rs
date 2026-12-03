@@ -170,6 +170,14 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
     );
 }
 
+/// Declares what a run failed by its `--validate` verdict leaves behind: the delivered export.
+fn delivered_run_may_stay(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::DeliveredRun],
+        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
+    )
+}
+
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
 fn run_validate_flag(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_validate", ROWS);
@@ -183,10 +191,7 @@ fn run_validate_flag_on(rig: Rig) {
         "fixture: `run --validate` passes while the destination meets the policy\n{}",
         text(&passing)
     );
-    let mut rig = rig.export_line("verify: content").a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
-    );
+    let mut rig = delivered_run_may_stay(rig.export_line("verify: content"));
     let unchecked = rig.run();
     assert!(
         unchecked.status.success(),
@@ -212,6 +217,203 @@ fn run_validate_flag_on(rig: Rig) {
         Some(3),
         "`rivet validate`, which the failure names, gives the same prefix the same exit class\n{}",
         text(&standalone)
+    );
+}
+
+/// Sorted values of column `key` in every part under `out`, as text.
+fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
+    use arrow::array::{Array, StringArray};
+    let mut keys = Vec::new();
+    for b in read_all_parts(out) {
+        let col = b.column_by_name(key).expect("the key column");
+        let col = arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8).expect("text");
+        let col = col.as_any().downcast_ref::<StringArray>().expect("Utf8");
+        keys.extend((0..col.len()).map(|i| col.value(i).to_string()));
+    }
+    keys.sort_unstable();
+    keys
+}
+
+/// Every parquet part under `out`.
+fn parts_below(out: &std::path::Path) -> Vec<std::path::PathBuf> {
+    files_below(out)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .collect()
+}
+
+/// A run that fails `--validate` leaves stored progress where it was: with that run's parts lost, the next run delivers its rows again.
+fn failed_validate_holds_progress(
+    rig: Rig,
+    key: &str,
+    source: &dyn Fn() -> Vec<String>,
+    grow: &dyn Fn(std::ops::RangeInclusive<i64>),
+) {
+    let sorted = || {
+        let mut keys = source();
+        keys.sort_unstable();
+        keys
+    };
+    rig.run_ok();
+    grow(41..=45);
+    let passed = rig.run_args(&["--validate"]);
+    assert!(
+        passed.status.success() && text(&passed).contains("validated: pass"),
+        "fixture: a passing `--validate` run\n{}",
+        text(&passed)
+    );
+    let out = rig.out_dir();
+    let rig = delivered_run_may_stay(rig.export_line("verify: content"));
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, key),
+        sorted(),
+        "a passing `--validate` run advances stored progress: nothing is delivered twice"
+    );
+    grow(46..=50);
+    let kept = parts_below(&out);
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the run fails `--validate`\n{}",
+        text(&failed)
+    );
+    let lost: Vec<_> = parts_below(&out)
+        .into_iter()
+        .filter(|p| !kept.contains(p))
+        .collect();
+    assert!(!lost.is_empty(), "fixture: the failed run wrote a part");
+    for part in &lost {
+        std::fs::remove_file(part).expect("lose a part of the failed run");
+    }
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, key),
+        sorted(),
+        "the next run delivers the rows of the run that failed `--validate`\n{}",
+        text(&failed)
+    );
+    assert!(
+        text(&failed).contains(HELD_CURSOR),
+        "the failed run says its cursor was held\n{}",
+        text(&failed)
+    );
+}
+
+/// What a run that holds its cursor logs.
+const HELD_CURSOR: &str = "incremental cursor NOT advanced — the run failed, has no manifest or did not pass `--validate`, so the next run re-exports this window rather than skip past it";
+
+const KEYSET_INCREMENTAL: &[&str] = &[
+    "chunk_by_key: id",
+    "chunk_size: 7",
+    "chunk_checkpoint: true",
+    "keyset_incremental: true",
+];
+
+/// [`failed_validate_holds_progress`] on a SQL engine, `mode` shaped by `lines`.
+fn sql_failed_validate_holds_progress(engine: SqlEngine, mode: &str, lines: &[&str]) {
+    let (table, _guard) = id_v_table(engine, "oc_vprogress", ROWS);
+    let rig = lines
+        .iter()
+        .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+    failed_validate_holds_progress(
+        rig,
+        "id",
+        &|| {
+            engine
+                .id_v_pairs(&table)
+                .into_iter()
+                .map(|(id, _)| id.to_string())
+                .collect()
+        },
+        &|ids| insert_ids(engine, &table, ids),
+    );
+}
+
+/// `mode: incremental` under [`failed_validate_holds_progress`].
+fn incremental_failed_validate(engine: SqlEngine) {
+    sql_failed_validate_holds_progress(engine, "incremental", &["cursor_column: id"]);
+}
+
+/// Sequential `keyset_incremental` under [`failed_validate_holds_progress`].
+fn keyset_failed_validate(engine: SqlEngine) {
+    sql_failed_validate_holds_progress(engine, "chunked", KEYSET_INCREMENTAL);
+}
+
+/// Parallel `keyset_incremental` under [`failed_validate_holds_progress`].
+fn parallel_keyset_failed_validate(engine: SqlEngine) {
+    let parallel = [KEYSET_INCREMENTAL, &["parallel: 4"]].concat();
+    sql_failed_validate_holds_progress(engine, "chunked", &parallel);
+}
+
+/// A `--validate` that could not verify (an unlistable directory under the prefix, exit 1) holds the cursor too.
+fn unverified_validate_holds_progress(engine: SqlEngine) {
+    use std::os::unix::fs::PermissionsExt;
+    let (table, _guard) = id_v_table(engine, "oc_vunverified", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    let rig = delivered_run_may_stay(rig);
+    rig.run_ok();
+    insert_ids(engine, &table, 41..=45);
+    let out = rig.out_dir();
+    let kept = parts_below(&out);
+    let sealed = out.join("sealed");
+    std::fs::create_dir(&sealed).expect("a directory under the prefix");
+    let mode = |m| std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(m));
+    mode(0o000).expect("seal it");
+    let failed = rig.run_args(&["--validate"]);
+    mode(0o755).expect("unseal it");
+    std::fs::remove_dir(&sealed).expect("drop it");
+    let said = text(&failed);
+    assert!(
+        failed.status.code() == Some(1) && said.contains("RIVET_VALIDATE_UNVERIFIED"),
+        "fixture: the verdict is `could not verify`\n{said}"
+    );
+    for part in parts_below(&out).iter().filter(|p| !kept.contains(p)) {
+        std::fs::remove_file(part).expect("lose a part of the failed run");
+    }
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, "id").len(),
+        45,
+        "the next run delivers the rows of the run that could not be verified\n{said}"
+    );
+    assert!(
+        said.contains(HELD_CURSOR),
+        "the failed run says its cursor was held\n{said}"
+    );
+}
+
+/// A strategy that keeps no cursor between runs: after a failed `--validate` the next run delivers the whole table, as before.
+fn failed_validate_rereads_the_whole_table(engine: SqlEngine, mode: &str, lines: &[&str]) {
+    let (table, _guard) = range_table(engine, "oc_vwhole", ROWS);
+    let rig = lines
+        .iter()
+        .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+    rig.run_ok();
+    insert_ids(engine, &table, 41..=45);
+    let rig = delivered_run_may_stay(rig.export_line("verify: content"));
+    let out = rig.out_dir();
+    let kept = parts_below(&out);
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the run fails `--validate`\n{}",
+        text(&failed)
+    );
+    for part in parts_below(&out).iter().filter(|p| !kept.contains(p)) {
+        std::fs::remove_file(part).expect("lose a part of the failed run");
+    }
+    let before = delivered_keys(&out, "id").len();
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, "id").len() - before,
+        45,
+        "{mode} {lines:?}: the next run reads every row again"
     );
 }
 
@@ -2204,6 +2406,118 @@ fn run_validate_fails_the_run_over_a_failed_validation_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn run_validate_fails_the_run_over_a_failed_validation_oracle() {
     run_validate_flag(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_holds_the_incremental_cursor_postgres() {
+    incremental_failed_validate(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_holds_the_keyset_cursor_postgres() {
+    keyset_failed_validate(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn run_validate_failure_holds_the_incremental_cursor_mysql() {
+    incremental_failed_validate(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn run_validate_failure_holds_the_keyset_cursor_mysql() {
+    keyset_failed_validate(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn run_validate_failure_holds_the_incremental_cursor_mssql() {
+    incremental_failed_validate(SqlEngine::Mssql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn run_validate_failure_holds_the_keyset_cursor_mssql() {
+    keyset_failed_validate(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn run_validate_failure_holds_the_incremental_cursor_oracle() {
+    incremental_failed_validate(SqlEngine::Oracle);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn run_validate_failure_holds_the_keyset_cursor_oracle() {
+    keyset_failed_validate(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn run_validate_failure_holds_the_resume_cursor_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vprogress", ROWS);
+    failed_validate_holds_progress(
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 7, resume: true"),
+        "_id",
+        &|| m.ids("t"),
+        &|ids| {
+            let docs = ids
+                .map(|i| mongodb::bson::doc! { "_id": i, "v": format!("row{i}") })
+                .collect();
+            m.insert_many("t", docs)
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_postgres() {
+    parallel_keyset_failed_validate(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_mysql() {
+    parallel_keyset_failed_validate(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_mssql() {
+    parallel_keyset_failed_validate(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_oracle() {
+    parallel_keyset_failed_validate(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_unverified_holds_the_incremental_cursor_postgres() {
+    unverified_validate_holds_progress(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_leaves_a_whole_table_reread_unchanged_postgres() {
+    let pg = SqlEngine::Pg;
+    failed_validate_rereads_the_whole_table(pg, "full", &[]);
+    failed_validate_rereads_the_whole_table(pg, "chunked", RANGE_CHECKPOINT);
+    let keyset = ["chunk_by_key: id", "chunk_size: 7"];
+    failed_validate_rereads_the_whole_table(pg, "chunked", &keyset);
+    let checkpoint = [&keyset[..], &["chunk_checkpoint: true"]].concat();
+    failed_validate_rereads_the_whole_table(pg, "chunked", &checkpoint);
 }
 
 #[test]

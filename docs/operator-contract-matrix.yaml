@@ -24,6 +24,30 @@ scenarios:
     mongo:    { test: run_validate_fails_the_run_over_a_failed_validation_mongo }
     oracle:   { test: run_validate_fails_the_run_over_a_failed_validation_oracle }
 
+  - id: run_validate_holds_the_incremental_cursor
+    what: "a run that does not pass `--validate` leaves the incremental cursor (MongoDB: the resume position) where it was, so the next run delivers its window"
+    postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres }
+    mysql:    { test: run_validate_failure_holds_the_incremental_cursor_mysql }
+    mssql:    { test: run_validate_failure_holds_the_incremental_cursor_mssql }
+    mongo:    { test: run_validate_failure_holds_the_resume_cursor_mongo }
+    oracle:   { test: run_validate_failure_holds_the_incremental_cursor_oracle }
+
+  - id: run_validate_holds_the_keyset_cursor
+    what: "the same for sequential keyset_incremental"
+    postgres: { test: run_validate_failure_holds_the_keyset_cursor_postgres }
+    mysql:    { test: run_validate_failure_holds_the_keyset_cursor_mysql }
+    mssql:    { test: run_validate_failure_holds_the_keyset_cursor_mssql }
+    mongo:    { na: "a MongoDB export has no keyset_incremental; its resume position is the run_validate_holds_the_incremental_cursor row" }
+    oracle:   { test: run_validate_failure_holds_the_keyset_cursor_oracle }
+
+  - id: run_validate_holds_the_parallel_keyset_cursor
+    what: "the same for parallel keyset_incremental"
+    postgres: { test: run_validate_failure_holds_the_parallel_keyset_cursor_postgres }
+    mysql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mysql }
+    mssql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mssql }
+    mongo:    { na: "a MongoDB export has no keyset_incremental; its resume position is the run_validate_holds_the_incremental_cursor row" }
+    oracle:   { test: run_validate_failure_holds_the_parallel_keyset_cursor_oracle }
+
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
     postgres: { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres }
