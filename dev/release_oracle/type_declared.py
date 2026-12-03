@@ -110,7 +110,7 @@ def stored_cursor(m, t, chunk: Chunk, col: Column) -> tuple[list[Result], list[d
     same = nsn.rivet(["check", *cfg("a", local, base, None)], env, d)
     table = f"{'dbo.' if m.engine == 'mssql' else ''}{chunk.table}"
     other = {"cursor_column": fold("id2"), "query": f"SELECT id, id AS {fold('id2')}, {fold(col.name)} FROM {table} WHERE id IN (1, 2, 3)"}
-    drifted = {"destination": cfg("b", t.stage(f"{m.run}/{name}"), base, t.load_block()), "column": cfg("c", local, {**base, **other}, None)}
+    drifted = {"destination": cfg("b", m.staged(t, f"{m.run}/{name}"), base, t.load_block()), "column": cfg("c", local, {**base, **other}, None)}
     for drift, code in DRIFTS:
         said = {" ".join(c): nsn.rivet([*c, *drifted[drift]], env, d) for c in COMMANDS}
         bad = [f"{c}: exit {p.returncode}, code {(nsn.CODE.search(p.stderr + p.stdout) or [None, ''])[1] or 'none'}" for c, p in said.items()
