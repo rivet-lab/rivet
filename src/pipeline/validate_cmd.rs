@@ -1379,6 +1379,85 @@ mod tests {
         }
     }
 
+    /// A delivery `--depth source` did not read back is could-not-verify, whatever advisory its verdict already carries.
+    #[test]
+    fn a_delivery_the_source_did_not_read_back_is_unverified_beside_every_advisory() {
+        let inc = "mode: incremental\n    cursor_column: u\n    format: parquet";
+        let full_csv = "mode: full\n    format: csv";
+        let full = "mode: full\n    format: parquet";
+        let split = "mode: full\n    format: parquet\n    partition_by: created_at";
+        for (shape, keys, advisory) in [
+            ("stray object", inc, Some("untracked_object")),
+            ("csv parts", full_csv, Some("value_check_not_available")),
+            ("zero dates", inc, Some("cells_written_as_null")),
+            ("one partition by --prefix", split, None),
+            (
+                "a stray object under a failed run",
+                full,
+                Some("untracked_object"),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let prefix = dir.path().join("out");
+            let mut manifest = success_manifest(Vec::new());
+            if keys == full_csv {
+                manifest.format = "csv".into();
+            }
+            if advisory == Some("cells_written_as_null") {
+                manifest.nulled_cells = Some([("d".to_string(), 2)].into());
+            }
+            if keys == full {
+                manifest.status = ManifestStatus::Failed;
+            }
+            stage_dataset(&prefix, &manifest);
+            if advisory == Some("untracked_object") {
+                std::fs::write(prefix.join("rogue.parquet"), b"XX").unwrap();
+            }
+            let path = if keys == split {
+                format!("{}/{{partition}}", dir.path().display())
+            } else {
+                prefix.display().to_string()
+            };
+            let cfg = dir.path().join("rivet.yaml");
+            std::fs::write(
+                &cfg,
+                format!(
+                    "source:\n  type: postgres\n  url: postgresql://nobody@127.0.0.1:1/nope\nexports:\n  - name: orders\n    table: orders\n    {keys}\n    destination:\n      type: local\n      path: \"{path}\"\n"
+                ),
+            )
+            .unwrap();
+            let report = dir.path().join("report.json");
+            let err = run_validate_command(
+                cfg.to_str().unwrap(),
+                Some("orders"),
+                ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
+                ValidateTarget {
+                    depth: ValidateDepth::Source,
+                    prefix_override: (keys == split).then(|| prefix.display().to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect_err("an export that was not read back is never exit 0");
+            let text = std::fs::read_to_string(&report).unwrap();
+            assert!(
+                err.downcast_ref::<crate::error::DataIntegrityError>()
+                    .is_none(),
+                "{shape}: not verified wrong: {err:#}\n{text}"
+            );
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some(crate::error::codes::VALIDATE_UNVERIFIED.id),
+                "{shape}: {err:#}"
+            );
+            let kinds = ["source_readback_not_available"]
+                .into_iter()
+                .chain(advisory);
+            for kind in kinds {
+                assert!(text.contains(kind), "{shape}: no {kind} in {text}");
+            }
+        }
+    }
+
     /// A bare verdict for `export` at `uri`, recorded or not.
     fn bare_verdict(export: &str, uri: &str, recorded: bool) -> ExportVerdict {
         ExportVerdict {

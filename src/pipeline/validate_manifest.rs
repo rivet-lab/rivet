@@ -459,9 +459,11 @@ impl ManifestVerification {
         !self.failures.is_empty()
     }
 
-    /// Whether any recorded failure is VERIFIED-WRONG (the check ran and the data is bad) as opposed to purely COULD-NOT-VERIFY (an I/O read/list error).
+    /// Whether any fatal failure is VERIFIED-WRONG (the check ran and the data is bad); a warning is neither that nor COULD-NOT-VERIFY.
     pub fn has_verified_wrong_failure(&self) -> bool {
-        self.failures.iter().any(|f| !f.is_could_not_verify())
+        self.failures
+            .iter()
+            .any(|f| f.is_fatal() && !f.is_could_not_verify())
     }
 }
 
@@ -2350,6 +2352,46 @@ mod tests {
              renaming their code would break a CI gate silently: {missing:?}",
             declared.len()
         );
+    }
+
+    /// A warning is neither class: it turns no verdict into verified wrong, and hides no verified-wrong failure beside it.
+    #[test]
+    fn a_warning_does_not_make_a_verdict_verified_wrong() {
+        let warnings = || {
+            [
+                Failure::UntrackedObject {
+                    key: "k".into(),
+                    size_bytes: 1,
+                },
+                Failure::ValueCheckNotAvailable {
+                    format: "csv".into(),
+                },
+                Failure::CellsWrittenAsNull {
+                    detail: "d=2".into(),
+                },
+            ]
+        };
+        let verdict = |failures: Vec<Failure>| ManifestVerification {
+            failures,
+            ..ManifestVerification::legacy()
+        };
+        let unread = || Failure::SourceReadbackNotAvailable { reason: "r".into() };
+        let wrong = || Failure::SourceReadbackMismatch { detail: "c".into() };
+        for w in warnings() {
+            let name = w.error_code();
+            assert!(
+                !verdict(vec![w.clone()]).has_verified_wrong_failure(),
+                "{name}"
+            );
+            assert!(
+                !verdict(vec![w.clone(), unread()]).has_verified_wrong_failure(),
+                "{name}"
+            );
+            assert!(
+                verdict(vec![w, wrong()]).has_verified_wrong_failure(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

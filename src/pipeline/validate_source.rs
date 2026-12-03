@@ -28,7 +28,7 @@ pub(crate) fn not_applicable(export: &ExportConfig, source_type: SourceType) -> 
             export.mode.as_str()
         ));
     }
-    if export.partition_window.is_some() {
+    if export.partition_window.is_some() || export.partition_by.is_some() {
         return Some("a `partition_by` partition delivers one slice of the query".into());
     }
     if export.format != FormatType::Parquet {
@@ -348,6 +348,13 @@ mod tests {
             not_applicable(&e, SourceType::Postgres)
                 .unwrap()
                 .contains("cdc")
+        );
+        e.mode = ExportMode::Full;
+        e.partition_by = Some("created_at".into());
+        assert!(
+            not_applicable(&e, SourceType::Postgres)
+                .unwrap()
+                .contains("partition_by")
         );
     }
 }
