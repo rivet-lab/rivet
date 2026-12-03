@@ -925,6 +925,7 @@ def self_test() -> None:
     ms.targets = [ClickHouse()]
     ms.splits, ms.obs = {key: {"RIVET_X"}}, {}
     assert [(r.cell, r.klass) for r in ms.results([ch_])[0]] == [("mssql/NUMBER(5)->none/load-clickhouse", nsn.SPLIT)], "a refusal `rivet check` let through is a split"
+    self_test_verdicts()
     print(f"no_silent_null_load self-test ok: targets {load_targets()}")
 
 
@@ -1031,10 +1032,18 @@ def self_test_verdicts() -> None:
     t.project, t.dataset, t.location, t.bucket = "p", "d", "US", "b"
     code = {"a": "", "b": "RIVET_STATE_CURSOR_DESTINATION_MISMATCH", "c": "RIVET_STATE_CURSOR_OWNER_MISMATCH"}
 
-    def stored(refuse, left=(), said=None, listing=None):
+    def stored(refuse, left=(), said=None, listing=None, writes=None):
         def fake(args, env, cwd):
-            tag = Path(args[args.index("-c") + 1]).stem
+            conf = Path(args[args.index("-c") + 1])
+            tag = conf.stem
             rc = refuse(tag, args[0])
+            for name, body in {("a", "run"): (("part-0.parquet", "first"), ("_SUCCESS", "")), **(writes or {})}.get((tag, args[0]), ()):
+                out = Path(yaml.safe_load(conf.read_text())["exports"][0]["destination"]["path"])
+                out.mkdir(exist_ok=True)
+                if body is None:
+                    (out / name).unlink()
+                else:
+                    (out / name).write_text(body)
             return nsn._proc(rc, f"error: [{said or code[tag]}] x" if rc else "")
         asked = []
         with tempfile.TemporaryDirectory() as td, mock.patch.object(nsn, "rivet", fake), mock.patch.object(gcp, "gcs_list", listing or (lambda b, p: [p + x for x in left])):
@@ -1054,7 +1063,12 @@ def self_test_verdicts() -> None:
     rs, _ = stored(lambda tag, cmd: 1 if tag == "a" and cmd == "run" else 0)
     assert [r.klass for r in rs] == [NOT_GRADED], "a first run that stored no cursor grades nothing"
     rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, left=("part-0.parquet",))
-    assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "an object the refused export left at its stage is red"
+    assert [r.klass for r in rs] == [nsn.WRONG, ""] and "at gs://b/" in rs[0].detail, "an object the refused export left at its stage is red for the drift that stages there, which the row names"
+    for name, body in (("part-1.parquet", "refused"), ("part-0.parquet", "rewritten"), ("_SUCCESS", None)):
+        rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, writes={("c", "run"): ((name, body),)})
+        assert [r.klass for r in rs] == ["", nsn.WRONG] and name in rs[1].detail and "/out" in rs[1].detail, (name, "a local destination the column drift added to, rewrote or emptied is red", rs)
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, writes={("c", "doctor"): ((tmd.PROBE, "ok"),)})
+    assert [r.klass for r in rs] == ["", ""], "the doctor's probe object is not the export's"
     rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, left=(tmd.PROBE,))
     assert [r.klass for r in rs] == ["", ""], "the doctor's probe object is the one thing a refused export may leave"
     rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, listing=mock.Mock(side_effect=RuntimeError("gcs: list refused")))
@@ -1088,7 +1102,6 @@ def main() -> int:
     if ns.self_test:
         tm.self_test()
         self_test()
-        self_test_verdicts()
         return 0
     print(nsn.binary_line(), flush=True)
     urls = {**nsn.STAND, **dict(u.split("=", 1) for u in ns.url)}
