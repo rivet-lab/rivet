@@ -1419,7 +1419,7 @@ pub mod codes {
     pub const VALIDATE_UNVERIFIED: Code = environment(
         "RIVET_VALIDATE_UNVERIFIED",
         Retry::ByCause,
-        "restore read access to the destination and run `rivet validate`; if the export completed, its parts are already written",
+        "fix the cause the message names (read access to the destination, a destination rivet can read back, or rows in the source), then run `rivet validate`; if the export completed, its parts are already written",
     );
     pub const INTERNAL_VALUE_CONVERTER: Code = internal(
         "RIVET_INTERNAL_VALUE_CONVERTER",

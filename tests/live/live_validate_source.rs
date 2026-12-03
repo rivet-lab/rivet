@@ -122,9 +122,14 @@ fn a_partition_export_emptied_at_the_source_is_unverified(engine: SqlEngine) {
     let (plain, _plain_guard) = seeded(engine, "vsrcplain");
     engine.exec(&format!("DELETE FROM {emptied}"));
     let dest = tempfile::tempdir().unwrap();
+    let column = if engine.folds_upper() {
+        "SERVER_TIME"
+    } else {
+        "server_time"
+    };
     let rig = engine
         .rig(&emptied)
-        .export_line("partition_by: server_time")
+        .export_line(&format!("partition_by: {column}"))
         .export_line("partition_granularity: day")
         .dest_path(dest.path().join("{partition}"))
         .also_batch_export("plain", &plain, "full");
