@@ -1884,3 +1884,28 @@ fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as
     );
     assert_stream_is_batch(&legs, "julian date as text", 1..=4, &[("insert", 20)]);
 }
+
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let (tables, t) = ora_trio("ora_vfirst");
+    crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
+        Rig::oracle_cdc(tables[0].name()),
+        "ID",
+        &mut |op| ora_exec(&op.sql(&t[0])),
+    );
+}
+
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let (tables, t) = ora_trio("ora_vadd");
+    crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
+        Rig::oracle_cdc(tables[0].name()),
+        [&t[0], &t[1]],
+        "ID",
+        &mut |t, op| ora_exec(&op.sql(t)),
+    );
+}

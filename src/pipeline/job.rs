@@ -604,6 +604,22 @@ fn resolve_final_result(
     gates.into_iter().collect()
 }
 
+/// Run `--validate`, then publish the `_SUCCESS` held for a passing verdict; `Some(why)` when it could not be written.
+fn validate_then_publish_marker(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    held: Option<String>,
+    kind: &str,
+) -> Option<String> {
+    if !plan.validate {
+        return None;
+    }
+    finalize_validate_manifest(plan, summary, kind);
+    let body = held?;
+    validate_run_gate(summary).ok()?;
+    super::finalize::publish_success_marker(plan, summary, &body, kind)
+}
+
 /// Exit gate for `run --validate`.
 fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
     use crate::error::codes::{VALIDATE_FAILED, VALIDATE_UNVERIFIED};
@@ -1373,7 +1389,12 @@ fn execute_resolved_plan(
     }
 
     let finalized = finalize_manifest(plan, tail.family, state, &summary, tail.kind);
-    let manifest_gap = finalized.gap;
+    if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
+        super::finalize::retire_running_marker(plan, &ledger_run_id);
+    }
+    let marker_gap =
+        validate_then_publish_marker(plan, &mut summary, finalized.held_marker, tail.kind);
+    let manifest_gap = finalized.gap.or(marker_gap);
     let early_gap: &Option<String> = seeded!("journal-manifest-gap", &None, &manifest_gap);
     if let Some(why) = early_gap {
         fail_for_manifest_gap(&mut summary, why);
@@ -1399,12 +1420,6 @@ fn execute_resolved_plan(
     let late_gap: &Option<String> = seeded!("journal-manifest-gap", &manifest_gap, &None);
     if let Some(why) = late_gap {
         fail_for_manifest_gap(&mut summary, why);
-    }
-    if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
-        super::finalize::retire_running_marker(plan, &ledger_run_id);
-    }
-    if plan.validate {
-        finalize_validate_manifest(plan, &mut summary, tail.kind);
     }
     let cursor_gate = settle_incremental_cursor(state, plan, &summary, &manifest_gap, tail.kind);
     let outcome = RunOutcome {

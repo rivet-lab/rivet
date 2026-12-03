@@ -191,6 +191,11 @@ fn run_validate_flag_on(rig: Rig) {
         "fixture: `run --validate` passes while the destination meets the policy\n{}",
         text(&passing)
     );
+    let marker = rig.out_dir().join("_SUCCESS");
+    assert!(
+        marker.exists(),
+        "a passing `run --validate` writes _SUCCESS"
+    );
     let mut rig = delivered_run_may_stay(rig.export_line("verify: content"));
     let unchecked = rig.run();
     assert!(
@@ -211,6 +216,10 @@ fn run_validate_flag_on(rig: Rig) {
             .contains("validated: FAIL"),
         "the summary of a run that failed `--validate` says `validated: FAIL`\n{said}"
     );
+    assert!(
+        !marker.exists(),
+        "a run that failed `--validate` leaves no _SUCCESS, its own or an earlier run's"
+    );
     let standalone = rig.cli(&["validate"]);
     assert_eq!(
         standalone.status.code(),
@@ -218,6 +227,95 @@ fn run_validate_flag_on(rig: Rig) {
         "`rivet validate`, which the failure names, gives the same prefix the same exit class\n{}",
         text(&standalone)
     );
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(
+        resumed.status.success(),
+        "`--resume` does not take a prefix whose run failed `--validate` as complete\n{}",
+        text(&resumed)
+    );
+}
+
+/// A first snapshot that fails `--validate` is not recorded as done: with its parts lost, the next run takes the table again.
+pub(crate) fn failed_validate_first_snapshot_is_taken_again(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = delivered_run_may_stay(
+        rig.cdc_line("initial: snapshot")
+            .export_line("verify: content"),
+    );
+    let out = rig.out_dir();
+    let snap = out.join("snapshot");
+    let failed = lose_the_failed_validate_snapshot(&rig, &snap);
+    exec(Churn::Insert(5));
+    rig.run_ok();
+    exec(Churn::Insert(7));
+    rig.run_ok();
+    let mut got = delivered_keys(&out, key);
+    got.dedup();
+    assert_eq!(
+        got,
+        ["1", "3", "5", "7"],
+        "every source row reaches the destination after the failed snapshot\n{failed}"
+    );
+    assert!(
+        snap.join("_SUCCESS").exists(),
+        "the run that took the snapshot again marks it"
+    );
+}
+
+/// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
+pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
+    rig: Rig,
+    [ta, tb]: [&str; 2],
+    key: &str,
+    exec: &mut dyn FnMut(&str, Churn),
+) {
+    for t in [ta, tb] {
+        exec(t, Churn::Insert(1));
+        exec(t, Churn::Insert(3));
+    }
+    let rig = rig.tables(&[ta]).cdc_line("initial: snapshot");
+    rig.run_ok();
+    let rig = delivered_run_may_stay(rig.tables(&[ta, tb]).export_line("verify: content"));
+    let out = rig.out_dir().join(tb);
+    let snap = out.join("snapshot");
+    let failed = lose_the_failed_validate_snapshot(&rig, &snap);
+    rig.run_ok();
+    let mut got = delivered_keys(&out, key);
+    got.dedup();
+    assert_eq!(
+        got,
+        ["1", "3"],
+        "the added table's rows reach the destination after its failed snapshot\n{failed}"
+    );
+    assert!(
+        snap.join("_SUCCESS").exists(),
+        "the run that took the snapshot again marks it"
+    );
+}
+
+/// Run `--validate` into a verification failure and remove the parts its snapshot wrote.
+fn lose_the_failed_validate_snapshot(rig: &Rig, snap: &std::path::Path) -> String {
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the snapshot leg fails `--validate`\n{}",
+        text(&failed)
+    );
+    let lost = parts_below(snap);
+    assert!(
+        !lost.is_empty(),
+        "fixture: the failed snapshot wrote a part"
+    );
+    for part in &lost {
+        std::fs::remove_file(part).expect("lose a part of the failed snapshot");
+    }
+    text(&failed)
 }
 
 /// Sorted values of column `key` in every part under `out`, as text.

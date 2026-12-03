@@ -1321,3 +1321,36 @@ fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_swi
         &mut |t, op| mongo_churn(&m, t, op),
     );
 }
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let db = unique_name("cdc_vfirst");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
+    let db = unique_name("cdc_vadd");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        ["a", "b"],
+        "_id",
+        &mut |t, op| mongo_churn(&m, t, op),
+    );
+}

@@ -7,5 +7,5 @@
   `verify: content` on a destination that surfaces no checksum, re-delivers a growing window each
   time. **What to do:** fix what the verdict names. A cursor an earlier version already advanced past
   a failed run stays advanced: `rivet state reset --config <file> --export <name>` makes the next run
-  export the whole table again (rows already delivered are delivered twice). This does not cover a
-  CDC table's initial snapshot (see #1337).
+  export the whole table again (rows already delivered are delivered twice). A CDC table's initial
+  snapshot is covered by the `_SUCCESS` entry.

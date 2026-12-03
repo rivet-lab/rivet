@@ -457,6 +457,17 @@ guarantees:
       mongo: { test: run_validate_failure_holds_the_resume_cursor_mongo, asserts: "the next run delivers the rows of the run that failed" }
       oracle: { test: run_validate_failure_holds_the_incremental_cursor_oracle, asserts: "the next run delivers the rows of the run that failed" }
 
+  - id: success_marker_follows_the_validate_verdict
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "`_SUCCESS` is written only after the verification passes: a run that does not pass leaves none, an earlier run's included"
+    held_by:
+      postgres: { test: run_validate_fails_the_run_over_a_failed_validation_postgres, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      mysql: { test: run_validate_fails_the_run_over_a_failed_validation_mysql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      mssql: { test: run_validate_fails_the_run_over_a_failed_validation_mssql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:
       - file: docs/cloud-destinations.md

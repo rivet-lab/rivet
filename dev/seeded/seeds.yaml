@@ -1506,6 +1506,40 @@ seeds:
       oracle:
         cells: [run_validate_fails_the_run_over_a_failed_validation_oracle]
 
+  - name: success-marker-precedes-validate-verdict
+    class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
+    history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"
+    scope: source
+    switch: success-marker-precedes-validate-verdict
+    engines:
+      lib:
+        cells:
+          - "lib:a_validate_run_holds_its_success_marker_until_published"
+      postgres:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_postgres
+          - pg_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again
+      mysql:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_mysql
+          - mysql_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again
+      mssql:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_mssql
+          - mssql_cdc_first_snapshot_that_failed_validate_is_taken_again
+      mongo:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_mongo
+          - mongo_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again
+      oracle:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_oracle
+          - oracle_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again
+
   - name: failed-validation-advances-cursor
     class: "a run that does not pass `--validate` has already advanced the incremental cursor, so no later run reads its window again"
     history: "see #1337 - 20 rows delivered, 5 added, the second run loses its part and fails `--validate`: exit 3, cursor already past the 5 rows, the third run delivers nothing and exits 0; PG, MySQL, MSSQL, Oracle incremental and keyset_incremental, MongoDB resume"
