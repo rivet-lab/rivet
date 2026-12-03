@@ -52,6 +52,7 @@ mod summary;
 pub(crate) mod validate;
 mod validate_cmd;
 pub(crate) mod validate_manifest;
+pub(crate) mod validate_source;
 
 pub use apply_cmd::run_apply_command;
 pub use cli::{

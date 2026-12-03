@@ -26,6 +26,8 @@ pub enum ValidateDepth {
     /// Sample + the Form B value-checksum re-read (downloads parts; CSV: row counts only).
     #[default]
     Full,
+    /// Full + a read-back of the delivered values against counts the source server computes itself.
+    Source,
 }
 
 impl ValidateDepth {
@@ -36,7 +38,12 @@ impl ValidateDepth {
 
     /// True iff this level downloads part *bodies*.
     pub(crate) fn runs_part_download(self) -> bool {
-        matches!(self, ValidateDepth::Full)
+        matches!(self, ValidateDepth::Full | ValidateDepth::Source)
+    }
+
+    /// True iff this level asks the source server for its own counts.
+    pub(crate) fn reads_source(self) -> bool {
+        matches!(self, ValidateDepth::Source)
     }
 
     /// Stable operator-/wire-facing label for the depth a verdict was produced at, surfaced in `summary.json` (`depth_level`) and `rivet validate` output.
@@ -45,6 +52,7 @@ impl ValidateDepth {
             ValidateDepth::Light => "light",
             ValidateDepth::Sample => "sample",
             ValidateDepth::Full => "full",
+            ValidateDepth::Source => "source",
         }
     }
 }
@@ -156,6 +164,10 @@ pub enum Failure {
     ManifestMissingUnderMarker { prefix: String },
     /// The manifest's own run status is not `success` (`failed`, `interrupted`, `running`).
     RunNotSuccessful { status: String },
+    /// `--depth source` found the delivered parts disagree with the counts the source server returns for the export's query.
+    SourceReadbackMismatch { detail: String },
+    /// `--depth source` could not read this export's delivery back against the source.
+    SourceReadbackNotAvailable { reason: String },
     /// Advisory: `--depth full` re-counted this CSV export's rows per part.
     ValueCheckNotAvailable { format: String },
     /// Advisory: the run wrote these cells as NULL because MySQL held a zero or partial date.
@@ -181,6 +193,7 @@ impl Failure {
                 | Failure::SuccessMarkerReadError { .. }
                 | Failure::ListPrefixError { .. }
                 | Failure::RunNotSuccessful { .. }
+                | Failure::SourceReadbackNotAvailable { .. }
         )
     }
 
@@ -202,6 +215,10 @@ impl Failure {
             Failure::PartChecksumMismatch { .. } => "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
             Failure::ValueChecksumMismatch { .. } => "RIVET_VERIFY_VALUE_CHECKSUM",
             Failure::PartRowCountMismatch { .. } => "RIVET_VERIFY_PART_ROW_COUNT",
+            Failure::SourceReadbackMismatch { .. } => "RIVET_VERIFY_SOURCE_READBACK",
+            Failure::SourceReadbackNotAvailable { .. } => {
+                "RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE"
+            }
             Failure::CdcPositionViolation { .. } => "RIVET_VERIFY_CDC_POSITION",
             Failure::SuccessMarkerMalformed { .. } => "RIVET_VERIFY_SUCCESS_MALFORMED",
             Failure::SuccessMarkerStale { .. } => "RIVET_VERIFY_SUCCESS_STALE",
@@ -252,6 +269,16 @@ impl std::fmt::Display for Failure {
             Failure::CdcPositionViolation { detail } => {
                 write!(f, "cdc __pos continuity violation: {}", detail)
             }
+            Failure::SourceReadbackMismatch { detail } => write!(
+                f,
+                "the delivered values disagree with the source: {detail}. The source may have \
+                 changed since the run; re-run the export, or grade the files alone with \
+                 `rivet validate --depth full`"
+            ),
+            Failure::SourceReadbackNotAvailable { reason } => write!(
+                f,
+                "the delivery was not read back against the source: {reason}"
+            ),
             Failure::PartChecksumMismatch {
                 part_id,
                 path,
@@ -432,9 +459,11 @@ impl ManifestVerification {
         !self.failures.is_empty()
     }
 
-    /// Whether any recorded failure is VERIFIED-WRONG (the check ran and the data is bad) as opposed to purely COULD-NOT-VERIFY (an I/O read/list error).
+    /// Whether any fatal failure is VERIFIED-WRONG (the check ran and the data is bad); a warning is neither that nor COULD-NOT-VERIFY.
     pub fn has_verified_wrong_failure(&self) -> bool {
-        self.failures.iter().any(|f| !f.is_could_not_verify())
+        self.failures
+            .iter()
+            .any(|f| f.is_fatal() && !f.is_could_not_verify())
     }
 }
 
@@ -2246,6 +2275,14 @@ mod tests {
                 },
                 "RIVET_VERIFY_CELLS_WRITTEN_AS_NULL",
             ),
+            (
+                Failure::SourceReadbackMismatch { detail: "c".into() },
+                "RIVET_VERIFY_SOURCE_READBACK",
+            ),
+            (
+                Failure::SourceReadbackNotAvailable { reason: "r".into() },
+                "RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE",
+            ),
         ];
         for (failure, code) in cases {
             assert_eq!(&failure.error_code(), code, "code for {failure:?}");
@@ -2304,6 +2341,8 @@ mod tests {
                 Failure::RunNotSuccessful { .. } => "RunNotSuccessful",
                 Failure::ValueCheckNotAvailable { .. } => "ValueCheckNotAvailable",
                 Failure::CellsWrittenAsNull { .. } => "CellsWrittenAsNull",
+                Failure::SourceReadbackMismatch { .. } => "SourceReadbackMismatch",
+                Failure::SourceReadbackNotAvailable { .. } => "SourceReadbackNotAvailable",
             })
             .collect();
         let missing: Vec<&&str> = declared.iter().filter(|v| !covered.contains(v)).collect();
@@ -2313,6 +2352,46 @@ mod tests {
              renaming their code would break a CI gate silently: {missing:?}",
             declared.len()
         );
+    }
+
+    /// A warning is neither class: it turns no verdict into verified wrong, and hides no verified-wrong failure beside it.
+    #[test]
+    fn a_warning_does_not_make_a_verdict_verified_wrong() {
+        let warnings = || {
+            [
+                Failure::UntrackedObject {
+                    key: "k".into(),
+                    size_bytes: 1,
+                },
+                Failure::ValueCheckNotAvailable {
+                    format: "csv".into(),
+                },
+                Failure::CellsWrittenAsNull {
+                    detail: "d=2".into(),
+                },
+            ]
+        };
+        let verdict = |failures: Vec<Failure>| ManifestVerification {
+            failures,
+            ..ManifestVerification::legacy()
+        };
+        let unread = || Failure::SourceReadbackNotAvailable { reason: "r".into() };
+        let wrong = || Failure::SourceReadbackMismatch { detail: "c".into() };
+        for w in warnings() {
+            let name = w.error_code();
+            assert!(
+                !verdict(vec![w.clone()]).has_verified_wrong_failure(),
+                "{name}"
+            );
+            assert!(
+                !verdict(vec![w.clone(), unread()]).has_verified_wrong_failure(),
+                "{name}"
+            );
+            assert!(
+                verdict(vec![w, wrong()]).has_verified_wrong_failure(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

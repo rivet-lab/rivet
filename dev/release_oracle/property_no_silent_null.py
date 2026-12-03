@@ -1098,16 +1098,16 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
         r = grade_run(engine, cell, p, check, fid, d / f"out-{fmt}", fmt, col, n_rows, target, list(col.lits), want, expect=expect)
         out.append(r)
         if r.klass in (NULLED, WRONG):
-            out.append(integrity(cell, rivet(["validate", "-c", str(cfg), "--depth", "full"], env, d), r))
+            out.append(integrity(cell, rivet(["validate", "-c", str(cfg), "--depth", "source"], env, d), r))
     shutil.rmtree(d, ignore_errors=True)
     return out
 
 
 def integrity(cell: str, v: core.Proc, harmed: Result) -> Result:
-    """The verdict of `rivet validate --depth full` over a run whose values the second reader found changed: exit 0 is an integrity check blind to the harm."""
-    if v.returncode == 0:
-        return Result(f"{cell}/integrity", DELIVERED, BLIND, f"validate --depth full exit 0 over a {harmed.klass} cell: {harmed.detail}"[:300])
-    return Result(f"{cell}/integrity", REFUSED, "", f"validate exit {v.returncode}", (CODE.search(v.stderr + v.stdout) or [None, ""])[1])
+    """The verdict of `rivet validate --depth source` over a run whose values the second reader found changed: anything but exit 3 with the read-back code is an integrity check blind to the harm."""
+    if v.returncode != 3 or "RIVET_VERIFY_SOURCE_READBACK" not in CODE.findall(v.stderr + v.stdout):
+        return Result(f"{cell}/integrity", DELIVERED, BLIND, f"validate --depth source exit {v.returncode} over a {harmed.klass} cell: {harmed.detail}"[:300])
+    return Result(f"{cell}/integrity", REFUSED, "", f"validate exit {v.returncode}", "RIVET_VERIFY_SOURCE_READBACK")
 
 
 def grid(engine: str, cols: list[Col], tier: str) -> list[tuple[Col, str, str, tuple[str, ...]]]:
@@ -1508,7 +1508,9 @@ def self_test() -> None:
     assert "not the tree's commit" in binary_refusal(__file__, "rivet 0.34.0 (abcdef012)", sha, False), "a stale binary is never graded"
     assert "not the tree's commit" in binary_refusal(__file__, "rivet 0.34.0 (unknown)", sha, False) and "does not run" in binary_refusal(__file__, "", sha, True)
     harmed = Result("c", DELIVERED, NULLED, "1 non-NULL value delivered as NULL")
-    assert integrity("c", _proc(0), harmed).klass == BLIND and integrity("c", _proc(3, "[RIVET_VALIDATE_CHECKSUM]"), harmed).klass == ""
+    assert integrity("c", _proc(3, "[RIVET_VERIFY_SOURCE_READBACK]"), harmed).klass == "", "the read-back finding the harm is not blind"
+    for blind in (_proc(0), _proc(1, "[RIVET_VERIFY_SOURCE_READBACK]"), _proc(3, "[RIVET_VALIDATE_CHECKSUM]"), _proc(1, "[RIVET_VALIDATE_UNVERIFIED]")):
+        assert integrity("c", blind, harmed).klass == BLIND, f"exit {blind.returncode} {blind.stderr} is not the read-back catching the harm"
     sib = {c.native: c for c in columns("mysql")}
     assert {"TIME(1)", "TIME(3)", "TIME(5)"} <= set(sib) and "'12:34:56.5'" in sib["TIME(1)"].lits and "'-00:00:00.5'" not in sib["TIME(1)"].lits, "a refused edge is not seeded into the override grid"
     hostile = next(c for n, c in sib.items() if "\U0001F600" in n)
