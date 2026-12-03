@@ -8483,7 +8483,7 @@ seeds:
     class: --resume exits 0 over a finished prefix while rows are not delivered
     history: "apply --resume skipped a finished cursor export, a prefix whose later run was killed and a prefix that lost a committed part; see #1342"
     scope: source
-    patch: resume-reports-success-undelivered/shared.patch
+    switch: resume-reports-success-undelivered
     engines:
       postgres:
         cells:

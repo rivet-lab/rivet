@@ -533,13 +533,24 @@ pub(super) fn check_success_gate_for_resume(
         );
         return Ok(());
     }
-    if plan.strategy.continues_stored_cursor()
-        || dest.head(SUCCESS_FILENAME)?.is_none()
-        || !last_run_settled(state, &plan.export_name)?
+    if seeded!(
+        "resume-reports-success-undelivered",
+        false,
+        plan.strategy.continues_stored_cursor()
+    ) || dest.head(SUCCESS_FILENAME)?.is_none()
+        || !seeded!(
+            "resume-reports-success-undelivered",
+            !last_run_failed(state, &plan.export_name)?,
+            last_run_settled(state, &plan.export_name)?
+        )
     {
         return Ok(());
     }
-    let gone = gone_parts(dest.as_ref())?;
+    let gone = seeded!(
+        "resume-reports-success-undelivered",
+        Vec::<String>::new(),
+        gone_parts(dest.as_ref())?
+    );
     if let Some(first) = gone.first() {
         crate::rivet_bail!(
             crate::error::codes::DEST_COMMITTED_PART_GONE,
@@ -668,17 +679,31 @@ pub(crate) fn needs_run(
 
     let delivers_a_delta = matches!(export.mode, ExportMode::Incremental | ExportMode::Cdc)
         || crate::plan::build::continued_key(config, export).is_some();
-    if !resume || delivers_a_delta {
+    if !resume
+        || seeded!(
+            "resume-reports-success-undelivered",
+            false,
+            delivers_a_delta
+        )
+    {
         return true;
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
     let finished = destination_has_success(&expanded)
-        && last_run_settled(state, &export.name).unwrap_or(false)
-        && crate::destination::create_destination(&expanded)
-            .and_then(|dest| gone_parts(dest.as_ref()))
-            .is_ok_and(|gone| gone.is_empty());
+        && seeded!(
+            "resume-reports-success-undelivered",
+            !last_run_failed(state, &export.name).unwrap_or(true),
+            last_run_settled(state, &export.name).unwrap_or(false)
+        )
+        && seeded!(
+            "resume-reports-success-undelivered",
+            true,
+            crate::destination::create_destination(&expanded)
+                .and_then(|dest| gone_parts(dest.as_ref()))
+                .is_ok_and(|gone| gone.is_empty())
+        );
     if finished {
         log::info!(
             "{who}: skipping '{}' — destination already complete (_SUCCESS)",

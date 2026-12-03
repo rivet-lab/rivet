@@ -47,9 +47,9 @@ prefix that holds no manifest yet does it leave its own `failed` manifest (0 par
 that put a part at the destination and then failed removes `_SUCCESS` and writes a
 `failed` manifest naming the parts it wrote, because the prefix is no longer the export
 the marker described. `--resume` therefore reads the run journal beside the marker: an
-export whose last journaled run failed, or was left `running` or `interrupted`, is run
-again by `rivet apply <config> --resume` and is not refused by `rivet run --resume`, even
-though an earlier run's `_SUCCESS` is still at its prefix. A cursor export
+export whose last journaled run failed is run again by `rivet apply <config> --resume`
+and is not refused by `rivet run --resume`, even though an earlier run's `_SUCCESS` is
+still at its prefix. A run left `running` or `interrupted` counts the same way. A cursor export
 (`incremental`, `keyset_incremental`, Mongo `source.mongo.resume`) is never finished:
 `--resume` runs it and delivers what is new, without checking earlier parts. Over a finished snapshot prefix `--resume` reads
 `manifest.json` and lists the prefix once; a part the manifest names that is gone or

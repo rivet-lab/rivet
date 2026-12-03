@@ -880,9 +880,10 @@ fn resume_delivers_the_delta(rig: Rig, mut grow: impl FnMut()) {
 }
 
 /// A finished export a later run was killed over is not finished: `apply --resume` and `run --resume` deliver what that run had not.
-fn resume_after_a_killed_rerun(rig: Rig, mut grow: impl FnMut(), delivered: impl Fn(&Rig, i64)) {
+fn resume_after_a_killed_rerun(rig: Rig, mut grow: impl FnMut()) {
     rig.run_ok();
-    for (round, entry) in ["apply", "run"].into_iter().enumerate() {
+    let mut declared = ROWS;
+    for (round, entry) in (1..).zip(["apply", "run"]) {
         grow();
         let cut = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_file_write");
         assert!(
@@ -894,7 +895,15 @@ fn resume_after_a_killed_rerun(rig: Rig, mut grow: impl FnMut(), delivered: impl
             _ => rig.run_args(&["--resume"]),
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
-        delivered(&rig, round as i64 + 1);
+        declared += ROWS + 5 * round;
+        let rows: usize = declared_parquet_parts(&rig.out_dir())
+            .iter()
+            .map(|p| crate::common::parquet_rows(p))
+            .sum();
+        assert_eq!(
+            rows as i64, declared,
+            "{entry} round: every run declared whole"
+        );
     }
 }
 
@@ -1006,20 +1015,10 @@ fn resume_killed_sql(engine: SqlEngine) {
             range_checkpoint_rig(engine, &table)
         };
         let mut high = ROWS;
-        resume_after_a_killed_rerun(
-            rig,
-            || {
-                insert_ids(engine, &table, high + 1..=high + 5);
-                high += 5;
-            },
-            |rig, round| {
-                assert_eq!(
-                    duckdb_declared_dir_id_set(&rig.out_dir()),
-                    (1..=ROWS + 5 * round).collect(),
-                    "round {round}: the manifests declare every source id"
-                );
-            },
-        );
+        resume_after_a_killed_rerun(rig, || {
+            insert_ids(engine, &table, high + 1..=high + 5);
+            high += 5;
+        });
     }
 }
 
@@ -1047,21 +1046,7 @@ fn resume_killed_mongo() {
     let (url, m, _guard) = mongo_db("oc_reskilled", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t").source_url(&url);
-    resume_after_a_killed_rerun(
-        rig,
-        || m.append_objectid("t", 5),
-        |rig, round| {
-            let declared: usize = declared_parquet_parts(&rig.out_dir())
-                .iter()
-                .map(|p| crate::common::parquet_rows(p))
-                .sum();
-            let runs: i64 = (0..=round).map(|r| ROWS + 5 * r).sum();
-            assert_eq!(
-                declared as i64, runs,
-                "round {round}: every run declared whole"
-            );
-        },
-    );
+    resume_after_a_killed_rerun(rig, || m.append_objectid("t", 5));
 }
 
 fn resume_gone_part_mongo() {
