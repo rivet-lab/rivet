@@ -7,6 +7,8 @@ pub(crate) use arrow_convert::{
 };
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+#[cfg(test)]
+pub(crate) mod fake_server;
 mod folded_name;
 mod proxy;
 mod statement;
