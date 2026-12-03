@@ -163,3 +163,20 @@ ORDER BY usd_month_logical DESC;
 -- FROM export_metrics
 -- WHERE export_name = 'cdc' AND status = 'success' AND run_at >= '2026-10-24'
 -- GROUP BY 1 ORDER BY 1;
+
+-- ===================== 11. Кто платит за Analysis в dev, кроме rivet-меток =====================
+-- В выгрузке биллинга за 30 дней dev Analysis = 281 $, из них с меткой rivet только 69 $.
+-- Запускать в dev-проекте (JOBS по умолчанию работает на уровне проекта).
+SELECT
+  user_email,
+  (SELECT value FROM UNNEST(labels) WHERE key = 'managed_by')                  AS managed_by,
+  (SELECT ANY_VALUE(dataset_id) FROM UNNEST(referenced_tables))                AS dataset,
+  COUNT(*)                                                                     AS jobs,
+  ROUND(SUM(total_bytes_billed) / POW(2, 40), 2)                               AS tib_billed,
+  ROUND(SUM(total_bytes_billed) / POW(2, 40) * usd_per_tib, 2)                 AS usd
+FROM `region-us`.INFORMATION_SCHEMA.JOBS
+WHERE creation_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
+  AND statement_type != 'SCRIPT'
+GROUP BY user_email, managed_by, dataset
+ORDER BY usd DESC
+LIMIT 30;
