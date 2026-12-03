@@ -18,19 +18,6 @@
 //! (so the operator knows the cap did nothing). The silent no-op must not
 //! happen. This test asserts that and is expected to FAIL until the fix lands.
 //!
-//! ## Finding #20 — `validate --prefix <empty>` exits 0
-//!
-//! `verify_at_destination` (src/pipeline/validate_manifest.rs) maps an absent
-//! manifest (`head` → `Ok(None)`) to `ManifestVerification::legacy()` with
-//! `legacy_run: true`, and the exit gate (`verdict_fails_exit`) keeps legacy
-//! runs at exit 0. So `rivet validate --prefix <never-written-dir>` exits 0,
-//! indistinguishable from a real success — a CI gate `rivet validate && deploy`
-//! sails past a prefix that was never written. There is no `--require-manifest`
-//! (or louder distinction) flag today, so the SAFE correct behavior — a
-//! validate against an empty prefix is distinguishable from success — cannot be
-//! made true without a production change. The assertion below pins the correct
-//! behavior (non-zero exit) and is expected to FAIL until that change lands.
-//!
 //! Run: `docker compose up -d postgres && cargo test --test audit_maxfile -- --ignored`
 
 use crate::common::*;
