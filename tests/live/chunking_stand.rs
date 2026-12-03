@@ -336,14 +336,7 @@ fn run_pool_split_rerun_with(
         .also_export_line("parallel_safe: true");
     let cfg = rig.config_path();
 
-    // Prime durations, clear, so the split fires on run 1.
-    let primed = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[]);
-    assert!(
-        primed.status.success(),
-        "priming run must succeed ({}):\n{}",
-        primed.status,
-        String::from_utf8_lossy(&primed.stderr)
-    );
+    prime_split_history(&cfg, &[], rig.export_name(), &sibling);
     for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -354,72 +347,16 @@ fn run_pool_split_rerun_with(
         &["apply", cfg.to_str().unwrap(), "--pool", "2", "--split"],
         &[crash],
     );
-    // PRECONDITION before the product assertion. `--split` is purely ADVISORY:
-    // `pool::advise_split` declines unless the giant beats the next-longest by
-    // more than R (3.0 at the `apply --pool --split` call site in run.rs) on
-    // PREDICTED seconds, which come from the priming run's recorded durations.
-    // The sibling is 100 rows but still pays a full connect + plan + write, so
-    // on a fast engine or a loaded runner the ratio can fall under 3 and NO
-    // units are produced — nothing to error, run 1 succeeds, and the assertion
-    // below then blames the product for an inert fixture. That is exactly how
-    // this read in CI (`stand_pool_split_gappy_key_{mysql,mssql}` and
-    // `..._resume_grows_mssql`, red on the 2026-08-16 nightly while green
-    // locally, and green on postgres in the same run — a ratio, not a bug).
-    //
-    // So: check the fixture FIRST, and when it is inert say so with the numbers
-    // the advisor actually used, rather than reporting a product failure.
     {
         let runs = recorded_export_runs(&cfg, &[rig.export_name(), &sibling]);
-        // ANY status: this run crashes its units on purpose, so a unit that did
-        // its job records a FAILED row, not a successful one.
         let units = runs.iter().filter(|(n, ..)| n.contains('#')).count();
-        {
-            // The priming run's successes are what the advisor predicted from.
-            // ONE entry per export NAME (its longest run): the advisor compares
-            // the longest export to the next-longest OTHER export, so a list
-            // that repeats one name would report it dominating ITSELF — ratio
-            // 1.00 on a giant that in fact dominates 15x (caught RED-proving
-            // this guard, 2026-08-16).
-            let mut best: std::collections::BTreeMap<String, (i64, i64)> =
-                std::collections::BTreeMap::new();
-            for (n, st, ms, rows) in &runs {
-                if n.contains('#') || st != "success" {
-                    continue;
-                }
-                let e = best.entry(n.clone()).or_insert((0, 0));
-                if *ms > e.0 {
-                    *e = (*ms, *rows);
-                }
-            }
-            let mut primed: Vec<_> = best
-                .into_iter()
-                .map(|(n, (ms, rows))| (n, ms, rows))
-                .collect();
-            primed.sort_by_key(|(_, ms, _)| -*ms);
-            let ratio = match primed.as_slice() {
-                [(_, a, _), (_, b, _), ..] if *b > 0 => *a as f64 / *b as f64,
-                _ => f64::NAN,
-            };
-            // Report the MARGIN on every run, not only on the failing one. The
-            // ratio is a property of the machine as much as the fixture (local
-            // 15x, CI 1.52), so a nightly that passes at 3.1 is one slow disk
-            // away from the failure this guard exists to explain — and without
-            // this line the log says nothing until it is already red.
-            eprintln!(
-                "split fixture margin: ratio {ratio:.2} vs R=3.0, {units} unit(s), primed {primed:?}"
-            );
-            assert!(
-                units >= 2,
-                "FIXTURE INERT, not a product failure: `--split` produced {units} unit(s), so no \
-                 unit could error and run 1 was always going to succeed — the assertion below \
-                 would blame the product for the fixture's own failure to set up. \
-                 `pool::advise_split` declines unless the giant beats the next-longest by more \
-                 than R=3.0 on PREDICTED seconds (from the priming run) AND the split lowers the \
-                 predicted wall. The priming run measured {primed:?} (ratio {ratio:.2} vs R=3.0). \
-                 If the ratio is comfortably past 3, the decline came from another gate — read \
-                 `pool::advise_split`. Do not relax the assertion below."
-            );
-        }
+        assert!(
+            units >= 2,
+            "FIXTURE INERT, not a product failure: `--split` produced {units} unit(s) although \
+             the priming pinned the giant at {SPLIT_PRIME_GIANT_MS} ms against the sibling's \
+             {SPLIT_PRIME_SIBLING_MS} ms, so the decline came from a gate of `pool::advise_split` \
+             other than the ratio. Runs: {runs:?}"
+        );
     }
 
     assert!(
@@ -2907,7 +2844,7 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    apply(&[]);
+    prime_split_history(&cfg, &[], rig.export_name(), &sibling);
     for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -3051,14 +2988,7 @@ fn pool_split_cloud(crash: Option<(&str, &str)>) {
         ("AWS_EC2_METADATA_DISABLED", "true"),
     ];
 
-    // Prime: `advise_split` predicts from RECORDED durations, so a first run must
-    // exist before `--split` can decide anything.
-    let prime = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &creds);
-    assert!(
-        prime.status.success(),
-        "priming run failed:\n{}",
-        String::from_utf8_lossy(&prime.stderr)
-    );
+    prime_split_history(&cfg, &creds, rig.export_name(), &sibling);
 
     let mut env: Vec<(&str, &str)> = creds.to_vec();
     if let Some(c) = crash {
