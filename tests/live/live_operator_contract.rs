@@ -246,6 +246,10 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     let rig = delivered_run_may_stay(
         rig.cdc_line("initial: snapshot")
             .export_line("verify: content"),
+    )
+    .a_failed_run_may_leave(
+        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
+        "a first run keeps the anchor it created and the stream's own state row",
     );
     let out = rig.out_dir();
     let snap = out.join("snapshot");
@@ -281,7 +285,11 @@ pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     }
     let rig = rig.tables(&[ta, tc]).cdc_line("initial: snapshot");
     rig.run_ok();
-    let rig = delivered_run_may_stay(rig.tables(&[ta, tc, tb]).export_line("verify: content"));
+    let rig = delivered_run_may_stay(rig.tables(&[ta, tc, tb]).export_line("verify: content"))
+        .a_failed_run_may_leave(
+            &[Leftover::ResumePoint],
+            "the stream's state row records the new table list before its baseline runs",
+        );
     let out = rig.out_dir().join(tb);
     let snap = out.join("snapshot");
     exec(ta, Churn::Insert(5));
