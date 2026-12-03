@@ -222,6 +222,13 @@ fn grade_against_source(
     use crate::pipeline::validate_manifest::Failure;
     use crate::pipeline::validate_source::{grade_export, not_applicable};
     for export in exports {
+        if export.destination.destination_type == crate::config::DestinationType::Stdout {
+            hard_failures.push(format!(
+                "export '{}': the delivery was not read back against the source: a stdout destination keeps nothing to read back; deliver to a local or cloud destination to have it read back",
+                export.name
+            ));
+            continue;
+        }
         let unread = not_applicable(export, config.source.source_type).or_else(|| {
             (!results.iter().any(|r| {
                 r.name == export.name && r.verification.manifest_found && r.verification.passed
@@ -1455,6 +1462,49 @@ mod tests {
             for kind in kinds {
                 assert!(text.contains(kind), "{shape}: no {kind} in {text}");
             }
+        }
+    }
+
+    /// `--depth source` over a stdout destination is could-not-verify, and the other depths keep exit 0.
+    #[test]
+    fn a_stdout_export_is_unverified_only_when_the_source_depth_asks_to_read_it_back() {
+        for mode in ["mode: full", "mode: incremental, cursor_column: u"] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = dir.path().join("rivet.yaml");
+            std::fs::write(
+                &cfg,
+                format!(
+                    "source:\n  type: postgres\n  url: postgresql://nobody@127.0.0.1:1/nope\nexports:\n  - {{ name: orders, table: orders, {mode}, format: parquet, destination: {{ type: stdout }} }}\n"
+                ),
+            )
+            .unwrap();
+            let report = dir.path().join("report.json");
+            let validate = |depth| {
+                run_validate_command(
+                    cfg.to_str().unwrap(),
+                    Some("orders"),
+                    ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
+                    ValidateTarget {
+                        depth,
+                        ..Default::default()
+                    },
+                )
+            };
+            let err = validate(ValidateDepth::Source).expect_err("nothing was read back");
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some(crate::error::codes::VALIDATE_UNVERIFIED.id),
+                "{mode}: {err:#}"
+            );
+            let text = std::fs::read_to_string(&report).unwrap();
+            assert!(
+                text.contains(
+                    "export 'orders': the delivery was not read back against the source: a stdout destination keeps nothing to read back; deliver to a local or cloud destination to have it read back"
+                ),
+                "{mode}: {text}"
+            );
+            validate(ValidateDepth::Full).expect("nothing to verify at the other depths");
+            validate(ValidateTarget::default().depth).expect("nothing to verify by default");
         }
     }
 
