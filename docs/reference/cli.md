@@ -596,7 +596,7 @@ Fidelity levels:
 
 Output includes: table existence, estimated row count, index analysis, tuning recommendation.
 
-`check` also asks the state the config uses (`RIVET_STATE_URL`, or the SQLite file beside the config) whether it answers. When `check` logged any `ERROR` line, it does not print `Looks good.` and exits non-zero with `RIVET_CLI_CHECK_REPORTED_ERRORS`.
+`check` also asks the state the config uses (`RIVET_STATE_URL`, or the SQLite file beside the config) whether it answers, and a state that does not answer stops it with that state's own coded error before any `Looks good.`: `RIVET_STATE_BACKEND_FAILED` for a PostgreSQL state that takes no connection (exit 2 when the cause is transient), `RIVET_STATE_FILE_CORRUPT` for a SQLite file that is not a database, `RIVET_STATE_NOT_WRITABLE` for a SQLite state whose directory does not exist (a `sqlite:` URL naming a missing directory), and `RIVET_STATE_URL_SCHEME_UNSUPPORTED` for another scheme. When `check` logged any other `ERROR` line, it does not print `Looks good.` and exits non-zero with `RIVET_CLI_CHECK_REPORTED_ERRORS`.
 
 ---
 
