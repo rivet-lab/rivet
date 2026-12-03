@@ -30,6 +30,7 @@ import yaml
 
 from . import core, gcp
 from . import property_no_silent_null as nsn
+from . import type_declared as tmd
 from . import type_edges as te
 from . import type_matrix as tm
 from .core import Ledger, SkipCause
@@ -137,13 +138,13 @@ def _json_of(kind: str, text: str):
     return v
 
 
-def read_bigquery(project: str, dataset: str, table: str, col: str, key: str = "id") -> dict[int, object]:
-    """The value of `col` by `key`, read from BigQuery as JSON text by the REST API (never rivet's own client)."""
+def read_bigquery(project: str, dataset: str, table: str, col: str, key: str = "id") -> tuple[str, dict[int, object]]:
+    """The column type BigQuery holds for `col` and its value by `key`, read as JSON text by the REST API (never rivet's own client)."""
     kinds = gcp.bq_rows(project, f"SELECT column_name, data_type FROM `{project}.{dataset}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{table}'")
     kind = next((r["data_type"] for r in kinds if r["column_name"].lower() == col.lower()), "")
     base = kind.split("<")[0].split("(")[0]
     rows = gcp.bq_rows(project, f"SELECT `{key}` AS id, `{col}` IS NULL AS n, TO_JSON_STRING(`{col}`) AS v FROM `{project}.{dataset}.{table}`")
-    return {int(r["id"]): None if r["n"] == "true" else _bq_value(kind, base, r["v"]) for r in rows}
+    return kind, {int(r["id"]): None if r["n"] == "true" else _bq_value(kind, base, r["v"]) for r in rows}
 
 
 def _bq_value(kind: str, base: str, text: str):
@@ -268,6 +269,10 @@ class Target:
         """The values of `col` the warehouse holds, by `key`."""
         raise NotImplementedError
 
+    def read_typed(self, table: str, col: str, key: str = "id") -> tuple[str, dict[int, object]]:
+        """The column type the warehouse holds, empty where it is not graded, and the values read."""
+        return "", self.read(table, col, key)
+
     def clean(self, tables: list[str], prefixes: list[str]) -> None:
         """Drop what the loads made."""
 
@@ -341,6 +346,10 @@ class BigQuery(Target):
 
     def read(self, table: str, col: str, key: str = "id") -> dict[int, object]:
         """Read by the REST API."""
+        return self.read_typed(table, col, key)[1]
+
+    def read_typed(self, table: str, col: str, key: str = "id") -> tuple[str, dict[int, object]]:
+        """The column type and the values, read by the REST API."""
         return read_bigquery(self.project, self.dataset, table, col, key)
 
     def clean(self, tables: list[str], prefixes: list[str]) -> None:
@@ -417,19 +426,35 @@ class Matrix:
         self.unmade: list[tuple[Column, str]] = []
         self.texts: dict[tuple[str, str], list[str | None] | None] = {}
         self.checked: dict[tuple[str, str, str], int] = {}
+        self.kinds: dict[tuple[str, str, str], set[str]] = {}
         self.splits: dict[tuple[str, str, str], set[str]] = {}
         self.lock = threading.Lock()
 
-    def config(self, chunk: Chunk, col: Column, ids: tuple[int, ...], name: str, dest: dict, load: dict | None = None) -> str:
-        """A rivet config for one export of `ids` of one column, with an optional load block."""
+    def config(self, chunk: Chunk, col: Column, ids: tuple[int, ...], name: str, dest: dict, load: dict | None = None, extra: dict | None = None) -> str:
+        """A rivet config for one export of `ids` of one column, with an optional load block and export keys that replace the column's."""
         fold = str.upper if self.engine == "oracle" else str
         query = f"SELECT id, {fold(col.name)} FROM {'dbo.' if self.engine == 'mssql' else ''}{chunk.table} WHERE id IN ({', '.join(map(str, ids))})"
         export = {"name": name, "table": self.collection(chunk)} if self.engine == "mongo" else {"name": name, "query": query}
+        keys = {**tmd.export_keys(col, fold, chunk.table), **(extra or {})}
+        if "table" in keys:
+            export = {"name": name}
         cfg = {"source": {"type": self.engine, "url_env": "RIVET_NSN_URL"},
-               "exports": [{**export, "mode": "full", "format": "parquet", "destination": dest}]}
+               "exports": [{**export, "mode": "full", "format": "parquet", "destination": dest, **keys}]}
         if load:
             cfg["load"] = {**load, "pk": [fold(self.key if k == "id" else k) for k in load["pk"]]}
         return yaml.safe_dump(cfg, sort_keys=False)
+
+    def staged(self, t: Target, prefix: str) -> dict:
+        """The export destination of `t` at `prefix`, which the run's cleanup deletes."""
+        with self.lock:
+            if prefix not in self.prefixes:
+                self.prefixes.append(prefix)
+        return t.stage(prefix)
+
+    @staticmethod
+    def atomic(u: Unit, key: str) -> bool:
+        """A unit read as one table, so no group of its ids can be narrowed: a Mongo collection, or a keyset table whose export has no id filter."""
+        return key == "_id" or u.col.declared == "keyset"
 
     def cwd(self, tag: str) -> Path:
         """A fresh working directory, so no two processes share a state file."""
@@ -468,6 +493,9 @@ class Matrix:
                 if k < 1 or k - 1 >= c.null_id:
                     raise HarnessError(f"{self.engine} seed refused `{st[:200]}`: exit {p.returncode}: {p.out.strip()[:300]}")
                 return max(k - 1, 0), next((x.strip() for x in p.out.splitlines() if x.strip() and "Using a password" not in x), f"exit {p.returncode}")[:200]
+        for st in (tmd.key_statements(self.engine, c.table, c.cols[0]) if c.cols[0].declared == "keyset" else []):
+            if not (p := nsn.sql(self.engine, self.url, st + ";")).ok:
+                raise HarnessError(f"{self.engine} keyset key refused `{st}`: exit {p.returncode}: {p.out.strip()[:300]}")
         return None
 
     def mask(self, c: Chunk, i: int, why: str) -> Chunk:
@@ -546,7 +574,7 @@ class Matrix:
             return {i: Got(rows[i].get(self.read_col or u.col.name)) if i in rows else Got(MISSING) for i in ids}
         v = stop_verdict(p, te.EXTRACT)
         budget[0] -= 1
-        if len(ids) == 1 or self.key == "_id" or budget[0] <= 0 or v.code == "CRASH":
+        if len(ids) == 1 or self.atomic(u, self.key) or budget[0] <= 0 or v.code == "CRASH":
             return {i: Got(refused=v) for i in ids}
         half = len(ids) // 2
         return {**self.extract(u, ids[:half], budget), **self.extract(u, ids[half:], budget)}
@@ -556,24 +584,26 @@ class Matrix:
         table = self.collection(u.chunk) if self.key == "_id" else f"tc_nsn_{self.run}_{next(self.n)}"
         prefix = f"{self.run}/{table}"
         d = self.cwd("l")
-        (d / "c.yaml").write_text(self.config(u.chunk, u.col, ids, table, t.stage(prefix), t.load_block()))
+        (d / "c.yaml").write_text(self.config(u.chunk, u.col, ids, table, self.staged(t, prefix), t.load_block()))
         env = {"RIVET_NSN_URL": self.url, **t.env()}
+        held = u.chunk.table if u.col.declared == "keyset" else table
         with self.lock:
-            self.tables.append(table)
-            self.prefixes.append(prefix)
+            self.tables.append(held)
         p = nsn.rivet(["run", "-c", str(d / "c.yaml")], env, d)
         if p.returncode != 0:
             return {i: Got(refused=stop_verdict(p, te.EXTRACT)) for i in ids}
         p = nsn.rivet(["load", "-c", str(d / "c.yaml")], env, d)
         if p.returncode == 0:
             try:
-                rows = t.read(table, self.read_col or u.col.name, self.key)
+                kind, rows = t.read_typed(held, self.read_col or u.col.name, self.key)
             except (OSError, RuntimeError, ValueError) as e:
                 raise Unreachable(f"the {t.name} read-back failed: {type(e).__name__}: {e}"[:300]) from e
+            with self.lock:
+                self.kinds.setdefault((u.chunk.table, u.col.name, t.name), set()).add(kind)
             return {i: Got(rows[i]) if i in rows else Got(MISSING) for i in ids}
         v = stop_verdict(p, te.LOAD)
         budget[0] -= 1
-        if len(ids) == 1 or self.key == "_id" or budget[0] <= 0 or v.code == "CRASH":
+        if len(ids) == 1 or self.atomic(u, self.key) or budget[0] <= 0 or v.code == "CRASH":
             return {i: Got(refused=v) for i in ids}
         half = len(ids) // 2
         return {**self.load(t, u, ids[:half], budget), **self.load(t, u, ids[half:], budget)}
@@ -588,7 +618,7 @@ class Matrix:
             rc = self.checked.get(key)
         if rc is None:
             d = self.cwd("k")
-            (d / "c.yaml").write_text(self.config(u.chunk, u.col, u.ids, "chk", t.stage(f"{self.run}/chk"), t.load_block()))
+            (d / "c.yaml").write_text(self.config(u.chunk, u.col, u.ids, "chk", self.staged(t, f"{self.run}/chk"), t.load_block()))
             p = nsn.rivet(["check", "-c", str(d / "c.yaml"), "--type-report", "--json"], {"RIVET_NSN_URL": self.url, **t.env()}, d)
             if nsn.stand_refused(p):
                 raise Unreachable(f"the stand refused `rivet check` {nsn.STAND_TRIES} times: exit {p.returncode}")
@@ -606,7 +636,7 @@ class Matrix:
             for i, g in got.items():
                 self.obs[(u.chunk.table, u.col.name, i, "duck")] = g
         deliverable = tuple(i for i in u.ids if got[i].refused is None)
-        for t in self.targets:
+        for t in (t for t in self.targets if not u.col.declared or t.name == "bigquery"):
             have = {i: got[i] for i in u.ids if got[i].refused is not None}
             if deliverable:
                 have |= self.load(t, u, deliverable, [BISECT_RUNS])
@@ -615,6 +645,32 @@ class Matrix:
                     self.obs[(u.chunk.table, u.col.name, i, t.name)] = g
             if t.split:
                 self.split(t, u, have)
+
+    def stored(self, chunks: list[Chunk]) -> tuple[list[Result], list[dict]]:
+        """The stored-cursor rows at BigQuery, over the first column declared json."""
+        found = next(((c, x) for c in chunks for x in c.cols if x.declared == "json"), None)
+        out: tuple[list[Result], list[dict]] = ([], [])
+        for t in (t for t in self.targets if found and t.name == "bigquery"):
+            try:
+                r, s = tmd.stored_cursor(self, t, *found)
+            except (Unreachable, OSError, RuntimeError) as e:
+                r, s = [Result(f"{self.engine}/stored-cursor->{t.name}", REFUSED, NOT_GRADED, str(e)[:300])], []
+            out = (out[0] + r, out[1] + s)
+        return out
+
+    def type_result(self, col: Column, kinds: set[str]) -> Result:
+        """The column type BigQuery holds against the ledger's: every load of the column must build it."""
+        want = tmd.accepted_type(self.engine, col)
+        ok = kinds == {want}
+        return Result(tm.cell_name(self.engine, col, "<column type>", "bigquery"), DELIVERED, "" if ok else nsn.WRONG,
+                      f"BigQuery column type {'|'.join(sorted(kinds))}, ledger {want}")
+
+    def row(self, c: Chunk, col: Column, lit: str, i: int, target: str, want: te.Verdict, got: te.Verdict, klass: str, read_back: str) -> dict:
+        """One line of the verdict table: source type, column type at the target, expected, read back, status."""
+        kinds = self.kinds.get((c.table, col.name, target), set())
+        return {"engine": self.engine, "native": col.label, "lit": lit, "id": i, "target": target, "ledger_type": tmd.accepted_type(self.engine, col) if target == "bigquery" else "",
+                "column_type": "|".join(sorted(kinds)), "expected": want.spelled(), "observed": tm.spell(got), "read_back": read_back, "klass": klass,
+                "status": "FAIL" if klass else "PASS"}
 
     def results(self, chunks: list[Chunk]) -> tuple[list[Result], list[dict]]:
         """Every observed cell graded against the ledger: Result rows for the ledger and the observed verdicts as JSON-able dicts."""
@@ -628,6 +684,10 @@ class Matrix:
                 for i, target in ((i, t) for i in ids for t in names):
                     g = self.obs.get((c.table, col.name, i, target))
                     if g is None:
+                        if col.declared and target in ("duck", "bigquery") and not (col.declared == "keyset" and i == c.null_id):
+                            lit = tm.lit_at(col, i, c)
+                            out.append(Result(tm.cell_name(self.engine, col, lit, target), REFUSED, NOT_GRADED, f"the {target} cell of a declared row was never observed"))
+                            seen.append(self.row(c, col, lit, i, target, tm.expected(col, i, c, target), te.Verdict(te.FORM, text="NOT_OBSERVED"), NOT_GRADED, "NOT_OBSERVED"))
                         continue
                     if (held := self.unheld.get((c.table, col.name, i))) is not None:
                         out.append(Result(tm.cell_name(self.engine, col, held[0], target), REFUSED, NOT_GRADED, f"the {self.engine} server does not hold the literal: {held[1]}"))
@@ -643,20 +703,28 @@ class Matrix:
                         got = te.Verdict(te.FORM, text="ROW_MISSING")
                     else:
                         got = tm.observe(self.engine, col, lit, g.value, want) if text is MISSING else tm.observe_server_text(text[i - 1], g.value)
+                    shown = got.spelled() if got.kind == te.REFUSE else spell_read_back(g)
                     k = tm.klass(want, got)
                     out.append(Result(tm.cell_name(self.engine, col, lit, target), REFUSED if got.kind == te.REFUSE else DELIVERED, k,
                                       f"expected {tm.spell(want)}, observed {tm.spell(got)}"))
-                    seen.append({"engine": self.engine, "native": col.native, "lit": lit, "id": i, "target": target, "expected": want.spelled(),
-                                 "observed": tm.spell(got), "klass": k})
+                    seen.append(self.row(c, col, lit, i, target, want, got, k, shown))
+                if "bigquery" in names and col.bq_type:
+                    kinds = self.kinds.get((c.table, col.name, "bigquery"), set())
+                    loaded = any((o := self.obs.get((c.table, col.name, i, "bigquery"))) is not None and o.refused is None for i in ids)
+                    if kinds or loaded:
+                        out.append(self.type_result(col, kinds) if kinds else Result(tm.cell_name(self.engine, col, "<column type>", "bigquery"), DELIVERED, NOT_GRADED,
+                                                                                    "BigQuery column type of a loaded column was never read"))
+                        seen.append(self.row(c, col, "<column type>", 0, "bigquery", te.Verdict(te.EXACT), te.Verdict(te.EXACT), out[-1].klass, "|".join(sorted(kinds)) or "NOT_READ"))
         for col, why in self.unmade:
             out += [Result(tm.cell_name(self.engine, col, lit, t), REFUSED, NOT_GRADED, f"the {self.engine} server does not create the type: {why}") for lit in col.lits for t in names]
         return out, seen
 
 
-def run_engine(engine: str, url: str, work: Path, targets: tuple[str, ...], progress=lambda s: None, only: str = "") -> tuple[list[Result], list[dict]]:
-    """Seed, observe and grade one engine at `targets`; drops its seed tables and every warehouse object after."""
+def run_engine(engine: str, url: str, work: Path, targets: tuple[str, ...], progress=lambda s: None, only: str = "", declared: bool = False,
+               verdicts: Path | None = None) -> tuple[list[Result], list[dict]]:
+    """Seed, observe and grade one engine at `targets`, writing its verdict table to `verdicts` before it drops its seed tables and every warehouse object."""
     m = Matrix(engine, url, work, targets)
-    chunks = [Chunk(c.table, tuple(x for x in c.cols if only.lower() in x.native.lower())) for c in tm.chunks(engine)]
+    chunks = [Chunk(c.table, tuple(x for x in c.cols if only.lower() in x.label.lower())) for c in [*tm.chunks(engine), *(tmd.chunks(engine) if declared else [])]]
     chunks = [c for c in chunks if c.cols]
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -680,7 +748,10 @@ def run_engine(engine: str, url: str, work: Path, targets: tuple[str, ...], prog
         with cf.ThreadPoolExecutor(WORKERS) as ex:
             list(ex.map(one, [u for c in chunks for u in tm.units(c)]))
         results, seen = m.results(chunks)
-        return results + errors, seen
+        more, rows = m.stored(chunks)
+        if verdicts:
+            tmd.write_verdicts(verdicts, seen + rows)
+        return results + more + errors, seen + rows
     except Unreachable as e:
         return [Result(f"{engine}/*/matrix", REFUSED, NOT_GRADED, str(e)[:300])], []
     except HarnessError as e:
@@ -700,17 +771,27 @@ def work_dir(name: str) -> Path:
     return Path(os.environ.get("RIVET_ORACLE_WORK") or tempfile.gettempdir()) / name
 
 
+def verdict_path(scenario: str, engine: str) -> Path:
+    """Where a lane leaves the verdict table of one engine."""
+    return work_dir(scenario) / "verdicts" / f"{engine}.json"
+
+
+def spell_read_back(g: Got) -> str:
+    """What a reader returned for a cell, as the verdict table shows it."""
+    return "ROW_MISSING" if g.value is MISSING else te.canon(g.value)
+
+
 def record_lane(led: Ledger, scenario: str, targets: tuple[str, ...], what: str) -> None:
-    """Run every engine of the stand at `targets` and write its results to the ledger."""
+    """Run every engine of the stand at `targets` and write its results to the ledger, its verdict table to `verdict_path`."""
     for engine in nsn.axes()["engines"]:
         if engine not in nsn.STAND:
             continue
         try:
-            results, _ = run_engine(engine, nsn.STAND[engine], work_dir(scenario) / engine, targets, led.phase)
+            results, _ = run_engine(engine, nsn.STAND[engine], work_dir(scenario) / engine, targets, led.phase, "", scenario == CLOUD_SCENARIO, verdict_path(scenario, engine))
         except Exception as e:
             led.failed(engine, "-", scenario, "-", f"{scenario}[{engine}]: the matrix raised", f"{type(e).__name__}: {e}"[:600])
             continue
-        nsn.record(led, engine, results, scenario=scenario, target=CH_URL if scenario == SCENARIO else "cloud", what=what,
+        nsn.record(led, engine, results, scenario=scenario, target=CH_URL if scenario == SCENARIO else "cloud", what=f"{what}, verdict table {verdict_path(scenario, engine)}",
                    cause=SkipCause.REDUCED if engine == "mongo" else SkipCause.ENV)
 
 
@@ -844,7 +925,163 @@ def self_test() -> None:
     ms.targets = [ClickHouse()]
     ms.splits, ms.obs = {key: {"RIVET_X"}}, {}
     assert [(r.cell, r.klass) for r in ms.results([ch_])[0]] == [("mssql/NUMBER(5)->none/load-clickhouse", nsn.SPLIT)], "a refusal `rivet check` let through is a split"
+    self_test_verdicts()
     print(f"no_silent_null_load self-test ok: targets {load_targets()}")
+
+
+def self_test_declared_cells(jcol: Column, kcol: Column) -> None:
+    """Grade a declared row that was never loaded or never typed, a keyset table that is never bisected, and every staged prefix that is cleaned."""
+    from unittest import mock
+
+    m = Matrix("postgres", "u", Path("/nonexistent"), ("bigquery",))
+    ch_ = Chunk("pm_tmd", (jcol,))
+    full = {("pm_tmd", "d000", i, t): Got('{"a": 1}' if i == 1 else None) for i in (1, ch_.null_id) for t in ("duck", "bigquery")}
+    m.obs, m.kinds = dict(full), {("pm_tmd", "d000", "bigquery"): {"JSON"}}
+    assert not [r for r in m.results([ch_])[0] if r.klass], "a loaded and typed declared column grades clean"
+    m.obs, m.kinds = {k: v for k, v in full.items() if k[3] == "duck"}, {}
+    rs, seen = m.results([ch_])
+    assert [r.klass for r in rs if r.cell.endswith("->bigquery")] == [NOT_GRADED] * 2 and {x["status"] for x in seen if x["target"] == "bigquery"} == {"FAIL"}, "a declared row never observed at BigQuery is not graded"
+    m.obs, m.kinds = dict(full), {}
+    rs, _ = m.results([ch_])
+    assert [r.klass for r in rs if "<column type>" in r.cell] == [NOT_GRADED], "a loaded column whose BigQuery type was never read is not graded"
+    mm = Matrix("postgres", "u", Path("/nonexistent"), ("bigquery", "snowflake"))
+    plain = Column("c001", "TEXT", "Utf8", "text", None, ("'a'",), (te.Edge("'a'"),), te.Edge("NULL"), "STRING")
+    loaded: list[tuple[str, str]] = []
+
+    def fake_load(t, u, ids, budget):
+        loaded.append((t.name, u.col.name))
+        return {i: Got(None) for i in ids}
+
+    with mock.patch.object(mm, "extract", lambda u, ids, budget: {i: Got(None) for i in ids}), mock.patch.object(mm, "load", fake_load):
+        mm.unit(Unit(Chunk("pm_tmd", (jcol,)), jcol, (1,), False))
+        mm.unit(Unit(Chunk("pm_tm0", (plain,)), plain, (1,), False))
+    assert sorted(loaded) == [("bigquery", "c001"), ("bigquery", "d000"), ("snowflake", "c001")], loaded
+    assert ("pm_tmd", "d000", 1, "bigquery") in mm.obs, "a declared row is loaded and observed at BigQuery"
+    runs: dict[str, int] = {}
+
+    def fake(args, env, cwd):
+        runs[args[0]] = runs.get(args[0], 0) + 1
+        return nsn._proc(0 if args[0] == "run" else 1, "" if args[0] == "run" else "error: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE] x")
+
+    with tempfile.TemporaryDirectory() as td, mock.patch.object(nsn, "rivet", fake):
+        for col, key in ((kcol, "keyset"), (plain, "plain")):
+            ml = Matrix("postgres", "u", Path(td) / key, ("bigquery",))
+            ml.work.mkdir()
+            t = ml.targets[0]
+            t.project, t.dataset, t.location, t.bucket = "p", "d", "US", "b"
+            runs.clear()
+            got = ml.load(t, Unit(Chunk("t", (col,)), col, (1, 2, 3, 4), False), (1, 2, 3, 4), [BISECT_RUNS])
+            assert set(got) == {1, 2, 3, 4} and all(g.refused is not None for g in got.values()), key
+            assert (runs["load"] == 1) == (key == "keyset"), f"a keyset table is one load that refuses every id of it, a plain unit bisects: {key} {runs}"
+            assert ml.prefixes and all(p.startswith(ml.run) for p in ml.prefixes), "every staged prefix is recorded for cleanup"
+        for col, key in ((kcol, "keyset"), (plain, "plain")):
+            runs.clear()
+            ml = Matrix("postgres", "u", Path(td) / f"x{key}", ("bigquery",))
+            ml.work.mkdir()
+            with mock.patch.object(nsn, "rivet", lambda args, env, cwd: (runs.update({args[0]: runs.get(args[0], 0) + 1}), nsn._proc(1, "error: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE] x"))[1]):
+                ml.extract(Unit(Chunk("t", (col,)), col, (1, 2, 3, 4), False), (1, 2, 3, 4), [BISECT_RUNS])
+            assert (runs["run"] == 1) == (key == "keyset"), f"an export of a keyset table is one run, a plain unit bisects: {key} {runs}"
+    with tempfile.TemporaryDirectory() as td, mock.patch.object(nsn, "rivet", lambda args, env, cwd: nsn._proc(0, "")):
+        ml = Matrix("postgres", "u", Path(td) / "typed", ("bigquery",))
+        ml.work.mkdir()
+        t = ml.targets[0]
+        t.project, t.dataset, t.location, t.bucket = "p", "d", "US", "b"
+        read: list[str] = []
+        with mock.patch.object(t, "read_typed", lambda table, col, key="id": (read.append(table), ("STRING", {1: "a"}))[1]):
+            assert ml.load(t, Unit(Chunk("pm_tm0", (plain,)), plain, (1,), False), (1,), [BISECT_RUNS])[1].value == "a"
+            assert ml.load(t, Unit(Chunk("pm_tmk", (kcol,)), kcol, (1,), False), (1,), [BISECT_RUNS])[1].value == "a"
+        assert read[0].startswith("tc_nsn_") and read[1] == "pm_tmk", f"a keyset unit is read from its source table, any other from the table of its load: {read}"
+        assert ml.kinds == {("pm_tm0", "c001", "bigquery"): {"STRING"}, ("pm_tmk", "d001", "bigquery"): {"STRING"}}, "the column type a load read is recorded"
+        spied: list[str] = []
+        real_stage = t.stage
+        with mock.patch.object(t, "stage", lambda p: (spied.append(p), real_stage(p))[1]):
+            refused = {1: Got(refused=te.Verdict(te.REFUSE, code="RIVET_X", stage=te.LOAD))}
+            for c in (plain, kcol):
+                ml.split(t, Unit(Chunk("pm_tm0", (c,)), c, (1,), False), refused)
+        assert spied and set(spied) <= set(ml.prefixes) and ml.prefixes.count(f"{ml.run}/chk") == 1, f"the check's stage is cleaned, once: {spied} {ml.prefixes}"
+
+
+def self_test_verdicts() -> None:
+    """Grade the verdict table: a column type off the ledger is red, a row names source type, column type, read-back and status, and the declared rows hold."""
+    from unittest import mock
+
+    for engine in ("postgres", "mysql", "mssql", "oracle"):
+        assert tmd.chunks(engine) and all(c.declared for c in tmd.chunks(engine)[0].cols), engine
+    assert [{c.declared for c in k.cols} for k in tmd.chunks("postgres")] == [{"json"}, {"keyset"}, {"keyset"}] and tmd.chunks("mongo") == []
+    assert tmd.accepted_type("postgres", tmd.chunks("postgres")[0].cols[0]) == "JSON" and tmd.accepted_type("postgres", Column("c", "JSONB[]", "", "", None, (), (), te.Edge("NULL"), "ARRAY<STRUCT<item STRING>>")) == "ARRAY<STRUCT<item JSON>>"
+    wire = [c for c in tmd.chunks("postgres")[0].cols if c.whole]
+    assert len(wire) == len(tmd.NEVER_JSON) and all(c.whole.code == tmd.WIRE_CODE and c.declared == "json" for c in wire), "a json override over a never-JSON type is a whole-column refusal"
+    col = Column("c001", "NUMBER(5)", "Int64", "int", None, ("1",), (te.Edge("1"),), te.Edge("NULL"), "INT64")
+    ch_ = Chunk("pm_tm0", (col,))
+    m = Matrix("mssql", "u", Path("/nonexistent"), ("bigquery",))
+    m.obs = {("pm_tm0", "c001", 1, "bigquery"): Got(1), ("pm_tm0", "c001", 2, "bigquery"): Got(None)}
+    for kinds, klass_, status in (({"INT64"}, "", "PASS"), ({"STRING"}, nsn.WRONG, "FAIL"), ({"INT64", "NUMERIC"}, nsn.WRONG, "FAIL")):
+        m.kinds = {("pm_tm0", "c001", "bigquery"): kinds}
+        rs, seen = m.results([ch_])
+        assert [r.klass for r in rs] == ["", "", klass_] and [x["status"] for x in seen] == ["PASS", "PASS", status], (kinds, rs)
+        assert seen[0]["read_back"] == "1" and seen[0]["ledger_type"] == "INT64" and seen[-1]["column_type"] == "|".join(sorted(kinds)), seen
+    jcol = tm.column_of("postgres", "d000", {"native_type": "TEXT", "delivery": "Utf8", "bigquery": {"type": "JSON"}, "sample": ["'{\"a\": 1}'"]}, "json")
+    assert tm.observe("postgres", jcol, "'{\"a\": 1}'", '{"a":1}', te.EXACT_V) == te.Verdict(te.EXACT), "a JSON column reads back as the same JSON value, not the same bytes"
+    assert tm.observe("postgres", jcol, "'{\"a\": 1}'", '{"a":2}', te.EXACT_V).kind == te.FORM and tm.observe("postgres", jcol, "'{\"a\": 1}'", "not json", te.EXACT_V).kind == te.FORM
+    dest = {"type": "local", "path": "o"}
+    assert yaml.safe_load(m.config(Chunk("t", (jcol,)), jcol, (1,), "t", dest))["exports"][0]["columns"] == {"d000": "json"}
+    kcol = tm.column_of("postgres", "d001", tmd.KEYSET_ROWS["postgres"], "keyset")
+    ex = yaml.safe_load(m.config(Chunk("t", (kcol,)), kcol, (1,), "t", dest))["exports"][0]
+    assert (ex["mode"], ex["chunk_by_key"], ex["chunk_size"], ex["table"], "query" in ex) == ("chunked", "d001", tmd.KEYSET_PAGE, "t", False) and len(tm.units(Chunk("t", (kcol,)))) == 1, ex
+    t = m.targets[0]
+    t.project, t.dataset, t.location, t.bucket = "p", "d", "US", "b"
+    code = {"a": "", "b": "RIVET_STATE_CURSOR_DESTINATION_MISMATCH", "c": "RIVET_STATE_CURSOR_OWNER_MISMATCH"}
+
+    def stored(refuse, left=(), said=None, listing=None, writes=None):
+        def fake(args, env, cwd):
+            conf = Path(args[args.index("-c") + 1])
+            tag = conf.stem
+            rc = refuse(tag, args[0])
+            for name, body in {("a", "run"): (("part-0.parquet", "first"), ("_SUCCESS", "")), **(writes or {})}.get((tag, args[0]), ()):
+                out = Path(yaml.safe_load(conf.read_text())["exports"][0]["destination"]["path"])
+                out.mkdir(exist_ok=True)
+                if body is None:
+                    (out / name).unlink()
+                else:
+                    (out / name).write_text(body)
+            return nsn._proc(rc, f"error: [{said or code[tag]}] x" if rc else "")
+        asked = []
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(nsn, "rivet", fake), mock.patch.object(gcp, "gcs_list", listing or (lambda b, p: [p + x for x in left])):
+            mm = Matrix("mssql", "u", Path(td), ("bigquery",))
+            mm.targets[0].project, mm.targets[0].dataset, mm.targets[0].location, mm.targets[0].bucket = "p", "d", "US", "b"
+            real_stage = mm.targets[0].stage
+            with mock.patch.object(mm.targets[0], "stage", lambda p: (asked.append(p), real_stage(p))[1]):
+                out = mm.stored([Chunk("pm_tmd", (jcol,))]) if listing else tmd.stored_cursor(mm, mm.targets[0], Chunk("pm_tmd", (jcol,)), jcol)
+            assert set(asked) <= set(mm.prefixes) and (asked or out[0][0].klass == NOT_GRADED), f"every prefix a config stages is one the run deletes: {asked} {mm.prefixes}"
+            return out
+    rs, seen = stored(lambda tag, cmd: 0 if tag == "a" else 5)
+    assert [(r.cell.split("[")[1].split("]")[0], r.klass) for r in rs] == [("destination", ""), ("column", "")] and [x["status"] for x in seen] == ["PASS", "PASS"], rs
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" or (tag == "b" and cmd == "check") else 5)
+    assert [r.klass for r in rs] == [nsn.SPLIT, ""], "a check that passes the cursor run refuses is a split"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 1 if cmd == "plan" else 5)
+    assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "a refusal with another exit is not the coded one"
+    rs, _ = stored(lambda tag, cmd: 1 if tag == "a" and cmd == "run" else 0)
+    assert [r.klass for r in rs] == [NOT_GRADED], "a first run that stored no cursor grades nothing"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, left=("part-0.parquet",))
+    assert [r.klass for r in rs] == [nsn.WRONG, ""] and "at gs://b/" in rs[0].detail, "an object the refused export left at its stage is red for the drift that stages there, which the row names"
+    for name, body in (("part-1.parquet", "refused"), ("part-0.parquet", "rewritten"), ("_SUCCESS", None)):
+        rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, writes={("c", "run"): ((name, body),)})
+        assert [r.klass for r in rs] == ["", nsn.WRONG] and name in rs[1].detail and "/out" in rs[1].detail, (name, "a local destination the column drift added to, rewrote or emptied is red", rs)
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, writes={("c", "doctor"): ((tmd.PROBE, "ok"),)})
+    assert [r.klass for r in rs] == ["", ""], "the doctor's probe object is not the export's"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, left=(tmd.PROBE,))
+    assert [r.klass for r in rs] == ["", ""], "the doctor's probe object is the one thing a refused export may leave"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, listing=mock.Mock(side_effect=RuntimeError("gcs: list refused")))
+    assert [r.klass for r in rs] == [NOT_GRADED], "a stage that cannot be listed grades nothing"
+    rs, _ = stored(lambda tag, cmd: 0 if tag == "a" else 5, said="RIVET_SOME_OTHER_CODE")
+    assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "exit 5 with another code is not the coded refusal"
+    rs, _ = stored(lambda tag, cmd: 1 if tag == "a" and cmd == "check" else 0 if tag == "a" else 5)
+    assert [r.klass for r in rs] == [nsn.WRONG, nsn.WRONG], "a failing check of the config that wrote the cursor is graded"
+    self_test_declared_cells(jcol, kcol)
+    with tempfile.TemporaryDirectory() as td:
+        tmd.write_verdicts(Path(td) / "v" / "postgres.json", seen)
+        assert json.loads((Path(td) / "v" / "postgres.json").read_text()) == seen
+    print("no_silent_null_load verdict table self-test ok")
 
 
 def main() -> int:
@@ -859,6 +1096,8 @@ def main() -> int:
     ap.add_argument("--only", default="", help="only the columns whose native type contains this text")
     ap.add_argument("--work", default=str(Path(tempfile.gettempdir()) / "no_silent_null_load"))
     ap.add_argument("--observe", default="", help="write every cell's observed verdict to this JSON file")
+    ap.add_argument("--declared", action="store_true", help="add the declared rows: a json override, a keyset key before year 1, a stored cursor")
+    ap.add_argument("--verdicts", default="", help="write each engine's verdict table to DIR/<engine>.json before its objects are dropped")
     ns = ap.parse_args()
     if ns.self_test:
         tm.self_test()
@@ -869,7 +1108,8 @@ def main() -> int:
     targets = tuple(ns.targets.split(","))
     results, seen = [], []
     for engine in ns.engines.split(","):
-        r, s = run_engine(engine, urls[engine], Path(ns.work) / engine, targets, lambda m: print(m, flush=True), ns.only)
+        r, s = run_engine(engine, urls[engine], Path(ns.work) / engine, targets, lambda m: print(m, flush=True), ns.only, ns.declared,
+                          Path(ns.verdicts) / f"{engine}.json" if ns.verdicts else None)
         results += r
         seen += s
         print("\n".join(nsn.known_red_lines(engine, r, SCENARIO)))
