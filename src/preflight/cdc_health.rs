@@ -884,6 +884,12 @@ mod tests {
                 .as_deref()
                 .is_some_and(|h| h.contains("upgrade to MongoDB 6.0+"))
         );
+        let hint = v[1].hint.as_deref().unwrap_or_default();
+        assert!(
+            !hint.contains("post-image"),
+            "below 6.0 no post-image is promised: {hint}"
+        );
+        assert!(hint.contains("delete pre-images"), "{hint}");
     }
 
     /// `collect` is the doctor's CDC entry point.

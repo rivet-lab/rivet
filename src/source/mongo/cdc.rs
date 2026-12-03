@@ -616,7 +616,7 @@ impl MongoCdcCapability {
                  with RIVET_SOURCE_CDC_TRUNCATED)"
             )
         } else {
-            "current-state (UpdateLookup) — update post-images are current-state \
+            "current-state (UpdateLookup) — update documents are current-state lookups \
              (not point-in-time) and deletes carry _id only; an update whose document \
              is gone carries a NULL `document` and a delete in the same run supersedes \
              it (a delete in a later run leaves (_id, NULL) until the next run; a \
@@ -1615,6 +1615,15 @@ mod vanished_document_tests {
                     && tier.contains("RIVET_SOURCE_CDC_TRUNCATED"),
                 "{major}.x: {tier}"
             );
+            if major < 6 {
+                assert!(
+                    !tier.contains("post-image")
+                        && tier.contains("upgrade to 6.0+ for DELETE pre-images"),
+                    "{major}.x: below 6.0 no post-image is promised: {tier}"
+                );
+            } else {
+                assert!(tier.contains("DELETE pre-images"), "{major}.x: {tier}");
+            }
         }
     }
 }
