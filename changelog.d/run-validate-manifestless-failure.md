@@ -11,7 +11,12 @@
   with nothing new exited 0 with no verdict while `rivet validate` failed the same prefix: a part removed or renamed
   after delivery, a `_SUCCESS` without its manifest, an unreadable manifest. **Now** a finished run that wrote no part
   prints `validated: FAIL`, records `validated = 0` and exits as above; where the prefix passes or holds nothing it
-  records no verdict, and an empty source still exits 0. A scheduled incremental job whose consumer moves or deletes
+  records no verdict, and an empty source still exits 0. With `skip_empty: false` (the default) the run writes its own
+  manifest before the check, so a missing or unreadable `manifest.json` alone is repaired by that write and the run
+  exits 0. A scheduled job with nothing new keeps exiting 3 (1 when the prefix could not be read) until the prefix is
+  fixed. A run that writes rows exits 0 and brings back no lost part: with `skip_empty: false` the next run with nothing
+  new fails again, with `skip_empty: true` later runs and `rivet validate` pass although an earlier run's part is still
+  missing. A scheduled incremental job whose consumer moves or deletes
   delivered parts and leaves the manifests will exit 3 on every run (`RIVET_VERIFY_PART_MISSING`), as `rivet validate`
   already did. **What to do:** put the parts back; or, if they are consumed for good, remove them together with
   `manifest.json`, every `manifest-<run_id>.json` and `_SUCCESS` (what `load.cleanup_source: true` does), after which
