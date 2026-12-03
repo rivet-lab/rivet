@@ -15,7 +15,7 @@
   its anchor; this change does not touch that path.
   **`--resume` after a failed `--validate`** is no longer refused as complete
   (`RIVET_DEST_ALREADY_COMPLETE` needs `_SUCCESS`). Without `chunk_checkpoint: true` `--resume` has no
-  effect (the run warns so): it extracts the whole export again beside the failed run's parts and,
+  effect (the run warns so): it runs as a plain run, beside the failed run's parts, and,
   without `--validate`, exits 0 and writes `_SUCCESS` with nothing verified, in a prefix that then
   holds both runs' parts and `success` manifests while `manifest.json` describes only the new run, as
   a plain re-run after a failed verdict already did. With `chunk_checkpoint: true` a range-chunked
