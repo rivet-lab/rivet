@@ -14,13 +14,14 @@
   written, so a CDC snapshot leg that fails it still leaves the marker, and a first run still releases
   its anchor; this change does not touch that path.
   **`--resume` after a failed `--validate`** is no longer refused as complete
-  (`RIVET_DEST_ALREADY_COMPLETE` needs `_SUCCESS`). Without `chunk_checkpoint: true` `--resume` has no
-  effect (the run warns so): it runs as a plain run, beside the failed run's parts, and,
-  without `--validate`, exits 0 and writes `_SUCCESS` with nothing verified, in a prefix that then
-  holds both runs' parts and `success` manifests while `manifest.json` describes only the new run, as
-  a plain re-run after a failed verdict already did. With `chunk_checkpoint: true` a range-chunked
-  export has nothing to resume and stops (`RIVET_CLI_OPTION_UNSUPPORTED`, run without `--resume`),
-  and a keyset export continues from its checkpoint.
+  (`RIVET_DEST_ALREADY_COMPLETE` needs `_SUCCESS`). `--resume` acts only on a range-chunked export
+  with `chunk_checkpoint: true`: that one has nothing to resume and stops
+  (`RIVET_CLI_OPTION_UNSUPPORTED`, run without `--resume`). On any other export, a keyset one with
+  `chunk_checkpoint: true` included (sequential or parallel), it has no effect (the run warns so):
+  it runs as a plain run, beside the failed run's parts, and, without `--validate`, exits 0 and
+  writes `_SUCCESS` with nothing verified, in a prefix that then holds both runs' parts and `success`
+  manifests while `manifest.json` describes only the new run, as a plain re-run after a failed
+  verdict already did.
   **What to do:** fix what the verdict names. A CDC table whose snapshot an earlier version left after
   a failed `--validate` stays as it is, and moving the snapshot's files out is not enough: 0.31.x and
   earlier exited 0 there and recorded the snapshot as done in the state DB, so the next run delivers

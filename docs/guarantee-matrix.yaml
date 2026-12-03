@@ -169,7 +169,7 @@ guarantees:
   - id: resume_without_a_checkpoint_exits_non_zero
     stated:
       - file: docs/reference/cli.md
-        sentence: "Resume an in-progress chunked export. Exits non-zero with an actionable message if no in-progress checkpoint exists"
+        sentence: "Such an export with no in-progress checkpoint exits non-zero with an actionable message"
     held_by:
       all: { gap: "the cells that pass --resume to an export with no checkpoint assert the warning text (`resume-no-checkpoint`); none asserts the exit status" }
   - id: force_overrides_the_success_gate_on_resume
