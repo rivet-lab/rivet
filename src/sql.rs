@@ -215,6 +215,24 @@ pub(crate) fn aggregate_sql(
     }
 }
 
+/// `SELECT COUNT(*)` over at most `cap` rows of `table_ident`: the read stops at `cap`, so its cost never grows with the table.
+pub(crate) fn bounded_count_sql(source_type: SourceType, table_ident: &str, cap: usize) -> String {
+    let alias = derived(source_type, "_rivet_bounded");
+    let inner = match source_type {
+        SourceType::Mssql => format!("SELECT TOP ({cap}) 1 AS one FROM {table_ident}"),
+        SourceType::Postgres | SourceType::Mysql => {
+            format!("SELECT 1 AS one FROM {table_ident} LIMIT {cap}")
+        }
+        SourceType::Oracle => {
+            format!("SELECT 1 AS one FROM {table_ident} FETCH FIRST {cap} ROWS ONLY")
+        }
+        SourceType::Mongo => unreachable!(
+            "bounded_count_sql: MongoDB has no SQL (chunked mode is rejected for Mongo)"
+        ),
+    };
+    format!("SELECT COUNT(*) FROM ({inner}) {alias}")
+}
+
 /// Presence probe for NULL chunk keys: one row iff `<col>` has any NULL. Replaces
 /// the old `COUNT(*) - COUNT(col)` full count in `bail_if_null_keyed` — the DB
 /// stops at the first NULL, and for a NOT NULL column the planner returns nothing
@@ -1136,6 +1154,27 @@ mod tests {
         );
     }
 
+    /// The bounded count reads at most `cap` rows on every dialect.
+    #[test]
+    fn bounded_count_sql_stops_at_the_cap_on_every_dialect() {
+        assert_eq!(
+            bounded_count_sql(SourceType::Postgres, "public.t", 6),
+            "SELECT COUNT(*) FROM (SELECT 1 AS one FROM public.t LIMIT 6) AS _rivet_bounded"
+        );
+        assert_eq!(
+            bounded_count_sql(SourceType::Mysql, "t", 6),
+            "SELECT COUNT(*) FROM (SELECT 1 AS one FROM t LIMIT 6) AS _rivet_bounded"
+        );
+        assert_eq!(
+            bounded_count_sql(SourceType::Mssql, "dbo.t", 6),
+            "SELECT COUNT(*) FROM (SELECT TOP (6) 1 AS one FROM dbo.t) AS _rivet_bounded"
+        );
+        assert_eq!(
+            bounded_count_sql(SourceType::Oracle, "t", 6),
+            "SELECT COUNT(*) FROM (SELECT 1 AS one FROM t FETCH FIRST 6 ROWS ONLY) \"_rivet_bounded\""
+        );
+    }
+
     #[test]
     fn null_key_probe_sql_is_a_presence_probe_not_a_count() {
         // Bare table / simple projection → probe the table directly (PG `LIMIT 1`).
@@ -1480,6 +1519,7 @@ mod tests {
         for engine in SQL_ENGINES {
             let _ = aggregate_sql(engine, "min", "id", query);
             let _ = null_key_probe_sql(engine, "id", query);
+            let _ = bounded_count_sql(engine, query, 6);
         }
     }
 

@@ -39,6 +39,11 @@ fn enum_types() -> (Type, Type) {
     (e, arr)
 }
 
+/// An extension type with no Arrow mapping, named `name`.
+fn extension(name: &str, oid: u32) -> Type {
+    Type::new(name.into(), oid, Kind::Simple, "public".into())
+}
+
 /// One row per native type the PostgreSQL mapper decides on, with the override pairs the table reads.
 fn table() -> Vec<Case> {
     let (e, earr) = enum_types();
@@ -182,32 +187,32 @@ fn table() -> Vec<Case> {
         case(
             "money (unmapped)",
             of(&Type::MONEY),
-            "unsupported(money) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(money) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "inet (unmapped)",
             of(&Type::INET),
-            "unsupported(inet) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(inet) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "cidr (unmapped)",
             of(&Type::CIDR),
-            "unsupported(cidr) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(cidr) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "timetz (unmapped)",
             of(&Type::TIMETZ),
-            "unsupported(timetz) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(timetz) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "macaddr (unmapped)",
             of(&Type::MACADDR),
-            "unsupported(macaddr) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(macaddr) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "macaddr8 (unmapped)",
             of(&Type::MACADDR8),
-            "unsupported(macaddr8) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(macaddr8) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "bit (unmapped)",
@@ -227,57 +232,57 @@ fn table() -> Vec<Case> {
         case(
             "ts vector (unmapped)",
             of(&Type::TS_VECTOR),
-            "unsupported(tsvector) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(tsvector) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "tsquery (unmapped)",
             of(&Type::TSQUERY),
-            "unsupported(tsquery) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(tsquery) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "point (unmapped)",
             of(&Type::POINT),
-            "unsupported(point) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(point) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "line (unmapped)",
             of(&Type::LINE),
-            "unsupported(line) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(line) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "lseg (unmapped)",
             of(&Type::LSEG),
-            "unsupported(lseg) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(lseg) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "box (unmapped)",
             of(&Type::BOX),
-            "unsupported(box) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(box) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "path (unmapped)",
             of(&Type::PATH),
-            "unsupported(path) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(path) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "polygon (unmapped)",
             of(&Type::POLYGON),
-            "unsupported(polygon) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(polygon) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "circle (unmapped)",
             of(&Type::CIRCLE),
-            "unsupported(circle) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(circle) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "int4 range (unmapped)",
             of(&Type::INT4_RANGE),
-            "unsupported(int4range) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(int4range) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "int8 range (unmapped)",
             of(&Type::INT8_RANGE),
-            "unsupported(int8range) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(int8range) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "num range (unmapped)",
@@ -287,7 +292,7 @@ fn table() -> Vec<Case> {
         case(
             "date range (unmapped)",
             of(&Type::DATE_RANGE),
-            "unsupported(daterange) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(daterange) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "ts range (unmapped)",
@@ -332,12 +337,12 @@ fn table() -> Vec<Case> {
         case(
             "pg lsn (unmapped)",
             of(&Type::PG_LSN),
-            "unsupported(pg_lsn) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(pg_lsn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "tid (unmapped)",
             of(&Type::TID),
-            "unsupported(tid) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(tid) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "unknown (unmapped)",
@@ -347,7 +352,122 @@ fn table() -> Vec<Case> {
         case(
             "composite rivet_pair",
             of(&composite),
-            "unsupported(rivet_pair) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(rivet_pair) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "jsonpath (unmapped)",
+            of(&Type::JSONPATH),
+            "unsupported(jsonpath) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+        ),
+        case(
+            "aclitem (unmapped)",
+            of(&Type::ACLITEM),
+            "unsupported(aclitem) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_node_tree (unmapped)",
+            of(&Type::PG_NODE_TREE),
+            "unsupported(pg_node_tree) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "hstore (extension)",
+            of(&extension("hstore", 90_101)),
+            "unsupported(hstore) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "geometry (extension)",
+            of(&extension("geometry", 90_102)),
+            "unsupported(geometry) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "geography (extension)",
+            of(&extension("geography", 90_103)),
+            "unsupported(geography) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "cube (unmapped)",
+            of(&extension("cube", 90104)),
+            "unsupported(cube) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "isbn (unmapped)",
+            of(&extension("isbn", 90105)),
+            "unsupported(isbn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "isbn13 (unmapped)",
+            of(&extension("isbn13", 90106)),
+            "unsupported(isbn13) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "issn (unmapped)",
+            of(&extension("issn", 90107)),
+            "unsupported(issn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "ismn (unmapped)",
+            of(&extension("ismn", 90108)),
+            "unsupported(ismn) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "ean13 (unmapped)",
+            of(&extension("ean13", 90109)),
+            "unsupported(ean13) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "box2d (unmapped)",
+            of(&extension("box2d", 90110)),
+            "unsupported(box2d) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "box3d (unmapped)",
+            of(&extension("box3d", 90111)),
+            "unsupported(box3d) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "raster (unmapped)",
+            of(&extension("raster", 90112)),
+            "unsupported(raster) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "sparsevec (unmapped)",
+            of(&extension("sparsevec", 90113)),
+            "unsupported(sparsevec) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "gtsvector (unmapped)",
+            of(&extension("gtsvector", 90114)),
+            "unsupported(gtsvector) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_mcv_list (unmapped)",
+            of(&extension("pg_mcv_list", 90115)),
+            "unsupported(pg_mcv_list) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_brin_bloom_summary (unmapped)",
+            of(&extension("pg_brin_bloom_summary", 90116)),
+            "unsupported(pg_brin_bloom_summary) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_brin_minmax_multi_summary (unmapped)",
+            of(&extension("pg_brin_minmax_multi_summary", 90117)),
+            "unsupported(pg_brin_minmax_multi_summary) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "record (unmapped)",
+            of(&Type::RECORD),
+            "unsupported(record) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "txid_snapshot (unmapped)",
+            of(&Type::TXID_SNAPSHOT),
+            "unsupported(txid_snapshot) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
+        ),
+        case(
+            "pg_snapshot (unmapped)",
+            of(&Type::PG_SNAPSHOT),
+            "unsupported(pg_snapshot) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "bool[]",

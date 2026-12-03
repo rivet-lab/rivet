@@ -436,6 +436,18 @@ seeds:
       sqlite-state:
         switch: setup-green-over-dead-state-sqlite
         cells: ["lib:a_sqlite_probe_names_the_file_and_refuses_what_it_cannot_read"]
+  - name: sqlite-state-in-a-missing-directory-reads-as-absent
+    class: "`rivet check` and `validate` print `Looks good.` and exit 0 for a `sqlite:` state URL whose directory does not exist, because the reader's open treats a missing file as no state whatever its directory, while `run` and `plan` are refused RIVET_STATE_NOT_WRITABLE"
+    history: "#1323 on main 54df5c00, 2026-12-02: deleting check's late StateStore::probe left open_if_present as the only reader of the directory; measured: `check` exit 0 `Looks good.`, `validate` exit 0, `run` exit 1 RIVET_STATE_NOT_WRITABLE"
+    scope: state
+    engines:
+      postgres-state:
+        na: "a PostgreSQL state is a server; it has no directory beside which a file could be missing"
+      sqlite-state:
+        switch: setup-green-over-dead-state-sqlite-open
+        cells:
+          - check_doctor_and_init_refuse_a_state_that_does_not_answer
+          - "lib:open_if_present_creates_nothing_and_opens_what_exists"
   - name: remote-pg-state-plaintext-refused
     class: "a PostgreSQL state on a non-loopback host without TLS cannot be used: `?sslmode=disable` in RIVET_STATE_URL is ignored and every command is refused through the source TLS gate (`source.tls`, RIVET_STATE_BACKEND_FAILED, exit 1)"
     history: "client simulation on 0.32.0, 2026-10-18 (D1): postgres:16 without ssl as the shared state; measured on main 8afde974: both URLs refused RIVET_STATE_BACKEND_FAILED exit 1"
@@ -786,6 +798,28 @@ seeds:
       lib:
         cells:
           - "lib:a_chunked_shape_is_validated_whatever_the_row_estimate"
+  - name: chunked-stale-estimate-trusted
+    class: "a plan decision taken from a catalog estimate that nothing confirms: a `mode: chunked` export over a table of several chunks whose catalog estimate was stale and below `chunk_size` ran as one unchunked pass (`Strategy: full-scan`), and `check` and `run` disagreed from one planning to the next as the statistics moved"
+    history: "2026-12-02 - Nightly Live 46898200691: check_names_the_strategy_run_uses_for_chunked_with_no_column_mysql read `Row estimate: ~5` over 40 rows; RED on main with a table analyzed over 5 rows and filled to 40 (PostgreSQL, MySQL and Oracle; SQL Server's estimate is exact)"
+    scope: source
+    switch: chunked-stale-estimate-trusted
+    engines:
+      postgres:
+        cells:
+          - a_stale_low_estimate_does_not_run_chunked_as_one_pass_postgres
+      mysql:
+        cells:
+          - a_stale_low_estimate_does_not_run_chunked_as_one_pass_mysql
+      mssql:
+        na: "SQL Server's estimate is the exact `sys.partitions.rows`, so no estimate is stale and the seeded plan equals the good one (a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql passes on both)"
+      mongo:
+        na: "a Mongo export has no `mode: chunked`"
+      oracle:
+        cells:
+          - a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle
+      lib:
+        cells:
+          - "lib:a_stale_low_estimate_does_not_downgrade_chunked_to_one_pass"
   - name: marker-without-manifest-read-as-legacy
     class: "a verifier that reads the absence of its evidence as an older format: `rivet validate` took a prefix with no manifest for a pre-manifest export and exited 0, although `_SUCCESS`, which is written only after the manifest, was there"
     history: "2026-10-09 - sabotage matrix, part 1 (#486) - manifest.json removed from a complete export: `validate` printed `status: legacy_run`, exit 0, on PostgreSQL, MySQL, SQL Server and MongoDB"
@@ -7870,6 +7904,22 @@ seeds:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
+  - name: unmapped-never-json-read-as-json
+    class: "the override table lists `json` as a readable target of a PostgreSQL type with no Arrow mapping whose server text is never JSON (inet, cidr, macaddr, geometric types, int4range, int8range, daterange, tsvector, composites, record, snapshots), so `check` and `run` accept a `columns: {c: json}` override over it and write non-JSON text under a JSON column"
+    history: "2026-11-30: since #1144 delivers the 39 server-text types as text and the table read them as `string,json`, a json override over inet wrote `10.0.0.1` under an arrow.json column with check ok and exit 0 (v0.33.0 refused the type); the table now refuses the pair by code"
+    scope: source
+    switch: unmapped-never-json-read-as-json
+    engines:
+      postgres:
+        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+      mysql:
+        na: "no MySQL type with no Arrow mapping delivers text other than GEOMETRY, whose override is refused by the spatial rule"
+      mssql:
+        na: "the switch sits in the PostgreSQL never-JSON list and is unreachable from SQL Server; the SQL Server class is graded by seed mssql-opaque-text-json-read"
+      mongo:
+        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
+      oracle:
+        na: "the switch sits in the PostgreSQL never-JSON list and is unreachable from Oracle; Oracle types with no Arrow mapping are not probed here"
   - name: json-override-over-bytes-read
     class: "the MySQL and Oracle override tables list `json` as a readable target of a bit, a binary, a varbinary, a blob, a RAW and a BLOB, so `check` and `run` accept a `columns: {c: json}` override over a column that delivers raw bytes or a bit pattern and write a Parquet column of non-JSON text (a MySQL `bit` is one raw byte on batch and `5` on the stream, a binary is its bytes, an Oracle RAW and LONG RAW and BLOB are hex on batch)"
     history: "2026-11-30: owner order, fix by classes, after the SQL Server xml, UDT and sql_variant refusal (#1291): a json override over MySQL bit, binary, varbinary and the blob family and over Oracle RAW and BLOB was accepted by check and run and delivered non-JSON text"
@@ -7918,6 +7968,22 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
+  - name: json-override-routes-json-text-columns
+    class: "a json override over a column whose text can be JSON (an integer, boolean, float, numeric) is routed from a stream-only CDC export to the batch table that refuses the pair, so a stream that delivered valid JSON stops with exit 1"
+    history: "2026-11-30: the first stream routing of #1274 sent every json override to the batch table; SQL Server int, bit, numeric, money and float and PostgreSQL int, boolean, real and numeric stopped on the stream where main delivered them"
+    scope: source
+    switch: json-override-routes-json-text-columns
+    engines:
+      postgres:
+        cells: [a_json_override_over_json_text_is_delivered_on_the_stream_postgres, "lib:a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json"]
+      mysql:
+        na: "the MySQL batch table reads int, decimal and double as json, so the seeded routing refuses nothing there"
+      mssql:
+        cells: [a_json_override_over_json_text_is_delivered_on_the_stream_mssql, "lib:a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json"]
+      mongo:
+        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+      oracle:
+        na: "the Oracle batch table reads number and binary_double as json, so the seeded routing refuses nothing there"
   - name: json-override-over-xml-read
     class: "the override table lets a `columns: {c: json}` override read a PostgreSQL xml or an Oracle XMLTYPE column, so check and run accept it and write the document text, which is not JSON, under a Parquet JSON column"
     history: "2026-11-30: a json override over PostgreSQL xml and Oracle XMLTYPE passed check and run and delivered the document text under a JSON column on batch (#1276); SQL Server xml was already refused by the table"

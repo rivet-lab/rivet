@@ -1446,8 +1446,9 @@ pub(crate) fn refuse_by_override_table(
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
             ) || matches!(target, T::Json)
-                && crate::types::override_table::is_never_json_mapping(engine, m)
-                && seeded!("json-override-skips-cdc-routing", false, true)
+                && (crate::types::override_table::is_never_json_mapping(engine, m)
+                    && seeded!("json-override-skips-cdc-routing", false, true)
+                    || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true))
             .then(|| (m.column_name.clone(), target.clone()))
@@ -3748,20 +3749,25 @@ mod override_table_tests {
         );
     }
 
-    /// A json override goes to the batch table over a type whose text is never JSON and over a MySQL TIME, and over nothing else.
+    /// A json override goes to the batch table over a type whose text is never JSON, bytes and a MySQL TIME, and over nothing else.
     #[test]
     fn a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json() {
         let time =
             column("time", RivetType::String).with_text(crate::types::TextForm::TimeBeyondDay);
         assert!(routed(column("date", RivetType::Date), RivetType::Json));
         assert!(routed(time.clone(), RivetType::Json));
+        assert!(routed(column("bytea", RivetType::Binary), RivetType::Json));
         assert!(!routed(column("date", RivetType::Date), RivetType::Text));
         assert!(!routed(time, RivetType::Text));
-        assert!(!routed(column("int", RivetType::Int32), RivetType::Json));
-        assert!(!routed(
+        for can_be_json in [
+            column("int", RivetType::Int32),
+            column("bool", RivetType::Bool),
+            column("float", RivetType::Float64),
             column("varchar", RivetType::String),
-            RivetType::Json
-        ));
+        ] {
+            let name = can_be_json.column_name.clone();
+            assert!(!routed(can_be_json, RivetType::Json), "{name}");
+        }
     }
 
     /// A json override over a SQL Server xml, CLR UDT or sql_variant goes to the batch table, and a text override over them does not.

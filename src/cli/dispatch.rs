@@ -501,9 +501,6 @@ fn dispatch_check(
         eprintln!("{note}");
     }
     report_plan_compatibility(plans, json)?;
-    if let Err(e) = StateStore::probe(&config) {
-        log::error!("check: the state this config uses does not answer: {e:#}");
-    }
     refuse_after_errors(crate::redact::errors_logged())?;
     if type_clean && !json {
         println!(
@@ -515,13 +512,7 @@ fn dispatch_check(
 
 /// `check`'s refusal to call a config ready after it logged `errors` ERROR lines.
 fn refuse_after_errors(errors: usize) -> Result<()> {
-    if errors > 0
-        && seeded!(
-            "setup-green-over-dead-state-postgres",
-            errors == usize::MAX,
-            true
-        )
-    {
+    if errors > 0 {
         crate::rivet_bail!(
             crate::error::codes::CLI_CHECK_REPORTED_ERRORS,
             "`rivet check` logged {errors} ERROR line(s) above; the config is not ready to run"
