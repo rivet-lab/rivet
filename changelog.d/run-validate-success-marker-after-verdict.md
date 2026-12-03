@@ -16,5 +16,5 @@
   (`<destination>/<table>/snapshot` with a `tables:` list), its `_SUCCESS` included, and run again.
   Rows `rivet load` already took from those files stay in `<table>__changes`; where the failed snapshot was
   the export's first run, a row deleted at the source since then has no delete event there.
-- The `RIVET_SOURCE_CDC_LOG_GAP` refusal for a missing PostgreSQL slot says the export's snapshot is
-  on record, not that a prior run completed it.
+- **`RIVET_SOURCE_CDC_LOG_GAP` no longer says a prior run completed the snapshot.** For a missing
+  PostgreSQL slot the refusal says the export's snapshot is on record.
