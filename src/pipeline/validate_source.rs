@@ -40,42 +40,69 @@ pub(crate) fn not_applicable(export: &ExportConfig, source_type: SourceType) -> 
     None
 }
 
-/// `SELECT COUNT(<col>)` (`COUNT(*)` for `None`) over the export's query.
-pub(crate) fn count_sql(source_type: SourceType, base_query: &str, col: Option<&str>) -> String {
-    let arg = col.map_or_else(
-        || "*".to_string(),
-        |c| crate::sql::quote_ident(source_type, c),
-    );
-    format!(
-        "SELECT COUNT({arg}) FROM ({base_query}) {}",
-        crate::sql::derived(source_type, "_rivet_rb")
-    )
+/// Counts asked of the source in one statement.
+const COUNTS_PER_STATEMENT: usize = 100;
+
+/// One statement answering the row count (`None`) and column non-NULL counts over the export's query as comma-joined text.
+pub(crate) fn count_sql(
+    source_type: SourceType,
+    base_query: &str,
+    cols: &[Option<&str>],
+) -> String {
+    let counts = cols.iter().map(|c| crate::sql::count_expr(source_type, *c));
+    let item = match source_type {
+        SourceType::Mysql => format!("CONCAT_WS(',', {})", counts.collect::<Vec<_>>().join(", ")),
+        _ => {
+            let (open, close, plus) = match source_type {
+                SourceType::Mssql => ("CAST(", " AS varchar(max))", " + ',' + "),
+                SourceType::Oracle => ("TO_CHAR(", ")", " || ',' || "),
+                _ => ("", "::text", " || ',' || "),
+            };
+            counts
+                .map(|c| format!("{open}{c}{close}"))
+                .collect::<Vec<_>>()
+                .join(plus)
+        }
+    };
+    crate::sql::select_over(source_type, &item, base_query, "_rivet_rb")
 }
 
-/// The source's own row and per-column non-NULL counts for `base_query`.
+/// The `n` counts of a comma-joined answer, or the unverified stop when the source answered anything else.
+fn parse_counts(raw: Option<&str>, n: usize) -> Result<Vec<u64>> {
+    raw.and_then(|s| {
+        s.split(',')
+            .map(|v| v.trim().parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()
+    })
+    .filter(|got| got.len() == n)
+    .ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::VALIDATE_UNVERIFIED,
+            format!("the source answered {raw:?} to {n} COUNTs over the export query"),
+        )
+    })
+}
+
+/// The source's own row and per-column non-NULL counts for `base_query`, read through `scalar`.
 pub(crate) fn source_counts(
-    src: &mut dyn crate::source::Source,
+    scalar: &mut dyn FnMut(&str) -> Result<Option<String>>,
     source_type: SourceType,
     base_query: &str,
     columns: &[String],
 ) -> Result<Counts> {
-    let mut read = |col: Option<&str>| -> Result<u64> {
-        let raw = src.query_scalar(&count_sql(source_type, base_query, col))?;
-        raw.as_deref()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::VALIDATE_UNVERIFIED,
-                    format!("the source answered {raw:?} to a COUNT over the export query"),
-                )
-            })
-    };
-    let rows = read(None)?;
-    let mut non_null = BTreeMap::new();
-    for c in columns {
-        non_null.insert(c.clone(), read(Some(c))?);
+    let asked: Vec<Option<&str>> = std::iter::once(None)
+        .chain(columns.iter().map(|c| Some(c.as_str())))
+        .collect();
+    let mut got = Vec::with_capacity(asked.len());
+    for group in asked.chunks(COUNTS_PER_STATEMENT) {
+        let raw = scalar(&count_sql(source_type, base_query, group))?;
+        got.extend(parse_counts(raw.as_deref(), group.len())?);
     }
-    Ok(Counts { rows, non_null })
+    let mut got = got.into_iter();
+    Ok(Counts {
+        rows: got.next().unwrap_or_default(),
+        non_null: columns.iter().cloned().zip(got).collect(),
+    })
 }
 
 /// Row and per-column non-NULL counts of the Parquet parts, read through the Arrow reader.
@@ -215,7 +242,12 @@ pub(crate) fn grade_export(
         .unwrap_or(export)
         .resolve_query(config_dir, None)?;
     let columns = query_columns(&file, &export.meta_columns)?;
-    let counts = source_counts(src.as_mut(), source.source_type, &base_query, &columns)?;
+    let counts = source_counts(
+        &mut |sql| src.query_scalar(sql),
+        source.source_type,
+        &base_query,
+        &columns,
+    )?;
 
     Ok(compare(&counts, &file, &recorded_nulls(&units))
         .into_iter()
@@ -303,19 +335,75 @@ mod tests {
         );
     }
 
-    /// The count is asked of the export query in each engine's own quoting and alias form.
+    /// One statement asks every count, in each engine's own quoting, text join and alias form.
     #[test]
-    fn the_count_wraps_the_query_in_the_engines_quoting() {
+    fn the_counts_are_asked_in_one_statement_per_engine() {
+        let cols = [None, Some("a")];
         assert_eq!(
-            count_sql(SourceType::Postgres, "SELECT * FROM t", Some("a b")),
-            "SELECT COUNT(\"a b\") FROM (SELECT * FROM t) AS _rivet_rb"
+            count_sql(SourceType::Postgres, "SELECT * FROM t", &cols),
+            "SELECT COUNT(*)::text || ',' || COUNT(\"a\")::text FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SourceType::Mysql, "SELECT * FROM t", None),
-            "SELECT COUNT(*) FROM (SELECT * FROM t) AS _rivet_rb"
+            count_sql(SourceType::Mysql, "SELECT * FROM t", &cols),
+            "SELECT CONCAT_WS(',', COUNT(*), COUNT(`a`)) FROM (SELECT * FROM t) AS _rivet_rb"
         );
-        assert!(count_sql(SourceType::Oracle, "SELECT * FROM t", Some("A")).contains("\"A\""));
-        assert!(!count_sql(SourceType::Oracle, "SELECT * FROM t", None).contains(" AS "));
+        assert_eq!(
+            count_sql(SourceType::Mssql, "SELECT * FROM t", &cols),
+            "SELECT CAST(COUNT_BIG(*) AS varchar(max)) + ',' + CAST(COUNT_BIG(CASE WHEN [a] IS NULL THEN NULL ELSE 1 END) AS varchar(max)) FROM (SELECT * FROM t) AS _rivet_rb"
+        );
+        assert_eq!(
+            count_sql(SourceType::Oracle, "SELECT * FROM t", &cols),
+            "SELECT TO_CHAR(COUNT(*)) || ',' || TO_CHAR(COUNT(CASE WHEN \"a\" IS NULL THEN NULL ELSE 1 END)) FROM (SELECT * FROM t) \"_rivet_rb\""
+        );
+    }
+
+    /// Columns past one statement's share are asked in a second one, and each count lands on its own column.
+    #[test]
+    fn many_columns_are_counted_in_groups_and_keep_their_own_count() {
+        let columns: Vec<String> = (0..COUNTS_PER_STATEMENT)
+            .map(|i| format!("c{i:03}"))
+            .collect();
+        let mut asked = Vec::new();
+        let mut next = 0u64;
+        let got = source_counts(
+            &mut |sql| {
+                let n = sql.matches("COUNT(").count() as u64;
+                asked.push(n);
+                let answer: Vec<String> = (next..next + n).map(|v| v.to_string()).collect();
+                next += n;
+                Ok(Some(answer.join(",")))
+            },
+            SourceType::Postgres,
+            "SELECT 1",
+            &columns,
+        )
+        .unwrap();
+        assert_eq!(asked, [COUNTS_PER_STATEMENT as u64, 1]);
+        assert_eq!(got.rows, 0);
+        assert_eq!(got.non_null.len(), columns.len());
+        assert_eq!(got.non_null["c000"], 1);
+        assert_eq!(got.non_null["c099"], 100);
+    }
+
+    /// An answer that is missing, short, long or not a number is the unverified stop, never a count.
+    #[test]
+    fn an_answer_that_is_not_the_asked_counts_is_unverified() {
+        for raw in [
+            None,
+            Some(""),
+            Some("1"),
+            Some("1,2,3"),
+            Some("1,x"),
+            Some("1,-2"),
+        ] {
+            let err = parse_counts(raw, 2).unwrap_err();
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some(crate::error::codes::VALIDATE_UNVERIFIED.id),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(parse_counts(Some("3, 0"), 2).unwrap(), [3, 0]);
     }
 
     /// Only a SQL source's whole-query Parquet export is read back; each other shape names why not.
