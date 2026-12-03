@@ -338,6 +338,93 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
     );
 }
 
+/// A PostgreSQL delete carries a NULL array and still loads into BigQuery; a NULL array in an insert is refused by code before the write, and the table keeps the source's rows.
+#[test]
+#[ignore = "live: requires postgres-cdc (wal_level=logical) + BigQuery creds"]
+fn a_postgres_cdc_null_array_is_refused_before_the_bigquery_write_and_a_delete_still_loads() {
+    use postgres::NoTls;
+    let Some(bq) = BqLive::from_env("cdc_null_arr") else {
+        return;
+    };
+    let table = unique_name("cdc_null_arr");
+    let slot = unique_name("cdc_null_arr_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    c.batch_execute(&format!(
+        "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT, a INT[]); \
+         INSERT INTO {table} SELECT g, g, ARRAY[g::int, g::int + 1] FROM generate_series(1, 5) g"
+    ))
+    .unwrap();
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let changes = format!("{table}__changes");
+    let _cleanup = bq.cleanup(&[&table, &changes]);
+    let rig = Rig::pg_cdc(&table, &slot)
+        .cdc("initial: snapshot")
+        .dest_gcs_live(&bq.bucket, &bq.prefix)
+        .top_line(&bq.load_line(", pk: [id]"));
+    let warehouse = |bq: &BqLive| -> Vec<String> {
+        bq.read_bq_rows(&format!(
+            "SELECT CONCAT(CAST(id AS STRING), ':', CAST(v AS STRING), ':', \
+             ARRAY_TO_STRING(ARRAY(SELECT CAST(x AS STRING) FROM UNNEST(a) x), ',')) AS r \
+             FROM `{}.{}.{table}` ORDER BY id",
+            bq.project, bq.dataset
+        ))
+        .iter()
+        .map(|r| r["r"].as_str().expect("a row").to_string())
+        .collect()
+    };
+    let source = |c: &mut postgres::Client| -> Vec<String> {
+        c.query(
+            &format!(
+                "SELECT id::text || ':' || v::text || ':' || array_to_string(a, ',') \
+                 FROM {table} ORDER BY id"
+            ),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect()
+    };
+    let refused_load = |rig: &Rig, step: &str| {
+        let out = rig.cli(&["load"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(5),
+            "{step}: the NULL array is refused with exit 5:\n{err}"
+        );
+        assert!(
+            err.contains("column `a` holds a NULL list")
+                && err.contains("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"),
+            "{step}: {err}"
+        );
+    };
+
+    rig.run_ok();
+    load_ok(&rig);
+    assert_eq!(warehouse(&bq), source(&mut c), "baseline");
+
+    c.batch_execute(&format!(
+        "UPDATE {table} SET v = 99 WHERE id = 1; DELETE FROM {table} WHERE id = 2"
+    ))
+    .unwrap();
+    rig.run_ok();
+    load_ok(&rig);
+    assert_eq!(
+        warehouse(&bq),
+        source(&mut c),
+        "update and delete of rows holding arrays"
+    );
+
+    c.batch_execute(&format!("INSERT INTO {table} VALUES (6, 6, NULL)"))
+        .unwrap();
+    rig.run_ok();
+    let before = warehouse(&bq);
+    refused_load(&rig, "insert of a NULL array");
+    assert_eq!(warehouse(&bq), before, "the refused load wrote nothing");
+}
+
 /// Two configs of one cluster sharing a PostgreSQL slot name, run in turn: the second consumes
 /// changes from the slot the first one reads, and the first one's next run is refused (the
 /// changes between its checkpoint and the slot went to the other reader) instead of continuing
