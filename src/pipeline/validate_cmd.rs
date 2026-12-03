@@ -56,6 +56,17 @@ pub fn run_validate_command(
 
     let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
     let run_set = RunSet::select(&config, export_name)?;
+    if target.depth.runs_part_reconcile() {
+        for export in run_set.declared() {
+            crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
+                &export.name,
+                export.verify,
+                export.destination.destination_type,
+                "pass `--depth light` (manifest and _SUCCESS only), or set `verify: size` on the \
+                 export; `--export` validates the others.",
+            )?;
+        }
+    }
     let exports: Vec<ExportConfig> = if target.prefix_override.is_some()
         || seeded!("validate-reads-literal-partition-prefix", true, false)
     {

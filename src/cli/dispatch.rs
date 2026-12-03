@@ -500,14 +500,39 @@ fn dispatch_check(
     {
         eprintln!("{note}");
     }
+    let unvalidatable = warn_unvalidatable_exports(&declared);
     report_plan_compatibility(plans, json)?;
     refuse_after_errors(crate::redact::errors_logged())?;
     if type_clean && !json {
-        println!(
-            "Looks good. Next: rivet run -c {config} --validate   # export, then verify row counts"
-        );
+        println!("{}", next_run_hint(&config, unvalidatable));
     }
     Ok(())
+}
+
+/// Warns of each export a validation would refuse, and says whether any was warned of.
+fn warn_unvalidatable_exports(exports: &[crate::config::ExportConfig]) -> bool {
+    let mut warned = false;
+    for e in exports {
+        if e.verify.unmeetable_on(e.destination.destination_type) {
+            log::warn!(
+                "export '{}': `verify: content` can never be met on a `{}` destination, so \
+                 `rivet run --validate` / `--reconcile` and `rivet validate` refuse it \
+                 (RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE); set `verify: size` to validate it",
+                e.name,
+                e.destination.destination_type.label()
+            );
+            warned = true;
+        }
+    }
+    warned
+}
+
+/// The closing line of a clean `check`, which offers `--validate` only when no export would refuse it.
+fn next_run_hint(config: &str, unvalidatable: bool) -> String {
+    if unvalidatable {
+        return format!("Looks good. Next: rivet run -c {config}   # export");
+    }
+    format!("Looks good. Next: rivet run -c {config} --validate   # export, then verify row counts")
 }
 
 /// `check`'s refusal to call a config ready after it logged `errors` ERROR lines.

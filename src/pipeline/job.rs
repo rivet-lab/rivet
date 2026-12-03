@@ -805,6 +805,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         server_context_json: None,
         key_native_type: None,
         state_backed: false,
+        content_unmeetable: false,
         run_id,
         export_name: export_name.to_string(),
         status: "failed".into(),
@@ -1596,6 +1597,23 @@ fn run_snapshot_legs(
     }
 }
 
+/// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
+fn stop_around_baseline(
+    config: &Config,
+    export: &ExportConfig,
+    state: &StateStore,
+    first_run: Option<super::cdc_release::FirstRun>,
+    e: anyhow::Error,
+) -> (Result<()>, RunSummary) {
+    let summary = synthetic_failed_summary(&export.name, &e);
+    let stopped = Err(e);
+    if let Some(first) = first_run {
+        first.release_after(config, state, &stopped);
+    }
+    crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+    (stopped, summary)
+}
+
 fn run_export_job_inner(
     config_path: &str,
     config: &Config,
@@ -1654,17 +1672,10 @@ fn run_export_job_inner(
             state,
             cdc_config_dir,
             grants.as_ref(),
+            opts.validate || opts.reconcile,
         ) {
             Ok(p) => p,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&export.name, &e);
-                let stopped = Err(e);
-                if let Some(first) = first_run {
-                    first.release_after(config, state, &stopped);
-                }
-                crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-                return (stopped, summary);
-            }
+            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
         };
         if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
         {
@@ -1675,13 +1686,7 @@ fn run_export_job_inner(
         if !pending.is_empty()
             && let Err(e) = super::cdc_job::refuse_mixed_id_types(config, export, cdc_config_dir)
         {
-            let summary = synthetic_failed_summary(&export.name, &e);
-            let stopped = Err(e);
-            if let Some(first) = first_run {
-                first.release_after(config, state, &stopped);
-            }
-            crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-            return (stopped, summary);
+            return stop_around_baseline(config, export, state, first_run, e);
         }
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
@@ -3074,9 +3079,11 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "`--validate` did not pass for 'orders': verify: content not met — 1 of 1 part(s) only \
-             size-verified (no store checksum); lower max_file_size so parts upload as a single \
-             PUT, or the backend exposes no checksum. The export completed and its manifest is \
-             written; `rivet validate` re-checks the prefix part by part."
+             size-verified (no store checksum). GCS and Azure list an MD5 only for a part uploaded \
+             in one request: raise `destination.oneshot_budget_mb` (default 64) above the size of \
+             the parts uploading at once, or lower `max_file_size`, and run the export again; or \
+             set `verify: size`. The export completed and its manifest is written; `rivet validate` \
+             re-checks the prefix part by part."
         );
 
         s.manifest_verification = Some(verdict(vec![Failure::ManifestReadError {
