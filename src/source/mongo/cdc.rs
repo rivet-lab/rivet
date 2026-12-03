@@ -613,7 +613,7 @@ impl MongoCdcCapability {
                  carries a NULL `document` and a delete in the same run supersedes it \
                  (a delete in a later run leaves (_id, NULL) as current state until the \
                  next run; a collection drop or rename after the update stops the run \
-                 with SOURCE_CDC_TRUNCATED)"
+                 with RIVET_SOURCE_CDC_TRUNCATED)"
             )
         } else {
             "current-state (UpdateLookup) — update post-images are current-state \
@@ -621,7 +621,7 @@ impl MongoCdcCapability {
              is gone carries a NULL `document` and a delete in the same run supersedes \
              it (a delete in a later run leaves (_id, NULL) until the next run; a \
              collection drop or rename after the update stops the run with \
-             SOURCE_CDC_TRUNCATED); upgrade to 6.0+ for pre/post-images"
+             RIVET_SOURCE_CDC_TRUNCATED); upgrade to 6.0+ for DELETE pre-images"
         }
     }
 }
@@ -1612,7 +1612,7 @@ mod vanished_document_tests {
             assert!(
                 tier.contains("NULL `document`")
                     && tier.contains("a delete in the same run supersedes it")
-                    && tier.contains("SOURCE_CDC_TRUNCATED"),
+                    && tier.contains("RIVET_SOURCE_CDC_TRUNCATED"),
                 "{major}.x: {tier}"
             );
         }

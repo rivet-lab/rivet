@@ -219,7 +219,7 @@ $ rivet doctor -c cdc.yaml
       carries a NULL `document` and a delete in the same run supersedes it (a
       delete in a later run leaves (_id, NULL) as current state until the next
       run; a collection drop or rename after the update stops the run with
-      SOURCE_CDC_TRUNCATED)
+      RIVET_SOURCE_CDC_TRUNCATED)
 ```
 
 `doctor` proves the source is a replica set and reports the **capability tier**
@@ -545,7 +545,7 @@ The change-stream feature set depends on the server version — `doctor` reports
 
 | tier | versions | update/delete images |
 | ---- | -------- | -------------------- |
-| **current-state** | 4.4, 5.0 | update carries the current full document (`UpdateLookup`); delete carries `_id` only |
+| **current-state** | 4.4, 5.0 | update carries the current full document (`UpdateLookup`), NULL if the document is gone; delete carries `_id` only |
 | **full-image-capable** | 6.0+ | update carries the post-image looked up at read time, NULL if the document is gone; delete carries a pre-image when `changeStreamPreAndPostImages` is enabled on the collection |
 
 rivet asks for pre-images only from 6.0: on 4.4 and 5.0, replica set or sharded cluster, the stream is
@@ -589,7 +589,7 @@ Deliberately **N/A** (not gaps):
   at-least-once-correct when the delete lands in the same run (it is captured and ordered
   after it); a delete in a later run leaves `(_id, NULL)` as current state until the next
   run, and a collection drop or rename after the update stops the run with
-  `SOURCE_CDC_TRUNCATED`. Not a loss in any case; the
+  `RIVET_SOURCE_CDC_TRUNCATED`. Not a loss in any case; the
   capture line in the run log and in `doctor` says the same. rivet does not refuse that
   event: a refusal would stop every run that meets an update followed by a delete in one
   window. Frequent captures keep the post-image fresh.

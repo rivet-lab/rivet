@@ -774,8 +774,8 @@ fn mongo_capability_verdicts(
         true,
         Some(cap.tier().to_string()),
         (cap.major < 6).then(|| {
-            "upgrade to MongoDB 6.0+ and enable changeStreamPreAndPostImages for point-in-time \
-                 post-images and delete pre-images"
+            "upgrade to MongoDB 6.0+ and enable changeStreamPreAndPostImages for delete \
+                 pre-images (update documents stay current-state lookups)"
                 .to_string()
         }),
     );
