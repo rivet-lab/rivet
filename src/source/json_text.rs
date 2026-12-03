@@ -267,7 +267,7 @@ mod tests {
             "Infinity",
             "True",
             "NULL",
-            "fals",
+            "falsy",
             "False",
             "[1,]",
             "[,1]",
