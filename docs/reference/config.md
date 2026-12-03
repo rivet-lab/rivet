@@ -249,9 +249,11 @@ Controls what Rivet does when it detects a structural change in the output schem
 
 | Value | Behavior |
 |---|---|
-| `warn` | **(default)** Log a warning, store the new schema fingerprint, and continue the run. |
-| `continue` | Silently accept — store the new schema, no log output. |
+| `warn` | **(default)** Log a warning, store the new schema fingerprint when the run ends clean, and continue the run. |
+| `continue` | Silently accept — store the new schema when the run ends clean, no log output. |
 | `fail` | Abort the run with exit code 4 (the schema-drift exit class). The schema store is **not** updated, so the next run will detect the same change again. |
+
+Under `warn` and `continue` the observed schema is held and stored only when the run ends clean (batch and CDC alike): a run refused after the drift check, by a coded stop or any later failure, leaves the stored schema as it found it, so the retry warns about the same drift again and stores it once it succeeds.
 
 `fail` is useful in CI pipelines where schema changes must be reviewed before the new shape is exported downstream.
 

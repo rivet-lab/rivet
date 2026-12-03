@@ -178,7 +178,7 @@ pub enum Commands {
         #[arg(long)]
         stream: bool,
     },
-    /// Load an export's Parquet into a warehouse (BigQuery / Snowflake)
+    /// Load an export's Parquet into a warehouse (BigQuery / Snowflake / ClickHouse)
     ///
     /// The native column schema, target table, partition, and source URIs are
     /// all derived from the config's top-level `load:` block — nothing is
@@ -330,7 +330,9 @@ pub enum Commands {
         /// with engine-specific stream params) instead of a batch query; on MySQL,
         /// and on PostgreSQL when every table is in `public`, over two or more
         /// tables it writes one batch recipe per table plus one `tables:` stream
-        /// with `backfill: auto` (one export per table otherwise). Other values
+        /// with `backfill: auto`. A single pageable table gets the paged baseline
+        /// (`backfill: auto`, no `initial: snapshot`); a single table that cannot
+        /// be paged gets one export with `cdc.initial: snapshot`. Other values
         /// (full / incremental / chunked / time_window) just override the
         /// auto-suggested mode.
         #[arg(long, value_name = "MODE")]
