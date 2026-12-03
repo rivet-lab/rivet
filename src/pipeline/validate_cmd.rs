@@ -222,12 +222,19 @@ fn grade_against_source(
     use crate::pipeline::validate_manifest::Failure;
     use crate::pipeline::validate_source::{grade_export, not_applicable};
     for export in exports {
-        if let Some(reason) = not_applicable(export, config.source.source_type) {
+        let unread = not_applicable(export, config.source.source_type).or_else(|| {
+            (!results.iter().any(|r| {
+                r.name == export.name && r.verification.manifest_found && r.verification.passed
+            }))
+            .then(|| "no passing delivery to read back".to_string())
+        });
+        if let Some(reason) = unread {
             let nested = format!("{}/", export.name);
             for r in results
                 .iter_mut()
                 .filter(|r| r.name == export.name || r.name.starts_with(&nested))
             {
+                r.verification.passed = false;
                 r.verification
                     .failures
                     .push(Failure::SourceReadbackNotAvailable {
@@ -1333,6 +1340,43 @@ mod tests {
         assert_eq!(warning["kind"], "untracked_object");
         assert_eq!(warning["code"], "RIVET_VERIFY_UNTRACKED_OBJECT");
         assert_eq!(json["exports"][0]["verification"]["depth_level"], "full");
+    }
+
+    /// An export `--depth source` did not read against the source fails the run as could-not-verify, never exit 0.
+    #[test]
+    fn an_export_the_source_did_not_read_back_is_unverified() {
+        let cfg = serde_yaml_ng::from_str::<Config>(
+            "source:\n  type: postgres\n  url: postgresql://localhost/db\nexports:\n\
+             \x20 - { name: inc, table: t, mode: incremental, cursor_column: u, format: parquet, destination: { type: local, path: /tmp/x } }\n\
+             \x20 - { name: gone, table: t, mode: full, format: parquet, destination: { type: local, path: /tmp/x } }\n",
+        )
+        .expect("a config");
+        let mut inc = bare_verdict("inc", "u", false);
+        inc.verification.manifest_found = true;
+        inc.verification.passed = true;
+        let mut results = vec![inc, bare_verdict("gone", "u", false)];
+        let mut hard = Vec::new();
+        grade_against_source(
+            &cfg,
+            Path::new("."),
+            &cfg.exports,
+            &ValidateTarget::default(),
+            &mut results,
+            &mut hard,
+        );
+        assert!(hard.is_empty(), "{hard:?}");
+        for r in &results {
+            let v = &r.verification;
+            assert!(verdict_fails_exit(v), "{}: {v:?}", r.name);
+            assert!(!v.has_verified_wrong_failure(), "{}: {v:?}", r.name);
+            assert!(
+                v.failures
+                    .iter()
+                    .any(|f| matches!(f, VFailure::SourceReadbackNotAvailable { .. })),
+                "{}: {v:?}",
+                r.name
+            );
+        }
     }
 
     /// A bare verdict for `export` at `uri`, recorded or not.

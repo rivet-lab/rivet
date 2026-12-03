@@ -166,7 +166,7 @@ pub enum Failure {
     RunNotSuccessful { status: String },
     /// `--depth source` found the delivered parts disagree with the counts the source server returns for the export's query.
     SourceReadbackMismatch { detail: String },
-    /// Advisory: `--depth source` could not read this export's delivery back against the source.
+    /// `--depth source` could not read this export's delivery back against the source.
     SourceReadbackNotAvailable { reason: String },
     /// Advisory: `--depth full` re-counted this CSV export's rows per part.
     ValueCheckNotAvailable { format: String },
@@ -181,7 +181,6 @@ impl Failure {
             self,
             Failure::UntrackedObject { .. }
                 | Failure::ValueCheckNotAvailable { .. }
-                | Failure::SourceReadbackNotAvailable { .. }
                 | Failure::CellsWrittenAsNull { .. }
         )
     }
@@ -194,6 +193,7 @@ impl Failure {
                 | Failure::SuccessMarkerReadError { .. }
                 | Failure::ListPrefixError { .. }
                 | Failure::RunNotSuccessful { .. }
+                | Failure::SourceReadbackNotAvailable { .. }
         )
     }
 

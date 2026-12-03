@@ -62,7 +62,7 @@ claims:
     what: "the delivered Parquet's row count and each column's non-NULL count, read back against the source."
     verified_by: "`rivet validate --depth source` asks the SOURCE server for `COUNT(*)` and `COUNT(col)` over the export's query and compares them with the Arrow reader's count of the committed parts, after the cells the run recorded as written NULL."
     independence: independent
-    negative_proof: "dev/release_oracle/property_no_silent_null.py runs it over every NULLED or WRONG cell (INTEGRITY_BLIND when exit 0); tests/live/live_validate_source.rs updates the source after a run and requires exit 3 with RIVET_VERIFY_SOURCE_READBACK on PostgreSQL, MySQL, SQL Server and Oracle. The seed validate-source-readback-ignores-columns re-introduces the blind spot."
+    negative_proof: "dev/release_oracle/property_no_silent_null.py runs it over every NULLED or WRONG cell (INTEGRITY_BLIND unless exit 3 with RIVET_VERIFY_SOURCE_READBACK); tests/live/live_validate_source.rs updates the source after a run and requires exit 3 with RIVET_VERIFY_SOURCE_READBACK on PostgreSQL, MySQL, SQL Server and Oracle. The seed validate-source-readback-ignores-columns re-introduces the blind spot."
     evidence: "the SOURCE SERVER's own count is the other party; rivet only compares. Opt-in (`--depth source`), a SQL source's `mode: full` Parquet export only; the default `full` still grades the files alone."
     note: "gap: it counts values, it does not compare them, so a non-NULL value delivered as another non-NULL value is not seen; a source that changed since the run reads as a disagreement; a column type the server will not COUNT stops the read-back with a pointer to `--depth full`; ClickHouse and BigQuery loads, Snowflake and MongoDB are not covered."
 

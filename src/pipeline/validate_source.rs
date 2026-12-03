@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::config::{ExportConfig, ExportMode, FormatType, SourceConfig, SourceType};
+use crate::config::{
+    ExportConfig, ExportMode, FormatType, MetaColumns, RowHash, SourceConfig, SourceType,
+};
 use crate::error::Result;
 use crate::manifest::RunManifest;
 use crate::pipeline::validate_manifest::Failure;
@@ -151,6 +153,24 @@ pub(crate) fn compare(
     out
 }
 
+/// The delivered columns the export's query produced: the parts' columns less the ones `meta_columns` appends.
+pub(crate) fn query_columns(file: &Counts, meta: &MetaColumns) -> Result<Vec<String>> {
+    let mut appended = meta.clone();
+    if appended.row_hash.enabled() {
+        appended.row_hash = RowHash::All(true);
+    }
+    let added = crate::enrich::enrich_schema(
+        &std::sync::Arc::new(arrow::datatypes::Schema::empty()),
+        &appended,
+    )?;
+    Ok(file
+        .non_null
+        .keys()
+        .filter(|c| added.field_with_name(c).is_err())
+        .cloned()
+        .collect())
+}
+
 /// Cells the manifests recorded as written NULL, per column.
 fn recorded_nulls(manifests: &[RunManifest]) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
@@ -170,11 +190,13 @@ pub(crate) fn grade_export(
     dest: &dyn crate::destination::Destination,
 ) -> Result<Vec<Failure>> {
     use crate::manifest::{MANIFEST_FILENAME, join_key};
-    use crate::source::value_checksum::{materialize_committed_parts, split_unit_manifests};
+    use crate::source::value_checksum::{
+        latest_split_generation, materialize_committed_parts, split_unit_manifests,
+    };
 
     let canonical: RunManifest =
         serde_json::from_slice(&dest.read(&join_key("", MANIFEST_FILENAME))?)?;
-    let units = split_unit_manifests(dest, "", canonical)?;
+    let units = latest_split_generation(split_unit_manifests(dest, "", canonical)?)?;
     let mut tmps = Vec::new();
     for unit in &units {
         tmps.extend(materialize_committed_parts(dest, "", unit)?);
@@ -192,7 +214,7 @@ pub(crate) fn grade_export(
         .as_ref()
         .unwrap_or(export)
         .resolve_query(config_dir, None)?;
-    let columns: Vec<String> = file.non_null.keys().cloned().collect();
+    let columns = query_columns(&file, &export.meta_columns)?;
     let counts = source_counts(src.as_mut(), source.source_type, &base_query, &columns)?;
 
     Ok(compare(&counts, &file, &recorded_nulls(&units))
@@ -253,6 +275,32 @@ mod tests {
         );
         let over = BTreeMap::from([("a".to_string(), 9)]);
         assert!(compare(&counts(1, &[("a", 1)]), &counts(1, &[("a", 0)]), &over).is_empty());
+    }
+
+    /// The columns `meta_columns` appends are not counted at the source; every query column is.
+    #[test]
+    fn only_the_query_columns_are_counted_at_the_source() {
+        let file = counts(
+            2,
+            &[
+                ("id", 2),
+                ("_rivet_exported_at", 2),
+                ("_rivet_row_hash", 2),
+                ("v", 1),
+            ],
+        );
+        let mut meta = MetaColumns {
+            exported_at: true,
+            row_hash: RowHash::Columns(vec!["id".into()]),
+            ..Default::default()
+        };
+        assert_eq!(query_columns(&file, &meta).unwrap(), ["id", "v"]);
+        meta.exported_at = false;
+        meta.row_hash = RowHash::All(false);
+        assert_eq!(
+            query_columns(&file, &meta).unwrap(),
+            ["_rivet_exported_at", "_rivet_row_hash", "id", "v"]
+        );
     }
 
     /// The count is asked of the export query in each engine's own quoting and alias form.

@@ -595,6 +595,19 @@ pub(crate) fn split_unit_manifests(
     Ok(out)
 }
 
+/// The latest run of each split unit in `units`, refused when they are not one coherent generation.
+pub(crate) fn latest_split_generation(
+    units: Vec<crate::manifest::RunManifest>,
+) -> Result<Vec<crate::manifest::RunManifest>> {
+    use crate::manifest::census::{ManifestCensus, ensure_single_generation};
+    let keyed: Vec<(String, crate::manifest::RunManifest)> =
+        units.into_iter().map(|m| (m.run_id.clone(), m)).collect();
+    let census = ManifestCensus::new(&keyed);
+    let latest = census.latest_generation();
+    ensure_single_generation(&latest)?;
+    Ok(latest.iter().map(|r| r.manifest.clone()).collect())
+}
+
 /// Every committed part of `manifest` copied to a temp file, in manifest order.
 pub(crate) fn materialize_committed_parts(
     dest: &dyn crate::destination::Destination,
@@ -1635,6 +1648,37 @@ mod tests {
         let units = split_unit_manifests(&local_prefix(dir.path()), "", canonical).unwrap();
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].run_id, "new");
+    }
+
+    /// A re-run of a split export reads back only the newest run of each unit.
+    #[test]
+    fn latest_split_generation_keeps_the_newest_run_of_each_unit() {
+        use crate::manifest::SplitWindow;
+        let unit = |run: &str, name: &str, at: &str, lo: Option<&str>, hi: Option<&str>| {
+            let mut m = split_unit(run, name, "orders");
+            m.finished_at = at.into();
+            m.split_window = Some(SplitWindow {
+                key_column: "id".into(),
+                lo: lo.map(Into::into),
+                hi: hi.map(Into::into),
+            });
+            m
+        };
+        let first = "2026-01-01T00:00:00Z";
+        let second = "2026-01-02T00:00:00Z";
+        let units = vec![
+            unit("a0", "orders#0", first, None, Some("5")),
+            unit("a1", "orders#1", first, Some("5"), None),
+            unit("b0", "orders#0", second, None, Some("5")),
+            unit("b1", "orders#1", second, Some("5"), None),
+        ];
+        let mut runs: Vec<String> = latest_split_generation(units)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.run_id)
+            .collect();
+        runs.sort_unstable();
+        assert_eq!(runs, ["b0", "b1"]);
     }
 
     /// A family-less canonical is checked alone, whatever else the prefix holds.
