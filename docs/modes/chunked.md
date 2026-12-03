@@ -391,6 +391,13 @@ that dies resumes only the unfinished ranges.
 > `information_schema.TABLES.TABLE_ROWS` on MySQL, `sys.partitions` on SQL
 > Server, `ALL_TABLES.NUM_ROWS` on Oracle.
 >
+> A `mode: chunked` export with no explicit chunk shape (`chunk_count`,
+> `chunk_by_days`, `chunk_checkpoint`) runs as one unchunked pass when that
+> estimate says the table fits one `chunk_size`. A catalog estimate can be stale
+> (statistics sampled or last gathered over fewer rows), so before rivet takes
+> that pass it counts at most `chunk_size + 1` rows of the table: a table that
+> holds more than one chunk is range-chunked, whatever the catalog said.
+>
 > - **Under 10 M rows by that estimate**, the ranges are exact row percentiles:
 >   one `COUNT(*)` and `N − 1` ordered offset reads, so every worker gets the
 >   same number of rows however the key is spread.

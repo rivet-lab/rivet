@@ -527,7 +527,7 @@ rivet repair -c my_export.yaml -e orders --report reconcile.json --execute
 
 Preflight analysis: diagnose source health, estimate row counts, check indexes, recommend tuning. With `--type-report`, also introspects column types and validates them against a target warehouse.
 
-The `Strategy:` and `Mode:` lines (and `strategy` / `mode` under `--json`) describe the plan `rivet run` builds for the export, from the same planner: the chunk column it resolved from the primary key, and `full-scan` for a `mode: chunked` export whose table fits one chunk, which runs as one unchunked pass. On MongoDB, `check` fails on a collection that does not exist (`RIVET_SOURCE_COLLECTION_NOT_FOUND`, exit 1), as `run` does.
+The `Strategy:` and `Mode:` lines (and `strategy` / `mode` under `--json`) describe the plan `rivet run` builds for the export, from the same planner: the chunk column it resolved from the primary key, and `full-scan` for a `mode: chunked` export whose table fits one chunk, which runs as one unchunked pass. A catalog row estimate below `chunk_size` is confirmed by a read of at most `chunk_size + 1` rows before that pass is chosen, so a stale estimate does not turn a larger table into one pass. On MongoDB, `check` fails on a collection that does not exist (`RIVET_SOURCE_COLLECTION_NOT_FOUND`, exit 1), as `run` does.
 
 For an export that declares `columns:`, `check` reads the first row of the export through the same converter `rivet run` uses and ends with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) when the run would refuse a declared type the reader cannot read, or `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) when that first row holds a value the declared type cannot hold; a later row is read by `run` alone, and for an export whose `columns:` map is not empty check prints a `note[values-unread]` line on stderr naming the codes only a value raises; this costs one extra one-row query per such export, and an empty source passes as it passes the run, except for an override the reader has no builder for (a nanosecond timestamp on MySQL, a decimal past precision 38 on SQL Server or Oracle), which is decided from the column list and refused even over no rows.
 
@@ -596,7 +596,7 @@ Fidelity levels:
 
 Output includes: table existence, estimated row count, index analysis, tuning recommendation.
 
-`check` also asks the state the config uses (`RIVET_STATE_URL`, or the SQLite file beside the config) whether it answers. When `check` logged any `ERROR` line, it does not print `Looks good.` and exits non-zero with `RIVET_CLI_CHECK_REPORTED_ERRORS`.
+`check` also asks the state the config uses (`RIVET_STATE_URL`, or the SQLite file beside the config) whether it answers, and a state that does not answer stops it with that state's own coded error before any `Looks good.`: `RIVET_STATE_BACKEND_FAILED` for a PostgreSQL state that takes no connection (exit 2 when the cause is transient), `RIVET_STATE_FILE_CORRUPT` for a SQLite file that is not a database, `RIVET_STATE_NOT_WRITABLE` for a SQLite state whose directory does not exist (a `sqlite:` URL naming a missing directory), and `RIVET_STATE_URL_SCHEME_UNSUPPORTED` for another scheme. When `check` logged any other `ERROR` line, it does not print `Looks good.` and exits non-zero with `RIVET_CLI_CHECK_REPORTED_ERRORS`.
 
 ---
 

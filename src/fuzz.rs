@@ -66,6 +66,7 @@ pub fn sql_query_text(data: &[u8]) {
         let _ = crate::sql::aggregate_sql(engine, "min", "id", query);
         let _ = crate::sql::null_key_probe_sql(engine, "id", query);
         let _ = crate::sql::select_over(engine, "COUNT(*)", query, "r");
+        let _ = crate::sql::bounded_count_sql(engine, query, 6);
     }
 }
 
