@@ -4,6 +4,7 @@
 //! needed; the succeeding path, `plan.json` included (a plan is written only over a source
 //! that answered), is `tests/live/sec_keyword_value_credentials.rs`.
 
+use crate::dead_upstream::MONGO_FAST_REFUSAL;
 use std::path::Path;
 
 /// Mixed case on purpose: the state key is lower-cased, so the search ignores case.
@@ -239,35 +240,53 @@ fn leaks_on_every_engine(forms_of: impl Fn(&str) -> Vec<(&'static str, String)>)
 }
 
 /// The URL of `engine` at a closed port, with no password in its userinfo.
-fn url_base(engine: &str) -> &'static str {
+fn url_base(engine: &str) -> String {
     match engine {
-        "postgres" => "postgresql://u@127.0.0.1:1/d",
-        "mysql" => "mysql://u@127.0.0.1:1/d",
-        "mssql" => "sqlserver://u@127.0.0.1:1/d",
-        "mongo" => "mongodb://u@127.0.0.1:1/d",
-        _ => "oracle://u@127.0.0.1:1/svc",
+        "postgres" => "postgresql://u@127.0.0.1:1/d".to_string(),
+        "mysql" => "mysql://u@127.0.0.1:1/d".to_string(),
+        "mssql" => "sqlserver://u@127.0.0.1:1/d".to_string(),
+        "mongo" => format!("mongodb://u@127.0.0.1:1/d?{MONGO_FAST_REFUSAL}"),
+        _ => "oracle://u@127.0.0.1:1/svc".to_string(),
     }
+}
+
+/// `base` with one more query pair, joined by `?` or `&`.
+fn pair(base: &str, query: &str) -> String {
+    let joint = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{joint}{query}")
 }
 
 /// The query-pair spellings of a password, by name: key case, a percent-encoded key or value, a pair after another.
 fn query_forms(engine: &str) -> Vec<(&'static str, String)> {
     let base = url_base(engine);
     vec![
-        ("query_password", format!("{base}?password={SECRET}")),
-        ("query_upper_case_key", format!("{base}?PASSWORD={SECRET}")),
-        ("query_capitalised_key", format!("{base}?Password={SECRET}")),
+        ("query_password", pair(&base, &format!("password={SECRET}"))),
+        (
+            "query_upper_case_key",
+            pair(&base, &format!("PASSWORD={SECRET}")),
+        ),
+        (
+            "query_capitalised_key",
+            pair(&base, &format!("Password={SECRET}")),
+        ),
         (
             "query_percent_encoded_key",
-            format!("{base}?pass%77ord={SECRET}"),
+            pair(&base, &format!("pass%77ord={SECRET}")),
         ),
         (
             "query_percent_encoded_value",
-            format!("{base}?password={SECRET_ENCODED}"),
+            pair(&base, &format!("password={SECRET_ENCODED}")),
         ),
-        ("query_sslpassword", format!("{base}?sslpassword={SECRET}")),
+        (
+            "query_sslpassword",
+            pair(&base, &format!("sslpassword={SECRET}")),
+        ),
         (
             "query_after_another_pair",
-            format!("{base}?application_name=x&password={SECRET}&connect_timeout=1"),
+            pair(
+                &base,
+                &format!("application_name=x&password={SECRET}&connect_timeout=1"),
+            ),
         ),
     ]
 }

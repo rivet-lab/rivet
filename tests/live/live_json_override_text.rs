@@ -17,6 +17,10 @@ enum Src {
     Varchar,
     Blob,
     Geometry,
+    Jsonpath,
+    Numrange,
+    Tstzrange,
+    Nummultirange,
 }
 
 impl Eng {
@@ -26,6 +30,10 @@ impl Eng {
             (Eng::Mysql, Src::Blob) => Some("BLOB"),
             (Eng::Mysql, Src::Geometry) => Some("GEOMETRY"),
             (Eng::Postgres, Src::Varchar) => Some("VARCHAR(64)"),
+            (Eng::Postgres, Src::Jsonpath) => Some("JSONPATH"),
+            (Eng::Postgres, Src::Numrange) => Some("NUMRANGE"),
+            (Eng::Postgres, Src::Tstzrange) => Some("TSTZRANGE"),
+            (Eng::Postgres, Src::Nummultirange) => Some("NUMMULTIRANGE"),
             (Eng::Mssql, Src::Varchar) => Some("VARCHAR(64)"),
             (Eng::Oracle, Src::Varchar) => Some("VARCHAR2(64)"),
             _ => None,
@@ -172,6 +180,31 @@ const CASES: &[Case] = &[
         src: Src::Geometry,
         text: "",
     },
+    Case {
+        label: "jsonpath",
+        src: Src::Jsonpath,
+        text: "$.\"a\"",
+    },
+    Case {
+        label: "numrange half open",
+        src: Src::Numrange,
+        text: "[1,5)",
+    },
+    Case {
+        label: "numrange json shaped",
+        src: Src::Numrange,
+        text: "[1,5]",
+    },
+    Case {
+        label: "tstzrange",
+        src: Src::Tstzrange,
+        text: "[\"2024-01-01 00:00:00+00\",\"2024-01-02 00:00:00+00\")",
+    },
+    Case {
+        label: "nummultirange",
+        src: Src::Nummultirange,
+        text: "{[1,5)}",
+    },
 ];
 
 const D: &str = "delivered the text";
@@ -181,7 +214,7 @@ const W: &str = "refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const NA: &str = "-";
 
 /// Pinned outcome per case in `CASES` order: MySQL, PostgreSQL, SQL Server, Oracle.
-const EXPECTED: [[&str; 4]; 10] = [
+const EXPECTED: [[&str; 4]; 15] = [
     [U, U, U, U],
     [D, D, D, D],
     [D, D, D, D],
@@ -189,9 +222,14 @@ const EXPECTED: [[&str; 4]; 10] = [
     [D, D, D, D],
     [U, U, U, U],
     [U, U, U, U],
-    [U, NA, NA, NA],
-    [D, NA, NA, NA],
     [W, NA, NA, NA],
+    [W, NA, NA, NA],
+    [W, NA, NA, NA],
+    [NA, U, NA, NA],
+    [NA, U, NA, NA],
+    [NA, D, NA, NA],
+    [NA, U, NA, NA],
+    [NA, U, NA, NA],
 ];
 
 /// What a run of `case` did, graded against the text inserted: delivered as it was, refused by code with no part written, or a delivery that is not the source.
@@ -256,7 +294,7 @@ fn matrix(eng: Eng) {
     );
 }
 
-/// MySQL VARCHAR, BLOB and GEOMETRYCOLLECTION under `json`: JSON text is delivered as written, any other valid UTF-8 text is refused by code and nothing is written.
+/// MySQL VARCHAR under `json` delivers JSON text as written and refuses any other text by code; BLOB and GEOMETRY are refused by type.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_mysql() {
