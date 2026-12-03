@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -26,6 +27,7 @@ LOCAL_TARGETS = {"local", "stdout"}
 NO_DEST_TARGETS = {"none"}
 WRITE_CMDS = {"run", "run_strict", "run_validate", "apply", "apply_resume", "run_resume", "repair_execute"}
 PRIOR_CMDS = {"apply_resume", "run_resume", "validate_full"}
+LAST_RUN_CMDS = {"validate_light", "validate_sample", "validate_full", "reconcile", "repair", "repair_execute"}
 EXPORT = "scn_export"
 URL_ENV = "RIVET_SCENARIO_CELL_URL"
 PROJ = "id, name, email, age, balance, is_active, bio, created_at, updated_at"
@@ -63,7 +65,7 @@ ARGV = {
 SOURCE_SQL = {
     "clean_first_run": "CREATE TABLE {t} AS SELECT * FROM users",
     "rerun_nothing_new": "CREATE TABLE {t} AS SELECT * FROM users",
-    "empty_source": "CREATE TABLE {t} AS SELECT * FROM users WHERE false",
+    "empty_source": "CREATE TABLE {t} AS SELECT * FROM users WHERE 1 = 0",
 }
 MODE_OPTS = {
     "new_rows_since_last_run": {"mode": "incremental", "cursor_column": "id"},
@@ -101,6 +103,8 @@ def check_ledger(ledger: dict) -> list[str]:
     for name, o in outcomes.items():
         if "undefined" in o:
             continue
+        if o.get("finding") and not any(o["finding"] in f.read_text() for f in (ROOT / "src").rglob("*.rs")):
+            errs.append(f"outcome {name}: finding {o['finding']} not in src/")
         if o.get("code") and o["code"] not in codes:
             errs.append(f"outcome {name}: code {o['code']} not in errors.md")
         elif o.get("code") and o["exit"] not in codes[o["code"]]:
@@ -125,7 +129,8 @@ def check_ledger(ledger: dict) -> list[str]:
     for shape in ledger["run_shapes"]:
         for ov in shape.get("overrides", {}).values():
             errs += [f"shape {shape['id']}: unknown outcome {r}" for r in ov.values() if r not in outcomes]
-        errs += [f"shape {shape['id']}: unknown outcome {r}" for r in ledger.get("shape_defaults", {}).values() if r not in outcomes]
+        errs += [f"shape {shape['id']}: unknown outcome {r}" for r in shape.get("command_outcomes", {}).values() if r not in outcomes]
+    errs += [f"shape default: unknown outcome {r}" for r in ledger.get("shape_defaults", {}).values() if r not in outcomes]
     return errs
 
 
@@ -206,6 +211,8 @@ def expected_shaped(ledger: dict, shape: dict, cmd: dict, sit: dict, engine: str
         return NA, shape["na"][engine]
     if cmd["id"] in shape.get("command_na", {}):
         return NA, shape["command_na"][cmd["id"]]
+    if cmd["id"] in shape.get("command_outcomes", {}):
+        return shape["command_outcomes"][cmd["id"]], None
     ov = shape.get("overrides", {}).get(cmd["id"], {})
     if sit["id"] in ov:
         return ov[sit["id"]], None
@@ -264,30 +271,98 @@ def rivet_config(engine: str, table: str, out_dir: Path, target: str, dest: str 
     else:
         exp["table"] = table
     exp.update({k: v for k, v in opts.items() if k != "query"})
+    if "partition_by" in exp and exp["destination"]["type"] == "local":
+        exp["destination"]["path"] = str(out_dir / "{partition}")
     cfg = {"source": {"type": engine, "url_env": URL_ENV}, "exports": [exp]}
     return yaml.safe_dump(cfg, sort_keys=False)
 
 
 def sql_literal(s: str) -> str:
-    """Quote a SQL string literal for a DuckDB postgres_execute or mysql_execute call."""
+    """Quote a SQL string literal for DuckDB."""
     return "'" + s.replace("'", "''") + "'"
 
 
-def source_sql(engine: str, con, statements: list[str]) -> None:
-    """Run statements against the source through DuckDB's engine extension, the second client."""
-    fn = "postgres_execute" if engine == "postgres" else "mysql_execute"
-    for s in statements:
-        con.execute(f"CALL {fn}('src', {sql_literal(s)})")
+class Source:
+    """The second client for one engine's source, as DuckDB relations; attached directly for postgres and mysql."""
+
+    add_column_sql = "ALTER TABLE {t} ADD COLUMN extra_col integer DEFAULT 7"
+    drop_sql = "DROP TABLE IF EXISTS {t}"
+
+    def __init__(self, engine: str, url: str):
+        """Attach the source database to a DuckDB session."""
+        import duckdb
+        self.engine, self.con = engine, duckdb.connect()
+        dsn = url
+        if engine == "mysql":
+            u = urlsplit(url)
+            dsn = (f"host={u.hostname} port={u.port} user={unquote(u.username)} "
+                   f"password={unquote(u.password)} database={u.path[1:]}")
+        self.con.execute(f"INSTALL {engine}; LOAD {engine};")
+        self.con.execute(f"ATTACH {sql_literal(dsn)} AS src (TYPE {engine})")
+
+    def execute(self, statements: list[str]) -> None:
+        """Run statements on the source server in its own dialect."""
+        fn, clear = ("postgres_execute", "pg_clear_cache") if self.engine == "postgres" else ("mysql_execute", "mysql_clear_cache")
+        for s in statements:
+            self.con.execute(f"CALL {fn}('src', {sql_literal(s)})")
+        self.con.execute(f"CALL {clear}()")
+
+    def relation(self, table: str) -> str:
+        """Return the DuckDB relation that reads the source table now."""
+        return f"src.{table}"
+
+    def close(self) -> None:
+        """Close the DuckDB session."""
+        self.con.close()
 
 
-def open_source(engine: str, url: str):
-    """Attach the source to DuckDB as the second client."""
-    import duckdb
-    con = duckdb.connect()
-    kind = "postgres" if engine == "postgres" else "mysql"
-    con.execute(f"INSTALL {kind}; LOAD {kind};")
-    con.execute(f"ATTACH {sql_literal(url)} AS src (TYPE {kind})")
-    return con
+class OracleSource(Source):
+    """Oracle read by python-oracledb and handed to DuckDB as a typed table."""
+
+    add_column_sql = "ALTER TABLE {t} ADD (extra_col NUMBER(10) DEFAULT 7)"
+    drop_sql = "DROP TABLE IF EXISTS {t} PURGE"
+
+    def __init__(self, engine: str, url: str):
+        """Open the Oracle session and an empty DuckDB session."""
+        import duckdb
+        import oracledb
+        oracledb.defaults.fetch_decimals = True
+        u = urlsplit(url)
+        self.engine, self.con = engine, duckdb.connect()
+        self.ora = oracledb.connect(user=unquote(u.username), password=unquote(u.password),
+                                    dsn=f"{u.hostname}:{u.port}/{u.path[1:]}")
+
+    def execute(self, statements: list[str]) -> None:
+        """Run statements on the source server and commit."""
+        with self.ora.cursor() as cur:
+            for s in statements:
+                cur.execute(s)
+        self.ora.commit()
+
+    def relation(self, table: str) -> str:
+        """Copy the source table's current rows into DuckDB and return that table."""
+        import pyarrow as pa
+        types = [pa.int64(), pa.string(), pa.string(), pa.int64(), pa.decimal128(12, 2), pa.bool_(), pa.string(),
+                 pa.timestamp("us"), pa.timestamp("us")]
+        with self.ora.cursor() as cur:
+            cur.arraysize = 10000
+            rows = cur.execute(f"SELECT {PROJ} FROM {table}").fetchall()
+        cols = list(zip(*rows)) or [[] for _ in types]
+        names = [c.strip() for c in PROJ.split(",")]
+        arrow = pa.table([pa.array([int(v) if t == pa.int64() and v is not None else v for v in col], t)
+                          for col, t in zip(cols, types)], names=names)
+        self.con.register("ora_rows", arrow)
+        self.con.execute("CREATE OR REPLACE TABLE ora_source AS SELECT * FROM ora_rows")
+        self.con.unregister("ora_rows")
+        return "ora_source"
+
+    def close(self) -> None:
+        """Close both sessions."""
+        self.ora.close()
+        self.con.close()
+
+
+SOURCES = {"postgres": Source, "mysql": Source, "oracle": OracleSource}
 
 
 def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
@@ -296,7 +371,9 @@ def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
     out = (proc.stdout + proc.stderr).splitlines()
     text = "\n".join(out)
     code = next((c for c in re.findall(r"RIVET_[A-Z0-9_]+", text) if c in error_codes()), None)
-    s = {"argv": argv, "exit": proc.returncode, "rivet_code": code, "first_lines": out[:3]}
+    s = {"argv": argv, "exit": proc.returncode, "rivet_code": code, "first_lines": out[:3],
+         "findings": sorted(set(re.findall(r"RIVET_VERIFY_[A-Z_]+", text))),
+         "error": next((ln[:300] for ln in out if ln.startswith("Error:")), None)}
     rec["steps"].append(s)
     return s
 
@@ -304,11 +381,11 @@ def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
 class Ctx:
     """Per-cell state the situation handlers share: paths, env, source connection and the rec."""
 
-    def __init__(self, cell: dict, binary: str, env: dict, cell_dir: Path, con, table: str, rec: dict,
+    def __init__(self, cell: dict, binary: str, env: dict, cell_dir: Path, source: Source, table: str, rec: dict,
                  cfg: Path, out_dir: Path, opts: dict):
-        """Hold the cell's paths, environment and source connection."""
+        """Hold the cell's paths, environment and source client."""
         self.cell, self.binary, self.env, self.cell_dir = cell, binary, env, cell_dir
-        self.con, self.table, self.rec, self.cfg, self.out_dir, self.opts = con, table, rec, cfg, out_dir, opts
+        self.source, self.table, self.rec, self.cfg, self.out_dir, self.opts = source, table, rec, cfg, out_dir, opts
         self.init_out = cell_dir / "init.yaml"
         self.engine = cell["engine"]
         self.oracle = False
@@ -321,31 +398,33 @@ class Ctx:
         """Fill the argv placeholders for this cell."""
         return [a.format(cfg=self.cfg, table=self.table, init_out=self.init_out) for a in argv]
 
-    def src_scalar(self, expr: str):
-        """Return one value read from the source table by DuckDB."""
-        return self.con.execute(f"SELECT {expr} FROM src.{self.table}").fetchone()[0]
-
     def append(self, offset: int) -> None:
         """Append 1000 copies of the first 1000 source rows with ids shifted by offset."""
-        cols = PROJ
-        source_sql(self.engine, self.con, [
-            f"INSERT INTO {self.table} ({cols}) SELECT id + {offset}, name, email, age, balance, is_active, bio, "
+        self.source.execute([
+            f"INSERT INTO {self.table} ({PROJ}) SELECT id + {offset}, name, email, age, balance, is_active, bio, "
             f"created_at, updated_at FROM {self.table} WHERE id <= 1000"])
 
 
 def prime(ctx: Ctx) -> None:
-    """Run the export once as setup; the cell cannot observe its situation unless the run succeeds."""
+    """Run the export once as setup and compare what it delivered with the source."""
     s = step(ctx.rec, ctx.binary, ctx.fmt(ARGV["run"]), ctx.env)
     if s["exit"] != 0:
-        raise PrimeFailed(f"setup run exit {s['exit']}: {s['first_lines'][:1]}")
+        raise PrimeFailed(f"setup run exit {s['exit']}: {s['error'] or s['first_lines'][:1]}")
+    if ctx.cell["target"] != "local":
+        return
+    v = verify(ctx, "dir", ctx.base_where)
+    ctx.rec["primes"].append(v)
+    if not v["ok"] and not v.get("unreadable"):
+        counts = {k: v.get(k) for k in ("delivered", "expected", "missing", "extra", "error")}
+        raise PrimeFailed(f"setup run delivered rows that differ from the source: {counts}")
 
 
 def manifest_parts(out_dir: Path) -> list[str] | None:
-    """Return the part paths the destination manifest lists, or None when it is absent."""
-    m = out_dir / "manifest.json"
-    if not m.exists():
+    """Return the part paths every destination manifest lists, or None when there is no manifest."""
+    manifests = sorted(out_dir.rglob("manifest.json"))
+    if not manifests:
         return None
-    return [str(out_dir / p["path"]) for p in json.loads(m.read_text())["parts"]]
+    return [str(m.parent / p["path"]) for m in manifests for p in json.loads(m.read_text())["parts"]]
 
 
 def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bool = False) -> dict:
@@ -357,10 +436,11 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bo
         return res
     cols = proj or "*"
     lst = "[" + ", ".join(sql_literal(f) for f in files or []) + "]"
-    src = f"SELECT {cols} FROM src.{ctx.table} WHERE {where}"
-    dst = f"SELECT {cols} FROM read_parquet({lst}) WHERE {where}" if files else f"SELECT {cols} FROM src.{ctx.table} WHERE false"
     try:
-        con = ctx.con
+        con, rel = ctx.source.con, ctx.source.relation(ctx.table)
+        src = f"SELECT {cols} FROM {rel} WHERE {where}"
+        dst = (f"SELECT {cols} FROM read_parquet({lst}, hive_partitioning=false) WHERE {where}" if files
+               else f"SELECT {cols} FROM {rel} WHERE false")
         res["delivered"] = con.execute(f"SELECT count(*) FROM ({dst})").fetchone()[0]
         res["expected"] = con.execute(f"SELECT count(*) FROM ({src})").fetchone()[0]
         if proj is None:
@@ -376,13 +456,14 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bo
         res["extra"] = con.execute(f"SELECT count(*) FROM (({dst}) EXCEPT ALL ({src}))").fetchone()[0]
         res["ok"] = res["delivered"] == res["expected"] and res["missing"] == 0 and res["extra"] == 0
     except Exception as e:
-        res.update(ok=False, error=str(e).splitlines()[0][:300])
+        res.update(ok=False, unreadable=True, error=str(e).splitlines()[0][:300])
     return res
 
 
-def time_window_days(con, table: str) -> tuple[int, str]:
+def time_window_days(source: Source, table: str) -> tuple[int, str]:
     """Return the window size in days that keeps about half the rows, and its UTC cutoff literal."""
-    row = con.execute(f"SELECT created_at FROM src.{table} ORDER BY created_at LIMIT 1 OFFSET 75000").fetchone()
+    rel = source.relation(table)
+    row = source.con.execute(f"SELECT created_at FROM {rel} ORDER BY created_at LIMIT 1 OFFSET 75000").fetchone()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     days = max(1, (now - row[0]).days) if row else 1
     return days, (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
@@ -401,7 +482,9 @@ def h_rerun(ctx: Ctx):
 
 
 def h_empty(ctx: Ctx):
-    """Observe a run of a zero-row source; the destination must hold no rows."""
+    """Observe a zero-row source, after a first run for the commands that read the last one."""
+    if ctx.command in LAST_RUN_CMDS:
+        prime(ctx)
     return [("dir", "true", PROJ)]
 
 
@@ -431,18 +514,16 @@ def h_keyset(ctx: Ctx):
 
 def h_time_window(ctx: Ctx):
     """Choose a window that keeps about half the rows, and observe the run against the same cutoff."""
-    mid = ctx.con.execute(f"SELECT created_at FROM src.{ctx.table} ORDER BY created_at LIMIT 1 OFFSET 75000").fetchone()[0]
-    days = max(1, (datetime.now(timezone.utc).replace(tzinfo=None) - mid).days)
+    days, cutoff = time_window_days(ctx.source, ctx.table)
     ctx.opts = {"mode": "time_window", "time_column": "created_at", "days_window": days}
     ctx.cfg.write_text(rivet_config(ctx.engine, ctx.table, ctx.out_dir, ctx.cell["target"], None, ctx.opts))
-    cutoff = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     return [("manifest", f"created_at >= TIMESTAMP '{cutoff}'", PROJ)]
 
 
 def h_schema_change(ctx: Ctx):
     """Prime a run, add a column to the source, and observe a run that must refuse the drift."""
     prime(ctx)
-    source_sql(ctx.engine, ctx.con, [f"ALTER TABLE {ctx.table} ADD COLUMN extra_col integer DEFAULT 7"])
+    ctx.source.execute([ctx.source.add_column_sql.format(t=ctx.table)])
     return [("manifest", "true", PROJ)]
 
 
@@ -515,7 +596,11 @@ def h_part_corrupted(ctx: Ctx):
 def h_manifest_missing(ctx: Ctx):
     """Prime a chunked run, remove the destination manifest, and observe."""
     prime(ctx)
-    (ctx.out_dir / "manifest.json").unlink()
+    manifests = list(ctx.out_dir.rglob("manifest.json"))
+    if not manifests:
+        raise PrimeFailed("setup run left no manifest.json")
+    for m in manifests:
+        m.unlink()
     ctx.oracle = True
     return []
 
@@ -523,7 +608,11 @@ def h_manifest_missing(ctx: Ctx):
 def h_success_missing(ctx: Ctx):
     """Prime a run, remove the _SUCCESS marker, and observe."""
     prime(ctx)
-    (ctx.out_dir / "_SUCCESS").unlink()
+    markers = list(ctx.out_dir.rglob("_SUCCESS"))
+    if not markers:
+        raise PrimeFailed("setup run left no _SUCCESS")
+    for m in markers:
+        m.unlink()
     ctx.oracle = True
     return []
 
@@ -614,6 +703,55 @@ def cell_setup(cell: dict, workdir: Path) -> tuple[Path, Path, dict]:
     return cell_dir, out_dir, {}
 
 
+def grade(ledger: dict, cell: dict, rec: dict) -> tuple[str, str | None]:
+    """Grade a record from its recorded evidence; the one rule for a fresh and a stored record."""
+    expected, observed = cell["expected"], rec["steps"][-1]
+    checks = rec.get("verify", [])
+    differs = any(not v.get("unreadable") and not (v["ok"] and v.get("set_ok", True)) for v in checks)
+    reason = "destination differs from the source (DuckDB verify)" if differs else None
+    readback = rec.get("readback")
+    if readback and not readback.get("unreadable") and not readback["set_ok"] and expected != "ok_unverified":
+        differs, reason = True, "validate exited 0 on a destination the DuckDB read-back does not match"
+    if is_undef(ledger, expected):
+        return OBSERVED, reason
+    exp = ledger["outcomes"][expected]
+    if exp.get("finding") and "findings" not in observed:
+        return NOT_RUN, "recorded without the finding codes; re-run"
+    exit_ok = (exp.get("exit") == observed["exit"] and exp.get("code") in (None, observed["rivet_code"])
+               and (not exp.get("finding") or exp["finding"] in observed["findings"]))
+    if not exit_ok or differs:
+        return FAIL, reason
+    if any(v.get("unreadable") for v in checks + rec.get("primes", []) + ([readback] if readback else [])):
+        return NOT_RUN, "the data check could not run: " + str([v.get("error") for v in checks if v.get("unreadable")])[:200]
+    if "primes" not in rec:
+        return NOT_RUN, "recorded before setup runs were data-checked; re-run"
+    wrote = cell["command"] in WRITE_CMDS and observed["exit"] == 0 and cell["target"] == "local"
+    if wrote and not checks:
+        return NOT_RUN, "the cell wrote data and no data check ran"
+    return PASS, None
+
+
+def regrade(ledger: dict, path: Path) -> None:
+    """Rewrite the stored results under the current ledger and grading rule."""
+    done = load_results(path)
+    cells = {c["id"]: c for c in expand(ledger)}
+    for cid, rec in done.items():
+        cell = cells.get(cid)
+        if not cell or cell["expected"] == NA or rec["status"] == NOT_RUN or not rec["steps"]:
+            continue
+        rec["expected"] = cell["expected"]
+        if (rec.get("reason") or "").startswith("setup run"):
+            continue
+        status, reason = grade(ledger, cell, rec)
+        rec["status"] = status
+        rec.pop("reason", None)
+        if reason:
+            rec["reason"] = reason
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in done.values()))
+    os.replace(tmp, path)
+
+
 def run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     """Run one cell; a harness exception is recorded as NOT_RUN with its text so the batch continues."""
     try:
@@ -626,12 +764,13 @@ def run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
 def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     """Run one cell: set up scratch source data, run rivet, verify with DuckDB, drop scratch data."""
     engine, target, sit, command = cell["engine"], cell["target"], cell["situation"], cell["command"]
-    rec = {"id": cell["id"], "shape": cell["shape"], "expected": cell["expected"], "steps": [], "status": NOT_RUN}
+    rec = {"id": cell["id"], "shape": cell["shape"], "expected": cell["expected"], "steps": [], "primes": [],
+           "status": NOT_RUN}
     shape_def = next((s for s in ledger["run_shapes"] if s["id"] == cell["shape"]), None)
     if shape_def and shape_def.get("driver") is False:
         rec["reason"] = shape_def["not_run"]
         return rec
-    if command not in ARGV or sit not in HANDLERS or engine != "postgres":
+    if command not in ARGV or sit not in HANDLERS or engine not in SOURCES:
         rec["reason"] = "driver not implemented for this command, situation or engine"
         return rec
     url = os.environ.get(f"RIVET_SCENARIO_URL_{engine.upper()}")
@@ -653,55 +792,39 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     env[URL_ENV] = url
     if sit == "bad_or_missing_secret":
         env.pop(URL_ENV)
-    con = None
+    source = None
     ctx = None
     try:
-        con = open_source(engine, url)
+        source = SOURCES[engine](engine, url)
         if sit != "bad_or_missing_secret":
-            source_sql(engine, con, setup_statements(sit, table, engine))
+            source.execute(setup_statements(sit, table, engine))
         base_where = "true"
         if shape_def and shape_def["id"] == "time_window":
-            days, cutoff = time_window_days(con, table)
+            days, cutoff = time_window_days(source, table)
             opts["days_window"] = days
             base_where = f"created_at >= TIMESTAMP '{cutoff}'"
         cfg.write_text(rivet_config(engine, table, out_dir, target, dest, opts))
-        ctx = Ctx(cell, binary, env, cell_dir, con, table, rec, cfg, out_dir, opts)
+        ctx = Ctx(cell, binary, env, cell_dir, source, table, rec, cfg, out_dir, opts)
         ctx.shape = shape_def["id"] if shape_def else None
         ctx.base_where = base_where
         ctx.prior_where = f"({base_where}) AND id < 1000000"
         specs = HANDLERS[sit](ctx)
         observed = step(rec, binary, ctx.fmt(ARGV[command]), ctx.env)
-        rec["status"] = OBSERVED
         if not specs and command in WRITE_CMDS:
             specs = [("dir", base_where, PROJ)] if shape_def else [("manifest", "true", PROJ)]
         expected_name = cell["expected"]
         dedupe = expected_name in ledger["outcomes"] and ledger["outcomes"][expected_name].get("dups", False)
         dedupe = dedupe or command == "repair_execute"
-        verdicts = []
         if observed["exit"] == 0 and command in WRITE_CMDS and target in LOCAL_TARGETS and specs:
-            verdicts = [verify(ctx, scope, where, proj, dedupe) for scope, where, proj in specs]
-            rec["verify"] = verdicts
+            rec["verify"] = [verify(ctx, scope, where, proj, dedupe) for scope, where, proj in specs]
         if ctx.oracle:
             rec["oracle"] = verify(ctx, "dir", "true", PROJ, True)
-        readback = None
         if shape_def and command == "validate_full" and observed["exit"] == 0:
             ref = ctx.prior_where if sit == "new_rows_since_last_run" else base_where
-            readback = verify(ctx, "dir", ref, PROJ, True)
-            rec["readback"] = readback
-        data_bad = any(not v["ok"] for v in verdicts) or any(not v.get("set_ok", True) for v in verdicts)
-        if readback is not None and not readback["set_ok"] and expected_name != "ok_unverified":
-            data_bad = True
-            rec["reason"] = "validate exited 0 on a destination the DuckDB read-back does not match"
-        if is_undef(ledger, expected_name):
-            rec["status"] = OBSERVED
-        else:
-            exp = ledger["outcomes"][expected_name]
-            exit_ok = exp.get("exit") == observed["exit"] and exp.get("code") in (None, observed["rivet_code"])
-            rec["status"] = PASS if exit_ok and not data_bad and all(v["ok"] for v in verdicts) else FAIL
-        if any(not v["ok"] for v in verdicts) and not data_bad and "reason" not in rec:
-            rec["reason"] = "rows delivered twice; set equal to the source"
-        if data_bad and "reason" not in rec:
-            rec["reason"] = "destination differs from the source (DuckDB verify)"
+            rec["readback"] = verify(ctx, "dir", ref, PROJ, True)
+        rec["status"], reason = grade(ledger, cell, rec)
+        if reason:
+            rec["reason"] = reason
     except PrimeFailed as e:
         rec["status"] = FAIL
         rec["reason"] = str(e)
@@ -711,11 +834,11 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     finally:
         if ctx is not None:
             out_dir.chmod(0o755)
-        if con is not None:
+        if source is not None:
             try:
-                source_sql(engine, con, [f"DROP TABLE IF EXISTS {table}"])
+                source.execute([source.drop_sql.format(t=table)])
             finally:
-                con.close()
+                source.close()
     return rec
 
 
@@ -734,6 +857,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-j", "--jobs", type=int, default=1)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check-only", action="store_true")
+    ap.add_argument("--rerun", action="store_true", help="run the selected cells even when a result is stored")
     args = ap.parse_args(argv)
     ledger = load_ledger(args.ledger)
     errs = check_ledger(ledger)
@@ -749,7 +873,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.binary:
         print("error: --binary or RIVET_SCENARIO_BINARY is required", file=sys.stderr)
         return 2
-    done = load_results(args.results)
+    if args.results.exists():
+        regrade(ledger, args.results)
+    done = {} if args.rerun else load_results(args.results)
     todo = [c for c in cells if c["expected"] != NA and done.get(c["id"], {}).get("status") not in (PASS, FAIL, OBSERVED)]
     args.workdir.mkdir(parents=True, exist_ok=True)
     args.results.parent.mkdir(parents=True, exist_ok=True)

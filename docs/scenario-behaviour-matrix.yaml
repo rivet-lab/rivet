@@ -25,6 +25,9 @@ outcomes:
   init_table_not_found: {exit: 1, code: RIVET_INIT_TABLE_NOT_FOUND, at: "docs/reference/errors.md:224", has: "RIVET_INIT_TABLE_NOT_FOUND"}
   run_in_progress: {exit: 2, code: RIVET_STATE_RUN_IN_PROGRESS, at: "docs/reference/errors.md:87", has: "RIVET_STATE_RUN_IN_PROGRESS"}
   validate_failed: {exit: 3, code: RIVET_VALIDATE_FAILED, at: "docs/reference/errors.md:144", has: "RIVET_VALIDATE_FAILED"}
+  validate_part_missing: {exit: 3, finding: RIVET_VERIFY_PART_MISSING, at: "docs/reference/cli.md:985", has: "Data-integrity failure (quality gate / reconcile / validate"}
+  validate_content_mismatch: {exit: 3, finding: RIVET_VERIFY_VALUE_CHECKSUM, at: "docs/reference/cli.md:402", has: "value-checksum re-read of every part"}
+  reconcile_mode_unsupported: {exit: 1, code: RIVET_CLI_OPTION_UNSUPPORTED, at: "docs/reference/cli.md:441", has: "returns an error"}
   load_source_file_mismatch: {exit: 3, code: RIVET_LOAD_SOURCE_FILE_MISMATCH, at: "docs/reference/errors.md:133", has: "RIVET_LOAD_SOURCE_FILE_MISMATCH"}
   load_empty_run_unsupported: {exit: 5, code: RIVET_LOAD_EMPTY_RUN_UNSUPPORTED, at: "docs/reference/errors.md:120", has: "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED"}
   committed_part_gone: {exit: 5, code: RIVET_DEST_COMMITTED_PART_GONE, at: "docs/reference/errors.md:183", has: "RIVET_DEST_COMMITTED_PART_GONE"}
@@ -43,6 +46,7 @@ outcomes:
   resume_refused_no_checkpoint: {undefined: "docs/reference/cli.md:52 says --resume exits non-zero when no in-progress checkpoint exists; no exit code or RIVET_ code is named"}
   observed_prefix_policy: {undefined: "docs/modes/full.md calls each run a complete snapshot and does not say whether a re-run replaces or adds parts; the product warns at src/pipeline/finalize.rs:680 that a re-run without --resume appends parts alongside the old ones and a glob reader double-counts"}
   observed_no_doc: {undefined: "no document says what this run shape does in this damage or crash situation"}
+  keyset_reconcile_doc_conflict: {undefined: "docs/reference/cli.md:440 says reconcile supports chunked exports and docs/semantics.md:165 says a keyset export reads all-unknown without failing; the product refuses keyset reconcile and repair with RIVET_CLI_OPTION_UNSUPPORTED, which only docs/reference/mongodb.md:567 states, for Mongo"}
   undefined_no_doc: {undefined: "no document names an exit code or RIVET_ code for this cell"}
 
 situations:
@@ -99,9 +103,9 @@ situations:
     phases: [execute, destination]
     run: committed_part_gone
     overrides:
-      validate_light: validate_failed
-      validate_sample: validate_failed
-      validate_full: validate_failed
+      validate_light: validate_part_missing
+      validate_sample: validate_part_missing
+      validate_full: validate_part_missing
       load: load_source_file_mismatch
 
   - id: destination_part_renamed
@@ -109,9 +113,9 @@ situations:
     phases: [execute, destination]
     run: committed_part_gone
     overrides:
-      validate_light: validate_failed
-      validate_sample: validate_failed
-      validate_full: validate_failed
+      validate_light: validate_part_missing
+      validate_sample: validate_part_missing
+      validate_full: validate_part_missing
       load: load_source_file_mismatch
 
   - id: destination_part_corrupted
@@ -121,7 +125,7 @@ situations:
     overrides:
       validate_light: ok_unverified
       validate_sample: ok_unverified
-      validate_full: validate_failed
+      validate_full: validate_content_mismatch
       run_validate: validate_failed
 
   - id: manifest_missing
@@ -310,8 +314,8 @@ commands:
       mode_chunked_keyset: ok
       mode_time_window: ok
       mode_cdc_drain: ok
-      destination_part_removed: validate_failed
-      destination_part_renamed: validate_failed
+      destination_part_removed: validate_part_missing
+      destination_part_renamed: validate_part_missing
       destination_part_corrupted: ok_unverified
 
   - id: validate_sample
@@ -330,7 +334,7 @@ commands:
     default: undefined_no_doc
     overrides:
       <<: *validate_clean
-      destination_part_corrupted: validate_failed
+      destination_part_corrupted: validate_content_mismatch
 
   - id: reconcile
     argv: "reconcile --config {config} --export {export}"
@@ -558,10 +562,12 @@ run_shapes:
   - id: keyset
     config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true}
     na: {mongo: *na_mongo}
+    command_outcomes: {reconcile: keyset_reconcile_doc_conflict, repair_execute: keyset_reconcile_doc_conflict}
     overrides: *chunked
   - id: keyset_incremental
     config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true, keyset_incremental: true}
     na: {mongo: *na_mongo}
+    command_outcomes: {reconcile: keyset_reconcile_doc_conflict, repair_execute: keyset_reconcile_doc_conflict}
     overrides:
       run: {rerun_nothing_new: ok, crash_mid_run_resume: ok_resumed, new_rows_since_last_run: ok}
       apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
@@ -575,6 +581,7 @@ run_shapes:
   - id: time_window
     config: {mode: time_window, time_column: created_at}
     na: {mongo: *na_mongo}
+    command_outcomes: {reconcile: reconcile_mode_unsupported}
     command_na: {repair_execute: *na_rp}
     overrides:
       run: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
@@ -591,7 +598,7 @@ run_shapes:
   - id: cdc
     config: {mode: cdc}
     driver: false
-    not_run: "postgres wal_level is replica; CDC needs wal_level logical, the cdc stack is a docker profile the driver does not start"
+    not_run: "CDC needs the docker cdc profile stack (logical WAL, binlog, supplemental logging), which the driver does not start"
     na: {mongo: *na_mongo}
     command_na: {reconcile: *na_rc, repair_execute: *na_rp}
     undocumented_situations: *undoc
