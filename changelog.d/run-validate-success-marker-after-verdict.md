@@ -5,7 +5,7 @@
   `RIVET_SOURCE_CDC_CHECKPOINT_INVALID`). **Now** a run that does not pass leaves no `_SUCCESS`, an
   earlier run's in the same prefix included, and the next run takes the snapshot again. A process that
   dies during the verification leaves none either, `--resume` no longer refuses such a prefix as
-  complete, and a sensor polling `_SUCCESS` sees it only after the verification, which re-reads the
+  complete (a range-chunked export then has nothing to resume and says to run without it), and a sensor polling `_SUCCESS` sees it only after the verification, which re-reads the
   parts. The failed run's parts and `success` manifests stay, and `rivet load` reads manifests, not
   `_SUCCESS`. A CDC export whose `--validate` fails on every run takes the snapshot every time and
   never reaches the change stream.
