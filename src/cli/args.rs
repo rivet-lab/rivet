@@ -178,7 +178,7 @@ pub enum Commands {
         #[arg(long)]
         stream: bool,
     },
-    /// Load an export's Parquet into a warehouse (BigQuery / Snowflake)
+    /// Load an export's Parquet into a warehouse (BigQuery / Snowflake / ClickHouse)
     ///
     /// The native column schema, target table, partition, and source URIs are
     /// all derived from the config's top-level `load:` block — nothing is
