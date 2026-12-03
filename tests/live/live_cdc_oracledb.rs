@@ -1904,7 +1904,7 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     let (tables, t) = ora_trio("ora_vadd");
     crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
         Rig::oracle_cdc(tables[0].name()),
-        [&t[0], &t[1]],
+        [&t[0], &t[1], &t[2]],
         "ID",
         &mut |t, op| ora_exec(&op.sql(t)),
     );

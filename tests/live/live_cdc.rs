@@ -9262,7 +9262,7 @@ fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     let _slot = Slot::new(slot.clone());
     crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
         Rig::pg_cdc(&t[0], &slot),
-        [&t[0], &t[1]],
+        [&t[0], &t[1], &t[2]],
         "id",
         &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
     );
@@ -9285,7 +9285,7 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     let (t, _guards, mut c) = mysql_trio("cdc_vadd");
     crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
         Rig::mysql_cdc(&t[0]),
-        [&t[0], &t[1]],
+        [&t[0], &t[1], &t[2]],
         "id",
         &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );

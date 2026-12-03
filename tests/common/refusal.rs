@@ -741,6 +741,22 @@ pub(crate) fn without_delivering_siblings(
     (kept, delivered)
 }
 
+/// `found` with what each `<export>__snapshot_<table>` baseline leg recorded counted as its export's own.
+pub(crate) fn snapshot_legs_as_their_export(found: Vec<Finding>) -> Vec<Finding> {
+    found
+        .into_iter()
+        .map(|f| Finding {
+            export: f.export.map(|e| {
+                e.split("__snapshot_")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            }),
+            ..f
+        })
+        .collect()
+}
+
 /// `found` with the failed manifest of each export whose run left no part, flush or `file_log` row re-kinded as [`Leftover::ManifestBeforeAWrite`].
 pub(crate) fn manifests_before_a_write(found: &[Finding]) -> Vec<Finding> {
     let wrote: BTreeSet<&Option<String>> = found
@@ -1130,6 +1146,25 @@ mod tests {
         assert!(
             matches!(judge(&[of(everywhere), of(Leftover::ResumePoint)], &[], None), Verdict::Fail(l) if l.len() == 2)
         );
+    }
+
+    #[test]
+    fn a_baseline_leg_that_recorded_success_covers_its_export_and_no_other() {
+        let f = |kind, export: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: "x".into(),
+        };
+        let found = vec![
+            f(Leftover::SuccessRecord, "e__snapshot_t"),
+            f(Leftover::OrphanPart, "e"),
+            f(Leftover::OrphanPart, "other"),
+        ];
+        let (kept, delivered) =
+            without_delivering_siblings(snapshot_legs_as_their_export(found), true);
+        assert_eq!(delivered.into_iter().collect::<Vec<_>>(), ["e"]);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].export.as_deref(), Some("other"));
     }
 
     #[test]

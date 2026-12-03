@@ -270,17 +270,17 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
 /// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
 pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     rig: Rig,
-    [ta, tb]: [&str; 2],
+    [ta, tc, tb]: [&str; 3],
     key: &str,
     exec: &mut dyn FnMut(&str, Churn),
 ) {
-    for t in [ta, tb] {
+    for t in [ta, tc, tb] {
         exec(t, Churn::Insert(1));
         exec(t, Churn::Insert(3));
     }
-    let rig = rig.tables(&[ta]).cdc_line("initial: snapshot");
+    let rig = rig.tables(&[ta, tc]).cdc_line("initial: snapshot");
     rig.run_ok();
-    let rig = delivered_run_may_stay(rig.tables(&[ta, tb]).export_line("verify: content"));
+    let rig = delivered_run_may_stay(rig.tables(&[ta, tc, tb]).export_line("verify: content"));
     let out = rig.out_dir().join(tb);
     let snap = out.join("snapshot");
     let failed = lose_the_failed_validate_snapshot(&rig, &snap);

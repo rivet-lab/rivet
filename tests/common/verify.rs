@@ -676,6 +676,11 @@ impl Case {
         }
         let states: BTreeSet<&String> = scope.exports.iter().map(|(n, _)| n).collect();
         let verdict_exit = declared.contains(&Leftover::DeliveredRun);
+        let found = if verdict_exit {
+            refusal::snapshot_legs_as_their_export(found)
+        } else {
+            found
+        };
         let (found, delivered) =
             refusal::without_delivering_siblings(found, states.len() > 1 || verdict_exit);
         assert!(

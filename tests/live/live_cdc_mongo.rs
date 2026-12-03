@@ -1349,7 +1349,7 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
     };
     crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
         Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
-        ["a", "b"],
+        ["a", "c", "b"],
         "_id",
         &mut |t, op| mongo_churn(&m, t, op),
     );
