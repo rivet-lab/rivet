@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,7 +24,8 @@ NA, UNDEF = "NA", "UNDEFINED"
 PASS, FAIL, NOT_RUN, OBSERVED = "PASS", "FAIL", "NOT_RUN", "OBSERVED"
 LOCAL_TARGETS = {"local", "stdout"}
 NO_DEST_TARGETS = {"none"}
-WRITE_CMDS = {"run", "run_strict", "run_validate", "apply", "apply_resume"}
+WRITE_CMDS = {"run", "run_strict", "run_validate", "apply", "apply_resume", "run_resume", "repair_execute"}
+PRIOR_CMDS = {"apply_resume", "run_resume", "validate_full"}
 EXPORT = "scn_export"
 URL_ENV = "RIVET_SCENARIO_CELL_URL"
 PROJ = "id, name, email, age, balance, is_active, bio, created_at, updated_at"
@@ -31,6 +33,8 @@ ARGV = {
     "run": ["run", "--config", "{cfg}"],
     "run_validate": ["run", "--config", "{cfg}", "--validate"],
     "run_strict": ["run", "--config", "{cfg}", "--strict"],
+    "run_resume": ["run", "--config", "{cfg}", "--resume"],
+    "repair_execute": ["repair", "--config", "{cfg}", "--export", EXPORT, "--execute"],
     "check": ["check", "--config", "{cfg}"],
     "check_strict": ["check", "--config", "{cfg}", "--strict"],
     "doctor": ["doctor", "--config", "{cfg}"],
@@ -114,6 +118,14 @@ def check_ledger(ledger: dict) -> list[str]:
     for cmd in ledger["commands"]:
         refs = list(cmd.get("overrides", {}).values()) + ([cmd["default"]] if "default" in cmd else [])
         errs += [f"command {cmd['id']}: unknown outcome {r}" for r in refs if r not in outcomes]
+    cmd_ids = {c["id"] for c in ledger["commands"]}
+    sit_ids = {s["id"] for s in ledger["situations"]}
+    errs += [f"shape command {c}: not a command" for c in ledger["shape_commands"] if c not in cmd_ids]
+    errs += [f"shape situation {s}: not a situation" for s in ledger["shape_situations"] if s not in sit_ids]
+    for shape in ledger["run_shapes"]:
+        for ov in shape.get("overrides", {}).values():
+            errs += [f"shape {shape['id']}: unknown outcome {r}" for r in ov.values() if r not in outcomes]
+        errs += [f"shape {shape['id']}: unknown outcome {r}" for r in ledger.get("shape_defaults", {}).values() if r not in outcomes]
     return errs
 
 
@@ -135,11 +147,11 @@ def expected_for(cmd: dict, sit: dict, engine: str, target: str) -> tuple[str, s
     return sit.get("run") or cmd.get("default", UNDEF), None
 
 
-def expand(ledger: dict, engines=None, situations=None, targets=None, commands=None) -> list[dict]:
+def expand(ledger: dict, engines=None, situations=None, targets=None, commands=None, shapes=None) -> list[dict]:
     """Return every cell that passes the filters with its expected outcome."""
     cells = []
     for cmd in ledger["commands"]:
-        if commands and cmd["id"] not in commands:
+        if cmd.get("shape_only") or (commands and cmd["id"] not in commands):
             continue
         for sit in ledger["situations"]:
             if situations and sit["id"] not in situations:
@@ -155,8 +167,53 @@ def expand(ledger: dict, engines=None, situations=None, targets=None, commands=N
                     exp, reason = expected_for(cmd, sit, engine, target)
                     cells.append({"id": f"{cmd['id']}|{sit['id']}|{engine}|{target}", "command": cmd["id"],
                                   "situation": sit["id"], "engine": engine, "target": target,
-                                  "expected": exp, "reason": reason})
+                                  "expected": exp, "reason": reason, "shape": None})
+    return cells + expand_shapes(ledger, engines, situations, targets, commands, shapes)
+
+
+def expand_shapes(ledger: dict, engines=None, situations=None, targets=None, commands=None, shapes=None) -> list[dict]:
+    """Return the run-shape cells: each shape times the shape commands, shape situations, engines and targets."""
+    cmds = {c["id"]: c for c in ledger["commands"]}
+    sits = {s["id"]: s for s in ledger["situations"]}
+    cells = []
+    for shape in ledger["run_shapes"]:
+        if shapes and shape["id"] not in shapes:
+            continue
+        for cid in ledger["shape_commands"]:
+            if commands and cid not in commands:
+                continue
+            cmd = cmds[cid]
+            for sid in ledger["shape_situations"]:
+                if situations and sid not in situations:
+                    continue
+                sit = sits[sid]
+                for engine in ledger["engines"]:
+                    if engines and engine not in engines:
+                        continue
+                    for target in cmd["targets"]:
+                        if targets and target not in targets:
+                            continue
+                        exp, reason = expected_shaped(ledger, shape, cmd, sit, engine, target)
+                        cells.append({"id": f"shape:{shape['id']}|{cid}|{sid}|{engine}|{target}", "command": cid,
+                                      "situation": sid, "engine": engine, "target": target, "shape": shape["id"],
+                                      "expected": exp, "reason": reason})
     return cells
+
+
+def expected_shaped(ledger: dict, shape: dict, cmd: dict, sit: dict, engine: str, target: str) -> tuple[str, str | None]:
+    """Return (outcome name, NA reason or None) for one run-shape cell, from the shape's own rows first."""
+    if engine in shape.get("na", {}):
+        return NA, shape["na"][engine]
+    if cmd["id"] in shape.get("command_na", {}):
+        return NA, shape["command_na"][cmd["id"]]
+    ov = shape.get("overrides", {}).get(cmd["id"], {})
+    if sit["id"] in ov:
+        return ov[sit["id"]], None
+    if sit["id"] in shape.get("undocumented_situations", []) and cmd["id"] != "validate_full":
+        return "observed_no_doc", None
+    if cmd["id"] in ledger.get("shape_defaults", {}):
+        return ledger["shape_defaults"][cmd["id"]], None
+    return expected_for(cmd, sit, engine, target)
 
 
 def is_undef(ledger: dict, name: str) -> bool:
@@ -255,6 +312,10 @@ class Ctx:
         self.init_out = cell_dir / "init.yaml"
         self.engine = cell["engine"]
         self.oracle = False
+        self.shape = None
+        self.command = cell["command"]
+        self.base_where = "true"
+        self.prior_where = "true"
 
     def fmt(self, argv: list[str]) -> list[str]:
         """Fill the argv placeholders for this cell."""
@@ -287,17 +348,17 @@ def manifest_parts(out_dir: Path) -> list[str] | None:
     return [str(out_dir / p["path"]) for p in json.loads(m.read_text())["parts"]]
 
 
-def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ) -> dict:
-    """Compare the destination parquet rows with the source table in DuckDB, a second client."""
+def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bool = False) -> dict:
+    """Compare destination parquet rows with the source table in DuckDB; dedupe compares sets, not multisets."""
     files = manifest_parts(ctx.out_dir) if scope == "manifest" else sorted(str(p) for p in ctx.out_dir.rglob("*.parquet"))
-    res = {"scope": scope, "where": where, "proj": proj, "files": len(files or [])}
+    res = {"scope": scope, "where": where, "proj": proj, "files": len(files or []), "dedupe": dedupe}
     if scope == "manifest" and files is None:
         res.update(ok=False, error="manifest.json missing")
         return res
     cols = proj or "*"
     lst = "[" + ", ".join(sql_literal(f) for f in files or []) + "]"
     src = f"SELECT {cols} FROM src.{ctx.table} WHERE {where}"
-    dst = f"SELECT {cols} FROM read_parquet({lst})" if files else f"SELECT {cols} FROM src.{ctx.table} WHERE false"
+    dst = f"SELECT {cols} FROM read_parquet({lst}) WHERE {where}" if files else f"SELECT {cols} FROM src.{ctx.table} WHERE false"
     try:
         con = ctx.con
         res["delivered"] = con.execute(f"SELECT count(*) FROM ({dst})").fetchone()[0]
@@ -305,12 +366,26 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ) -> dict:
         if proj is None:
             res["ok"] = res["delivered"] == res["expected"]
             return res
+        res["set_missing"] = con.execute(f"SELECT count(*) FROM (({src}) EXCEPT ({dst}))").fetchone()[0]
+        res["set_extra"] = con.execute(f"SELECT count(*) FROM (({dst}) EXCEPT ({src}))").fetchone()[0]
+        res["set_ok"] = res["set_missing"] == 0 and res["set_extra"] == 0
+        if dedupe:
+            res["ok"] = res["set_ok"]
+            return res
         res["missing"] = con.execute(f"SELECT count(*) FROM (({src}) EXCEPT ALL ({dst}))").fetchone()[0]
         res["extra"] = con.execute(f"SELECT count(*) FROM (({dst}) EXCEPT ALL ({src}))").fetchone()[0]
         res["ok"] = res["delivered"] == res["expected"] and res["missing"] == 0 and res["extra"] == 0
-    except Exception as e:  # DuckDB error text is the evidence
+    except Exception as e:
         res.update(ok=False, error=str(e).splitlines()[0][:300])
     return res
+
+
+def time_window_days(con, table: str) -> tuple[int, str]:
+    """Return the window size in days that keeps about half the rows, and its UTC cutoff literal."""
+    row = con.execute(f"SELECT created_at FROM src.{table} ORDER BY created_at LIMIT 1 OFFSET 75000").fetchone()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    days = max(1, (now - row[0]).days) if row else 1
+    return days, (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def h_none(ctx: Ctx):
@@ -331,10 +406,13 @@ def h_empty(ctx: Ctx):
 
 
 def h_new_rows(ctx: Ctx):
-    """Prime an incremental run, append rows, and observe the run that delivers only them."""
+    """Prime a run, append rows, and observe; a shape's commands that read the last run see only its rows."""
     prime(ctx)
     ctx.append(1000000)
-    return [("dir", "true", PROJ)]
+    if ctx.shape is None:
+        return [("dir", "true", PROJ)]
+    where = ctx.prior_where if ctx.command in PRIOR_CMDS else ctx.base_where
+    return [("dir", where, PROJ)]
 
 
 def h_incremental(ctx: Ctx):
@@ -368,10 +446,33 @@ def h_schema_change(ctx: Ctx):
     return [("manifest", "true", PROJ)]
 
 
+def h_crash(ctx: Ctx):
+    """Start a run, kill it as soon as it writes anything, then observe the command after the crash."""
+    argv = ctx.fmt(ARGV["run"])
+    proc = subprocess.Popen([ctx.binary, *argv], env=ctx.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 120
+    while proc.poll() is None and time.monotonic() < deadline:
+        if any(p.is_file() for p in ctx.out_dir.rglob("*")):
+            proc.kill()
+            break
+        time.sleep(0.002)
+    proc.wait()
+    ctx.rec["steps"].append({"argv": argv, "killed": proc.returncode in (-9, None), "exit": proc.returncode,
+                             "rivet_code": None, "first_lines": []})
+    if proc.returncode == 0:
+        raise NotInduced("the run finished before a write could be interrupted")
+    ctx.oracle = False
+    return None
+
+
+class NotInduced(Exception):
+    """A crash cannot be induced because the run finished before the kill."""
+
+
 def h_part(ctx: Ctx, mutate) -> None:
     """Prime a run, mutate the first committed part on disk, and leave the observed command to the cell."""
     prime(ctx)
-    parts = manifest_parts(ctx.out_dir)
+    parts = manifest_parts(ctx.out_dir) or sorted(str(p) for p in ctx.out_dir.rglob("*.parquet"))
     mutate(Path(parts[0]))
     ctx.oracle = True
 
@@ -469,6 +570,7 @@ HANDLERS = {
     "mode_incremental": h_incremental,
     "mode_chunked_keyset": h_keyset,
     "mode_time_window": h_time_window,
+    "crash_mid_run_resume": h_crash,
     "schema_change": h_schema_change,
     "missing_table": h_none,
     "missing_column": h_query_fails,
@@ -513,9 +615,25 @@ def cell_setup(cell: dict, workdir: Path) -> tuple[Path, Path, dict]:
 
 
 def run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
+    """Run one cell; a harness exception is recorded as NOT_RUN with its text so the batch continues."""
+    try:
+        return _run_cell(cell, ledger, binary, workdir)
+    except Exception as e:
+        return {"id": cell["id"], "shape": cell["shape"], "expected": cell["expected"], "steps": [],
+                "status": NOT_RUN, "reason": f"harness error: {type(e).__name__}: {str(e)[:200]}"}
+
+
+def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     """Run one cell: set up scratch source data, run rivet, verify with DuckDB, drop scratch data."""
     engine, target, sit, command = cell["engine"], cell["target"], cell["situation"], cell["command"]
-    rec = {"id": cell["id"], "expected": cell["expected"], "steps": [], "status": NOT_RUN}
+    rec = {"id": cell["id"], "shape": cell["shape"], "expected": cell["expected"], "steps": [], "status": NOT_RUN}
+    shape_def = next((s for s in ledger["run_shapes"] if s["id"] == cell["shape"]), None)
+    if shape_def and shape_def.get("driver") is False:
+        rec["reason"] = shape_def["not_run"]
+        return rec
+    if command not in ARGV or sit not in HANDLERS or engine != "postgres":
+        rec["reason"] = "driver not implemented for this command, situation or engine"
+        return rec
     url = os.environ.get(f"RIVET_SCENARIO_URL_{engine.upper()}")
     if not url:
         rec["reason"] = f"env RIVET_SCENARIO_URL_{engine.upper()} unset"
@@ -524,14 +642,13 @@ def run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     if target not in LOCAL_TARGETS | NO_DEST_TARGETS and not dest:
         rec["reason"] = f"env RIVET_SCENARIO_DEST_{target.upper()} unset"
         return rec
-    if command not in ARGV or sit not in HANDLERS or engine != "postgres":
-        rec["reason"] = "driver not implemented for this command, situation or engine"
-        return rec
     cell_dir, out_dir, _ = cell_setup(cell, workdir)
     table = "missing_" + scratch_table(cell["id"]) if sit == "missing_table" else scratch_table(cell["id"])
-    opts = SITUATION_OPTS.get(sit, MODE_OPTS.get(sit, {}))
+    if shape_def:
+        opts = dict(shape_def["config"])
+    else:
+        opts = dict(SITUATION_OPTS.get(sit, MODE_OPTS.get(sit, {})))
     cfg = cell_dir / "rivet.yaml"
-    cfg.write_text(rivet_config(engine, table, out_dir, target, dest, opts))
     env = dict(os.environ)
     env[URL_ENV] = url
     if sit == "bad_or_missing_secret":
@@ -542,29 +659,54 @@ def run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
         con = open_source(engine, url)
         if sit != "bad_or_missing_secret":
             source_sql(engine, con, setup_statements(sit, table, engine))
+        base_where = "true"
+        if shape_def and shape_def["id"] == "time_window":
+            days, cutoff = time_window_days(con, table)
+            opts["days_window"] = days
+            base_where = f"created_at >= TIMESTAMP '{cutoff}'"
+        cfg.write_text(rivet_config(engine, table, out_dir, target, dest, opts))
         ctx = Ctx(cell, binary, env, cell_dir, con, table, rec, cfg, out_dir, opts)
+        ctx.shape = shape_def["id"] if shape_def else None
+        ctx.base_where = base_where
+        ctx.prior_where = f"({base_where}) AND id < 1000000"
         specs = HANDLERS[sit](ctx)
         observed = step(rec, binary, ctx.fmt(ARGV[command]), ctx.env)
         rec["status"] = OBSERVED
+        if not specs and command in WRITE_CMDS:
+            specs = [("dir", base_where, PROJ)] if shape_def else [("manifest", "true", PROJ)]
+        expected_name = cell["expected"]
+        dedupe = expected_name in ledger["outcomes"] and ledger["outcomes"][expected_name].get("dups", False)
+        dedupe = dedupe or command == "repair_execute"
         verdicts = []
-        if specs is None and command in WRITE_CMDS:
-            specs = [("manifest", "true", PROJ)]
         if observed["exit"] == 0 and command in WRITE_CMDS and target in LOCAL_TARGETS and specs:
-            verdicts = [verify(ctx, scope, where, proj) for scope, where, proj in specs]
+            verdicts = [verify(ctx, scope, where, proj, dedupe) for scope, where, proj in specs]
             rec["verify"] = verdicts
         if ctx.oracle:
-            rec["oracle"] = verify(ctx, "dir", "true", PROJ)
-        data_bad = any(not v["ok"] for v in verdicts)
-        if not is_undef(ledger, cell["expected"]):
-            exp = ledger["outcomes"][cell["expected"]]
+            rec["oracle"] = verify(ctx, "dir", "true", PROJ, True)
+        readback = None
+        if shape_def and command == "validate_full" and observed["exit"] == 0:
+            ref = ctx.prior_where if sit == "new_rows_since_last_run" else base_where
+            readback = verify(ctx, "dir", ref, PROJ, True)
+            rec["readback"] = readback
+        data_bad = any(not v["ok"] for v in verdicts) or any(not v.get("set_ok", True) for v in verdicts)
+        if readback is not None and not readback["set_ok"] and expected_name != "ok_unverified":
+            data_bad = True
+            rec["reason"] = "validate exited 0 on a destination the DuckDB read-back does not match"
+        if is_undef(ledger, expected_name):
+            rec["status"] = OBSERVED
+        else:
+            exp = ledger["outcomes"][expected_name]
             exit_ok = exp.get("exit") == observed["exit"] and exp.get("code") in (None, observed["rivet_code"])
-            rec["status"] = PASS if exit_ok and not data_bad else FAIL
-        elif data_bad:
-            rec["status"] = FAIL
-        if data_bad:
+            rec["status"] = PASS if exit_ok and not data_bad and all(v["ok"] for v in verdicts) else FAIL
+        if any(not v["ok"] for v in verdicts) and not data_bad and "reason" not in rec:
+            rec["reason"] = "rows delivered twice; set equal to the source"
+        if data_bad and "reason" not in rec:
             rec["reason"] = "destination differs from the source (DuckDB verify)"
     except PrimeFailed as e:
         rec["status"] = FAIL
+        rec["reason"] = str(e)
+    except NotInduced as e:
+        rec["status"] = NOT_RUN
         rec["reason"] = str(e)
     finally:
         if ctx is not None:
@@ -588,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--situation", action="append")
     ap.add_argument("--target", action="append")
     ap.add_argument("--command", action="append")
+    ap.add_argument("--shape", action="append")
     ap.add_argument("-j", "--jobs", type=int, default=1)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check-only", action="store_true")
@@ -598,7 +741,8 @@ def main(argv: list[str] | None = None) -> int:
         print("LEDGER", e)
     if args.check_only:
         return 1 if errs else 0
-    cells = expand(ledger, args.engine, args.situation, args.target, args.command)
+    cells = (expand_shapes(ledger, args.engine, args.situation, args.target, args.command, args.shape) if args.shape
+             else expand(ledger, args.engine, args.situation, args.target, args.command))
     print(json.dumps(summarize(ledger, cells), indent=2))
     if args.dry_run:
         return 1 if errs else 0

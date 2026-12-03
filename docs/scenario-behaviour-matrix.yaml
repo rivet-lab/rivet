@@ -36,6 +36,13 @@ outcomes:
   plan_source_unreadable: {exit: 1, code: RIVET_PLAN_SOURCE_UNREADABLE, at: "docs/reference/cli.md:150", has: "RIVET_PLAN_SOURCE_UNREADABLE"}
   doctor_preflight_failed: {exit: 1, code: RIVET_CLI_PREFLIGHT_FAILED, at: "docs/reference/errors.md:208", has: "RIVET_CLI_PREFLIGHT_FAILED"}
   doctor_auth_only: {exit: 0, code: null, at: "docs/reference/cli.md:605", has: "Verify source, state and destination connectivity/auth"}
+  ok_reexport: {exit: 0, code: null, at: "docs/modes/chunked.md:141", has: "Clean re-runs are NOT idempotent", dups: true}
+  ok_skipped_completed: {exit: 0, code: null, at: "docs/reference/cli.md:379", has: "are **skipped**"}
+  dest_already_complete: {exit: 5, code: RIVET_DEST_ALREADY_COMPLETE, at: "docs/reference/errors.md:101", has: "RIVET_DEST_ALREADY_COMPLETE"}
+  verify_run_not_successful: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL"}
+  resume_refused_no_checkpoint: {undefined: "docs/reference/cli.md:52 says --resume exits non-zero when no in-progress checkpoint exists; no exit code or RIVET_ code is named"}
+  observed_prefix_policy: {undefined: "docs/modes/full.md calls each run a complete snapshot and does not say whether a re-run replaces or adds parts; the product warns at src/pipeline/finalize.rs:680 that a re-run without --resume appends parts alongside the old ones and a glob reader double-counts"}
+  observed_no_doc: {undefined: "no document says what this run shape does in this damage or crash situation"}
   undefined_no_doc: {undefined: "no document names an exit code or RIVET_ code for this cell"}
 
 situations:
@@ -254,6 +261,13 @@ commands:
       crash_mid_run_resume: ok_resumed
       destination_part_removed: committed_part_gone
 
+  - id: run_resume
+    argv: "run --config {config} --resume"
+    shape_only: true
+    phases: [execute, destination]
+    targets: [local, s3, gcs, azure]
+    default: resume_refused_no_checkpoint
+
   - id: check
     argv: "check --config {config}"
     phases: [pre_run]
@@ -331,6 +345,13 @@ commands:
     default: undefined_no_doc
     overrides:
       manifest_missing: manifest_missing
+
+  - id: repair_execute
+    argv: "repair --config {config} --export {export} --execute"
+    shape_only: true
+    phases: [destination]
+    targets: [local, s3, gcs, azure]
+    default: undefined_no_doc
 
   - id: load
     argv: "load --config {config} --export {export}"
@@ -481,3 +502,96 @@ out_of_scope:
   - {command: schema, reason: "emits data-contract JSON; no source, destination or state is read"}
   - {command: completions, reason: "emits shell completion text; no source, destination or state is read"}
   - {command: help, reason: "clap help text; no source, destination or state is read"}
+
+shape_situations: [rerun_nothing_new, crash_mid_run_resume, new_rows_since_last_run, empty_source, destination_part_removed, destination_part_renamed, destination_part_corrupted, manifest_missing, success_marker_missing]
+
+shape_commands: [run, apply, apply_resume, run_resume, validate_full, reconcile, repair_execute, load]
+
+shape_defaults:
+  run_resume: resume_refused_no_checkpoint
+
+na_mongo: &na_mongo "docs/reference/config.md:126 — MongoDB supports full and cdc only; no SQL cursor, window or chunk shape"
+na_reconcile_chunked: &na_rc "docs/reference/cli.md:440 — reconcile is supported for chunked exports only"
+na_repair_chunked: &na_rp "docs/reference/cli.md:498 — repair --export must be mode: chunked"
+na_partition_apply: &na_partition_apply "docs/reference/cli.md:381 — partition_by exports are not expanded by apply; use rivet run"
+
+undocumented_damage: &undoc [crash_mid_run_resume, destination_part_removed, destination_part_renamed, destination_part_corrupted, manifest_missing, success_marker_missing]
+
+chunked_overrides: &chunked
+  run: {rerun_nothing_new: ok_reexport, crash_mid_run_resume: ok_resumed, new_rows_since_last_run: ok_reexport}
+  apply: {rerun_nothing_new: ok_reexport, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok_reexport}
+  apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
+  run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
+  validate_full: {crash_mid_run_resume: verify_run_not_successful}
+
+nonchunked_overrides: &nonchunk
+  run: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
+  apply: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
+  apply_resume: {new_rows_since_last_run: ok_skipped_completed}
+  validate_full: {crash_mid_run_resume: verify_run_not_successful}
+
+run_shapes:
+  - id: full
+    config: {mode: full}
+    na: {mongo: *na_mongo}
+    command_na: {reconcile: *na_rc, repair_execute: *na_rp}
+    overrides: *nonchunk
+    undocumented_situations: *undoc
+  - id: incremental
+    config: {mode: incremental, cursor_column: id}
+    na: {mongo: *na_mongo}
+    command_na: {reconcile: *na_rc, repair_execute: *na_rp}
+    overrides:
+      run: {rerun_nothing_new: ok, new_rows_since_last_run: ok}
+      apply: {rerun_nothing_new: ok, new_rows_since_last_run: ok}
+      apply_resume: {new_rows_since_last_run: ok_skipped_completed}
+      validate_full: {crash_mid_run_resume: verify_run_not_successful}
+    undocumented_situations: *undoc
+  - id: range_chunked
+    config: {mode: chunked, chunk_column: id, chunk_size: 20000, chunk_checkpoint: true}
+    na: {mongo: *na_mongo}
+    overrides: *chunked
+  - id: chunk_by_days
+    config: {mode: chunked, chunk_column: created_at, chunk_by_days: 7, chunk_checkpoint: true}
+    na: {mongo: *na_mongo}
+    overrides: *chunked
+  - id: keyset
+    config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true}
+    na: {mongo: *na_mongo}
+    overrides: *chunked
+  - id: keyset_incremental
+    config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true, keyset_incremental: true}
+    na: {mongo: *na_mongo}
+    overrides:
+      run: {rerun_nothing_new: ok, crash_mid_run_resume: ok_resumed, new_rows_since_last_run: ok}
+      apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
+      apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
+      run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
+      validate_full: {crash_mid_run_resume: verify_run_not_successful}
+  - id: parallel
+    config: {mode: chunked, chunk_column: id, chunk_size: 20000, chunk_checkpoint: true, parallel: 4}
+    na: {mongo: *na_mongo}
+    overrides: *chunked
+  - id: time_window
+    config: {mode: time_window, time_column: created_at}
+    na: {mongo: *na_mongo}
+    command_na: {repair_execute: *na_rp}
+    overrides:
+      run: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
+      apply: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
+      apply_resume: {new_rows_since_last_run: ok_skipped_completed}
+      validate_full: {crash_mid_run_resume: verify_run_not_successful}
+    undocumented_situations: *undoc
+  - id: partition_by
+    config: {mode: full, partition_by: created_at}
+    na: {mongo: *na_mongo}
+    command_na: {apply: *na_partition_apply, reconcile: *na_rc, repair_execute: *na_rp}
+    overrides: *nonchunk
+    undocumented_situations: *undoc
+  - id: cdc
+    config: {mode: cdc}
+    driver: false
+    not_run: "postgres wal_level is replica; CDC needs wal_level logical, the cdc stack is a docker profile the driver does not start"
+    na: {mongo: *na_mongo}
+    command_na: {reconcile: *na_rc, repair_execute: *na_rp}
+    undocumented_situations: *undoc
