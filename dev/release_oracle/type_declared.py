@@ -43,15 +43,6 @@ BC_ROWS = {
                "edges": [_bc("TO_DATE('-0003-01-01','SYYYY-MM-DD')", "0003-01-01 (BC) 00:00:00"), _bc("TO_DATE('-0002-06-01','SYYYY-MM-DD')", "0002-06-01 (BC) 00:00:00"),
                          _bc("TO_DATE('-0001-12-31','SYYYY-MM-DD')", "0001-12-31 (BC) 00:00:00")]},
 }
-ACCEPTED_TYPES = {
-    ("postgres", "JSON[]"): ("ARRAY<STRUCT<item JSON>>", "2026-12-03: the offline guard derives the ledger leg from the delivery without the parquet element annotation, BigQuery builds JSON elements; closes when the ledger leg types JSON elements"),
-    ("postgres", "JSONB[]"): ("ARRAY<STRUCT<item JSON>>", "2026-12-03: the offline guard derives the ledger leg from the delivery without the parquet element annotation, BigQuery builds JSON elements; closes when the ledger leg types JSON elements"),
-}
-
-
-def accepted_type(engine: str, col: Column) -> str:
-    """The BigQuery column type a graded column must hold: the ledger's, or the dated exception that names what BigQuery builds."""
-    return ACCEPTED_TYPES.get((engine, col.native), (col.bq_type, ""))[0]
 
 
 def rows(engine: str) -> list[tuple[str, dict]]:
