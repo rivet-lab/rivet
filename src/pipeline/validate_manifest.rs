@@ -16,6 +16,26 @@ pub(crate) use crate::manifest::MANIFEST_MAX_BYTES;
 /// Same V21/CWE-400 defense for the sibling control artifact `_SUCCESS`, read by the SAME `verify_at_destination` under the SAME destination-writable threat model but previously UNCAPPED.
 pub(crate) const SUCCESS_MARKER_MAX_BYTES: u64 = 4096;
 
+/// Refuses a validation of an export whose `verify: content` its destination can never meet; `remedy` is the asking command's.
+pub(crate) fn refuse_unmeetable_content_verify(
+    export: &str,
+    verify: crate::config::VerifyMode,
+    destination: crate::config::DestinationType,
+    remedy: &str,
+) -> crate::error::Result<()> {
+    if verify.unmeetable_on(destination) && !seeded!("unmeetable-content-verify-runs", true, false)
+    {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_VERIFY_CONTENT_UNAVAILABLE,
+            "export '{export}': `verify: content` can never be met on a `{}` destination, whose \
+             listing carries no part MD5, so validating its parts always fails; refused before \
+             anything was extracted or verified.\n  Remedy: {remedy}",
+            destination.label()
+        );
+    }
+    Ok(())
+}
+
 /// How deep a `rivet validate` pass goes — a graded verify layer over the same checks, letting an operator trade thoroughness for latency / cost.
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidateDepth {
@@ -30,7 +50,7 @@ pub enum ValidateDepth {
 
 impl ValidateDepth {
     /// True iff this level runs the `list_prefix` reconcile (part presence, size, checksum) and the untracked-surplus scan.
-    fn runs_part_reconcile(self) -> bool {
+    pub(crate) fn runs_part_reconcile(self) -> bool {
         !matches!(self, ValidateDepth::Light)
     }
 
@@ -779,6 +799,34 @@ mod tests {
     use std::path::Path;
 
     /// Only no manifest, a legacy label and no failure together make the bare absent-manifest verdict.
+    /// `content` is refused exactly where the listing carries no part MD5, by code and with both remedies.
+    #[test]
+    fn content_verify_is_refused_on_local_and_s3_only() {
+        use crate::config::VerifyMode;
+        use DestinationType::{Azure, Gcs, Local, S3, Stdout};
+        for verify in [VerifyMode::Size, VerifyMode::Content] {
+            for kind in [Local, S3, Gcs, Azure, Stdout] {
+                let said = refuse_unmeetable_content_verify("orders", verify, kind, "do X.");
+                let refused = verify == VerifyMode::Content && matches!(kind, Local | S3);
+                assert_eq!(said.is_err(), refused, "{verify:?} on {}", kind.label());
+                if let Err(e) = said {
+                    let text = format!("{e:#}");
+                    assert_eq!(
+                        crate::error::code_of(&e).map(|c| c.id),
+                        Some("RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE")
+                    );
+                    assert!(
+                        text.contains(&format!(
+                            "export 'orders': `verify: content` can never be met on a `{}` destination, whose listing carries no part MD5",
+                            kind.label()
+                        )) && text.contains("Remedy: do X."),
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_no_manifest_a_legacy_label_and_no_failure_is_bare_legacy() {
         assert!(ManifestVerification::legacy().is_bare_legacy());

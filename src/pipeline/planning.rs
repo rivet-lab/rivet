@@ -40,6 +40,9 @@ pub(crate) fn plan_batch_export(
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
 ) -> Result<PlannedExport> {
+    if flags.validate || flags.reconcile {
+        refuse_unvalidatable_export(export)?;
+    }
     let mut probe = probe;
     let plan = crate::plan::build::build_plan_on(
         probe.as_deref_mut().map(|s| s as &mut dyn Source),
@@ -78,6 +81,16 @@ pub(crate) fn plan_batch_export(
         return Err(err);
     }
     Ok(PlannedExport { plan, diags })
+}
+
+/// The refusal `run --validate` / `--reconcile` raises for an export its destination can never validate.
+pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
+    crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
+        &export.name,
+        export.verify,
+        export.destination.destination_type,
+        "run without `--validate` / `--reconcile`, or set `verify: size` on the export.",
+    )
 }
 
 /// Refuses a CDC baseline leg that declares `text` over a SQL Server date-time: the leg delivers the server's own text, the change stream renders the same cell in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.

@@ -8509,3 +8509,35 @@ seeds:
         na: "SQL Server has no Oracle session formats; the pin is Oracle's"
       mongo:
         na: "MongoDB has no Oracle session formats; the pin is Oracle's"
+
+  - name: unmeetable-content-verify-runs
+    class: "a validation its destination can never pass is run anyway, and fails only after the data was extracted and written"
+    history: "see #1340 - `verify: content` on a local or S3 destination: `run --validate` extracted every row and exited 3 on every run, and with the cursor held each run re-read a growing window"
+    scope: source
+    switch: unmeetable-content-verify-runs
+    engines:
+      lib:
+        cells:
+          - "lib:content_verify_is_refused_on_local_and_s3_only"
+          - "lib:a_validated_run_refuses_an_unmeetable_pending_baseline"
+      postgres:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_postgres
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres
+          - an_unmeetable_content_verify_is_refused_before_the_run_s3
+      mysql:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_mysql
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql
+      mssql:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_mssql
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql
+      mongo:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_mongo
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo
+      oracle:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_oracle
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle

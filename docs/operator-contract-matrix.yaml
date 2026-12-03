@@ -24,6 +24,22 @@ scenarios:
     mongo:    { test: run_validate_fails_the_run_over_a_failed_validation_mongo }
     oracle:   { test: run_validate_fails_the_run_over_a_failed_validation_oracle }
 
+  - id: unmeetable_content_verify
+    what: "`verify: content` on a destination with no part MD5 is refused by code before extraction on `run --validate` / `--reconcile` and before verification on `rivet validate`; `check` warns; a plain run is unchanged"
+    postgres: { test: an_unmeetable_content_verify_is_refused_before_the_run_postgres }
+    mysql:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mysql }
+    mssql:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mssql }
+    mongo:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mongo }
+    oracle:   { test: an_unmeetable_content_verify_is_refused_before_the_run_oracle }
+
+  - id: unmeetable_content_verify_baseline
+    what: "the same for a CDC stream whose first snapshot is pending: refused before the stream anchors, and delivers once `verify: size` is set"
+    postgres: { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres }
+    mysql:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql }
+    mssql:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql }
+    mongo:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo }
+    oracle:   { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle }
+
   - id: run_validate_holds_the_incremental_cursor
     what: "a run that does not pass `--validate` leaves the incremental cursor (MongoDB: the resume position) where it was, so the next run delivers its window"
     postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres }

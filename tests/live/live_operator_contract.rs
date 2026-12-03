@@ -191,13 +191,9 @@ fn run_validate_flag_on(rig: Rig) {
         "fixture: `run --validate` passes while the destination meets the policy\n{}",
         text(&passing)
     );
-    let mut rig = delivered_run_may_stay(rig.export_line("verify: content"));
-    let unchecked = rig.run();
-    assert!(
-        unchecked.status.success(),
-        "fixture: without `--validate` nothing verifies the policy\n{}",
-        text(&unchecked)
-    );
+    let family = rig.export_name().to_string();
+    let mut rig = delivered_run_may_stay(rig);
+    let planted = plant_lost_split_part(&rig.out_dir(), &family);
     let said = rig.refuses_twice_then(
         &["run", "--validate"],
         &[],
@@ -218,6 +214,89 @@ fn run_validate_flag_on(rig: Rig) {
         "`rivet validate`, which the failure names, gives the same prefix the same exit class\n{}",
         text(&standalone)
     );
+    std::fs::remove_file(planted).expect("unplant");
+}
+
+/// The refusal of a validation that `verify: content` can never pass.
+const UNMEETABLE: Refused<'static> = Refused::by_code("RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+
+/// The remedy of that refusal which edits the export.
+fn verify_size<'a>() -> Remedy<'a> {
+    Remedy::new(
+        "set `verify: size` on the export",
+        Then::DeliversTheSource,
+        |r| {
+            r.replace_export_line("verify:", "verify: size");
+        },
+    )
+}
+
+/// `verify: content` on a destination that lists no part MD5: `check` warns, `rivet validate` and `run --validate` / `--reconcile` are refused before anything runs, the plain run is unchanged and both remedies deliver.
+fn unmeetable_content_verify(rig: Rig, kind: &str, envs: &[(&str, &str)], grow: &dyn Fn()) {
+    let mut rig = rig.export_line("verify: content");
+    let name = rig.export_name().to_string();
+    let plain = rig.run_with_envs(envs);
+    assert!(
+        plain.status.success(),
+        "a run without `--validate` is unchanged\n{}",
+        text(&plain)
+    );
+    grow();
+    let checked = rig.cli_env(&["check"], envs);
+    let said = text(&checked);
+    let warning = format!(
+        "export '{name}': `verify: content` can never be met on a `{kind}` destination, so `rivet run --validate` / `--reconcile` and `rivet validate` refuse it (RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE); set `verify: size` to validate it"
+    );
+    assert!(
+        checked.status.success()
+            && said.contains(&warning)
+            && !said.contains("--validate # export"),
+        "`check` warns and does not suggest the refused command\n{said}"
+    );
+    let refused = rig.cli_env(&["validate"], envs);
+    assert_refused(&refused, UNMEETABLE);
+    assert!(
+        text(&refused).contains("pass `--depth light`"),
+        "{}",
+        text(&refused)
+    );
+    let light = rig.cli_env(&["validate", "--depth", "light"], envs);
+    assert!(light.status.success(), "{}", text(&light));
+    assert_refused(&rig.cli_env(&["run", "--reconcile"], envs), UNMEETABLE);
+    let without = Remedy::new(
+        "run without `--validate` / `--reconcile`",
+        Then::DeliversTheSource,
+        |_| {},
+    )
+    .rerun_as(&["run"]);
+    let mut remedies = vec![verify_size()];
+    if kind == "local" {
+        remedies.push(without);
+    }
+    rig.refuses_twice_then(&["run", "--validate"], envs, UNMEETABLE, remedies);
+}
+
+/// [`unmeetable_content_verify`] over an incremental export of `engine` on a local destination.
+fn unmeetable_content_verify_sql(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_unmeet", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    unmeetable_content_verify(rig, "local", &[], &|| insert_ids(engine, &table, 41..=45));
+}
+
+/// `run --validate` of a stream whose first snapshot could never pass `verify: content` is refused before the stream anchors, and delivers once the policy is met.
+fn unmeetable_content_verify_baseline(mut s: CdcScenario) {
+    s.insert(1);
+    s.settle();
+    s.rig
+        .refuses_twice_then(&["run", "--validate"], &[], UNMEETABLE, vec![verify_size()]);
+}
+
+/// The first-snapshot stream shape of [`unmeetable_content_verify_baseline`].
+fn unmeetable_baseline(r: Rig, _table: &str) -> Rig {
+    r.cdc("initial: snapshot").export_line("verify: content")
 }
 
 /// Sorted values of column `key` in every part under `out`, as text.
@@ -263,7 +342,8 @@ fn failed_validate_holds_progress(
         text(&passed)
     );
     let out = rig.out_dir();
-    let rig = delivered_run_may_stay(rig.export_line("verify: content"));
+    let family = rig.export_name().to_string();
+    let rig = delivered_run_may_stay(rig);
     rig.run_ok();
     assert_eq!(
         delivered_keys(&out, key),
@@ -272,6 +352,7 @@ fn failed_validate_holds_progress(
     );
     grow(46..=50);
     let kept = parts_below(&out);
+    let planted = plant_lost_split_part(&out, &family);
     let failed = rig.run_args(&["--validate"]);
     assert_eq!(
         failed.status.code(),
@@ -284,6 +365,7 @@ fn failed_validate_holds_progress(
         .filter(|p| !kept.contains(p))
         .collect();
     assert!(!lost.is_empty(), "fixture: the failed run wrote a part");
+    std::fs::remove_file(planted).expect("unplant");
     for part in &lost {
         std::fs::remove_file(part).expect("lose a part of the failed run");
     }
@@ -395,9 +477,11 @@ fn failed_validate_rereads_the_whole_table(engine: SqlEngine, mode: &str, lines:
         .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
     rig.run_ok();
     insert_ids(engine, &table, 41..=45);
-    let rig = delivered_run_may_stay(rig.export_line("verify: content"));
+    let family = rig.export_name().to_string();
+    let rig = delivered_run_may_stay(rig);
     let out = rig.out_dir();
     let kept = parts_below(&out);
+    let planted = plant_lost_split_part(&out, &family);
     let failed = rig.run_args(&["--validate"]);
     assert_eq!(
         failed.status.code(),
@@ -405,6 +489,7 @@ fn failed_validate_rereads_the_whole_table(engine: SqlEngine, mode: &str, lines:
         "fixture: the run fails `--validate`\n{}",
         text(&failed)
     );
+    std::fs::remove_file(planted).expect("unplant");
     for part in parts_below(&out).iter().filter(|p| !kept.contains(p)) {
         std::fs::remove_file(part).expect("lose a part of the failed run");
     }
@@ -2381,6 +2466,97 @@ fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mysql() {
 #[ignore = "live: requires docker compose mssql"]
 fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mssql() {
     stale_chunk_checkpoint(SqlEngine::Mssql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_postgres() {
+    unmeetable_content_verify_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_mysql() {
+    unmeetable_content_verify_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_mssql() {
+    unmeetable_content_verify_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_oracle() {
+    unmeetable_content_verify_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_unmeet", ROWS);
+    unmeetable_content_verify(Rig::mongo_batch("t").source_url(&url), "local", &[], &|| {});
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres minio"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
+    ensure_minio_bucket(NOCONN_BUCKET);
+    let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_unmeet_s3", ROWS);
+    let prefix = unique_name("oc_unmeet");
+    let rig = SqlEngine::Pg
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id")
+        .dest_s3(NOCONN_BUCKET, &prefix, MINIO_ENDPOINT);
+    unmeetable_content_verify(rig, "s3", MINIO_ENV, &|| {
+        insert_ids(SqlEngine::Pg, &table, 41..=45)
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres() {
+    unmeetable_content_verify_baseline(CdcScenario::pg_with(
+        "oc_unmeet",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        unmeetable_baseline,
+    ));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql() {
+    unmeetable_content_verify_baseline(CdcScenario::mysql_with(
+        "oc_unmeet",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        unmeetable_baseline,
+    ));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql() {
+    unmeetable_content_verify_baseline(CdcScenario::mssql_with(
+        "oc_unmeet",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        unmeetable_baseline,
+    ));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo() {
+    unmeetable_content_verify_baseline(CdcScenario::mongo_with("oc_unmeet", unmeetable_baseline));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle() {
+    unmeetable_content_verify_baseline(CdcScenario::oracle_with("oc_unmeet", unmeetable_baseline));
 }
 
 #[test]
