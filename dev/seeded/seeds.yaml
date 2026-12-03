@@ -436,6 +436,18 @@ seeds:
       sqlite-state:
         switch: setup-green-over-dead-state-sqlite
         cells: ["lib:a_sqlite_probe_names_the_file_and_refuses_what_it_cannot_read"]
+  - name: sqlite-state-in-a-missing-directory-reads-as-absent
+    class: "`rivet check` and `validate` print `Looks good.` and exit 0 for a `sqlite:` state URL whose directory does not exist, because the reader's open treats a missing file as no state whatever its directory, while `run` and `plan` are refused RIVET_STATE_NOT_WRITABLE"
+    history: "#1323 on main 54df5c00, 2026-12-02: deleting check's late StateStore::probe left open_if_present as the only reader of the directory; measured: `check` exit 0 `Looks good.`, `validate` exit 0, `run` exit 1 RIVET_STATE_NOT_WRITABLE"
+    scope: state
+    engines:
+      postgres-state:
+        na: "a PostgreSQL state is a server; it has no directory beside which a file could be missing"
+      sqlite-state:
+        switch: setup-green-over-dead-state-sqlite-open
+        cells:
+          - check_doctor_and_init_refuse_a_state_that_does_not_answer
+          - "lib:open_if_present_creates_nothing_and_opens_what_exists"
   - name: remote-pg-state-plaintext-refused
     class: "a PostgreSQL state on a non-loopback host without TLS cannot be used: `?sslmode=disable` in RIVET_STATE_URL is ignored and every command is refused through the source TLS gate (`source.tls`, RIVET_STATE_BACKEND_FAILED, exit 1)"
     history: "client simulation on 0.32.0, 2026-10-18 (D1): postgres:16 without ssl as the shared state; measured on main 8afde974: both URLs refused RIVET_STATE_BACKEND_FAILED exit 1"
