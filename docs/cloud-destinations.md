@@ -50,12 +50,15 @@ the marker described. `--resume` therefore reads the run journal beside the mark
 export whose last journaled run failed is run again by `rivet apply <config> --resume`
 and is not refused by `rivet run --resume`, even though an earlier run's `_SUCCESS` is
 still at its prefix. A run left `running` or `interrupted` counts the same way. A cursor export
-(`incremental`, `keyset_incremental`, Mongo `source.mongo.resume`) is never finished:
-`--resume` runs it and delivers what is new, without checking earlier parts. Over a finished snapshot prefix `--resume` reads
-`manifest.json` and lists the prefix once; a part the manifest names that is gone or
-changed size is refused with `RIVET_DEST_COMMITTED_PART_GONE`. A `--pool --split` unit is skipped
-under `--resume` only when its newest run ended, its manifest copy covers the window it is about
-to run and the parts that copy names are in place.
+(`incremental`, `keyset_incremental`, `cdc`) is never finished: `--resume` runs it and delivers what
+is new, without checking earlier parts. Every other export, `mode: full` with `source.mongo.resume`
+included, keeps its finished prefix: over it `--resume` reads `manifest.json` and lists the prefix
+once, and a part the manifest names that is gone or changed size is refused with
+`RIVET_DEST_COMMITTED_PART_GONE`. A `--pool --split` unit is skipped under `--resume` only when its
+manifest copy finished after the newest run of the split export started (or the prefix `_SUCCESS` was
+written after that start), its newest run ended, the copy covers the window it is about to run and
+the parts the copy names are in place. A unit that runs again continues its unfinished chunk run
+when that run was opened over the same window.
 
 The contract is *atomic at write boundaries*, not at the prefix:
 `manifest.json` is written before `_SUCCESS`, so an Airflow / CI sensor

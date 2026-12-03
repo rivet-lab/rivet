@@ -640,7 +640,7 @@ pub(crate) fn run_waves(
         let pending: Vec<&ExportConfig> = exports
             .iter()
             .copied()
-            .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
+            .filter(|e| finalize::needs_run(e, resume, "apply", &state))
             .collect();
         if pending.is_empty() {
             continue;
@@ -1339,7 +1339,7 @@ fn select_pool_exports(
         if split {
             return true;
         }
-        finalize::needs_run(config, e, resume, "apply --pool", state)
+        finalize::needs_run(e, resume, "apply --pool", state)
     })
     .collect();
     if effective.is_empty() {

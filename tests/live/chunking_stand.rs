@@ -353,6 +353,118 @@ fn parts_and_ids(
     (parts, ids)
 }
 
+#[cfg(feature = "oracle")]
+/// The integers of a one-column Oracle query.
+fn ora_ids(sql: &str) -> Vec<i64> {
+    ora_text_rows(sql)
+        .iter()
+        .map(|r| r[0].as_deref().expect("id").parse().expect("id"))
+        .collect()
+}
+
+#[cfg(not(feature = "oracle"))]
+/// The `Eng::Or` arm of a build without the `oracle` feature.
+fn ora_ids(_sql: &str) -> Vec<i64> {
+    unreachable!("Eng::Or cells are compiled only with the `oracle` feature")
+}
+
+/// Every `id` the source table holds, sorted, as the engine's own client reads it.
+fn source_ids(eng: Eng, table: &str) -> Vec<i64> {
+    let (id, t) = (eng.col("id"), eng.qualified(table));
+    let mut ids: Vec<i64> = match eng {
+        Eng::Pg => pg_connect()
+            .query(&format!("SELECT {id} FROM {t}"), &[])
+            .expect("pg read")
+            .iter()
+            .map(|r| r.get(0))
+            .collect(),
+        Eng::My => mysql_connect()
+            .query(format!("SELECT {id} FROM {t}"))
+            .expect("mysql read"),
+        Eng::Ms => mssql_query_strings(&format!("SELECT CAST({id} AS VARCHAR(20)) FROM {t}"))
+            .iter()
+            .map(|s| s.parse().expect("id"))
+            .collect(),
+        Eng::Or => ora_ids(&format!("SELECT TO_CHAR({id}) FROM {t}")),
+    };
+    ids.sort_unstable();
+    ids
+}
+
+/// The delivered ids under `dir` are the source's, each once.
+fn assert_delivers_the_source(eng: Eng, table: &str, dir: &std::path::Path, what: &str) {
+    let (held, source) = (newest_declared_ids(dir), source_ids(eng, table));
+    let distinct: std::collections::BTreeSet<i64> = held.iter().copied().collect();
+    assert!(
+        held == source,
+        "{what}: delivered {} rows ({} distinct), the source holds {}",
+        held.len(),
+        distinct.len(),
+        source.len()
+    );
+}
+
+/// `--split --resume` after a later `--pool 4` run died before one of its units began, on `eng`.
+fn run_pool_split_resume_after_a_unit_never_began(eng: Eng) {
+    const N: i64 = 300_000;
+    const GROWN: i64 = 450_000;
+    let (table, _g) = seed_dense_wide_for_split(eng, N);
+    let key_line = format!("chunk_column: {}", eng.col("id"));
+    let (rig, sibling) = primed_pool_split(eng, &table, &key_line, N / 4);
+    let cfg = rig.config_path();
+    let giant = rig.export_name().to_string();
+    let units: Vec<String> = (0..4).map(|i| format!("{giant}#{i}")).collect();
+    let split = |extra: &[&str], envs: &[(&str, &str)]| {
+        set_recorded_duration_ms(&cfg, &giant, 3_500_000);
+        set_recorded_duration_ms(&cfg, &sibling, 1_000_000);
+        for (ms, unit) in [900_000, 800_000, 700_000, 600_000].iter().zip(&units) {
+            set_recorded_duration_ms(&cfg, unit, *ms);
+        }
+        let mut args = vec!["--pool", "4", "--split"];
+        args.extend(extra);
+        rig.apply_env(&cfg, &args, envs)
+    };
+    let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let begun = || -> Vec<i64> { units.iter().map(|u| begun_runs(&cfg, u)).collect() };
+
+    let first = split(&[], &[]);
+    assert!(first.status.success(), "{}", said(&first));
+    assert_eq!(begun(), [1, 1, 1, 1], "fixture: four units");
+    insert_dense_range(eng, &table, N + 1, GROWN);
+    let died = split(&[], &[("RIVET_TEST_PANIC_AT", "after_file_write")]);
+    assert!(!died.status.success(), "fixture: the later run dies");
+    assert_eq!(
+        begun(),
+        [2, 2, 2, 1],
+        "fixture: the fourth unit never began: {}",
+        said(&died)
+    );
+    let resumed = split(&["--resume"], &[]);
+    assert!(resumed.status.success(), "{}", said(&resumed));
+    assert_delivers_the_source(eng, &table, &rig.out_dir(), &said(&resumed));
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d postgres"]
+fn stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_postgres() {
+    Eng::Pg.require();
+    run_pool_split_resume_after_a_unit_never_began(Eng::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mysql"]
+fn stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mysql() {
+    Eng::My.require();
+    run_pool_split_resume_after_a_unit_never_began(Eng::My);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mssql"]
+fn stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mssql() {
+    Eng::Ms.require();
+    run_pool_split_resume_after_a_unit_never_began(Eng::Ms);
+}
+
 /// `--split --resume` over a finished split that lost a part, then over one whose later run died, on `eng`.
 fn run_pool_split_resume_over_a_finished_prefix(eng: Eng) {
     const N: i64 = 300_000;
@@ -394,8 +506,8 @@ fn run_pool_split_resume_over_a_finished_prefix(eng: Eng) {
         }
         let remedied = split(&[], &[]);
         assert!(remedied.status.success(), "{key}: {}", said(&remedied));
-        let (parts, ids) = parts_and_ids(&rig.out_dir());
-        assert_eq!(ids.len() as i64, N, "{key}: the remedy delivers the source");
+        let parts = parts_and_ids(&rig.out_dir()).0;
+        assert_delivers_the_source(eng, &table, &rig.out_dir(), key);
         let intact = split(&["--resume"], &[]);
         assert!(intact.status.success(), "{key}: {}", said(&intact));
         assert_eq!(
@@ -404,7 +516,6 @@ fn run_pool_split_resume_over_a_finished_prefix(eng: Eng) {
             "{key}: intact is skipped"
         );
 
-        insert_dense_range(eng, &table, N + 1, GROWN);
         let hook = if key == "chunk_column" {
             ("RIVET_TEST_ERROR_AT", "chunk_export:1")
         } else {
@@ -412,15 +523,30 @@ fn run_pool_split_resume_over_a_finished_prefix(eng: Eng) {
         };
         let died = split(&[], &[hook]);
         assert!(!died.status.success(), "{key}: fixture: the later run dies");
+        let kept: Vec<String> = (0..units)
+            .flat_map(|i| unfinished_runs(&cfg, &format!("{}#{i}", rig.export_name())))
+            .collect();
+        assert!(
+            !kept.is_empty(),
+            "{key}: fixture: a unit is left unfinished"
+        );
         let resumed = split(&["--resume"], &[]);
         assert!(resumed.status.success(), "{key}: {}", said(&resumed));
-        let held = parts_and_ids(&rig.out_dir()).1;
-        assert_eq!(
-            held.len() as i64,
-            GROWN,
-            "{key}: the units a dead run left unfinished are run again: {}",
-            said(&resumed)
+        let what = format!("{key}: same windows: {}", said(&resumed));
+        assert_delivers_the_source(eng, &table, &rig.out_dir(), &what);
+        let finished = success_manifest_runs(&rig.out_dir());
+        assert!(
+            kept.iter().all(|run| finished.contains(run)),
+            "{key}: an unmoved unit continues its own run, {kept:?} not all in {finished:?}: {what}"
         );
+
+        insert_dense_range(eng, &table, N + 1, GROWN);
+        let died = split(&[], &[hook]);
+        assert!(!died.status.success(), "{key}: fixture: the later run dies");
+        let resumed = split(&["--resume"], &[]);
+        assert!(resumed.status.success(), "{key}: {}", said(&resumed));
+        let what = format!("{key}: {}", said(&resumed));
+        assert_delivers_the_source(eng, &table, &rig.out_dir(), &what);
     }
 }
 
@@ -3505,6 +3631,13 @@ mod oracle_cells {
     fn stand_pool_split_resume_over_a_finished_prefix_oracle() {
         Eng::Or.require();
         run_pool_split_resume_over_a_finished_prefix(Eng::Or);
+    }
+
+    #[test]
+    #[ignore = "live: requires docker compose up -d oracle"]
+    fn stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_oracle() {
+        Eng::Or.require();
+        run_pool_split_resume_after_a_unit_never_began(Eng::Or);
     }
 
     #[test]

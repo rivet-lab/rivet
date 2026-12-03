@@ -141,8 +141,16 @@ scenarios:
     postgres: { test: resume_delivers_the_rows_a_cursor_export_had_not_postgres }
     mysql:    { test: resume_delivers_the_rows_a_cursor_export_had_not_mysql }
     mssql:    { test: resume_delivers_the_rows_a_cursor_export_had_not_mssql }
-    mongo:    { test: resume_delivers_the_rows_a_cursor_export_had_not_mongo }
+    mongo:    { na: "MongoDB has no cursor-incremental mode; `mode: full` with `source.mongo.resume` is resume_over_a_finished_full_export_keeps_its_manifest" }
     oracle:   { test: resume_delivers_the_rows_a_cursor_export_had_not_oracle }
+
+  - id: resume_over_a_finished_full_export_keeps_its_manifest
+    what: "`--resume` over a finished `mode: full` export (MongoDB `resume: true` included) keeps the previous manifest: `apply --resume` skips it, `run --resume` refuses it"
+    postgres: { test: resume_over_a_finished_full_export_keeps_its_manifest_postgres }
+    mysql:    { test: resume_over_a_finished_full_export_keeps_its_manifest_mysql }
+    mssql:    { test: resume_over_a_finished_full_export_keeps_its_manifest_mssql }
+    mongo:    { test: resume_over_a_finished_full_export_keeps_its_manifest_mongo }
+    oracle:   { test: resume_over_a_finished_full_export_keeps_its_manifest_oracle }
 
   - id: resume_reruns_a_killed_later_run
     what: "`apply --resume` after a later run was killed over a finished prefix runs the export again"

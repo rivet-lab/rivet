@@ -8511,10 +8511,32 @@ seeds:
           - stand_pool_split_resume_over_a_finished_prefix_oracle
       mongo:
         cells:
-          - resume_delivers_the_rows_a_cursor_export_had_not_mongo
           - resume_reruns_the_export_a_killed_run_left_unfinished_mongo
           - resume_over_a_gone_part_is_refused_and_walked_out_mongo
       lib:
         cells:
           - "lib:a_finished_marker_is_trusted_only_for_a_snapshot_with_an_ended_run_and_whole_parts"
           - "lib:a_unit_whose_newest_copy_covered_another_window_runs_again"
+  - name: resume-skips-a-unit-the-later-run-never-began
+    class: --resume exits 0 over a finished prefix while rows are not delivered
+    history: "apply --pool --split --resume judged each unit on its own newest run, so a unit the dead later run never began was skipped on the earlier run's manifest copy; see #1342"
+    scope: source
+    switch: resume-skips-a-unit-the-later-run-never-began
+    engines:
+      postgres:
+        cells:
+          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_postgres
+      mysql:
+        cells:
+          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mysql
+      mssql:
+        cells:
+          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mssql
+      mongo:
+        na: "a MongoDB export has no chunked mode, so `--split` never splits it (mongo_source_is_not_range_split_capable)"
+      oracle:
+        cells:
+          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_oracle
+      lib:
+        cells:
+          - "lib:a_unit_whose_copy_predates_the_familys_newest_run_runs_again"

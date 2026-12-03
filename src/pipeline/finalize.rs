@@ -474,6 +474,22 @@ pub(crate) fn write_split_success_marker(
     Ok(())
 }
 
+/// The `finished_at` of the manifest the prefix `_SUCCESS` seals, or `None` for a prefix with no such seal.
+pub(super) fn sealed_at(dest: &dyn crate::destination::Destination) -> Option<String> {
+    use super::validate_manifest::read_capped;
+    use crate::manifest::{
+        MANIFEST_FILENAME, MANIFEST_MAX_BYTES, SUCCESS_FILENAME, success_marker_body,
+    };
+    let manifest = read_capped(dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES).ok()?;
+    let marker = read_capped(dest, SUCCESS_FILENAME, MANIFEST_MAX_BYTES).ok()?;
+    if marker != success_marker_body(&manifest).into_bytes() {
+        return None;
+    }
+    serde_json::from_slice::<crate::manifest::RunManifest>(&manifest)
+        .ok()
+        .map(|m| m.finished_at)
+}
+
 /// Whether the export's newest journaled run failed.
 pub(crate) fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
     let newest = state.get_metrics(Some(export_name), 1)?;
@@ -524,10 +540,10 @@ fn gone_parts(dest: &dyn crate::destination::Destination) -> Result<Vec<String>>
     missing_parts(&manifest, dest)
 }
 
-/// Refuse `--resume` over a finished prefix, naming `declared` (the config's export name) in the remedy.
+/// Refuse `--resume` over a finished prefix, naming `export`'s declared name in the remedy.
 pub(super) fn check_success_gate_for_resume(
     plan: &ResolvedRunPlan,
-    declared: &str,
+    export: &crate::config::ExportConfig,
     state: &StateStore,
 ) -> Result<()> {
     use crate::manifest::SUCCESS_FILENAME;
@@ -547,7 +563,7 @@ pub(super) fn check_success_gate_for_resume(
     if seeded!(
         "resume-reports-success-undelivered",
         false,
-        plan.strategy.continues_stored_cursor()
+        export.delivers_a_delta()
     ) || dest.head(SUCCESS_FILENAME)?.is_none()
         || !seeded!(
             "resume-reports-success-undelivered",
@@ -570,6 +586,7 @@ pub(super) fn check_success_gate_for_resume(
              `rivet state reset -c <config> --export {declared}`, then `rivet run -c <config> \
              --export {declared}` without --resume, or use a different destination prefix.",
             name = plan.export_name,
+            declared = export.declared_name(),
             count = gone.len()
         );
     }
@@ -680,21 +697,16 @@ pub(crate) fn repair_missing_split_marker(
 
 /// False when `resume` is set and a snapshot export is finished: `_SUCCESS`, a settled newest run and every committed part in place (logged as a skip by `who`).
 pub(crate) fn needs_run(
-    config: &crate::config::Config,
     export: &crate::config::ExportConfig,
     resume: bool,
     who: &str,
     state: &StateStore,
 ) -> bool {
-    use crate::config::ExportMode;
-
-    let delivers_a_delta = matches!(export.mode, ExportMode::Incremental | ExportMode::Cdc)
-        || crate::plan::build::continued_key(config, export).is_some();
     if !resume
         || seeded!(
             "resume-reports-success-undelivered",
             false,
-            delivers_a_delta
+            export.delivers_a_delta()
         )
     {
         return true;
@@ -1697,14 +1709,14 @@ mod tests {
         let plan = fin_plan(dir.path());
         check_success_gate_for_resume(
             &plan,
-            "orders",
+            &snapshot_export(),
             &crate::state::StateStore::open_in_memory().unwrap(),
         )
         .expect("no _SUCCESS -> gate passes");
         std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
         let err = check_success_gate_for_resume(
             &plan,
-            "orders",
+            &snapshot_export(),
             &crate::state::StateStore::open_in_memory().unwrap(),
         )
         .expect_err("_SUCCESS present -> resume must be refused");
@@ -1735,9 +1747,10 @@ mod tests {
         assert!(!destination_has_success(&bad));
     }
 
-    fn pg_config() -> crate::config::Config {
+    /// A `mode: full` export named `orders`.
+    fn snapshot_export() -> crate::config::ExportConfig {
         serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
+            "name: orders\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: /unused\n",
         )
         .unwrap()
     }
@@ -1762,12 +1775,10 @@ mod tests {
         let part = manifest.parts.first().expect("fixture: a declared part");
         let size_of_part = part.size_bytes as usize;
         let path = dir.path().join(&part.path);
-        let skipped = |export: &crate::config::ExportConfig| {
-            !needs_run(&pg_config(), export, true, "t", &state)
-        };
-        let refused = |plan: &ResolvedRunPlan| {
+        let skipped = |export: &crate::config::ExportConfig| !needs_run(export, true, "t", &state);
+        let refused = |export: &crate::config::ExportConfig| {
             crate::error::error_code(
-                &check_success_gate_for_resume(plan, "orders", &state).unwrap_err(),
+                &check_success_gate_for_resume(&plan, export, &state).unwrap_err(),
             )
         };
 
@@ -1777,14 +1788,14 @@ mod tests {
             }
             assert!(!skipped(&export), "{size:?}: a gone part is not skipped");
             assert_eq!(
-                refused(&plan),
+                refused(&export),
                 Some("RIVET_DEST_COMMITTED_PART_GONE"),
                 "{size:?}"
             );
         }
         std::fs::write(&path, vec![0u8; part.size_bytes as usize]).unwrap();
         assert!(skipped(&export), "whole parts -> skipped");
-        assert_eq!(refused(&plan), Some("RIVET_DEST_ALREADY_COMPLETE"));
+        assert_eq!(refused(&export), Some("RIVET_DEST_ALREADY_COMPLETE"));
 
         export.mode = crate::config::ExportMode::Incremental;
         assert!(
@@ -1792,26 +1803,23 @@ mod tests {
             "a cursor export always has a delta to ask for"
         );
         std::fs::remove_file(&path).unwrap();
-        plan.strategy =
-            crate::plan::ExtractionStrategy::Incremental(crate::plan::IncrementalCursorPlan {
-                primary_column: "id".into(),
-                fallback_column: None,
-                mode: crate::config::IncrementalCursorMode::SingleColumn,
-                settle: None,
-            });
         assert!(
-            check_success_gate_for_resume(&plan, "orders", &state).is_ok(),
+            check_success_gate_for_resume(&plan, &export, &state).is_ok(),
             "a cursor export's earlier parts are the consumer's: the delta is asked for"
         );
-        plan.strategy = crate::plan::ExtractionStrategy::Snapshot;
-        export.mode = crate::config::ExportMode::Full;
         std::fs::write(&path, vec![0u8; size_of_part]).unwrap();
+        export.mode = crate::config::ExportMode::Chunked;
+        assert!(skipped(&export), "a chunked snapshot is finished");
+        export.keyset_incremental = true;
+        assert!(!skipped(&export), "a keyset_incremental export has a delta");
+        export.keyset_incremental = false;
+        export.mode = crate::config::ExportMode::Full;
 
         state
             .begin_run("r-cut", "orders", "p", "2026-01-01T00:00:00+00:00")
             .unwrap();
         assert!(!skipped(&export), "a run left running is not finished");
-        assert!(check_success_gate_for_resume(&plan, "orders", &state).is_ok());
+        assert!(check_success_gate_for_resume(&plan, &export, &state).is_ok());
     }
 
     #[test]
@@ -1823,18 +1831,15 @@ mod tests {
         );
         let export: crate::config::ExportConfig = serde_yaml_ng::from_str(&yaml).unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        assert!(
-            needs_run(&pg_config(), &export, true, "t", &state),
-            "no marker -> runs"
-        );
+        assert!(needs_run(&export, true, "t", &state), "no marker -> runs");
         std::fs::create_dir_all(dir.path().join("orders")).unwrap();
         std::fs::write(dir.path().join("orders/_SUCCESS"), b"xxh3:0\n").unwrap();
         assert!(
-            !needs_run(&pg_config(), &export, true, "t", &state),
+            !needs_run(&export, true, "t", &state),
             "marker under the expanded path -> skipped"
         );
         assert!(
-            needs_run(&pg_config(), &export, false, "t", &state),
+            needs_run(&export, false, "t", &state),
             "without --resume -> runs"
         );
     }
@@ -1865,8 +1870,8 @@ mod tests {
         std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
         let settled = |state: &crate::state::StateStore| {
             (
-                !needs_run(&pg_config(), &export, true, "t", state),
-                check_success_gate_for_resume(&plan, "orders", state).is_err(),
+                !needs_run(&export, true, "t", state),
+                check_success_gate_for_resume(&plan, &export, state).is_err(),
                 last_run_failed(state, "orders").unwrap(),
             )
         };

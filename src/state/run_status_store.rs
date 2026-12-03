@@ -127,6 +127,17 @@ impl StateStore {
             .next())
     }
 
+    /// The start of the newest run `source` began of the export `family` or of one of its `family#<n>` split units.
+    pub(crate) fn newest_family_start(&self, family: &str, source: &str) -> Result<Option<String>> {
+        self.query_opt(
+            "SELECT started_at FROM run_status \
+             WHERE (export_name = ?1 OR substr(export_name, 1, length(?1) + 1) = ?1 || '#') \
+             AND (source = ?2 OR source IS NULL) ORDER BY started_at DESC LIMIT 1",
+            &[family.into(), source.into()],
+            |r| r.text(0),
+        )
+    }
+
     /// The newest `running` row of `export_name`: the run a held run lease belongs to.
     pub fn newest_running_run(&self, export_name: &str, source: &str) -> Result<Option<String>> {
         self.query_opt(

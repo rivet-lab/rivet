@@ -864,6 +864,59 @@ pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
     declared
 }
 
+/// The run ids of every Success manifest copy under `dir`.
+pub fn success_manifest_runs(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("read the prefix")
+        .map(|e| e.expect("a dir entry").path())
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("manifest-") && name.ends_with(".json")
+        })
+        .map(|p| {
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(p).expect("read a manifest"))
+                .expect("a manifest is JSON")
+        })
+        .filter(|m| m["status"] == "success")
+        .map(|m| m["run_id"].as_str().expect("run_id").to_string())
+        .collect()
+}
+
+/// The ids, sorted with multiplicity, of the committed parts each export's newest Success manifest copy under `dir` names.
+pub fn newest_declared_ids(dir: &Path) -> Vec<i64> {
+    let mut newest: HashMap<String, (chrono::DateTime<chrono::FixedOffset>, serde_json::Value)> =
+        HashMap::new();
+    for m in declared_manifests(dir) {
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&m).expect("read a manifest copy"))
+                .expect("a manifest copy is JSON");
+        if doc["status"] != "success" {
+            continue;
+        }
+        let name = doc["export_name"]
+            .as_str()
+            .expect("export_name")
+            .to_string();
+        let at = chrono::DateTime::parse_from_rfc3339(doc["finished_at"].as_str().expect("at"))
+            .expect("finished_at is rfc3339");
+        if newest.get(&name).is_none_or(|(seen, _)| *seen < at) {
+            newest.insert(name, (at, doc));
+        }
+    }
+    let parts: BTreeSet<&str> = newest
+        .values()
+        .flat_map(|(_, doc)| doc["parts"].as_array().expect("parts"))
+        .filter(|p| p["status"] == "committed")
+        .map(|p| p["path"].as_str().expect("path"))
+        .collect();
+    let mut ids: Vec<i64> = parts
+        .iter()
+        .flat_map(|p| parquet_ids(&dir.join(p)))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// Read every CDC change (`id, v, __op, __pos, __seq`) from the `.parquet`
 /// parts under `dir`.
 pub fn read_cdc_changes(dir: &Path) -> Vec<CdcChange> {

@@ -868,15 +868,67 @@ fn resume_force_on(mut rig: Rig) {
 
 const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
 
-/// A cursor export that finished delivers the rows appended since, under `apply --resume` and `run --resume`.
-fn resume_delivers_the_delta(rig: Rig, mut grow: impl FnMut()) {
+/// The ids of every declared part under `rig`'s prefix, sorted, with multiplicity.
+fn declared_ids(rig: &Rig) -> Vec<i64> {
+    let mut ids: Vec<i64> = declared_parquet_parts(&rig.out_dir())
+        .iter()
+        .flat_map(|p| crate::common::parquet_ids(p))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// A cursor export that finished delivers the rows appended since, under `apply --resume` and `run --resume`; `grow` returns the source's ids.
+fn resume_delivers_the_delta(rig: Rig, mut grow: impl FnMut() -> Vec<i64>) {
     rig.run_ok();
-    grow();
+    let source = grow();
     let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
     assert!(applied.status.success(), "{}", text(&applied));
-    grow();
+    assert_eq!(
+        declared_ids(&rig),
+        source,
+        "apply --resume: {}",
+        text(&applied)
+    );
+    let source = grow();
     let ran = rig.run_args(&["--resume"]);
     assert!(ran.status.success(), "{}", text(&ran));
+    assert_eq!(declared_ids(&rig), source, "run --resume: {}", text(&ran));
+}
+
+/// The rows of the parts `rig`'s canonical manifest names, and that manifest's bytes.
+fn canonical_manifest(rig: &Rig) -> (usize, Vec<u8>) {
+    let bytes = std::fs::read(rig.out_dir().join("manifest.json")).expect("canonical manifest");
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON manifest");
+    let rows = doc["parts"]
+        .as_array()
+        .expect("a manifest lists its parts")
+        .iter()
+        .map(|p| crate::common::parquet_rows(&rig.out_dir().join(p["path"].as_str().unwrap())))
+        .sum();
+    (rows, bytes)
+}
+
+/// `apply --resume` and `run --resume` over a finished `mode: full` export keep its manifest, which covers every delivered row.
+fn resume_over_a_finished_full_export(rig: Rig, envs: &[(&str, &str)], grow: impl FnOnce()) {
+    rig.run_ok();
+    let finished = canonical_manifest(&rig);
+    assert_eq!(finished.0 as i64, ROWS, "fixture: the finished export");
+    grow();
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], envs);
+    assert!(applied.status.success(), "{}", text(&applied));
+    assert!(
+        canonical_manifest(&rig) == finished,
+        "apply --resume keeps the manifest, now {} rows: {}",
+        canonical_manifest(&rig).0,
+        text(&applied)
+    );
+    assert_refused(&rig.run_args(&["--resume"]), ALREADY_COMPLETE);
+    assert!(
+        canonical_manifest(&rig) == finished,
+        "run --resume keeps the manifest, now {} rows",
+        canonical_manifest(&rig).0
+    );
 }
 
 /// A finished export a later run was killed over is not finished: `apply --resume` and `run --resume` deliver what that run had not.
@@ -1002,8 +1054,20 @@ fn resume_delta_sql(engine: SqlEngine) {
         resume_delivers_the_delta(rig, || {
             insert_ids(engine, &table, high + 1..=high + 5);
             high += 5;
+            engine
+                .id_v_pairs(&table)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect()
         });
     }
+}
+
+fn resume_full_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_resfull", ROWS);
+    resume_over_a_finished_full_export(engine.rig(&table), &[], || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5)
+    });
 }
 
 fn resume_killed_sql(engine: SqlEngine) {
@@ -1033,13 +1097,17 @@ fn resume_gone_part_sql(engine: SqlEngine) {
     resume_over_a_gone_part(engine.rig(&table));
 }
 
-fn resume_delta_mongo() {
-    let (url, m, _guard) = mongo_db("oc_resdelta", 1);
+fn resume_full_mongo() {
+    let (url, m, _guard) = mongo_db("oc_resfull", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
-    resume_delivers_the_delta(rig, || m.append_objectid("t", 5));
+    let skip_is_not_graded = [(
+        "RIVET_TEST_NO_ORACLE",
+        "apply --resume keeps a finished mode: full export, and the cell asserts its graded manifest byte for byte",
+    )];
+    resume_over_a_finished_full_export(rig, &skip_is_not_graded, || m.append_objectid("t", 5));
 }
 
 fn resume_killed_mongo() {
@@ -1050,7 +1118,11 @@ fn resume_killed_mongo() {
 }
 
 fn resume_gone_part_mongo() {
-    for options in [None, Some("page_size: 10")] {
+    for options in [
+        None,
+        Some("page_size: 10"),
+        Some("page_size: 10, resume: true"),
+    ] {
         let (url, _m, _guard) = mongo_db("oc_resgone", ROWS);
         let rig = Rig::mongo_batch("t").source_url(&url);
         resume_over_a_gone_part(match options {
@@ -1771,7 +1843,7 @@ fn mongo_resume_force() {
     resume_force_on(
         Rig::mongo_batch("t")
             .source_url(&url)
-            .mongo("page_size: 10"),
+            .mongo("page_size: 10, resume: true"),
     );
 }
 
@@ -4886,9 +4958,34 @@ fn resume_delivers_the_rows_a_cursor_export_had_not_oracle() {
 }
 
 #[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_finished_full_export_keeps_its_manifest_postgres() {
+    resume_full_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_finished_full_export_keeps_its_manifest_mysql() {
+    resume_full_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_finished_full_export_keeps_its_manifest_mssql() {
+    resume_full_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_finished_full_export_keeps_its_manifest_oracle() {
+    resume_full_sql(SqlEngine::Oracle);
+}
+
+#[test]
 #[ignore = "live: requires docker compose up -d mongo"]
-fn resume_delivers_the_rows_a_cursor_export_had_not_mongo() {
-    resume_delta_mongo();
+fn resume_over_a_finished_full_export_keeps_its_manifest_mongo() {
+    resume_full_mongo();
 }
 
 #[test]

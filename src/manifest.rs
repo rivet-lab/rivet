@@ -358,6 +358,17 @@ pub struct SplitWindow {
     pub hi: Option<String>,
 }
 
+impl From<&crate::config::SplitSynth> for SplitWindow {
+    /// The window as a run's manifest and shape record it.
+    fn from(synth: &crate::config::SplitSynth) -> Self {
+        Self {
+            key_column: synth.key_column.clone(),
+            lo: synth.lo.clone(),
+            hi: synth.hi.clone(),
+        }
+    }
+}
+
 /// Status of the run *as recorded by the writer*.
 ///
 /// `running` is written at a run's START — a schema-less PROJECTION of the

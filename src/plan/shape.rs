@@ -6,6 +6,7 @@ use serde_json::Value;
 use xxhash_rust::xxh3::xxh3_64;
 
 use super::ResolvedRunPlan;
+use crate::manifest::SplitWindow;
 use crate::state::RunShape;
 
 /// Plan fields that do not shape the bytes a run writes; a field absent here is pinned by default.
@@ -19,7 +20,6 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "catalog_query",
     "destination_written",
     "is_split_unit",
-    "split_window",
     "single_pass_of",
     "collection_incarnation",
     "strategy",
@@ -48,6 +48,7 @@ pub(crate) const SHAPING: &[&str] = &[
     "column_overrides",
     "parquet",
     "partition_rollover",
+    "split_window",
 ];
 
 /// The config key an operator edits to change a plan field, where it is not the field's own name.
@@ -80,6 +81,12 @@ fn canonical(value: &Value) -> String {
 fn digest(value: Option<&Value>) -> String {
     let text = value.map_or_else(|| "absent".to_string(), canonical);
     format!("{:016x}", xxh3_64(text.as_bytes()))
+}
+
+/// The `split_window` field of a split unit's shape, as [`ResolvedRunPlan::run_shape`] records it.
+pub(crate) fn split_window_shape(window: &SplitWindow) -> RunShape {
+    let value = serde_json::to_value(window).expect("a window serializes");
+    RunShape::new([("split_window".to_string(), digest(Some(&value)))].into())
 }
 
 impl ResolvedRunPlan {
@@ -134,6 +141,31 @@ mod tests {
             .filter_map(|l| l.strip_prefix("    pub "))
             .filter_map(|l| l.split_once(':').map(|(name, _)| name.to_string()))
             .collect()
+    }
+
+    /// A split unit's window up to `hi`.
+    fn window(hi: &str) -> SplitWindow {
+        SplitWindow {
+            key_column: "id".into(),
+            lo: None,
+            hi: Some(hi.into()),
+        }
+    }
+
+    #[test]
+    fn a_windows_own_shape_is_the_field_the_plan_records() {
+        let mut plan = test_plan();
+        plan.split_window = Some(window("10"));
+        let recorded = plan.run_shape();
+        assert_eq!(
+            split_window_shape(&window("10")).changed_from(&recorded),
+            Vec::<&str>::new()
+        );
+        assert_eq!(split_window_shape(&window("10")).names().len(), 1);
+        assert_eq!(
+            split_window_shape(&window("20")).changed_from(&recorded),
+            vec!["split_window"]
+        );
     }
 
     #[test]
@@ -205,6 +237,10 @@ mod tests {
             (
                 "parquet",
                 Box::new(|p| p.parquet = Some(Default::default())),
+            ),
+            (
+                "split_window",
+                Box::new(|p| p.split_window = Some(window("10"))),
             ),
         ];
         for (key, edit) in &edits {

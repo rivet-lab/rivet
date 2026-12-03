@@ -53,3 +53,4 @@ pub use contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, NulledCells,
     ResolvedRunPlan, SettlePlan, build_time_window_query,
 };
+pub(crate) use shape::split_window_shape;
