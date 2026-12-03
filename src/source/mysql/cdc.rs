@@ -578,16 +578,6 @@ impl MysqlChangeStream {
         }
     }
 
-    /// Re-read the grants at this event unless it lets a pending re-read wait.
-    fn refuse_changed_grants_at(&mut self, data: &Option<EventData<'_>>) -> Result<()> {
-        if self.grants_pending.is_none()
-            || defers_the_grants_re_read(data, &self.tables, &self.configured_tables)
-        {
-            return Ok(());
-        }
-        self.refuse_changed_grants()
-    }
-
     /// Re-read the grants for the privilege statements met since the last re-read.
     fn refuse_changed_grants(&mut self) -> Result<()> {
         let Some((file, log_pos)) = self.grants_pending.take() else {
@@ -1052,7 +1042,14 @@ impl MysqlChangeStream {
         let log_pos = ev.header().log_pos() as u64;
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
         let data = ev.read_data()?;
-        self.refuse_changed_grants_at(&data)?;
+        if grants_re_read_due(
+            self.grants_pending.is_some(),
+            &data,
+            &self.tables,
+            &self.configured_tables,
+        ) {
+            self.refuse_changed_grants()?;
+        }
         if let Some(EventData::QueryEvent(qe)) = &data {
             self.note_statement(qe.query_raw(), log_pos);
             let text = QueryText {
@@ -2377,14 +2374,18 @@ pub(crate) fn xa_prepare_refusal_message(schema: &str, table: &str) -> String {
     )
 }
 
-/// Whether a pending grants re-read may wait past this event: it carries no row of a captured table.
-fn defers_the_grants_re_read(
+/// Whether a pending grants re-read is taken at this event: it can carry a row of a captured table or change what is captured.
+fn grants_re_read_due(
+    pending: bool,
     data: &Option<EventData<'_>>,
     mapped: &HashMap<u64, CachedTableMap>,
     configured: &[String],
 ) -> bool {
-    if seeded!("column-grants-privilege-statement-reconnects", true, false) {
+    if !pending {
         return false;
+    }
+    if seeded!("column-grants-privilege-statement-reconnects", true, false) {
+        return true;
     }
     let transaction_event = match data {
         Some(EventData::QueryEvent(qe)) => is_transaction_control(qe.query_raw()),
@@ -2394,7 +2395,7 @@ fn defers_the_grants_re_read(
         _ => false,
     };
     if transaction_event && seeded!("column-grants-foreign-event-reconnects", true, false) {
-        return false;
+        return true;
     }
     let captured = |schema: &str, table: &str| {
         configured.iter().any(|cfg| {
@@ -2407,10 +2408,10 @@ fn defers_the_grants_re_read(
         })
     };
     match data {
-        Some(EventData::TableMapEvent(tme)) => !captured(&tme.database_name(), &tme.table_name()),
+        Some(EventData::TableMapEvent(tme)) => captured(&tme.database_name(), &tme.table_name()),
         Some(EventData::RowsEvent(re)) => mapped
             .get(&re.table_id())
-            .is_none_or(|(tme, ..)| !captured(&tme.database_name(), &tme.table_name())),
+            .is_some_and(|(tme, ..)| captured(&tme.database_name(), &tme.table_name())),
         Some(
             EventData::QueryEvent(_)
             | EventData::XidEvent(_)
@@ -2421,9 +2422,13 @@ fn defers_the_grants_re_read(
             | EventData::RotateEvent(_)
             | EventData::FormatDescriptionEvent(_)
             | EventData::HeartbeatEvent
-            | EventData::IgnorableEvent(_),
-        ) => true,
-        _ => false,
+            | EventData::IgnorableEvent(_)
+            | EventData::RowsQueryEvent(_)
+            | EventData::UserVarEvent(_)
+            | EventData::IntvarEvent(_)
+            | EventData::RandEvent(_),
+        ) => false,
+        _ => true,
     }
 }
 
@@ -3663,23 +3668,200 @@ mod tests {
         }
     }
 
+    fn fde() -> mysql_common::binlog::events::FormatDescriptionEvent<'static> {
+        mysql_common::binlog::events::FormatDescriptionEvent::new(
+            mysql_common::binlog::consts::BinlogVersion::Version4,
+        )
+    }
+
+    fn parsed<
+        'a,
+        T: mysql_common::proto::MyDeserialize<'a, Ctx = mysql_common::binlog::BinlogCtx<'a>>,
+    >(
+        raw: &'a [u8],
+        fde: &'a mysql_common::binlog::events::FormatDescriptionEvent<'a>,
+        event_type: mysql_common::binlog::consts::EventType,
+    ) -> T {
+        let ctx = mysql_common::binlog::BinlogCtx::new(raw.len(), fde, event_type as u8);
+        T::deserialize(ctx, &mut mysql_common::io::ParseBuf(raw)).expect("an event")
+    }
+
+    fn table_map_event(id: u64, db: &str, table: &str) -> TableMapEvent<'static> {
+        let mut raw = id.to_le_bytes()[..6].to_vec();
+        raw.extend([0, 0, db.len() as u8]);
+        raw.extend(db.as_bytes());
+        raw.extend([0, table.len() as u8]);
+        raw.extend(table.as_bytes());
+        raw.extend([0, 1, 3, 0, 0]);
+        let fde = fde();
+        parsed::<TableMapEvent<'_>>(
+            &raw,
+            &fde,
+            mysql_common::binlog::consts::EventType::TABLE_MAP_EVENT,
+        )
+        .into_owned()
+    }
+
+    fn rows_event(id: u64) -> EventData<'static> {
+        let mut raw = id.to_le_bytes()[..6].to_vec();
+        raw.extend([0, 0, 2, 0, 1, 1, 0, 1, 0, 0, 0]);
+        let fde = fde();
+        let write = parsed::<mysql::binlog::events::WriteRowsEvent<'_>>(
+            &raw,
+            &fde,
+            mysql_common::binlog::consts::EventType::WRITE_ROWS_EVENT,
+        );
+        assert_eq!(write.table_id(), id);
+        EventData::RowsEvent(RowsEventData::WriteRowsEvent(write.into_owned()))
+    }
+
+    fn mapped_of(tables: &[(u64, &str, &str)]) -> HashMap<u64, CachedTableMap> {
+        tables
+            .iter()
+            .map(|(id, db, table)| {
+                let tme = table_map_event(*id, db, table);
+                (*id, (std::sync::Arc::new(tme), None, None))
+            })
+            .collect()
+    }
+
+    fn query_event(sql: &'static [u8]) -> Option<EventData<'static>> {
+        Some(EventData::QueryEvent(
+            QueryEvent::new(&b""[..], &b"rivet"[..]).with_query(sql),
+        ))
+    }
+
     #[test]
-    fn a_pending_grants_re_read_waits_only_past_events_that_carry_nothing_to_deliver() {
-        let query = |sql: &'static [u8]| {
-            Some(EventData::QueryEvent(
-                QueryEvent::new(&b""[..], &b"rivet"[..]).with_query(sql),
-            ))
-        };
+    fn the_test_events_carry_the_table_and_the_name_the_decision_reads() {
+        let tme = table_map_event(300, "shop", "orders");
+        assert_eq!(
+            (tme.table_id(), tme.database_name().into_owned()),
+            (300, "shop".to_string())
+        );
+        assert_eq!(tme.table_name(), "orders");
+    }
+
+    #[test]
+    fn a_pending_grants_re_read_waits_past_statements_the_frame_and_session_events() {
         let (mapped, configured) = (HashMap::new(), vec!["orders".to_string()]);
-        let defers =
-            |data: &Option<EventData<'_>>| defers_the_grants_re_read(data, &mapped, &configured);
-        assert!(defers(&query(b"GRANT SELECT ON t TO u")));
-        assert!(defers(&query(b"BEGIN")));
-        assert!(defers(&query(b"COMMIT")));
-        assert!(defers(&Some(EventData::HeartbeatEvent)));
-        assert!(!defers(&None));
-        assert!(!defers(&Some(EventData::UnknownEvent)));
-        assert!(!defers(&Some(EventData::StopEvent)));
+        let due =
+            |data: &Option<EventData<'_>>| grants_re_read_due(true, data, &mapped, &configured);
+        for waits in [
+            query_event(b"GRANT SELECT ON t TO u"),
+            query_event(b"BEGIN"),
+            query_event(b"COMMIT"),
+            Some(EventData::XidEvent(mysql::binlog::events::XidEvent {
+                xid: 1,
+            })),
+            Some(EventData::HeartbeatEvent),
+            Some(EventData::IgnorableEvent(Vec::new().into())),
+            Some(EventData::XaPrepareLogEvent(Vec::new().into())),
+        ] {
+            assert!(!due(&waits), "{waits:?}");
+        }
+        assert!(due(&None));
+        assert!(due(&Some(EventData::UnknownEvent)));
+        assert!(due(&Some(EventData::StopEvent)));
+    }
+
+    #[test]
+    fn a_pending_grants_re_read_waits_past_the_events_that_precede_a_statement_or_a_row_write() {
+        let (mapped, configured) = (HashMap::new(), vec!["orders".to_string()]);
+        let due =
+            |data: &Option<EventData<'_>>| grants_re_read_due(true, data, &mapped, &configured);
+        let fde = fde();
+        let rows_query =
+            mysql::binlog::events::RowsQueryEvent::new(&b"INSERT INTO other VALUES (1)"[..]);
+        let intvar = mysql::binlog::events::IntvarEvent::new(
+            mysql_common::binlog::consts::IntvarEventType::INSERT_ID_EVENT,
+            7,
+        );
+        let rand_raw = [1u8; 16];
+        let rand = parsed::<mysql::binlog::events::RandEvent>(
+            &rand_raw,
+            &fde,
+            mysql_common::binlog::consts::EventType::RAND_EVENT,
+        );
+        let user_raw = [1, 0, 0, 0, b'v', 1];
+        let user_var = parsed::<mysql::binlog::events::UserVarEvent<'_>>(
+            &user_raw,
+            &fde,
+            mysql_common::binlog::consts::EventType::USER_VAR_EVENT,
+        );
+        assert!(
+            !due(&Some(EventData::RowsQueryEvent(rows_query))),
+            "rows query"
+        );
+        assert!(!due(&Some(EventData::IntvarEvent(intvar))), "intvar");
+        assert!(!due(&Some(EventData::RandEvent(rand))), "rand");
+        assert!(
+            !due(&Some(EventData::UserVarEvent(user_var.into_owned()))),
+            "user var"
+        );
+    }
+
+    #[test]
+    fn a_pending_grants_re_read_is_taken_before_a_table_map_of_a_captured_table_only() {
+        let mapped = HashMap::new();
+        let map =
+            |db: &str, table: &str| Some(EventData::TableMapEvent(table_map_event(9, db, table)));
+        let due = |configured: &[&str], data: &Option<EventData<'_>>| {
+            let configured: Vec<String> = configured.iter().map(|c| c.to_string()).collect();
+            grants_re_read_due(true, data, &mapped, &configured)
+        };
+        assert!(due(&["shop.orders"], &map("shop", "orders")), "captured");
+        assert!(
+            !due(&["shop.orders"], &map("shop", "audit_log")),
+            "foreign table"
+        );
+        assert!(
+            !due(&["shop.orders"], &map("archive", "orders")),
+            "same name in another database"
+        );
+        assert!(
+            due(&["audit_log", "shop.orders"], &map("shop", "orders")),
+            "the second configured table"
+        );
+        assert!(
+            due(&["orders"], &map("archive", "orders")),
+            "a bare name matches in any database"
+        );
+        assert!(!due(&[], &map("shop", "orders")), "nothing captured");
+    }
+
+    #[test]
+    fn a_pending_grants_re_read_is_taken_before_a_rows_event_of_a_captured_table_only() {
+        let configured = vec!["shop.orders".to_string()];
+        let mapped = mapped_of(&[
+            (1, "shop", "orders"),
+            (2, "shop", "audit_log"),
+            (3, "archive", "orders"),
+        ]);
+        let due = |id: u64| grants_re_read_due(true, &Some(rows_event(id)), &mapped, &configured);
+        assert!(due(1), "captured");
+        assert!(!due(2), "foreign table");
+        assert!(!due(3), "same name in another database");
+        assert!(!due(99), "a table id no table map described");
+    }
+
+    #[test]
+    fn no_grants_re_read_is_due_when_none_is_pending() {
+        let configured = vec!["shop.orders".to_string()];
+        let mapped = mapped_of(&[(1, "shop", "orders")]);
+        let map = Some(EventData::TableMapEvent(table_map_event(
+            1, "shop", "orders",
+        )));
+        for data in [
+            map,
+            Some(rows_event(1)),
+            None,
+            Some(EventData::UnknownEvent),
+        ] {
+            assert!(
+                !grants_re_read_due(false, &data, &mapped, &configured),
+                "{data:?}"
+            );
+        }
     }
 
     #[test]
