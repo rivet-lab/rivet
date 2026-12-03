@@ -1557,6 +1557,28 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
 
+  - name: failed-reconcile-still-publishes-success
+    class: "`run --reconcile` fails and still writes `_SUCCESS`, so a CDC snapshot that failed it counts as done and a first run releases its anchor"
+    history: "see #1346 - a row deleted between the snapshot read and the count fails the first snapshot's `--reconcile`: _SUCCESS stays, the slot or checkpoint is released and the next run is refused exit 5; PG, MySQL, MSSQL, MongoDB, Oracle"
+    scope: source
+    switch: failed-reconcile-still-publishes-success
+    engines:
+      lib:
+        cells:
+          - "lib:a_reconcile_that_does_not_pass_marks_the_summary"
+      postgres:
+        cells:
+          - run_reconcile_reports_mismatch_when_source_grows_after_snapshot
+          - pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again
+      mysql:
+        cells: [mysql_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+
   - name: failed-baseline-stream-runs-anyway
     class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
     history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"

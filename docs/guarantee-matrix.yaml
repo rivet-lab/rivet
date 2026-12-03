@@ -468,6 +468,13 @@ guarantees:
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
 
+  - id: success_marker_follows_the_reconcile_verdict
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "a run that does not pass `--reconcile` leaves no `_SUCCESS`, an earlier run's included"
+    held_by:
+      all: { test: run_reconcile_reports_mismatch_when_source_grows_after_snapshot, asserts: "a run that failed `--reconcile` leaves no _SUCCESS" }
+
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:
       - file: docs/cloud-destinations.md

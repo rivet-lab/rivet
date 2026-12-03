@@ -9280,6 +9280,30 @@ fn mysql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 }
 
 #[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
+    let (t, _guards, mut c) = pg_trio("cdc_rfirst");
+    let slot = unique_name("rivet_rfirst_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::failed_reconcile_first_snapshot_is_taken_again(
+        Rig::pg_cdc(&t[0], &slot),
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
+    let (t, _guards, mut c) = mysql_trio("cdc_rfirst");
+    crate::live_operator_contract::failed_reconcile_first_snapshot_is_taken_again(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     let (t, _guards, mut c) = mysql_trio("cdc_vadd");

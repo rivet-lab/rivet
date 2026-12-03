@@ -545,6 +545,10 @@ fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
         200,
         "the exported parquet must hold the snapshot's 200 rows, not the late 50"
     );
+    assert!(
+        !out.path().join("_SUCCESS").exists(),
+        "a run that failed `--reconcile` leaves no _SUCCESS"
+    );
 }
 
 #[test]

@@ -170,11 +170,11 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
     );
 }
 
-/// Declares what a run failed by its `--validate` verdict leaves behind: the delivered export.
+/// Declares what a run failed by its `--validate` or `--reconcile` verdict leaves behind: the delivered export.
 fn delivered_run_may_stay(rig: Rig) -> Rig {
     rig.a_failed_run_may_leave(
         &[Leftover::DeliveredRun],
-        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
+        "`run --validate` / `--reconcile` is a verdict on an export that completed: its parts, manifest and success row stay",
     )
 }
 
@@ -243,14 +243,7 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
 ) {
     exec(Churn::Insert(1));
     exec(Churn::Insert(3));
-    let rig = delivered_run_may_stay(
-        rig.cdc_line("initial: snapshot")
-            .export_line("verify: content"),
-    )
-    .a_failed_run_may_leave(
-        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
-        "a first run keeps the anchor it created and the stream's own state row",
-    );
+    let rig = first_snapshot_rig(rig.export_line("verify: content"));
     let out = rig.out_dir();
     let snap = out.join("snapshot");
     let failed = lose_the_failed_validate_snapshot(&rig, &snap);
@@ -265,6 +258,69 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
         got,
         ["1", "3", "5", "7"],
         "every row and the delete made after the failed snapshot reach the destination\n{failed}"
+    );
+    assert!(
+        snap.join("_SUCCESS").exists(),
+        "the run that took the snapshot again marks it"
+    );
+}
+
+/// A first-run `initial: snapshot` rig whose failed verdict may leave the baseline, the anchor and the stream's state row.
+fn first_snapshot_rig(rig: Rig) -> Rig {
+    delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(
+        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
+        "a first run keeps the anchor it created and the stream's own state row",
+    )
+}
+
+/// A first snapshot that fails `--reconcile` leaves no `_SUCCESS` and keeps its anchor, so every later change is delivered.
+pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    (1..=30).for_each(|id| exec(Churn::Insert(id)));
+    let rig = first_snapshot_rig(
+        rig.slowed(3000)
+            .export_line("parquet:")
+            .export_line("  row_group_strategy: auto"),
+    );
+    let snap = rig.out_dir().join("snapshot");
+    let mut run = rig.spawn_args_env(&["--reconcile"], &[("RUST_LOG", "debug")]);
+    let t0 = std::time::Instant::now();
+    while !run.stderr_so_far().contains("parquet row_group_rows=") {
+        assert!(
+            run.try_wait().expect("try_wait").is_none() && t0.elapsed().as_secs() < 120,
+            "fixture: the snapshot leg never opened its result\n{}",
+            run.stderr_so_far()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    exec(Churn::Delete(1));
+    let failed = run.wait_with_output().expect("reap the --reconcile run");
+    let marker_left = snap.join("_SUCCESS").exists();
+    exec(Churn::Insert(100));
+    let next = rig.run();
+    exec(Churn::Insert(101));
+    let last = rig.run();
+    let delivered = delivered_keys(&rig.out_dir(), key);
+    let missing: Vec<i64> = (1..=30)
+        .chain([100, 101])
+        .filter(|id| !delivered.contains(&id.to_string()))
+        .collect();
+    assert_eq!(
+        (
+            failed.status.code(),
+            text(&failed).contains("reconcile MISMATCH for"),
+            marker_left,
+            next.status.code(),
+            last.status.code(),
+            missing
+        ),
+        (Some(3), true, false, Some(0), Some(0), Vec::new()),
+        "(failed run exit, by --reconcile, _SUCCESS after it, next run exit, last run exit, keys missing)\n{}\n{}",
+        text(&failed),
+        text(&next)
     );
     assert!(
         snap.join("_SUCCESS").exists(),

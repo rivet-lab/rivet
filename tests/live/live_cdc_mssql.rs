@@ -3171,3 +3171,30 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
         },
     );
 }
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+fn mssql_cdc_first_snapshot_that_failed_reconcile_is_taken_again() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_ms_rfirst");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let mut changes = 0;
+    crate::live_operator_contract::failed_reconcile_first_snapshot_is_taken_again(
+        Rig::mssql_cdc(&table, &ci),
+        "id",
+        &mut |op| {
+            mssql_cdc_exec(&op.sql(&format!("dbo.{table}")));
+            changes += 1;
+            wait_for_capture(&ci, changes);
+        },
+    );
+}
