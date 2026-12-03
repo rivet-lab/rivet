@@ -609,15 +609,19 @@ impl MongoCdcCapability {
                  and rivet refuses that event rather than writing NULL",
                 "full-image-capable (6.0+) — DELETE pre-images ride when \
                  changeStreamPreAndPostImages is enabled; an UPDATE's document is a \
-                 current-state lookup, so a document deleted after the change has none: \
-                 that update row carries a NULL `document` and the delete event that \
-                 follows it supersedes the row"
+                 current-state lookup, NULL when the document is gone: that update row \
+                 carries a NULL `document` and a delete in the same run supersedes it \
+                 (a delete in a later run leaves (_id, NULL) as current state until the \
+                 next run; a collection drop or rename after the update stops the run \
+                 with SOURCE_CDC_TRUNCATED)"
             )
         } else {
             "current-state (UpdateLookup) — update post-images are current-state \
-             (not point-in-time) and deletes carry _id only; a document deleted after \
-             its update has no post-image, so that update row carries a NULL `document` \
-             and the delete event that follows it supersedes the row; upgrade to 6.0+ for pre/post-images"
+             (not point-in-time) and deletes carry _id only; an update whose document \
+             is gone carries a NULL `document` and a delete in the same run supersedes \
+             it (a delete in a later run leaves (_id, NULL) until the next run; a \
+             collection drop or rename after the update stops the run with \
+             SOURCE_CDC_TRUNCATED); upgrade to 6.0+ for pre/post-images"
         }
     }
 }
@@ -1607,7 +1611,8 @@ mod vanished_document_tests {
             );
             assert!(
                 tier.contains("NULL `document`")
-                    && tier.contains("the delete event that follows it supersedes the row"),
+                    && tier.contains("a delete in the same run supersedes it")
+                    && tier.contains("SOURCE_CDC_TRUNCATED"),
                 "{major}.x: {tier}"
             );
         }
