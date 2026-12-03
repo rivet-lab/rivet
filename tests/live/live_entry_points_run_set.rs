@@ -174,6 +174,39 @@ fn apply_config_partitions_like_run_postgres() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_partition_part_names_a_remedy_that_runs_postgres() {
+    require_alive(LiveService::Postgres);
+    let table = pg_partition_fixture();
+    let out = tempfile::tempdir().expect("destination root");
+    let rig = partitioned(Rig::pg_batch(table.name()), "created_at", out.path());
+    rig.run_ok();
+    let want = delivered_tree(out.path());
+    let dir = out.path().join(want.keys().next().expect("a partition"));
+    let part = std::fs::read_dir(&dir)
+        .expect("partition dir")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .expect("a committed part");
+    std::fs::remove_file(part).expect("remove the part");
+
+    let said = text_of(&rig.apply_env(&rig.config_path(), &["--resume"], &[]));
+    let named = said
+        .split("rivet state reset -c <config> --export ")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap_or_else(|| panic!("no printed remedy in: {said}"));
+    for verb in [&["state", "reset"][..], &["run"][..]] {
+        let mut args = verb.to_vec();
+        args.extend(["--export", named]);
+        let ran = rig.cli(&args);
+        assert!(ran.status.success(), "{args:?}: {}", text_of(&ran));
+    }
+    assert_eq!(delivered_tree(out.path()), want);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
 fn apply_pool_partitions_like_run_postgres() {
     require_alive(LiveService::Postgres);
     let table = pg_partition_fixture();

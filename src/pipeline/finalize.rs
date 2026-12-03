@@ -515,8 +515,10 @@ fn gone_parts(dest: &dyn crate::destination::Destination) -> Result<Vec<String>>
         .collect())
 }
 
+/// Refuse `--resume` over a finished prefix, naming `declared` (the config's export name) in the remedy.
 pub(super) fn check_success_gate_for_resume(
     plan: &ResolvedRunPlan,
+    declared: &str,
     state: &StateStore,
 ) -> Result<()> {
     use crate::manifest::SUCCESS_FILENAME;
@@ -556,8 +558,8 @@ pub(super) fn check_success_gate_for_resume(
             crate::error::codes::DEST_COMMITTED_PART_GONE,
             "export '{name}': --resume refused: the destination prefix holds _SUCCESS, but {count} \
              part(s) its manifest.json names are gone or changed size, the first '{first}'. Run \
-             `rivet state reset -c <config> --export {name}`, then `rivet run -c <config> \
-             --export {name}` without --resume, or use a different destination prefix.",
+             `rivet state reset -c <config> --export {declared}`, then `rivet run -c <config> \
+             --export {declared}` without --resume, or use a different destination prefix.",
             name = plan.export_name,
             count = gone.len()
         );
@@ -1684,11 +1686,16 @@ mod tests {
     fn success_gate_refuses_resume_over_a_completed_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let plan = fin_plan(dir.path());
-        check_success_gate_for_resume(&plan, &crate::state::StateStore::open_in_memory().unwrap())
-            .expect("no _SUCCESS -> gate passes");
+        check_success_gate_for_resume(
+            &plan,
+            "orders",
+            &crate::state::StateStore::open_in_memory().unwrap(),
+        )
+        .expect("no _SUCCESS -> gate passes");
         std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
         let err = check_success_gate_for_resume(
             &plan,
+            "orders",
             &crate::state::StateStore::open_in_memory().unwrap(),
         )
         .expect_err("_SUCCESS present -> resume must be refused");
@@ -1750,7 +1757,9 @@ mod tests {
             !needs_run(&pg_config(), export, true, "t", &state)
         };
         let refused = |plan: &ResolvedRunPlan| {
-            crate::error::error_code(&check_success_gate_for_resume(plan, &state).unwrap_err())
+            crate::error::error_code(
+                &check_success_gate_for_resume(plan, "orders", &state).unwrap_err(),
+            )
         };
 
         for size in [None, Some(part.size_bytes + 1)] {
@@ -1782,7 +1791,7 @@ mod tests {
                 settle: None,
             });
         assert!(
-            check_success_gate_for_resume(&plan, &state).is_ok(),
+            check_success_gate_for_resume(&plan, "orders", &state).is_ok(),
             "a cursor export's earlier parts are the consumer's: the delta is asked for"
         );
         plan.strategy = crate::plan::ExtractionStrategy::Snapshot;
@@ -1793,7 +1802,7 @@ mod tests {
             .begin_run("r-cut", "orders", "p", "2026-01-01T00:00:00+00:00")
             .unwrap();
         assert!(!skipped(&export), "a run left running is not finished");
-        assert!(check_success_gate_for_resume(&plan, &state).is_ok());
+        assert!(check_success_gate_for_resume(&plan, "orders", &state).is_ok());
     }
 
     #[test]
@@ -1848,7 +1857,7 @@ mod tests {
         let settled = |state: &crate::state::StateStore| {
             (
                 !needs_run(&pg_config(), &export, true, "t", state),
-                check_success_gate_for_resume(&plan, state).is_err(),
+                check_success_gate_for_resume(&plan, "orders", state).is_err(),
                 last_run_failed(state, "orders").unwrap(),
             )
         };
