@@ -430,7 +430,7 @@ that dies resumes only the unfinished ranges.
 > in one worker with the warning `parallel keyset cannot cut a key range at a
 > date before year 1`. A `TEXT` or `VARCHAR2` key whose values look like BC dates
 > also reads in one worker. Sequential keyset and incremental seeks over a BC key
-> are seeked in the form the engine parses (`0002-04-26 BC` on PostgreSQL, a
+> are issued in the form the engine parses (`0002-04-26 BC` on PostgreSQL, a
 > bound timestamp on Oracle) and deliver every row once. Still failing as before:
 > `chunk_by_days` over a BC date; an Oracle composite keyset over a BC date
 > (`ORA-01841`); a parallel `keyset_incremental` over a BC key (the same config
