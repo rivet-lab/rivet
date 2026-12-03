@@ -7326,6 +7326,23 @@ seeds:
       stdout:
         na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
 
+  - name: run-validate-passes-a-failure-without-a-manifest
+    class: "`run --validate` lets a verdict pass because no manifest was parsed: `_SUCCESS` without a manifest, or a manifest that cannot be read, prints `validated: pass` and exits 0 where `rivet validate` fails the same prefix"
+    history: "issue 1089; reproduced on main 35afed3c on 2026-12-03 (PostgreSQL, MySQL, MongoDB to a local destination: manifest.json removed or made unreadable before the manifest pass, run exit 0, `rivet validate` exit 3 and 1)"
+    scope: destination
+    switch: run-validate-passes-a-failure-without-a-manifest
+    engines:
+      local:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      s3:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      gcs:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      azure:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      stdout:
+        na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
+
   - name: csv-empty-value-written-bare
     class: "the CSV writer writes an empty string or an empty binary as a bare empty field, the same bytes as NULL, so a reader that follows the convention (NULL bare, empty value quoted) reads NULL for a present empty value"
     history: "2026-11-18, hosted gate run 44261857361: the no_silent_null matrix graded a csv blank as NULL for an empty value and could not tell the two apart; the grader now reads NULL bare and an empty value quoted, and this seed holds the writer side"

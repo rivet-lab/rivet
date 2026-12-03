@@ -446,6 +446,13 @@ guarantees:
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "gives the same prefix the same exit class" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "gives the same prefix the same exit class" }
 
+  - id: run_validate_fails_without_a_trustworthy_manifest
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "A `_SUCCESS` with no manifest is a destination found wrong; a manifest or `_SUCCESS` that cannot be read is one that could not be read back."
+    held_by:
+      all: { test: run_validate_gate_gives_the_exit_rivet_validate_gives, asserts: "pass::marker_without_a_manifest" }
+
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:
       - file: docs/cloud-destinations.md

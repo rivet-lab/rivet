@@ -427,6 +427,19 @@ impl ManifestVerification {
         }
     }
 
+    /// Whether this verdict fails a command's exit: not passed, with a recorded reason.
+    pub(crate) fn fails_the_exit(&self) -> bool {
+        !self.passed && self.has_failures()
+    }
+
+    /// The verdict when no manifest could be read back, for the reason in `detail`.
+    pub(crate) fn could_not_read(detail: String) -> Self {
+        Self {
+            failures: vec![Failure::ManifestReadError { detail }],
+            ..Self::empty()
+        }
+    }
+
     /// True iff this verification surfaced any explicit failure (i.e.
     pub fn has_failures(&self) -> bool {
         !self.failures.is_empty()
@@ -568,23 +581,15 @@ fn verify_unredacted(
         Ok(Some(_)) => match read_capped(dest, &manifest_key, MANIFEST_MAX_BYTES) {
             Ok(b) => b,
             Err(e) => {
-                let mut v = ManifestVerification::legacy();
-                v.legacy_run = false;
-                v.failures.push(Failure::ManifestReadError {
-                    detail: format!("{e:#}"),
-                });
-                v.passed = false;
-                return Ok(with_depth(v));
+                return Ok(with_depth(ManifestVerification::could_not_read(format!(
+                    "{e:#}"
+                ))));
             }
         },
         Err(e) => {
-            let mut v = ManifestVerification::legacy();
-            v.legacy_run = false;
-            v.failures.push(Failure::ManifestReadError {
-                detail: format!("manifest head failed: {e:#}"),
-            });
-            v.passed = false;
-            return Ok(with_depth(v));
+            return Ok(with_depth(ManifestVerification::could_not_read(format!(
+                "manifest head failed: {e:#}"
+            ))));
         }
     };
 

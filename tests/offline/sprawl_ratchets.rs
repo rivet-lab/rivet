@@ -97,7 +97,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/run.rs::run_waves#1", 171),
     (
         "src/pipeline/validate_manifest.rs::verify_unredacted#1",
-        222,
+        214,
     ),
     ("src/plan/build.rs::build_plan_on#1", 185),
     (

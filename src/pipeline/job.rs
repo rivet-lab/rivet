@@ -628,9 +628,10 @@ fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
     };
     crate::rivet_bail!(
         code,
-        "`--validate` did not pass for '{}': {why}. The export completed and its manifest is \
-         written; `rivet validate` re-checks the prefix part by part.",
-        summary.export_name
+        "`--validate` did not pass for '{}': {}. The export completed; `rivet validate` \
+         re-checks the prefix part by part.",
+        summary.export_name,
+        why.trim_end_matches('.')
     )
 }
 
@@ -2958,19 +2959,45 @@ mod tests {
             err.to_string(),
             "`--validate` did not pass for 'orders': verify: content not met — 1 of 1 part(s) only \
              size-verified (no store checksum); lower max_file_size so parts upload as a single \
-             PUT, or the backend exposes no checksum. The export completed and its manifest is \
-             written; `rivet validate` re-checks the prefix part by part."
+             PUT, or the backend exposes no checksum. The export completed; `rivet validate` \
+             re-checks the prefix part by part."
         );
 
-        s.manifest_verification = Some(verdict(vec![Failure::ManifestReadError {
-            detail: "permission denied".into(),
-        }]));
-        let err = validate_run_gate(&s).unwrap_err();
-        assert_eq!(
-            crate::error::error_code(&err),
-            Some("RIVET_VALIDATE_UNVERIFIED")
+        use crate::pipeline::finalize::tests as pass;
+        let produced = |arrange: fn(&std::path::Path)| {
+            let dir = tempfile::tempdir().unwrap();
+            arrange(dir.path());
+            let local = crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            validate_run_gate(&pass::manifest_pass_over(local, Some(true))).unwrap_err()
+        };
+        for (arrange, code, exit) in [
+            (
+                pass::marker_without_a_manifest as fn(&std::path::Path),
+                "RIVET_VALIDATE_FAILED",
+                3,
+            ),
+            (
+                pass::manifest_that_cannot_be_read,
+                "RIVET_VALIDATE_UNVERIFIED",
+                1,
+            ),
+        ] {
+            let err = produced(arrange);
+            assert_eq!(crate::error::error_code(&err), Some(code), "{err}");
+            assert_eq!(crate::error::classify_exit(&err), exit, "{err}");
+        }
+        let said = produced(pass::marker_without_a_manifest).to_string();
+        assert!(
+            said.ends_with(
+                "run the export again to write the prefix anew. The export completed; `rivet \
+                 validate` re-checks the prefix part by part."
+            ),
+            "{said}"
         );
-        assert_eq!(crate::error::classify_exit(&err), 1);
 
         s.manifest_verification = None;
         let err = validate_run_gate(&s).unwrap_err();
