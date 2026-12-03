@@ -115,3 +115,64 @@ fn validate_source_finds_a_value_the_files_lack_oracle() {
 fn validate_source_finds_a_row_the_files_lack_oracle() {
     a_row_the_files_lack_is_found_in_the_source(SqlEngine::Oracle);
 }
+
+/// A partition_by export emptied at the source is unverified at `source` beside a plain export that is read back.
+fn a_partition_export_emptied_at_the_source_is_unverified(engine: SqlEngine) {
+    let (emptied, _emptied_guard) = seeded(engine, "vsrcpart");
+    let (plain, _plain_guard) = seeded(engine, "vsrcplain");
+    engine.exec(&format!("DELETE FROM {emptied}"));
+    let dest = tempfile::tempdir().unwrap();
+    let rig = engine
+        .rig(&emptied)
+        .export_line("partition_by: server_time")
+        .export_line("partition_granularity: day")
+        .dest_path(dest.path().join("{partition}"))
+        .also_batch_export("plain", &plain, "full");
+    rig.run_ok();
+
+    let out = rig.cli(&["validate", "--depth", "source"]);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a partition_by export with no partition in the source is unverified:\n{text}"
+    );
+    assert!(
+        text.contains("[RIVET_VALIDATE_UNVERIFIED]")
+            && text.contains(&format!("export '{}'", rig.export_name())),
+        "the verdict names its code and lists the emptied export:\n{text}"
+    );
+    assert!(
+        !text.contains("export 'plain'"),
+        "the plain export is read back and not listed:\n{text}"
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn validate_source_unverified_partition_export_postgres() {
+    a_partition_export_emptied_at_the_source_is_unverified(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn validate_source_unverified_partition_export_mysql() {
+    a_partition_export_emptied_at_the_source_is_unverified(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn validate_source_unverified_partition_export_mssql() {
+    a_partition_export_emptied_at_the_source_is_unverified(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn validate_source_unverified_partition_export_oracle() {
+    a_partition_export_emptied_at_the_source_is_unverified(SqlEngine::Oracle);
+}

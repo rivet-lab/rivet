@@ -1493,7 +1493,7 @@ mod tests {
         }
     }
 
-    /// `--depth source` over a stdout destination is could-not-verify, and the other depths keep exit 0.
+    /// A partition_by export with no partition in the source is could-not-verify at `--depth source` only.
     #[test]
     fn a_partition_export_with_no_partition_is_unverified_only_at_the_source_depth() {
         let cfg = Config::from_yaml(
@@ -1541,6 +1541,7 @@ mod tests {
         }
     }
 
+    /// `--depth source` over a stdout destination is could-not-verify, and the other depths keep exit 0.
     #[test]
     fn a_stdout_export_is_unverified_only_when_the_source_depth_asks_to_read_it_back() {
         for mode in ["mode: full", "mode: incremental, cursor_column: u"] {
