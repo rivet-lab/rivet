@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 // 60 -> 61 (2026-11-22, #1163): the added-column cells of live_pg_server_text.rs run on_schema_drift: fail, whose gate fails the run after its parts are written; one shared declaration in the helper, closed when the drift gate stops failing after the write.
 // 61 -> 62 (2026-11-22, #1148): the Oracle chunked cell refused on its fifth chunk (a_chunked_run_refused_on_a_later_chunk_*): the four finished chunks keep their parts, file_log rows and observed schema by design, and the cell asserts them.
 // 62 -> 63 (2026-11-23): the refused-run baseline cells of live_schema_drift.rs (a_refused_*_run_leaves_the_stored_baseline_as_it_found_it_*): the quality gate judges the parts after they are written, one shared declaration in the helper; closed when the gate refuses before the write.
+// 63 -> 65 (2026-12-03, #1337): the CDC failed-validate cells name the kept anchor and the stream's state row, which the harness had graded away; closes when the oracle grades a failed CDC baseline leg itself.
 // ratchet-pin: failed-run-leftover-declarations (review 2027-02-01) count tests/live/ \.a_failed_run_may_leave\(|FAILED_RUN_LEAVES_ENV
 
 /// Entries of `KNOWN_PRODUCT_DEFECTS` (tests/common/refusal.rs).
