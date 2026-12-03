@@ -308,7 +308,7 @@ What this changes:
 - **ClickHouse autoload**: a plain Parquet read gives `FixedString(16)` (the bytes,
   not the text) up to 26.3 and a native `UUID` from 26.8. `rivet load` into ClickHouse reads the column as
   those bytes and converts it with `toUUID(UUIDNumToString(...))`, so the table holds
-  a native `UUID` (`Array(UUID)` for a list); only a direct read of the file needs
+  a native `UUID` (`Array(Nullable(UUID))` for a list); only a direct read of the file needs
   the conversion.
 
 Consumers reading the old Utf8-shaped Parquet files keep working — only
@@ -482,6 +482,7 @@ and scale.
 | `JSON` | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | labelled `logical_string` | type table |
 | `XMLTYPE` | `string` | `Utf8` | the document as the server serializes it | batch only: a CDC run of a table holding one stops with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` on the snapshot and the stream leg, whatever `columns:` declares (`a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle`); under `columns: {c: json}` a batch export is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` and "its text is never JSON", and `declare V: text` delivers the document (`a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle`); `check` of a `mode: cdc` export stops with the same code and names the column, as the run does | type table, live `live_oracle` |
 | `RAW` / `LONG RAW` / `BLOB` | `binary` | `Binary` | hex in CSV | | type table |
+| `ROWID` / `UROWID` / `XMLTYPE` / `VECTOR` | `string` | `Utf8` | escaped UTF-8 | read as the server prints it: the rowid text, the XML document pretty-printed, the vector as a bracketed list; a `CDC` run refuses a table holding one with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | type ledger |
 
 Any other Oracle type (`BFILE`, ...) resolves to `Unsupported` and is named by
 `rivet check`; select a convertible expression of it in a `query:`, or drop it.
@@ -546,7 +547,7 @@ CDC (change streams) emits the same two-column shape prefixed with the
      event_ts: timestamp          # naive; use timestamp_tz for datetimeoffset
    ```
 
-   `timestamp_ns` / `timestamp_tz_ns` stay accepted and mean the same as the default.
+   Over a `datetime2(7)`, `timestamp_ns` stays accepted and means the same as the default. Over a `datetimeoffset(7)`, `timestamp_tz_ns` is accepted on CDC (the same as the default) and refused on batch with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) on `check` and on `run`: the batch default is already nanoseconds, so drop the declaration.
    **Caveats (verified live 2026-06-07; the default now takes this path):**
    - A value outside 1677-09-21 .. 2262-04-11 (Arrow's nanosecond range) is **refused**: the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, before any part is written. Declare `<column>: text` under `columns:` of a batch export to receive the server's own text of every value (`0001-01-01 00:00:00.1234567`, `9999-12-31 23:59:59.9999999 +00:00`). Or declare the column `timestamp` / `timestamp_tz` (microseconds, full range; `timestamp_tz` keeps microseconds and drops a finer part silently, `2300-01-01 00:00:00.0000001 +02:00` arrives as `2299-12-31T22:00:00Z`). Before 0.33.0 such a value was written as NULL with exit 0; before this release a `datetime2(7)` landed at microseconds over the full range with no override. A `mode: cdc` export that declares `text` over a SQL Server `datetime`, `datetime2`, `datetimeoffset` or `smalldatetime` is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any row, on the pending baseline leg and on a stream-only export alike, because the change stream renders the same cell in its own form (a `datetime2(7)` with nine fraction digits, a `datetime` as `.996667`, a `datetimeoffset` shifted to UTC with its offset dropped) and one `__changes` log would hold two spellings of it. For a `mode: cdc` export, declare the column `timestamp` / `timestamp_tz` (microseconds, full range, on the baseline and the stream), or remove the declaration when no value is outside the nanosecond range, and the column's own type is delivered on both.
    - **DuckDB** — native `TIMESTAMP_NS`, fully lossless.
@@ -708,7 +709,7 @@ every source reference (`"col"`).
 | `timestamp_tz` | `TIMESTAMP_TZ` *(pin session `TIMEZONE='UTC'`)* | `TIMESTAMP_TZ` | — (autoload uses session offset otherwise) |
 | `u_int64` | `NUMBER` (overflows > 2^63−1) | `NUMBER(20,0)` | none post-load — fix at source: `columns: { c: decimal(20,0) }` |
 | `list<inner>` | `VARIANT` (the JSON array) | `ARRAY` | `"col"::ARRAY` |
-| `decimal`, `string`, `bool`, `date`, ints | native | same | — |
+| `decimal`, `string`, `bool`, `date`, ints | native | same | — (a decimal whose scale is past 37, such as `decimal(38,38)`, is refused by `rivet load` with `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` before any write, and `check` marks the column failing; declare the column `text`, or narrow the scale) |
 
 The load preamble the recovery depends on: `CREATE FILE FORMAT … TYPE=PARQUET
 BINARY_AS_TEXT=FALSE`, `ALTER SESSION SET TIMEZONE='UTC'`, `CREATE TABLE … USING

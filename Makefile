@@ -200,8 +200,8 @@ property-no-silent-null:  ## Property matrix: every non-NULL source value is del
 	 exit $$rc
 
 .PHONY: property-no-silent-null-load-cloud
-property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client; only with RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all, else NOT_GRADED. Takes one live slot.
-	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake $(ARGS)
+property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client, beside the declared rows (a json override, a keyset key before year 1, a stored cursor); ARGS="--verdicts DIR" leaves each engine's verdict table in DIR; only with RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all, else NOT_GRADED. Takes one live slot.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake --declared $(ARGS)
 
 release-oracle:  ## Release gate, BARE: only what is already in your shell. With no RIVET_PREV_RELEASE_BIN in your environment the prev-release comparison is GIVEN UP by name (cannot support a tag); with one exported, those three stages run and grade. The replica/standby topology rows are GIVEN UP by name too (a down stand is SKIP here, FAIL in release-oracle-full). Read the SKIP count — with nothing set it is ~95 PASS / 60 SKIP and still prints RELEASE-READY.
 	$(LIVE_ALL) $(PY) -m dev.release_oracle --without-prev-release-comparison --without-replica-topologies $(ARGS)
