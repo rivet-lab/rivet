@@ -580,7 +580,9 @@ impl MysqlChangeStream {
 
     /// Re-read the grants at this event unless it lets a pending re-read wait.
     fn refuse_changed_grants_at(&mut self, data: &Option<EventData<'_>>) -> Result<()> {
-        if defers_the_grants_re_read(data) {
+        if self.grants_pending.is_none()
+            || defers_the_grants_re_read(data, &self.tables, &self.configured_tables)
+        {
             return Ok(());
         }
         self.refuse_changed_grants()
@@ -2375,16 +2377,45 @@ pub(crate) fn xa_prepare_refusal_message(schema: &str, table: &str) -> String {
     )
 }
 
-/// Whether a pending grants re-read may wait past this event.
-fn defers_the_grants_re_read(data: &Option<EventData<'_>>) -> bool {
+/// Whether a pending grants re-read may wait past this event: it carries no row of a captured table.
+fn defers_the_grants_re_read(
+    data: &Option<EventData<'_>>,
+    mapped: &HashMap<u64, CachedTableMap>,
+    configured: &[String],
+) -> bool {
+    if seeded!("column-grants-privilege-statement-reconnects", true, false) {
+        return false;
+    }
+    let transaction_event = match data {
+        Some(EventData::QueryEvent(qe)) => is_transaction_control(qe.query_raw()),
+        Some(EventData::TableMapEvent(_) | EventData::RowsEvent(_) | EventData::XidEvent(_)) => {
+            true
+        }
+        _ => false,
+    };
+    if transaction_event && seeded!("column-grants-foreign-event-reconnects", true, false) {
+        return false;
+    }
+    let captured = |schema: &str, table: &str| {
+        configured.iter().any(|cfg| {
+            crate::source::cdc::sink::table_matches(
+                crate::source::cdc::CdcEngine::Mysql,
+                cfg,
+                schema,
+                table,
+            )
+        })
+    };
     match data {
-        Some(EventData::QueryEvent(qe)) => seeded!(
-            "column-grants-privilege-statement-reconnects",
-            false,
-            !is_transaction_control(qe.query_raw())
-        ),
+        Some(EventData::TableMapEvent(tme)) => !captured(&tme.database_name(), &tme.table_name()),
+        Some(EventData::RowsEvent(re)) => mapped
+            .get(&re.table_id())
+            .is_none_or(|(tme, ..)| !captured(&tme.database_name(), &tme.table_name())),
         Some(
-            EventData::GtidEvent(_)
+            EventData::QueryEvent(_)
+            | EventData::XidEvent(_)
+            | EventData::XaPrepareLogEvent(_)
+            | EventData::GtidEvent(_)
             | EventData::AnonymousGtidEvent(_)
             | EventData::PreviousGtidsEvent(_)
             | EventData::RotateEvent(_)
@@ -3639,13 +3670,16 @@ mod tests {
                 QueryEvent::new(&b""[..], &b"rivet"[..]).with_query(sql),
             ))
         };
-        assert!(defers_the_grants_re_read(&query(b"GRANT SELECT ON t TO u")));
-        assert!(!defers_the_grants_re_read(&query(b"BEGIN")));
-        assert!(!defers_the_grants_re_read(&query(b"COMMIT")));
-        assert!(defers_the_grants_re_read(&Some(EventData::HeartbeatEvent)));
-        assert!(!defers_the_grants_re_read(&None));
-        assert!(!defers_the_grants_re_read(&Some(EventData::UnknownEvent)));
-        assert!(!defers_the_grants_re_read(&Some(EventData::StopEvent)));
+        let (mapped, configured) = (HashMap::new(), vec!["orders".to_string()]);
+        let defers =
+            |data: &Option<EventData<'_>>| defers_the_grants_re_read(data, &mapped, &configured);
+        assert!(defers(&query(b"GRANT SELECT ON t TO u")));
+        assert!(defers(&query(b"BEGIN")));
+        assert!(defers(&query(b"COMMIT")));
+        assert!(defers(&Some(EventData::HeartbeatEvent)));
+        assert!(!defers(&None));
+        assert!(!defers(&Some(EventData::UnknownEvent)));
+        assert!(!defers(&Some(EventData::StopEvent)));
     }
 
     #[test]

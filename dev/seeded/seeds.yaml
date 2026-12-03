@@ -4951,7 +4951,24 @@ seeds:
     engines:
       mysql:
         switch: column-grants-privilege-statement-reconnects
-        cells: [privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql]
+        cells: [privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql, writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql]
+      postgres:
+        na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
+      mssql:
+        na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); SQL Server's change function is enforced by the server and there is no such stream to read"
+      oracle:
+        na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); Oracle reads LogMiner rows by column name and has no such stream"
+      mongo:
+        na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
+
+  - name: column-grants-foreign-event-reconnects
+    class: "a pending grants re-read is forced by the next BEGIN, table map, rows event or commit of a table the export does not capture: every write to another table in a busy log opens a connection as the run's account"
+    history: "Nightly Live run 46980932405, E2E (2/4): 40 privilege statements opened 60 connections under foreign binlog traffic; RED from this patch: 40 privilege statements each followed by a write to another table opened more connections as the run's account than 2 do"
+    scope: source
+    engines:
+      mysql:
+        switch: column-grants-foreign-event-reconnects
+        cells: [writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql]
       postgres:
         na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
       mssql:
