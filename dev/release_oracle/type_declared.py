@@ -16,6 +16,7 @@ TABLE = "pm_tmd"
 KEY_TABLE = "pm_tmk"
 BC_TABLE = "pm_tmb"
 KEYSET_PAGE = 3
+PROBE = ".rivet_doctor_probe"
 WIRE_CODE = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"
 OUT_OF_RANGE = "refuse:RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE@load"
 COMMANDS = (("check",), ("check", "--strict"), ("doctor",), ("plan",), ("run",))
@@ -81,8 +82,17 @@ def key_statements(engine: str, table: str, col: Column) -> list[str]:
     return [f"DELETE FROM {table} WHERE {col.name} IS NULL", not_null, f"CREATE UNIQUE INDEX {table}_k ON {table} ({col.name})"]
 
 
+def held_at(dest: dict) -> dict[str, bytes]:
+    """The objects a local or GCS destination holds, each with its bytes where local; the doctor's probe is not one."""
+    if dest["type"] == "local":
+        found = {str(p.relative_to(dest["path"])): p.read_bytes() for p in Path(dest["path"]).rglob("*") if p.is_file()}
+    else:
+        found = {name: b"" for name in gcp.gcs_list(dest["bucket"], dest["prefix"])}
+    return {name: body for name, body in found.items() if not name.endswith(PROBE)}
+
+
 def stored_cursor(m, t, chunk: Chunk, col: Column) -> tuple[list[Result], list[dict]]:
-    """A run's stored cursor, then a config for another destination and one for another column: every command refuses both by code with exit 5, the config that wrote it passes, and BigQuery holds no table of the refused export."""
+    """A run's stored cursor, then a config for another destination and one for another column: every command refuses both by code with exit 5, the config that wrote it passes, and the destination the refused config names is left as it was."""
     fold = str.upper if m.engine == "oracle" else str
     name = f"stored_{m.run}"
     d = m.cwd("s")
@@ -101,14 +111,18 @@ def stored_cursor(m, t, chunk: Chunk, col: Column) -> tuple[list[Result], list[d
     same = nsn.rivet(["check", *cfg("a", local, base, None)], env, d)
     table = f"{'dbo.' if m.engine == 'mssql' else ''}{chunk.table}"
     other = {"cursor_column": fold("id2"), "query": f"SELECT id, id AS {fold('id2')}, {fold(col.name)} FROM {table} WHERE id IN (1, 2, 3)"}
-    drifted = {"destination": cfg("b", m.staged(t, f"{m.run}/{name}"), base, t.load_block()), "column": cfg("c", local, {**base, **other}, None)}
+    stage = m.staged(t, f"{m.run}/{name}")
+    drifted = {"destination": (stage, {}, cfg("b", stage, base, t.load_block())), "column": (local, held_at(local), cfg("c", local, {**base, **other}, None))}
     for drift, code in DRIFTS:
-        said = {" ".join(c): nsn.rivet([*c, *drifted[drift]], env, d) for c in COMMANDS}
+        dest, before, argv = drifted[drift]
+        where = dest.get("path") or f"gs://{dest['bucket']}/{dest['prefix']}"
+        said = {" ".join(c): nsn.rivet([*c, *argv], env, d) for c in COMMANDS}
         bad = [f"{c}: exit {p.returncode}, code {(nsn.CODE.search(p.stderr + p.stdout) or [None, ''])[1] or 'none'}" for c, p in said.items()
                if p.returncode != 5 or code not in p.stderr + p.stdout]
-        held = [x for x in gcp.bq_tables(t.project, t.dataset) if x == name] if t.name == "bigquery" else []
+        after = held_at(dest)
+        held = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
         klass = (nsn.SPLIT if any(p.returncode == 0 for p in said.values()) else nsn.WRONG) if bad else (nsn.WRONG if held or same.returncode != 0 else "")
-        detail = "; ".join(bad) or (f"BigQuery holds {held}" if held else f"the config that wrote the cursor exits {same.returncode}" if same.returncode else f"every command refuses with {code}, exit 5")
+        detail = "; ".join(bad) or (f"the refused export changed {held} at {where}" if held else f"the config that wrote the cursor exits {same.returncode}" if same.returncode else f"every command refuses with {code}, exit 5, {where} unchanged")
         results.append(Result(f"{m.engine}/stored-cursor[{drift}]->{t.name}", nsn.REFUSED, klass, detail))
         seen.append({"engine": m.engine, "native": "stored cursor", "lit": drift, "id": 0, "target": t.name, "expected": f"refuse:{code}@exit 5 on {len(COMMANDS)} commands",
                      "observed": detail, "klass": klass, "ledger_type": "", "column_type": "", "read_back": "", "status": "FAIL" if klass else "PASS"})

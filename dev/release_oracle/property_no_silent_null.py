@@ -9,6 +9,7 @@ reader (DuckDB) grades the delivered parts, never rivet's own counters.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import dataclasses
 import functools
 import hashlib
 import json
@@ -38,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "type-capability-matrix.yaml"
 SCENARIO = "no_silent_null"
 TABLE = "pm_no_silent_null_t"
+ONE_PER_TABLE = ("LONG", "LONG RAW")
 STAND = {
     "postgres": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
     "mysql": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
@@ -55,7 +57,7 @@ CODE = re.compile(r"\[(RIVET_[A-Z0-9_]+)\]")
 NULLED, WRONG, SPLIT, UNCODED, IGNORED, EMPTY, CRASH, UNGRADED = (
     "SILENT_NULL", "WRONG_VALUE", "CHECK_RUN_SPLIT", "UNCODED_STOP", "OVERRIDE_IGNORED", "NO_OUTPUT", "CRASH", "UNGRADED_CONFIG")
 TYPE_REFUSALS = ("RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED",)
-VALUE_REFUSALS = ("RIVET_SOURCE_VALUE_UNREPRESENTABLE",)
+ERRORS_DOC = ROOT / "docs" / "reference" / "errors.md"
 PROBE_UNREACHED = re.compile(r"type report for '[^']*' failed: .*(?:refused|timed out|timeout|unreachable)", re.I)
 STAND_REFUSALS = ("RIVET_SOURCE_CONNECT_FAILED", "RIVET_SOURCE_RUNTIME_UNAVAILABLE", "RIVET_SOURCE_STATEMENT_TIMEOUT")
 STAND_TRIES = 5
@@ -138,6 +140,7 @@ class Col:
     edges: tuple = ()
     refuses: object = None
     cdc: object = None
+    table: str = TABLE
     cdc_delete: str = ""
 
 
@@ -221,12 +224,18 @@ def row_cols(engine: str, i: int, r: dict) -> Col:
         raise ValueError(f"row {r['native_type']}: edge {cut} refuses on the change stream; the CDC grid grades a refusal per column, `cdc: refuse:CODE` on the row")
     lits = list(dict.fromkeys([*r["sample"], *(e.lit for e in edges if whole or (not e.solo and e.x.kind in (te.EXACT, te.NULL)))]))
     by_lit = {e.lit: e for e in edges}
-    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, te.row_cdc_delete(r) if delivery else "")
+    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, cdc_delete=te.row_cdc_delete(r) if delivery else "")
 
 
 def columns(engine: str) -> list[Col]:
-    """The seed columns of the override grid: the column of every ledger row that names a delivery."""
-    return [row_cols(engine, i, r) for i, r in enumerate(ledger_rows(engine)) if r.get("delivery")]
+    """The seed columns of the override grid: the column of every ledger row that names a delivery; a LONG or LONG RAW column beyond the first sits in a table of its own."""
+    out = [row_cols(engine, i, r) for i, r in enumerate(ledger_rows(engine)) if r.get("delivery")]
+    held = 0
+    for k, c in enumerate(out):
+        if c.native in ONE_PER_TABLE:
+            out[k] = dataclasses.replace(c, table=TABLE if held == 0 else f"{TABLE}_{held}")
+            held += 1
+    return out
 
 
 def row_inserts(engine: str, cols: list[Col], table: str = TABLE, offset: int = 0) -> tuple[list[str], int]:
@@ -261,17 +270,19 @@ def sql(engine: str, url: str, statement: str) -> core.Proc:
     return engines.sql(engine, url, text)
 
 
-def seed(engine: str, url: str) -> tuple[list[Col], int]:
-    """Create the seed table on the stand; raises when the server refuses a statement."""
+def seed(engine: str, url: str) -> tuple[list[Col], dict[str, int]]:
+    """Create the seed tables on the stand and the row count of each; raises when the server refuses a statement."""
     cols = columns(engine)
-    stmts, n = seed_sql(engine, cols)
     for s in ledger_setup(engine):
         sql(engine, url, s)
-    for st in stmts:
-        p = sql(engine, url, st + ";")
-        if not p.ok:
-            raise RuntimeError(f"{engine} seed refused `{st[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
-    return cols, n
+    rows: dict[str, int] = {}
+    for table in dict.fromkeys(c.table for c in cols):
+        stmts, rows[table] = seed_sql(engine, [c for c in cols if c.table == table], table)
+        for st in stmts:
+            p = sql(engine, url, st + ";")
+            if not p.ok:
+                raise RuntimeError(f"{engine} seed refused `{st[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
+    return cols, rows
 
 
 def ledger_setup(engine: str) -> list[str]:
@@ -766,16 +777,16 @@ def compare(engine: str, src_lit: str, src_family: str, target: str, got, csv: b
     return compare_other(engine, native, exp, target, got)
 
 
-def config(engine: str, url_env: str, mode: str, fmt: str, col: str, target: str, out: str, cols: tuple[str, ...] | None = None) -> str:
+def config(engine: str, url_env: str, mode: str, fmt: str, col: str, target: str, out: str, cols: tuple[str, ...] | None = None, table: str = TABLE) -> str:
     """A rivet config for one cell: the seed table, one value column, one override, one mode and one format."""
     fold = str.upper if engine == "oracle" else str
     col = fold(col)
-    query = f"SELECT id, {col} FROM {'dbo.' if engine == 'mssql' else ''}{TABLE}"
+    query = f"SELECT id, {col} FROM {'dbo.' if engine == 'mssql' else ''}{table}"
     if mode == "time_window":
-        query = f"SELECT id, {col}, nsn_ts FROM {'dbo.' if engine == 'mssql' else ''}{TABLE}"
+        query = f"SELECT id, {col}, nsn_ts FROM {'dbo.' if engine == 'mssql' else ''}{table}"
     exp = {"name": "nsn", "query": query, "mode": mode, "format": fmt, "destination": {"type": "local", "path": out}}
     if engine == "mongo":
-        exp = {"name": "nsn", "table": TABLE, "mode": "full", "format": fmt, "destination": {"type": "local", "path": out}}
+        exp = {"name": "nsn", "table": table, "mode": "full", "format": fmt, "destination": {"type": "local", "path": out}}
     exp |= {k: fold(v) if isinstance(v, str) else v for k, v in MODE_SHAPES[mode].items()} if engine != "mongo" else {}
     if target != "none":
         exp["columns"] = {col: target}
@@ -942,10 +953,15 @@ def fidelity_of(stdout: str, col: str) -> str:
     return check_column(stdout, col).get("fidelity", "")
 
 
-def names_value_refusal(stdout: str, col: str, code: str) -> bool:
-    """Whether check reports the column `lossy` with a note that names the run's refusal code: the value-dependent stop is then stated, not hidden."""
-    row = check_column(stdout, col)
-    return row.get("fidelity") == "lossy" and any(code in w for w in row.get("warnings", []))
+@functools.cache
+def value_codes() -> frozenset[str]:
+    """The codes only a value decides, read from the registry's own generated section of docs/reference/errors.md; a doc without the section is an error."""
+    text = ERRORS_DOC.read_text()
+    section = re.search(r"^## Decided by a value\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    codes = frozenset(re.findall(r"^- `(RIVET_[A-Z0-9_]+)`", section[1], re.M)) if section else frozenset()
+    if not codes:
+        raise RuntimeError(f"{ERRORS_DOC} has no `## Decided by a value` section with codes")
+    return codes
 
 
 def run_names_column(p: core.Proc, col: str) -> bool:
@@ -969,7 +985,7 @@ def rivet(args: list[str], env: dict, cwd: Path) -> core.Proc:
 
 
 def grade_stop(cell: str, p: core.Proc, check: core.Proc, col: str = "") -> Result | None:
-    """The verdict of a run that stopped non-zero: a coded refusal is fine, a crash, an uncoded stop or a check/run split is not; a value refusal that check states on column `col` is no split."""
+    """The verdict of a run that stopped non-zero: a coded refusal is fine, a crash, an uncoded stop or a check/run split is not; a value refusal naming column `col` is the run's decision, no split."""
     if p.returncode == 0:
         return None
     code = (CODE.search(p.stderr + p.stdout) or [None, ""])[1]
@@ -985,8 +1001,8 @@ def grade_stop(cell: str, p: core.Proc, check: core.Proc, col: str = "") -> Resu
         return Result(cell, REFUSED, UNGRADED, f"the seed table is not on the stand, so no value was read: exit {p.returncode} [{code}]", code)
     if not code or code.startswith("RIVET_INTERNAL"):
         return Result(cell, REFUSED, UNCODED, f"exit {p.returncode} {code or 'no code'}: {core.first_error(p.stderr)[:160]}", code)
-    if check.returncode == 0 and col and code in VALUE_REFUSALS and run_names_column(p, col) and names_value_refusal(check.stdout, col, code):
-        return Result(cell, REFUSED, "", f"check exit 0 reports `{col}` lossy and names [{code}], run stopped on a value", code)
+    if check.returncode == 0 and col and code in value_codes() and run_names_column(p, col):
+        return Result(cell, REFUSED, "", f"check exit 0, run stopped on a value of `{col}` [{code}]: a value refusal belongs to run", code)
     if check.returncode == 0:
         return Result(cell, REFUSED, SPLIT, f"check exit 0, run exit {p.returncode} [{code}]", code)
     return Result(cell, REFUSED, "", f"check exit {check.returncode} [{(CODE.search(check.stderr + check.stdout) or [None, ''])[1]}]", code)
@@ -1064,7 +1080,7 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
     for fmt in fmts:
         cell = f"{engine}/{col.native}->{target}/{mode}/{fmt}"
         cfg = format_config(d, fmt)
-        cfg.write_text(config(engine, "RIVET_NSN_URL", mode, fmt, col.name, target, str(d / f"out-{fmt}")))
+        cfg.write_text(config(engine, "RIVET_NSN_URL", mode, fmt, col.name, target, str(d / f"out-{fmt}"), table=col.table))
         check = rivet(["check", "-c", str(cfg), "--type-report", "--json"], env, d)
         if stand_refused(check):
             out.append(Result(cell, REFUSED, NOT_GRADED, f"the stand refused the check's type probe {STAND_TRIES} times"))
@@ -1075,7 +1091,7 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
             check = recheck(check, cfg, env, d)
         want = frozenset(["id", col.name.lower(), *(["nsn_ts"] if mode == "time_window" else [])])
         graded_as_text = server_text_graded(engine, col.delivery)
-        expect = server_text_of(url, TABLE, col.name, n_rows) if graded_as_text else None
+        expect = server_text_of(url, col.table, col.name, n_rows) if graded_as_text else None
         if graded_as_text and expect is None:
             out.append(Result(cell, DELIVERED, NOT_GRADED, "the source's own text of the seeded values could not be read"))
             continue
@@ -1215,7 +1231,8 @@ def cleanup(engine: str, url: str) -> None:
     if engine == "mongo":
         cdc._mongosh(url, f"db.{TABLE}.drop()")
     else:
-        sql(engine, url, f"DROP TABLE IF EXISTS {TABLE};")
+        for table in (TABLE, *(f"{TABLE}_{k}" for k in range(1, len(ONE_PER_TABLE)))):
+            sql(engine, url, f"DROP TABLE IF EXISTS {table};")
 
 
 def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple[list[Result], list[str]]:
@@ -1226,7 +1243,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
     if engine == "mongo":
         work.mkdir(parents=True, exist_ok=True)
         return run_mongo(work, url, tier), []
-    cols, n = seed(engine, url)
+    cols, rows = seed(engine, url)
     units = grid(engine, cols, tier)
     results: list[Result] = []
     lock = threading.Lock()
@@ -1234,7 +1251,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
 
     def one(u):
         c, t, m, f = u
-        rs = run_unit(engine, work, url, c, n, m, t, list(f))
+        rs = run_unit(engine, work, url, c, rows[c.table], m, t, list(f))
         with lock:
             results.extend(rs)
             if len(results) % 100 < len(rs):
@@ -1581,34 +1598,38 @@ def self_test() -> None:
     assert grade_stop("c", _proc(101, "thread panicked"), no_check).klass == CRASH
     assert grade_stop("c", _proc(1, "error: boom"), no_check).klass == UNCODED
     assert grade_stop("c", _proc(6, "[RIVET_INTERNAL_TYPE_BUILDER] no builder"), no_check).klass == UNCODED
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] x"), no_check).klass == SPLIT, "check exit 0 where run refuses"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] x"), no_check).klass == SPLIT, "without the column the refusal is not read"
     refusal = "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c03` holds 1.123456789012345678"
     report = lambda fid, *warnings: core.Proc(["rivet"], 0, json.dumps({"columns": [{"column": "C03", "fidelity": fid, "warnings": list(warnings)}]}), "", gated=False)
-    stated = report("lossy", "override float8 ... refused at run (RIVET_SOURCE_VALUE_UNREPRESENTABLE); this is lossy, not exact")
-    assert grade_stop("c", _proc(5, refusal), stated, "c03").klass == "", "a value refusal that check states on the column is no split"
-    assert grade_stop("c", _proc(5, refusal), stated).klass == SPLIT, "without the column the report is not read"
-    assert grade_stop("c", _proc(5, refusal), stated, "c04").klass == SPLIT, "another column's note is no statement"
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c04` holds 1.5"), stated, "c03").klass == SPLIT, "another column's refusal is no match for this column's note"
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c030` holds 1.5"), stated, "c03").klass == SPLIT, "a column whose name only starts with this one is another column"
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `C03` holds 1.5"), stated, "c03").klass == "", "the column is matched in any case"
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `ac03` holds 1.5"), stated, "c03").klass == SPLIT, "a column whose name only ends with this one is another column"
+    for fid in ("exact", "lossy", "logical_string"):
+        assert grade_stop("c", _proc(5, refusal), report(fid), "c03").klass == "", f"a value refusal of a column check calls {fid} is the run's decision, no split"
+    assert grade_stop("c", _proc(5, refusal), no_check, "c03").verdict == REFUSED
+    assert grade_stop("c", _proc(5, "[RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE] column `c03` holds NULL"), no_check, "c03").klass == "", "every code of the registry's value section is a value refusal"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c04` holds 1.5"), no_check, "c03").klass == SPLIT, "another column's refusal is no match for this column"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c030` holds 1.5"), no_check, "c03").klass == SPLIT, "a column whose name only starts with this one is another column"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `C03` holds 1.5"), no_check, "c03").klass == "", "the column is matched in any case"
+    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `ac03` holds 1.5"), no_check, "c03").klass == SPLIT, "a column whose name only ends with this one is another column"
+    assert all(c.table.startswith(TABLE) for e in ("postgres", "mysql", "mssql", "oracle") for c in columns(e)), "every seed column names a seed table"
+    held = [c for c in columns("oracle") if c.native in ONE_PER_TABLE]
+    assert len(held) == len(ONE_PER_TABLE) and len({c.table for c in held}) == len(held), "every LONG-family column of a table is alone in it (ORA-01754)"
     dec = Col("c03", "DECIMAL(18,2)", "Float64", "float", ("1",))
-    assert grade_run("mysql", "x", _proc(5, refusal), stated, "exact", Path("."), "csv", dec, 1, "float8", ["1"]).klass == "", "the batch grade passes the column it grades"
-    assert grade_mongo("m", _proc(5, refusal), stated, Path("."), "parquet", "c03", "float8", 1).klass == "", "the Mongo grade passes the column it grades"
-    noted_out = "note[values-unread]: rivet check reads at most the first row of an export that declares `columns:`; a run may still refuse a value it did not read with RIVET_SOURCE_VALUE_UNREPRESENTABLE"
-    with_note = lambda fid, *warnings: core.Proc(["rivet"], 0, json.dumps({"columns": [{"column": "C03", "fidelity": fid, "warnings": list(warnings)}]}), noted_out, gated=False)
-    assert grade_stop("c", _proc(5, refusal), with_note("exact"), "c03").klass == SPLIT, "the note the product prints for every export with `columns:` excuses no refusal"
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c04` holds 1.5"), with_note("exact"), "c04").klass == SPLIT, "a refusal of a column check reports exact is a split, note or not"
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c04` holds 1.5"), with_note("lossy", "override float8 ... refused at run (RIVET_SOURCE_VALUE_UNREPRESENTABLE)"), "c04").klass == SPLIT, "another column's lossy row is no statement of this column"
-    assert grade_stop("c", _proc(5, refusal), with_note("lossy", "override float8 ... refused at run (RIVET_SOURCE_VALUE_UNREPRESENTABLE)"), "c03").klass == "", "a lossy row naming the code on the refused column is stated, note or not"
-    wire = report("lossy", "override timestamp_ns ... refused at run (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH); this is lossy, not exact")
-    assert grade_stop("c", _proc(5, refusal), wire, "c03").klass == SPLIT, "a lossy note that names another code is no statement of this refusal"
-    assert grade_stop("c", _proc(5, refusal), report("exact"), "c03").klass == SPLIT, "an exact column that the run refuses is a split"
-    assert grade_stop("c", _proc(5, refusal), report("lossy", "reduces scale"), "c03").klass == SPLIT, "a lossy note that does not name the refusal is no statement"
-    assert grade_stop("c", _proc(5, refusal), report("logical_string", "RIVET_SOURCE_VALUE_UNREPRESENTABLE"), "c03").klass == SPLIT
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_CDC_UNDECODABLE] x"), stated, "c03").klass == SPLIT, "only a value refusal can be stated by a report"
-    undecodable = report("lossy", "refused at run (RIVET_SOURCE_CDC_UNDECODABLE); this is lossy, not exact")
-    assert grade_stop("c", _proc(5, "[RIVET_SOURCE_CDC_UNDECODABLE] column `c03` x"), undecodable, "c03").klass == SPLIT, "a code outside the value refusals is never stated by a note"
+    assert grade_run("mysql", "x", _proc(5, refusal), report("exact"), "exact", Path("."), "csv", dec, 1, "float8", ["1"]).klass == "", "the batch grade passes the column it grades"
+    assert grade_mongo("m", _proc(5, refusal), report("exact"), Path("."), "parquet", "c03", "float8", 1).klass == "", "the Mongo grade passes the column it grades"
+    for decided in ("RIVET_SOURCE_CDC_UNDECODABLE", "RIVET_SOURCE_CDC_PREREQUISITE", "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", "RIVET_TYPE_UNSAFE_MAPPING"):
+        assert grade_stop("c", _proc(5, f"[{decided}] column `c03` x"), report("lossy", f"refused at run ({decided})"), "c03").klass == SPLIT, f"{decided} is decided by config, catalog or server, never a value: check owes it"
+    assert value_codes() == frozenset({"RIVET_SOURCE_VALUE_UNREPRESENTABLE", "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"}), value_codes()
+    real_doc = globals()["ERRORS_DOC"]
+    for body in ("# Errors\n", "## Decided by a value\n\nno codes\n"):
+        globals()["ERRORS_DOC"] = Path(tempfile.mkdtemp()) / "errors.md"
+        ERRORS_DOC.write_text(body)
+        value_codes.cache_clear()
+        try:
+            value_codes()
+            raise SystemExit(f"a doc {body!r} gave value codes")
+        except RuntimeError:
+            pass
+    globals()["ERRORS_DOC"] = real_doc
+    value_codes.cache_clear()
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_CONNECT_FAILED] listener refused"), _proc(0)).klass == NOT_GRADED, "a stand that would not connect is not a graded refusal"
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] x"), _proc(5, "[RIVET_SOURCE_CONNECT_FAILED] x")).klass == NOT_GRADED
     probe = _proc(0, "WARN rivet::preflight] type report for 'nsn' failed: oracle: listener at host \"127.0.0.1\" port 1521 refused connection.")

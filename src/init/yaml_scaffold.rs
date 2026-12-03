@@ -1903,8 +1903,8 @@ mod tests {
         )
         .unwrap();
         assert!(readme.contains(
-            "SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table get \
-             one export per table with `cdc.initial: snapshot`"
+            "SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table that \
+             cannot be paged get one export per table with `cdc.initial: snapshot`"
         ));
         let bq = InitYamlDestination {
             gcs_bucket: Some("b".into()),
