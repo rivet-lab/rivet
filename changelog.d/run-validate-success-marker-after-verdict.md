@@ -8,10 +8,12 @@
   complete, and a sensor polling `_SUCCESS` sees it only after the verification, which re-reads the
   parts. The failed run's parts and `success` manifests stay, and `rivet load` reads manifests, not
   `_SUCCESS`. A CDC export whose `--validate` fails on every run takes the snapshot every time and
-  never reaches the change stream. **What to do:** fix what the verdict names. A `_SUCCESS` an earlier
-  version left after a failed snapshot stays: delete `<destination>/snapshot/_SUCCESS`
-  (`<destination>/<table>/snapshot/_SUCCESS` with a `tables:` list) and run again.
+  never reaches the change stream.
   A first CDC run that fails `--validate` this way keeps the anchor it created (the PostgreSQL slot, which holds WAL until a
   run succeeds or you drop it, or the checkpoint file), so a row deleted at the source before the retry is delivered as a delete.
+  **What to do:** fix what the verdict names. What an earlier
+  version left after a failed snapshot stays: move every file out of `<destination>/snapshot`
+  (`<destination>/<table>/snapshot` with a `tables:` list), its `_SUCCESS` included, and run again;
+  if `rivet load` already read those files, truncate that table's `__changes` table before the next load.
 - The `RIVET_SOURCE_CDC_LOG_GAP` refusal for a missing PostgreSQL slot says the export's snapshot is
   on record, not that a prior run completed it.
