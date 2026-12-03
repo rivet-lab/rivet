@@ -9,6 +9,7 @@ reader (DuckDB) grades the delivered parts, never rivet's own counters.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import dataclasses
 import functools
 import hashlib
 import json
@@ -38,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "type-capability-matrix.yaml"
 SCENARIO = "no_silent_null"
 TABLE = "pm_no_silent_null_t"
+ONE_PER_TABLE = ("LONG", "LONG RAW")
 STAND = {
     "postgres": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
     "mysql": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
@@ -138,6 +140,7 @@ class Col:
     edges: tuple = ()
     refuses: object = None
     cdc: object = None
+    table: str = TABLE
     cdc_delete: str = ""
 
 
@@ -221,12 +224,18 @@ def row_cols(engine: str, i: int, r: dict) -> Col:
         raise ValueError(f"row {r['native_type']}: edge {cut} refuses on the change stream; the CDC grid grades a refusal per column, `cdc: refuse:CODE` on the row")
     lits = list(dict.fromkeys([*r["sample"], *(e.lit for e in edges if whole or (not e.solo and e.x.kind in (te.EXACT, te.NULL)))]))
     by_lit = {e.lit: e for e in edges}
-    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, te.row_cdc_delete(r) if delivery else "")
+    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, cdc_delete=te.row_cdc_delete(r) if delivery else "")
 
 
 def columns(engine: str) -> list[Col]:
-    """The seed columns of the override grid: the column of every ledger row that names a delivery."""
-    return [row_cols(engine, i, r) for i, r in enumerate(ledger_rows(engine)) if r.get("delivery")]
+    """The seed columns of the override grid: the column of every ledger row that names a delivery; a LONG or LONG RAW column beyond the first sits in a table of its own."""
+    out = [row_cols(engine, i, r) for i, r in enumerate(ledger_rows(engine)) if r.get("delivery")]
+    held = 0
+    for k, c in enumerate(out):
+        if c.native in ONE_PER_TABLE:
+            out[k] = dataclasses.replace(c, table=TABLE if held == 0 else f"{TABLE}_{held}")
+            held += 1
+    return out
 
 
 def row_inserts(engine: str, cols: list[Col], table: str = TABLE, offset: int = 0) -> tuple[list[str], int]:
@@ -261,17 +270,19 @@ def sql(engine: str, url: str, statement: str) -> core.Proc:
     return engines.sql(engine, url, text)
 
 
-def seed(engine: str, url: str) -> tuple[list[Col], int]:
-    """Create the seed table on the stand; raises when the server refuses a statement."""
+def seed(engine: str, url: str) -> tuple[list[Col], dict[str, int]]:
+    """Create the seed tables on the stand and the row count of each; raises when the server refuses a statement."""
     cols = columns(engine)
-    stmts, n = seed_sql(engine, cols)
     for s in ledger_setup(engine):
         sql(engine, url, s)
-    for st in stmts:
-        p = sql(engine, url, st + ";")
-        if not p.ok:
-            raise RuntimeError(f"{engine} seed refused `{st[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
-    return cols, n
+    rows: dict[str, int] = {}
+    for table in dict.fromkeys(c.table for c in cols):
+        stmts, rows[table] = seed_sql(engine, [c for c in cols if c.table == table], table)
+        for st in stmts:
+            p = sql(engine, url, st + ";")
+            if not p.ok:
+                raise RuntimeError(f"{engine} seed refused `{st[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
+    return cols, rows
 
 
 def ledger_setup(engine: str) -> list[str]:
@@ -766,16 +777,16 @@ def compare(engine: str, src_lit: str, src_family: str, target: str, got, csv: b
     return compare_other(engine, native, exp, target, got)
 
 
-def config(engine: str, url_env: str, mode: str, fmt: str, col: str, target: str, out: str, cols: tuple[str, ...] | None = None) -> str:
+def config(engine: str, url_env: str, mode: str, fmt: str, col: str, target: str, out: str, cols: tuple[str, ...] | None = None, table: str = TABLE) -> str:
     """A rivet config for one cell: the seed table, one value column, one override, one mode and one format."""
     fold = str.upper if engine == "oracle" else str
     col = fold(col)
-    query = f"SELECT id, {col} FROM {'dbo.' if engine == 'mssql' else ''}{TABLE}"
+    query = f"SELECT id, {col} FROM {'dbo.' if engine == 'mssql' else ''}{table}"
     if mode == "time_window":
-        query = f"SELECT id, {col}, nsn_ts FROM {'dbo.' if engine == 'mssql' else ''}{TABLE}"
+        query = f"SELECT id, {col}, nsn_ts FROM {'dbo.' if engine == 'mssql' else ''}{table}"
     exp = {"name": "nsn", "query": query, "mode": mode, "format": fmt, "destination": {"type": "local", "path": out}}
     if engine == "mongo":
-        exp = {"name": "nsn", "table": TABLE, "mode": "full", "format": fmt, "destination": {"type": "local", "path": out}}
+        exp = {"name": "nsn", "table": table, "mode": "full", "format": fmt, "destination": {"type": "local", "path": out}}
     exp |= {k: fold(v) if isinstance(v, str) else v for k, v in MODE_SHAPES[mode].items()} if engine != "mongo" else {}
     if target != "none":
         exp["columns"] = {col: target}
@@ -1064,7 +1075,7 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
     for fmt in fmts:
         cell = f"{engine}/{col.native}->{target}/{mode}/{fmt}"
         cfg = format_config(d, fmt)
-        cfg.write_text(config(engine, "RIVET_NSN_URL", mode, fmt, col.name, target, str(d / f"out-{fmt}")))
+        cfg.write_text(config(engine, "RIVET_NSN_URL", mode, fmt, col.name, target, str(d / f"out-{fmt}"), table=col.table))
         check = rivet(["check", "-c", str(cfg), "--type-report", "--json"], env, d)
         if stand_refused(check):
             out.append(Result(cell, REFUSED, NOT_GRADED, f"the stand refused the check's type probe {STAND_TRIES} times"))
@@ -1075,7 +1086,7 @@ def run_unit(engine: str, work: Path, url: str, col: Col, n_rows: int, mode: str
             check = recheck(check, cfg, env, d)
         want = frozenset(["id", col.name.lower(), *(["nsn_ts"] if mode == "time_window" else [])])
         graded_as_text = server_text_graded(engine, col.delivery)
-        expect = server_text_of(url, TABLE, col.name, n_rows) if graded_as_text else None
+        expect = server_text_of(url, col.table, col.name, n_rows) if graded_as_text else None
         if graded_as_text and expect is None:
             out.append(Result(cell, DELIVERED, NOT_GRADED, "the source's own text of the seeded values could not be read"))
             continue
@@ -1215,7 +1226,8 @@ def cleanup(engine: str, url: str) -> None:
     if engine == "mongo":
         cdc._mongosh(url, f"db.{TABLE}.drop()")
     else:
-        sql(engine, url, f"DROP TABLE IF EXISTS {TABLE};")
+        for table in (TABLE, *(f"{TABLE}_{k}" for k in range(1, len(ONE_PER_TABLE)))):
+            sql(engine, url, f"DROP TABLE IF EXISTS {table};")
 
 
 def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple[list[Result], list[str]]:
@@ -1226,7 +1238,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
     if engine == "mongo":
         work.mkdir(parents=True, exist_ok=True)
         return run_mongo(work, url, tier), []
-    cols, n = seed(engine, url)
+    cols, rows = seed(engine, url)
     units = grid(engine, cols, tier)
     results: list[Result] = []
     lock = threading.Lock()
@@ -1234,7 +1246,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
 
     def one(u):
         c, t, m, f = u
-        rs = run_unit(engine, work, url, c, n, m, t, list(f))
+        rs = run_unit(engine, work, url, c, rows[c.table], m, t, list(f))
         with lock:
             results.extend(rs)
             if len(results) % 100 < len(rs):
@@ -1592,6 +1604,9 @@ def self_test() -> None:
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c030` holds 1.5"), stated, "c03").klass == SPLIT, "a column whose name only starts with this one is another column"
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `C03` holds 1.5"), stated, "c03").klass == "", "the column is matched in any case"
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `ac03` holds 1.5"), stated, "c03").klass == SPLIT, "a column whose name only ends with this one is another column"
+    assert all(c.table.startswith(TABLE) for e in ("postgres", "mysql", "mssql", "oracle") for c in columns(e)), "every seed column names a seed table"
+    held = [c for c in columns("oracle") if c.native in ONE_PER_TABLE]
+    assert len(held) == len(ONE_PER_TABLE) and len({c.table for c in held}) == len(held), "every LONG-family column of a table is alone in it (ORA-01754)"
     dec = Col("c03", "DECIMAL(18,2)", "Float64", "float", ("1",))
     assert grade_run("mysql", "x", _proc(5, refusal), stated, "exact", Path("."), "csv", dec, 1, "float8", ["1"]).klass == "", "the batch grade passes the column it grades"
     assert grade_mongo("m", _proc(5, refusal), stated, Path("."), "parquet", "c03", "float8", 1).klass == "", "the Mongo grade passes the column it grades"
