@@ -1201,32 +1201,7 @@ impl MysqlChangeStream {
                         .chain(after.iter())
                         .flat_map(|(_, bad)| bad.iter().copied())
                         .collect();
-                    let poison = (!undecodable.is_empty()).then(|| {
-                        let cols: Vec<String> = undecodable
-                            .iter()
-                            .map(|i| {
-                                image_names
-                                    .get(*i)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("column {i}"))
-                            })
-                            .collect();
-                        format!(
-                            "mysql cdc: {schema}.{table}: column(s) [{}] hold a JSON \
-                             document with an OPAQUE leaf — a DECIMAL, DATE, TIME or \
-                             DATETIME that MySQL materialised server-side and wrote to \
-                             the binlog as a type tag plus raw bytes, not as JSON text. \
-                             rivet cannot render those bytes the way the server does, \
-                             and refuses rather than writing NULL (which discards the \
-                             whole document while every count agrees) or the crate's \
-                             `base64:type<N>:…` placeholder (a marker where a number \
-                             belongs). A snapshot read renders it correctly — the server \
-                             does the rendering there — so store it as a JSON string in \
-                             the source so the binlog carries text, then: {}",
-                            cols.join(", "),
-                            crate::source::cdc::checkpoint_identity::RECOVER
-                        )
-                    });
+                    let poison = opaque_json_poison(&undecodable, &image_names, &schema, &table);
                     let ev = ChangeEvent {
                         op,
                         schema: schema.clone(),
@@ -1288,6 +1263,41 @@ impl MysqlChangeStream {
         }
         Ok(true)
     }
+}
+
+/// The refusal text for a row whose JSON column holds an opaque leaf, or None when no column is undecodable.
+fn opaque_json_poison(
+    undecodable: &[usize],
+    image_names: &[String],
+    schema: &str,
+    table: &str,
+) -> Option<String> {
+    (!undecodable.is_empty()).then(|| {
+        let cols: Vec<String> = undecodable
+            .iter()
+            .map(|i| {
+                image_names
+                    .get(*i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("column {i}"))
+            })
+            .collect();
+        format!(
+            "mysql cdc: {schema}.{table}: column(s) [{}] hold a JSON \
+             document with an OPAQUE leaf — a DECIMAL, DATE, TIME or \
+             DATETIME that MySQL materialised server-side and wrote to \
+             the binlog as a type tag plus raw bytes, not as JSON text. \
+             rivet cannot render those bytes the way the server does, \
+             and refuses rather than writing NULL (which discards the \
+             whole document while every count agrees) or the crate's \
+             `base64:type<N>:…` placeholder (a marker where a number \
+             belongs). A snapshot read renders it correctly — the server \
+             does the rendering there — so store it as a JSON string in \
+             the source so the binlog carries text, then: {}",
+            cols.join(", "),
+            crate::source::cdc::checkpoint_identity::RECOVER
+        )
+    })
 }
 
 /// The stream-time sibling of [`compression_refusal`].
@@ -3862,6 +3872,23 @@ mod tests {
                 "{data:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_opaque_json_leaf_is_refused_naming_the_table_and_every_undecodable_column() {
+        let names = vec!["id".to_string(), "doc".to_string()];
+        assert_eq!(opaque_json_poison(&[], &names, "shop", "orders"), None);
+        let text = opaque_json_poison(&[1, 7], &names, "shop", "orders").unwrap();
+        assert!(
+            text.starts_with(
+                "mysql cdc: shop.orders: column(s) [doc, column 7] hold a JSON document with an OPAQUE leaf"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(crate::source::cdc::checkpoint_identity::RECOVER),
+            "{text}"
+        );
     }
 
     #[test]
