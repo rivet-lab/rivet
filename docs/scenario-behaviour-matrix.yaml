@@ -240,12 +240,12 @@ commands:
       unsafe_type: type_unsafe_mapping
 
   - id: apply
-    argv: "apply --config {config}"
+    argv: "apply {config}"
     phases: [execute]
     targets: [local, s3, gcs, azure]
 
   - id: apply_resume
-    argv: "apply --config {config} --resume"
+    argv: "apply {config} --resume"
     phases: [execute, destination]
     targets: [local, s3, gcs, azure]
     overrides:
@@ -367,7 +367,7 @@ commands:
       bad_or_missing_secret: secret_unset
 
   - id: init
-    argv: "init --source-env {source_env} -o {config}"
+    argv: "init --source-env {source_env} --table {table} -o {config}"
     phases: [init]
     targets: [none]
     default: undefined_no_doc
