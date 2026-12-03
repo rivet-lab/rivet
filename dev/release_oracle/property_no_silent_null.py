@@ -224,7 +224,7 @@ def row_cols(engine: str, i: int, r: dict) -> Col:
         raise ValueError(f"row {r['native_type']}: edge {cut} refuses on the change stream; the CDC grid grades a refusal per column, `cdc: refuse:CODE` on the row")
     lits = list(dict.fromkeys([*r["sample"], *(e.lit for e in edges if whole or (not e.solo and e.x.kind in (te.EXACT, te.NULL)))]))
     by_lit = {e.lit: e for e in edges}
-    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, te.row_cdc_delete(r) if delivery else "")
+    return Col(f"c{i:02d}", r["native_type"], delivery, fam, tuple(lits), tuple(by_lit.get(x, te.Edge(x)) for x in lits), whole, te.row_cdc(r) if delivery else None, cdc_delete=te.row_cdc_delete(r) if delivery else "")
 
 
 def columns(engine: str) -> list[Col]:
@@ -1604,6 +1604,7 @@ def self_test() -> None:
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `c030` holds 1.5"), stated, "c03").klass == SPLIT, "a column whose name only starts with this one is another column"
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `C03` holds 1.5"), stated, "c03").klass == "", "the column is matched in any case"
     assert grade_stop("c", _proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE] column `ac03` holds 1.5"), stated, "c03").klass == SPLIT, "a column whose name only ends with this one is another column"
+    assert all(c.table.startswith(TABLE) for e in ("postgres", "mysql", "mssql", "oracle") for c in columns(e)), "every seed column names a seed table"
     held = [c for c in columns("oracle") if c.native in ONE_PER_TABLE]
     assert len(held) == len(ONE_PER_TABLE) and len({c.table for c in held}) == len(held), "every LONG-family column of a table is alone in it (ORA-01754)"
     dec = Col("c03", "DECIMAL(18,2)", "Float64", "float", ("1",))
