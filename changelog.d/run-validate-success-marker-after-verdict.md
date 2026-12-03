@@ -13,7 +13,8 @@
   run succeeds or you drop it, or the checkpoint file), so a row deleted at the source before the retry is delivered as a delete.
   **What to do:** fix what the verdict names. What an earlier
   version left after a failed snapshot stays: move every file out of `<destination>/snapshot`
-  (`<destination>/<table>/snapshot` with a `tables:` list), its `_SUCCESS` included, and run again;
-  if `rivet load` already read those files, truncate that table's `__changes` table before the next load.
+  (`<destination>/<table>/snapshot` with a `tables:` list), its `_SUCCESS` included, and run again.
+  Rows `rivet load` already took from those files stay in `<table>__changes`; where the failed snapshot was
+  the export's first run, a row deleted at the source since then has no delete event there.
 - The `RIVET_SOURCE_CDC_LOG_GAP` refusal for a missing PostgreSQL slot says the export's snapshot is
   on record, not that a prior run completed it.
