@@ -243,19 +243,6 @@ pub(crate) fn completed_units_tile(
         .all(|w| w[0].hi.is_some() && w[0].hi == w[1].lo)
 }
 
-/// The Success unit names under the split prefix — the per-unit resume skip set.
-pub(crate) fn completed_units_in_prefix(
-    dest_config: &crate::config::DestinationConfig,
-    family: &str,
-) -> std::collections::BTreeSet<String> {
-    let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
-    crate::manifest::census::ManifestCensus::new(&keyed)
-        .completed(family)
-        .into_iter()
-        .map(|run| run.manifest.export_name.clone())
-        .collect()
-}
-
 /// Reconstruct the split into the EXACT partition a PRIOR run used, from the windows its units persisted in the shared prefix.
 pub(crate) fn split_unsafe_placeholder(
     dest: &crate::config::DestinationConfig,
@@ -502,30 +489,109 @@ pub(crate) fn realize(
     }
 }
 
-/// Drop the split units whose Success manifest copy is already in the shared prefix.
+/// `None` without a Success copy; else whether the newest one stands for `unit` (run ended, same window), gone parts refusing.
+fn unit_delivered(
+    unit: &ExportConfig,
+    realized: &Realized,
+    keyed: &[(String, crate::manifest::RunManifest)],
+    state: &crate::state::StateStore,
+) -> Result<Option<bool>> {
+    use crate::manifest::census::{ManifestCensus, finished_after};
+    let census = ManifestCensus::new(keyed);
+    let Some(newest) = census
+        .completed(&realized.family)
+        .into_iter()
+        .filter(|r| r.manifest.export_name == unit.name)
+        .reduce(|a, b| {
+            if finished_after(&b.manifest.finished_at, &a.manifest.finished_at) {
+                b
+            } else {
+                a
+            }
+        })
+    else {
+        return Ok(None);
+    };
+    let moved = unit
+        .split
+        .as_ref()
+        .zip(newest.manifest.split_window.as_ref())
+        .is_some_and(|(s, w)| (&s.key_column, &s.lo, &s.hi) != (&w.key_column, &w.lo, &w.hi));
+    if !seeded!(
+        "resume-reports-success-undelivered",
+        true,
+        super::finalize::last_run_settled(state, &unit.name)?
+    ) || seeded!("resume-reports-success-undelivered", false, moved)
+    {
+        return Ok(Some(false));
+    }
+    if census.superseded(newest) {
+        return Ok(Some(true));
+    }
+    let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&realized.family);
+    let expanded = crate::destination::placeholder::expand_destination(realized.dest.clone(), &ctx);
+    let dest = crate::destination::create_destination(&expanded)?;
+    let gone = seeded!(
+        "resume-reports-success-undelivered",
+        Vec::<String>::new(),
+        super::finalize::missing_parts(newest.manifest, dest.as_ref())?
+    );
+    if let Some(first) = gone.first() {
+        crate::rivet_bail!(
+            crate::error::codes::DEST_COMMITTED_PART_GONE,
+            "apply --pool --split: --resume refused: {count} part(s) the manifest copy of unit \
+             '{unit}' names are gone or changed size, the first '{first}'. Run \
+             `rivet apply <config> --pool <N> --split` without --resume, or use a different \
+             destination prefix.",
+            count = gone.len(),
+            unit = unit.name
+        );
+    }
+    Ok(Some(true))
+}
+
+/// Drop what `apply --pool --resume` already delivered: finished split units and complete exports.
 pub(crate) fn skip_completed(
     config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
-) {
-    let completed_units = realized
-        .map(|r| completed_units_in_prefix(&r.dest, &r.family))
+) -> Result<()> {
+    let keyed = realized
+        .map(|r| list_split_prefix(&r.dest, &r.family).unwrap_or_default())
         .unwrap_or_default();
-    effective.retain(|e| match &e.split {
-        Some(_) => {
-            let done = completed_units.contains(&e.name);
-            if done {
-                log::info!(
-                    "apply --pool --split: skipping unit '{}' — already complete (its \
-                     manifest copy is present)",
-                    e.name
-                );
+    let mut left = Vec::with_capacity(effective.len());
+    for e in effective.drain(..) {
+        let run = match (&e.split, realized) {
+            (Some(_), Some(r)) => {
+                let delivered = unit_delivered(&e, r, &keyed, state)?;
+                match delivered {
+                    Some(true) => log::info!(
+                        "apply --pool --split: skipping unit '{}' — already complete (its \
+                         manifest copy is present)",
+                        e.name
+                    ),
+                    Some(false) => forget_stale_unit_checkpoints(
+                        state,
+                        &config.source.state_key(),
+                        std::slice::from_ref(&e),
+                        true,
+                    )?,
+                    None => {}
+                }
+                delivered != Some(true)
             }
-            !done
+            (Some(_), None) => true,
+            (None, _) => {
+                crate::pipeline::finalize::needs_run(config, &e, true, "apply --pool", state)
+            }
+        };
+        if run {
+            left.push(e);
         }
-        None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
-    });
+    }
+    *effective = left;
+    Ok(())
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
@@ -783,9 +849,58 @@ mod tests {
             Some(&realized),
             &mut effective,
             &crate::state::StateStore::open_in_memory().unwrap(),
-        );
+        )
+        .unwrap();
         let left: Vec<_> = effective.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(left, ["orders#1"]);
+    }
+
+    #[test]
+    fn a_unit_whose_newest_copy_covered_another_window_runs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Local,
+            path: Some(dir.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let mut giant = sample_export("orders");
+        giant.mode = ExportMode::Chunked;
+        giant.chunk_by_key = Some("id".into());
+        let realized = Realized {
+            dest,
+            family: "orders".into(),
+            seeds: HashMap::new(),
+        };
+        let config: crate::config::Config = serde_yaml_ng::from_str(
+            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
+        )
+        .unwrap();
+        let mut m = unit_manifest("r0", "orders#0", crate::manifest::ManifestStatus::Success);
+        m.split_window = Some(crate::manifest::SplitWindow {
+            key_column: "id".into(),
+            lo: None,
+            hi: Some("20".into()),
+        });
+        std::fs::write(
+            dir.path().join("manifest-r0.json"),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+        for (boundary, expected) in [
+            ("20", vec!["orders#1"]),
+            ("10", vec!["orders#0", "orders#1"]),
+        ] {
+            let mut effective = synthesize(&giant, "id", &[boundary.into()]);
+            skip_completed(
+                &config,
+                Some(&realized),
+                &mut effective,
+                &crate::state::StateStore::open_in_memory().unwrap(),
+            )
+            .unwrap();
+            let left: Vec<_> = effective.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(left, expected, "boundary {boundary}");
+        }
     }
 
     /// A `{date}`/`{run_id}` prefix breaks split's stable-identity model (the resume + the stamp expand `for_today` at their own moments), so the split entry refuses it.
@@ -1024,31 +1139,35 @@ mod tests {
         );
     }
 
-    /// The resume skip set holds the successes of this family only.
+    /// A foreign family's copy under the same unit name does not finish this family's unit.
     #[test]
     fn the_completed_units_of_a_prefix_are_this_familys() {
         let dir = tempfile::tempdir().unwrap();
         let dest = local_dest(dir.path());
-        write_family_unit(
-            dir.path(),
-            "a0",
-            "orders",
-            "orders#0",
-            (None, Some("m")),
-            "2026-08-21T00:01:00Z",
-        );
-        write_family_unit(
-            dir.path(),
-            "x0",
-            "other",
-            "other#0",
-            (None, Some("q")),
-            "2026-08-21T00:09:00Z",
-        );
-        let done: Vec<String> = completed_units_in_prefix(&dest, "orders")
-            .into_iter()
-            .collect();
-        assert_eq!(done, vec!["orders#0".to_string()]);
+        let window = (None, Some("10"));
+        let done = "2026-08-21T00:01:00Z";
+        write_family_unit(dir.path(), "x0", "other", "orders#0", window, done);
+        let mut giant = sample_export("orders");
+        giant.mode = ExportMode::Chunked;
+        giant.chunk_by_key = Some("id".into());
+        let realized = Realized {
+            dest,
+            family: "orders".into(),
+            seeds: HashMap::new(),
+        };
+        let config: crate::config::Config = serde_yaml_ng::from_str(
+            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
+        )
+        .unwrap();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let left = || {
+            let mut effective = synthesize(&giant, "id", &["10".into()]);
+            skip_completed(&config, Some(&realized), &mut effective, &state).unwrap();
+            effective.into_iter().map(|e| e.name).collect::<Vec<_>>()
+        };
+        assert_eq!(left(), ["orders#0", "orders#1"]);
+        write_family_unit(dir.path(), "a0", "orders", "orders#0", window, done);
+        assert_eq!(left(), ["orders#1"]);
     }
 
     #[test]

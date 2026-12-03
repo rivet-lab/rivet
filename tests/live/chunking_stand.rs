@@ -312,6 +312,139 @@ fn run_pool_split_resume_with(
     run_pool_split_rerun_with(eng, table, original_ids, grow, key_line, crash, true);
 }
 
+/// A split rig over `table` and its small sibling, durations primed so `--split` fires, outputs cleared.
+fn primed_pool_split(eng: Eng, table: &str, key_line: &str, chunk: i64) -> (Rig, String) {
+    let sibling_q = format!("SELECT id FROM {} WHERE id <= 100", eng.qualified(table));
+    let sibling = unique_name("split_sibling");
+    let rig = eng
+        .rig(table)
+        .mode("chunked")
+        .export_line(key_line)
+        .export_line(&format!("chunk_size: {chunk}"))
+        .export_line("parallel_safe: true")
+        .also_export(&sibling, &sibling_q)
+        .also_export_line("parallel_safe: true");
+    let cfg = rig.config_path();
+    let primed = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[]);
+    assert!(
+        primed.status.success(),
+        "priming run must succeed ({}):\n{}",
+        primed.status,
+        String::from_utf8_lossy(&primed.stderr)
+    );
+    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    (rig, sibling)
+}
+
+/// The Parquet parts under `dir`, sorted, and every id they hold.
+fn parts_and_ids(
+    dir: &std::path::Path,
+) -> (Vec<std::path::PathBuf>, std::collections::BTreeSet<i64>) {
+    let mut parts: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .collect();
+    parts.sort();
+    let ids = parts.iter().flat_map(|p| parquet_ids(p)).collect();
+    (parts, ids)
+}
+
+/// `--split --resume` over a finished split that lost a part, then over one whose later run died, on `eng`.
+fn run_pool_split_resume_over_a_finished_prefix(eng: Eng) {
+    const N: i64 = 300_000;
+    const GROWN: i64 = 450_000;
+    for key in ["chunk_column", "chunk_by_key"] {
+        let (table, _g) = seed_dense_wide_for_split(eng, N);
+        let mut key_line = format!("{key}: {}", eng.col("id"));
+        if key == "chunk_by_key" {
+            key_line.push_str("\n    chunk_checkpoint: true");
+        }
+        let (rig, _) = primed_pool_split(eng, &table, &key_line, N / 4);
+        let cfg = rig.config_path();
+        let split = |extra: &[&str], envs: &[(&str, &str)]| {
+            let mut args = vec!["--pool", "2", "--split"];
+            args.extend(extra);
+            rig.apply_env(&cfg, &args, envs)
+        };
+        let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+        let first = split(&[], &[]);
+        assert!(first.status.success(), "{key}: {}", said(&first));
+        let units = recorded_export_runs(&cfg, &[rig.export_name()])
+            .iter()
+            .filter(|(n, ..)| n.contains('#'))
+            .count();
+        assert!(units > 1, "{key}: fixture: the export was split into units");
+        std::fs::remove_file(&parts_and_ids(&rig.out_dir()).0[0]).unwrap();
+        assert!((parts_and_ids(&rig.out_dir()).1.len() as i64) < N);
+
+        for _ in 0..2 {
+            let refused = split(&["--resume"], &[]);
+            let text = said(&refused);
+            assert_eq!(refused.status.code(), Some(5), "{key}: gone part: {text}");
+            assert!(text.contains("[RIVET_DEST_COMMITTED_PART_GONE]"), "{text}");
+            assert!(
+                text.contains("`rivet apply <config> --pool <N> --split` without --resume"),
+                "{text}"
+            );
+        }
+        let remedied = split(&[], &[]);
+        assert!(remedied.status.success(), "{key}: {}", said(&remedied));
+        let (parts, ids) = parts_and_ids(&rig.out_dir());
+        assert_eq!(ids.len() as i64, N, "{key}: the remedy delivers the source");
+        let intact = split(&["--resume"], &[]);
+        assert!(intact.status.success(), "{key}: {}", said(&intact));
+        assert_eq!(
+            parts_and_ids(&rig.out_dir()).0,
+            parts,
+            "{key}: intact is skipped"
+        );
+
+        insert_dense_range(eng, &table, N + 1, GROWN);
+        let hook = if key == "chunk_column" {
+            ("RIVET_TEST_ERROR_AT", "chunk_export:1")
+        } else {
+            ("RIVET_TEST_PANIC_AT", "after_keyset_page:0")
+        };
+        let died = split(&[], &[hook]);
+        assert!(!died.status.success(), "{key}: fixture: the later run dies");
+        let resumed = split(&["--resume"], &[]);
+        assert!(resumed.status.success(), "{key}: {}", said(&resumed));
+        let held = parts_and_ids(&rig.out_dir()).1;
+        assert_eq!(
+            held.len() as i64,
+            GROWN,
+            "{key}: the units a dead run left unfinished are run again: {}",
+            said(&resumed)
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d postgres"]
+fn stand_pool_split_resume_over_a_finished_prefix_postgres() {
+    Eng::Pg.require();
+    run_pool_split_resume_over_a_finished_prefix(Eng::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mysql"]
+fn stand_pool_split_resume_over_a_finished_prefix_mysql() {
+    Eng::My.require();
+    run_pool_split_resume_over_a_finished_prefix(Eng::My);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mssql"]
+fn stand_pool_split_resume_over_a_finished_prefix_mssql() {
+    Eng::Ms.require();
+    run_pool_split_resume_over_a_finished_prefix(Eng::Ms);
+}
+
 /// As [`run_pool_split_resume_with`], with run 2 passing `--resume` only when `resume` is set.
 fn run_pool_split_rerun_with(
     eng: Eng,
@@ -324,30 +457,8 @@ fn run_pool_split_rerun_with(
 ) {
     let n = original_ids.len() as i64;
     let chunk = (n / 4).max(1); // 2 units of n/2 → 2 chunks/pages each → the hook fires
-    let sibling_q = format!("SELECT id FROM {} WHERE id <= 100", eng.qualified(table));
-    let sibling = unique_name("split_sibling");
-    let rig = eng
-        .rig(table)
-        .mode("chunked")
-        .export_line(key_line)
-        .export_line(&format!("chunk_size: {chunk}"))
-        .export_line("parallel_safe: true")
-        .also_export(&sibling, &sibling_q)
-        .also_export_line("parallel_safe: true");
+    let (rig, sibling) = primed_pool_split(eng, table, key_line, chunk);
     let cfg = rig.config_path();
-
-    // Prime durations, clear, so the split fires on run 1.
-    let primed = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[]);
-    assert!(
-        primed.status.success(),
-        "priming run must succeed ({}):\n{}",
-        primed.status,
-        String::from_utf8_lossy(&primed.stderr)
-    );
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
 
     // Run 1: split + crash a unit mid-way.
     let crashed = run_rivet_env(
@@ -3387,6 +3498,13 @@ mod oracle_cells {
     #[ignore = "live: requires docker compose up -d oracle minio"]
     fn stand_dest_s3_oracle() {
         run_dest_s3(Eng::Or);
+    }
+
+    #[test]
+    #[ignore = "live: requires docker compose up -d oracle"]
+    fn stand_pool_split_resume_over_a_finished_prefix_oracle() {
+        Eng::Or.require();
+        run_pool_split_resume_over_a_finished_prefix(Eng::Or);
     }
 
     #[test]

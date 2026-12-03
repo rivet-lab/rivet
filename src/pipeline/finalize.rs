@@ -481,7 +481,7 @@ pub(crate) fn last_run_failed(state: &StateStore, export_name: &str) -> Result<b
 }
 
 /// Whether the export's newest journaled run ended: not failed, and not left `running` or `interrupted`.
-fn last_run_settled(state: &StateStore, export_name: &str) -> Result<bool> {
+pub(super) fn last_run_settled(state: &StateStore, export_name: &str) -> Result<bool> {
     Ok(!last_run_failed(state, export_name)?
         && !matches!(
             state.newest_run_status(export_name)?.as_deref(),
@@ -489,20 +489,15 @@ fn last_run_settled(state: &StateStore, export_name: &str) -> Result<bool> {
         ))
 }
 
-/// The committed parts the prefix's manifest.json names that the destination no longer lists at their recorded size.
-fn gone_parts(dest: &dyn crate::destination::Destination) -> Result<Vec<String>> {
+/// The committed parts `manifest` names that the destination no longer lists at their recorded size.
+pub(super) fn missing_parts(
+    manifest: &crate::manifest::RunManifest,
+    dest: &dyn crate::destination::Destination,
+) -> Result<Vec<String>> {
     use super::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
-    use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest};
 
-    if dest.head(MANIFEST_FILENAME)?.is_none() {
-        return Ok(Vec::new());
-    }
-    let bytes = super::validate_manifest::read_capped(dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES)?;
-    let Ok(manifest) = serde_json::from_slice::<RunManifest>(&bytes) else {
-        return Ok(Vec::new());
-    };
     let listing = dest.list_prefix("")?;
-    Ok(reconcile_manifest_against_listing(&manifest, &listing, "")
+    Ok(reconcile_manifest_against_listing(manifest, &listing, "")
         .per_part
         .into_iter()
         .filter(|p| {
@@ -513,6 +508,20 @@ fn gone_parts(dest: &dyn crate::destination::Destination) -> Result<Vec<String>>
         })
         .map(|p| p.path)
         .collect())
+}
+
+/// The committed parts of the prefix's manifest.json that are gone or changed size.
+fn gone_parts(dest: &dyn crate::destination::Destination) -> Result<Vec<String>> {
+    use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest};
+
+    if dest.head(MANIFEST_FILENAME)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let bytes = super::validate_manifest::read_capped(dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES)?;
+    let Ok(manifest) = serde_json::from_slice::<RunManifest>(&bytes) else {
+        return Ok(Vec::new());
+    };
+    missing_parts(&manifest, dest)
 }
 
 /// Refuse `--resume` over a finished prefix, naming `declared` (the config's export name) in the remedy.

@@ -137,3 +137,11 @@ scenarios:
     mssql:    { na: "engine-agnostic — the split fold/selection/reconstruct operates on the run-unique manifests, not per-engine SQL; proven once by the test in `what`" }
     mongo:    { na: "engine-agnostic — the split fold/selection/reconstruct operates on the run-unique manifests, not per-engine SQL; proven once by the test in `what`" }
     oracle:   { na: "engine-agnostic — the split fold/selection/reconstruct operates on manifests and state, never the source engine" }
+
+  - id: split_resume_over_a_finished_prefix
+    what: "range and keyset split: `--split --resume` over a finished split that lost a unit part is refused (exit 5) and the printed remedy delivers; units a later dead run left unfinished run again"
+    postgres: { test: stand_pool_split_resume_over_a_finished_prefix_postgres }
+    mysql:    { test: stand_pool_split_resume_over_a_finished_prefix_mysql }
+    mssql:    { test: stand_pool_split_resume_over_a_finished_prefix_mssql }
+    mongo:    { na: "a MongoDB giant is never range-split (mongo_source_is_not_range_split_capable), so no split unit exists" }
+    oracle:   { test: stand_pool_split_resume_over_a_finished_prefix_oracle }

@@ -53,7 +53,9 @@ still at its prefix. A run left `running` or `interrupted` counts the same way. 
 (`incremental`, `keyset_incremental`, Mongo `source.mongo.resume`) is never finished:
 `--resume` runs it and delivers what is new, without checking earlier parts. Over a finished snapshot prefix `--resume` reads
 `manifest.json` and lists the prefix once; a part the manifest names that is gone or
-changed size is refused with `RIVET_DEST_COMMITTED_PART_GONE`.
+changed size is refused with `RIVET_DEST_COMMITTED_PART_GONE`. A `--pool --split` unit is skipped
+under `--resume` only when its newest run ended, its manifest copy covers the window it is about
+to run and the parts that copy names are in place.
 
 The contract is *atomic at write boundaries*, not at the prefix:
 `manifest.json` is written before `_SUCCESS`, so an Airflow / CI sensor

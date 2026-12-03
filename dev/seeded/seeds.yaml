@@ -8481,7 +8481,7 @@ seeds:
 
   - name: resume-reports-success-undelivered
     class: --resume exits 0 over a finished prefix while rows are not delivered
-    history: "apply --resume skipped a finished cursor export, a prefix whose later run was killed and a prefix that lost a committed part; see #1342"
+    history: "apply --resume skipped a finished cursor export, a prefix whose later run was killed and a prefix that lost a committed part, and --split --resume skipped units on their manifest copy alone; see #1342"
     scope: source
     switch: resume-reports-success-undelivered
     engines:
@@ -8490,21 +8490,25 @@ seeds:
           - resume_delivers_the_rows_a_cursor_export_had_not_postgres
           - resume_reruns_the_export_a_killed_run_left_unfinished_postgres
           - resume_over_a_gone_part_is_refused_and_walked_out_postgres
+          - stand_pool_split_resume_over_a_finished_prefix_postgres
       mysql:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_mysql
           - resume_reruns_the_export_a_killed_run_left_unfinished_mysql
           - resume_over_a_gone_part_is_refused_and_walked_out_mysql
+          - stand_pool_split_resume_over_a_finished_prefix_mysql
       mssql:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_mssql
           - resume_reruns_the_export_a_killed_run_left_unfinished_mssql
           - resume_over_a_gone_part_is_refused_and_walked_out_mssql
+          - stand_pool_split_resume_over_a_finished_prefix_mssql
       oracle:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_oracle
           - resume_reruns_the_export_a_killed_run_left_unfinished_oracle
           - resume_over_a_gone_part_is_refused_and_walked_out_oracle
+          - stand_pool_split_resume_over_a_finished_prefix_oracle
       mongo:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_mongo
@@ -8513,3 +8517,4 @@ seeds:
       lib:
         cells:
           - "lib:a_finished_marker_is_trusted_only_for_a_snapshot_with_an_ended_run_and_whole_parts"
+          - "lib:a_unit_whose_newest_copy_covered_another_window_runs_again"

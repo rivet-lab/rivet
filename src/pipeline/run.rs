@@ -1421,7 +1421,7 @@ pub(crate) fn run_pool(
     )?;
 
     if per_unit_skip_applies(split, resume) {
-        super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
+        super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state)?;
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family);
