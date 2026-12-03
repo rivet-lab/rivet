@@ -407,7 +407,7 @@ that dies resumes only the unfinished ranges.
 >   most twice the mean (a skewed integer key, a UUIDv7 key, a uuid with a dense
 >   block and a gap). The run log names the path (`seek+recut`, rounds and
 >   ranges); a recut that cannot balance warns with the estimated heaviest range
->   and keeps the best cuts it found. No `COUNT` or `OFFSET` scan runs.
+>   and keeps the best cuts it found. No full-table `COUNT` or `OFFSET` scan runs (bounded probes do run).
 > - **Any other key** (float, date, timestamp, text, a SQL Server
 >   `uniqueidentifier`, whose order differs from the byte order of its text) is
 >   not recut. **Under 10 M rows by the catalog estimate** the ranges are exact
@@ -431,7 +431,12 @@ that dies resumes only the unfinished ranges.
 > date before year 1`. A `TEXT` or `VARCHAR2` key whose values look like BC dates
 > also reads in one worker. Sequential keyset and incremental seeks over a BC key
 > are seeked in the form the engine parses (`0002-04-26 BC` on PostgreSQL, a
-> bound timestamp on Oracle) and deliver every row once.
+> bound timestamp on Oracle) and deliver every row once. Still failing as before:
+> `chunk_by_days` over a BC date; an Oracle composite keyset over a BC date
+> (`ORA-01841`); a parallel `keyset_incremental` over a BC key (the same config
+> without `parallel` runs); and a PostgreSQL BC cursor stored by the previous
+> binary, which needs `rivet state reset --config <file> --export <name>` and an
+> emptied destination prefix (see the changelog entry for the BC key fix).
 >
 > **Canary first.** Parallel keyset is new in 0.23.0. Run it on a canary table
 > and diff row counts against a sequential (`parallel: 1`) pass before rolling

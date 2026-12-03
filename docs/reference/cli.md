@@ -1045,7 +1045,7 @@ rivet run --config pilot.yaml
 ### Security
 
 - Passwords are **redacted** from all log and error messages, whether written as `user:password@`, as a `password=` query pair (any case, any percent-encoding of the key) or as a keyword/value pair: `postgresql://REDACTED@host/db`.
-- A credential rivet reads from an environment variable (an Azure account key or SAS token, an S3 secret key) is masked **by value** as `***` in every log line and error text, wherever the object store's own error puts it (a SAS spelled without `sig=` included). `rivet validate` and the `--validate` gate mask the same way in the detail of a failed `manifest read error`, `_SUCCESS read error` or `destination listing error`, in the terminal and in the `--output` file.
+- A credential rivet reads from an environment variable (an Azure account key or SAS token, an S3 secret key) is masked **by value** as `***` in every log line and error text, wherever the object store's own error puts it (a SAS spelled without `sig=` included). A value shorter than 8 bytes is not masked, so ordinary text is not blanked. `rivet validate` and the `--validate` gate mask the same way in the detail of a failed `manifest read error`, `_SUCCESS read error` or `destination listing error`, in the terminal and in the `--output` file.
 - A state URL for a non-loopback host must say how to connect. `?sslmode=require` (or
   `verify-ca` / `verify-full`) negotiates TLS and needs TLS enabled on the state server;
   `?sslmode=disable` connects in plaintext, the operator's choice for a private network, with

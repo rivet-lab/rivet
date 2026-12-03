@@ -265,7 +265,8 @@ config shape — see [mongodb.md](mongodb.md)):
   its `load:` may carry `tables: { <table>: { pk, partition, cluster_by, … } }`
   so each captured table has its own warehouse shape. A single table that can be
   paged by a key (an integer chunk column or a keysettable primary key; not a table
-  named `snapshot`) takes the same shape: one batch recipe and one CDC export with
+  named `snapshot`; a name usable unquoted; on MySQL, or on PostgreSQL with the table
+  in `public`) takes the same shape: one batch recipe and one CDC export with
   `backfill: auto`, no `initial: snapshot`. A single table that cannot be paged, or
   on another engine or a non-`public` PostgreSQL schema, keeps `initial: snapshot`.
 - `rivet run -c <config>` drains the whole set; add `--parallel-export-processes`
