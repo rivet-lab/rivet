@@ -83,7 +83,7 @@ pub fn run_validate_command(
             "no exports defined in config — nothing to validate"
         );
     }
-    if exports.is_empty() {
+    if nothing_to_validate(&exports, target.depth) {
         println!("partition_by found no rows in the source: no partition to validate");
         return Ok(());
     }
@@ -145,6 +145,7 @@ pub fn run_validate_command(
     }
 
     if target.depth.reads_source() {
+        report_unexpanded_partitions(run_set.declared(), &exports, &mut hard_failures);
         grade_against_source(
             &config,
             config_dir,
@@ -193,6 +194,33 @@ pub fn run_validate_command(
         );
     }
     Ok(())
+}
+
+/// Whether an empty partition expansion ends the command before any verdict.
+fn nothing_to_validate(exports: &[ExportConfig], depth: ValidateDepth) -> bool {
+    exports.is_empty() && !depth.reads_source()
+}
+
+/// List each declared `partition_by` export that expanded to no partition: none of its delivery was read back.
+fn report_unexpanded_partitions(
+    declared: &[ExportConfig],
+    exports: &[ExportConfig],
+    hard_failures: &mut Vec<String>,
+) {
+    for d in declared.iter().filter(|d| d.partition_by.is_some()) {
+        let expanded = exports.iter().any(|e| {
+            e.name == d.name
+                || e.partition_window
+                    .as_ref()
+                    .is_some_and(|w| w.parent == d.name)
+        });
+        if !expanded {
+            hard_failures.push(format!(
+                "export '{name}': the delivery was not read back against the source: `partition_by` found no rows in the source, so no partition was validated; check a delivered partition's files with `rivet validate --export {name} --prefix <partition directory>`",
+                name = d.name
+            ));
+        }
+    }
 }
 
 /// The export's destination with its placeholders and any `--prefix` applied.
@@ -1466,6 +1494,53 @@ mod tests {
     }
 
     /// `--depth source` over a stdout destination is could-not-verify, and the other depths keep exit 0.
+    #[test]
+    fn a_partition_export_with_no_partition_is_unverified_only_at_the_source_depth() {
+        let cfg = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\nexports:\n  - name: events\n    table: events\n    mode: full\n    format: parquet\n    partition_by: u\n    destination: { type: local, path: \"./events/{partition}\" }\n  - name: orders\n    table: orders\n    mode: full\n    format: parquet\n    destination: { type: local, path: ./orders }\n",
+        )
+        .unwrap();
+        let declared = &cfg.exports;
+        let orders = declared[1].clone();
+        let mut bucket = declared[0].clone();
+        bucket.name = "events__2026-01-01".into();
+        bucket.partition_by = None;
+        bucket.partition_window = Some(crate::config::PartitionSynth {
+            parent: "events".into(),
+            column: "u".into(),
+            range: None,
+        });
+        let unread = |exports: &[ExportConfig]| {
+            let mut failures = Vec::new();
+            report_unexpanded_partitions(declared, exports, &mut failures);
+            failures
+        };
+
+        for exports in [vec![], vec![orders.clone()]] {
+            let failures = unread(&exports);
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(
+                failures[0],
+                "export 'events': the delivery was not read back against the source: `partition_by` found no rows in the source, so no partition was validated; check a delivered partition's files with `rivet validate --export events --prefix <partition directory>`"
+            );
+        }
+        assert!(unread(&[bucket.clone(), orders.clone()]).is_empty());
+        assert!(
+            unread(declared).is_empty(),
+            "--prefix keeps the declared export"
+        );
+
+        assert!(!nothing_to_validate(&[], ValidateDepth::Source));
+        for depth in [
+            ValidateDepth::Light,
+            ValidateDepth::Sample,
+            ValidateDepth::Full,
+        ] {
+            assert!(nothing_to_validate(&[], depth), "{depth:?}");
+            assert!(!nothing_to_validate(std::slice::from_ref(&orders), depth));
+        }
+    }
+
     #[test]
     fn a_stdout_export_is_unverified_only_when_the_source_depth_asks_to_read_it_back() {
         for mode in ["mode: full", "mode: incremental, cursor_column: u"] {
