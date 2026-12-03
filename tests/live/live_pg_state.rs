@@ -590,7 +590,7 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
     assert_eq!(s.count_chunk_tasks_total("run-2").unwrap(), 2);
 }
 
-/// Setup refuses a state that does not answer: check by `RIVET_STATE_BACKEND_FAILED`, doctor at its State check, init writing no config.
+/// Setup refuses a state that does not answer: check by `RIVET_STATE_BACKEND_FAILED` (PostgreSQL) or `RIVET_STATE_NOT_WRITABLE` (a `sqlite:` URL whose directory is missing), doctor at its State check, init writing no config.
 #[test]
 #[ignore]
 fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
@@ -644,6 +644,26 @@ fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
         !out.exists(),
         "init wrote a config for a state that does not answer"
     );
+
+    let gone = tempfile::tempdir().unwrap();
+    let absolute = format!("sqlite:{}/no_such_dir/s.db", gone.path().display());
+    for url in [absolute.as_str(), "sqlite:no_such_dir/s.db"] {
+        for args in [&["check"][..], &["check", "--json"][..]] {
+            let check = rig.cli_env(args, &[("RIVET_STATE_URL", url)]);
+            assert!(!check.status.success(), "{url} {args:?}: {}", text(&check));
+            assert!(!text(&check).contains("Looks good"), "{}", text(&check));
+            assert!(
+                text(&check).contains("RIVET_STATE_NOT_WRITABLE"),
+                "{url} {args:?}: {}",
+                text(&check)
+            );
+            assert!(
+                text(&check).contains("no_such_dir/s.db` does not exist, so no state can be kept there; create the directory"),
+                "{}",
+                text(&check)
+            );
+        }
+    }
 
     let check = rig.cli_env(&["check"], &[("RIVET_STATE_URL", good.as_str())]);
     assert!(check.status.success(), "{}", text(&check));

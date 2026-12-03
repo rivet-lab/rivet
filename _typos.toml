@@ -38,6 +38,7 @@ extend-ignore-identifiers-re = [
 
 [default.extend-words]
 unparseable = "unparseable"
+brin = "brin"
 mis = "mis"
 lits = "lits"
 tme = "tme"
