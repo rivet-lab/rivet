@@ -1248,13 +1248,9 @@ fn mark_the_bound(
 }
 
 impl Drop for PgChangeStream {
-    /// An unbounded run leaves its relations record past everything it read, while the catalog still agrees with it.
+    /// An unbounded run leaves the relations it read past everything it read, however it ends.
     fn drop(&mut self) {
-        if self.bound.is_some() {
-            return;
-        }
-        let agrees = super::relation_identity::moved(&mut self.client, &self.relations, &self.slot);
-        if matches!(agrees, Ok(None)) {
+        if self.bound.is_none() {
             super::relation_identity::emit(&mut self.client, &self.slot, &self.relations);
         }
     }
