@@ -262,6 +262,9 @@ def destination_block(target: str, out_dir: Path, dest: str | None) -> dict:
     return {"type": "local", "path": str(out_dir)}
 
 
+COLUMN_KEYS = {"cursor_column", "chunk_column", "chunk_by_key", "time_column", "partition_by"}
+
+
 def rivet_config(engine: str, table: str, out_dir: Path, target: str, dest: str | None, opts: dict) -> str:
     """Render the rivet config for one cell; the source URL is read from an env var."""
     exp: dict = {"name": EXPORT, "mode": "full", "format": "parquet",
@@ -270,7 +273,8 @@ def rivet_config(engine: str, table: str, out_dir: Path, target: str, dest: str 
         exp["query"] = opts["query"]
     else:
         exp["table"] = table
-    exp.update({k: v for k, v in opts.items() if k != "query"})
+    column = SOURCES.get(engine, Source).column
+    exp.update({k: column(v) if k in COLUMN_KEYS else v for k, v in opts.items() if k != "query"})
     if "partition_by" in exp and exp["destination"]["type"] == "local":
         exp["destination"]["path"] = str(out_dir / "{partition}")
     cfg = {"source": {"type": engine, "url_env": URL_ENV}, "exports": [exp]}
@@ -287,6 +291,7 @@ class Source:
 
     add_column_sql = "ALTER TABLE {t} ADD COLUMN extra_col integer DEFAULT 7"
     drop_sql = "DROP TABLE IF EXISTS {t}"
+    column = staticmethod(str)
 
     def __init__(self, engine: str, url: str):
         """Attach the source database to a DuckDB session."""
@@ -322,6 +327,7 @@ class OracleSource(Source):
 
     add_column_sql = "ALTER TABLE {t} ADD (extra_col NUMBER(10) DEFAULT 7)"
     drop_sql = "DROP TABLE IF EXISTS {t} PURGE"
+    column = staticmethod(str.upper)
 
     def __init__(self, engine: str, url: str):
         """Open the Oracle session and an empty DuckDB session."""
