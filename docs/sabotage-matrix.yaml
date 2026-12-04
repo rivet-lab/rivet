@@ -530,6 +530,14 @@ scenarios:
     mongo:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
     oracle:   { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
 
+  - id: refusal_load_column_unit_changed
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    postgres: { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+    mysql:    { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+    mssql:    { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
+    mongo:    { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+    oracle:   { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+
   - id: refusal_load_column_respelled
     what: "RIVET_LOAD_COLUMN_RESPELLED: a source column renamed between runs that are still unloaded"
     postgres: { gap: "asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); the walk needs a BigQuery load cell over two runs with two spellings and the manual remedy the text describes" }

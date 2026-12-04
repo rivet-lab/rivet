@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
 use crate::error::Result;
-use crate::plan::{PlanArtifact, StalenessCheck};
+use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
 use super::chunked::ChunkSource;
@@ -231,10 +231,7 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = artifact
-        .config_path
-        .as_deref()
-        .and_then(|p| crate::config::Config::load(p).ok());
+    let config = admitted_config(&artifact, &state, plan_dir, &plan)?;
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,
@@ -275,6 +272,53 @@ pub fn run_apply_command(
         json_output,
     );
     result
+}
+
+/// The plan's config, once the units recorded for its export still match what the source delivers.
+fn admitted_config(
+    artifact: &PlanArtifact,
+    state: &StateStore,
+    plan_dir: &Path,
+    plan: &ResolvedRunPlan,
+) -> Result<Option<crate::config::Config>> {
+    let Some(path) = artifact.config_path.as_deref() else {
+        return Ok(None);
+    };
+    let overrides = &plan.column_overrides;
+    match crate::config::Config::load(path) {
+        Ok(config) => {
+            if let Some(export) = config
+                .exports
+                .iter()
+                .find(|e| e.name == artifact.export_name)
+            {
+                super::load_spec::refuse_recorded_microseconds(
+                    &config, export, state, plan_dir, None, overrides,
+                )?;
+            }
+            Ok(Some(config))
+        }
+        Err(why) => {
+            super::load_spec::refuse_unchecked_microseconds(
+                &plan.source,
+                &artifact.export_name,
+                state,
+                overrides,
+                path,
+                || {
+                    let mut src = crate::source::create_source(&plan.source)?;
+                    crate::preflight::type_report::probe_mappings(
+                        src.as_mut(),
+                        false,
+                        &plan.base_query,
+                        overrides,
+                    )
+                },
+                why,
+            )?;
+            Ok(None)
+        }
+    }
 }
 
 /// The one-export document `rivet apply` writes on `--summary-output` / `--json`.
@@ -407,6 +451,62 @@ mod tests {
         ComputedPlanData, ExtractionStrategy, PlanArtifact, PlanDiagnostics, ResolvedRunPlan,
     };
     use chrono::{Duration, Utc};
+
+    /// A sealed plan whose config does not load reads the source before it is admitted over recorded microseconds of a kept table.
+    #[test]
+    fn an_unloadable_plan_config_does_not_skip_the_unit_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.yaml");
+        let yaml = "source:\n  type: mssql\n  url: \"sqlserver://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: { type: gcs, bucket: b, prefix: \"${fxns_unset_tag}\" }\n";
+        let kept = format!("{yaml}load: {{ target: bigquery, project: p, dataset: d }}\n");
+        std::fs::write(&path, &kept).unwrap();
+        let mut plan = unreachable_plan();
+        plan.source.source_type = crate::config::SourceType::Mssql;
+        let mut artifact = fresh_artifact();
+        artifact.config_path = Some(path.to_string_lossy().into_owned());
+        let state = StateStore::open_in_memory().unwrap();
+        assert!(
+            admitted_config(&artifact, &state, dir.path(), &plan)
+                .unwrap()
+                .is_none()
+        );
+        let columns = [crate::state::LoadSpecColumn {
+            name: "at".into(),
+            source_type: "time".into(),
+            rivet_type: crate::types::RivetType::Time {
+                unit: crate::types::TimeUnit::Microsecond,
+            },
+            fidelity: crate::types::TypeFidelity::Exact,
+            nullable: false,
+            warnings: Vec::new(),
+            finer_than_microsecond: false,
+        }];
+        let key = plan.source.state_key();
+        state
+            .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
+            .unwrap();
+        admitted_config(&artifact, &state, dir.path(), &plan)
+            .expect_err("a kept table: the source is read");
+        std::fs::write(&path, yaml).unwrap();
+        assert!(
+            admitted_config(&artifact, &state, dir.path(), &plan)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A sealed plan whose config loads reads the source before it is admitted over recorded microseconds of its export.
+    #[test]
+    fn a_loadable_plan_config_meets_the_unit_guard() {
+        let (yaml, _, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        let mut artifact = fresh_artifact();
+        artifact.config_path = Some(path.to_string_lossy().into_owned());
+        let plan = unreachable_plan();
+        admitted_config(&artifact, &state, dir.path(), &plan).expect_err("the source is read");
+    }
 
     fn unreachable_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {

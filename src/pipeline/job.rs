@@ -1470,6 +1470,20 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
+        super::load_spec::refuse_recorded_microseconds(
+            config,
+            export,
+            state,
+            config_dir,
+            opts.params,
+            &overrides,
+        )
+    }) {
+        let summary = synthetic_failed_summary(&export.name, &e);
+        crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+        return (Err(e), summary);
+    }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
     if result.is_ok() {
@@ -2230,6 +2244,32 @@ mod tests {
             Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
             "{err}"
         );
+    }
+
+    /// The recorded-unit guard fails the run before it opens a ledger or a metrics row.
+    #[test]
+    fn a_recorded_unit_stops_the_run_before_anything_is_recorded() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job(&config_path, &config, export, &state, dir.path(), &opts);
+        result.expect_err("the source is read and the run stops");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("orders", "failed")
+        );
+        assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.

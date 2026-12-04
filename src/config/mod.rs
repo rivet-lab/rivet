@@ -25,7 +25,7 @@ pub use export::*;
 pub use format::*;
 pub use notifications::*;
 #[allow(unused_imports)]
-pub(crate) use resolve::{literal_parts, resolve_env_vars};
+pub(crate) use resolve::{literal_parts, resolve_env_vars, unset_vars};
 pub use resolve::{parse_file_size, resolve_vars};
 pub use schema::generate_config_schema_pretty;
 pub use source::*;
