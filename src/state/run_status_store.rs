@@ -106,9 +106,30 @@ impl StateStore {
 
     /// The newest run of `export` that finished `success` at the destination `uri`.
     pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(export, uri, "")
+    }
+
+    /// The newest run of `export` that finished `success` at `uri` and logged at least one part.
+    pub fn newest_delivering_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(
+            export,
+            uri,
+            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
+        )
+    }
+
+    /// The newest `success` run of `export` at `uri` that also meets `extra`.
+    fn newest_success_run_where(
+        &self,
+        export: &str,
+        uri: &str,
+        extra: &str,
+    ) -> Result<Option<String>> {
         let recorded = self.query(
-            "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 AND status = 'success' \
-             ORDER BY started_at DESC",
+            &format!(
+                "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 \
+                 AND status = 'success' {extra} ORDER BY started_at DESC"
+            ),
             &[export.into()],
             |r| (r.text(0), r.text(1)),
         )?;

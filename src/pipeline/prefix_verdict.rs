@@ -262,7 +262,8 @@ fn inspect_with_manifest(
     let partial = || PrefixVerdict::Partial {
         run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
     };
-    let last = if m.status == ManifestStatus::Success {
+    let earlier = m.parts.is_empty() && last_delivery(ev).is_some();
+    let last = if m.status == ManifestStatus::Success && !earlier {
         Some(m)
     } else {
         last_delivery(ev)
@@ -745,6 +746,26 @@ mod tests {
         let mut unread = failed();
         unread.last_delivery = Read::Failed("denied".into());
         assert_eq!(inspect(&unread).verdict.kind(), VerdictKind::Unreadable);
+    }
+
+    /// A success that delivered no part does not hide the last run that did: that run's gone part refuses (amendment to owner decision 8).
+    #[test]
+    fn an_empty_success_keeps_the_last_delivering_run() {
+        let mut ev = evidence(
+            true,
+            Some(manifest(ManifestStatus::Success, &[])),
+            vec![obj("b.parquet", 20)],
+        );
+        ev.state.recorded_success = true;
+        ev.last_delivery = Read::Done(Some(manifest(
+            ManifestStatus::Success,
+            &[("a.parquet", 10), ("b.parquet", 20)],
+        )));
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::CompleteGone);
+        ev.listing = Read::Done(vec![obj("a.parquet", 10), obj("b.parquet", 20)]);
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Complete);
+        ev.last_delivery = Read::Done(None);
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Complete);
     }
 
     /// A run killed after its first part, before any manifest, is Partial when the state records it (owner decision 5).

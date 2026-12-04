@@ -43,9 +43,11 @@ pub(crate) fn resume_verdict(
     state: &StateStore,
     force: bool,
 ) -> ResumeVerdict {
-    let (evidence, read_cause, state_error) = read_evidence(dest, export, state);
+    let class = mode_class(config, export);
+    let (evidence, read_cause, state_error) =
+        read_evidence(dest, export, state, class == ModeClass::Cursor);
     let inspection = inspect(&evidence);
-    let action = resume_action(inspection.verdict.kind(), mode_class(config, export), force);
+    let action = resume_action(inspection.verdict.kind(), class, force);
     ResumeVerdict {
         inspection,
         action,
@@ -59,6 +61,7 @@ fn read_evidence(
     dest_config: &DestinationConfig,
     export: &ExportConfig,
     state: &StateStore,
+    cursor: bool,
 ) -> (PrefixEvidence, Option<RetryClass>, Option<anyhow::Error>) {
     let manifest_mode = if export.mode == ExportMode::Cdc {
         "cdc"
@@ -96,7 +99,14 @@ fn read_evidence(
     if let Read::Done(Some(m)) = &ev.manifest {
         ev.part_ranges = page_ranges(state, m);
     }
-    if let Some(run) = last_success.filter(|run| !canonical_is(&ev.manifest, run)) {
+    let target = if cursor && names_no_part(&ev.manifest) {
+        state
+            .newest_delivering_run(&export.name, &uri)
+            .unwrap_or(None)
+    } else {
+        last_success
+    };
+    if let Some(run) = target.filter(|run| !canonical_is(&ev.manifest, run)) {
         ev.last_delivery = read(read_copy(dest.as_ref(), &run), &mut cause);
     }
     if let Read::Done(Some(copy)) = &ev.last_delivery {
@@ -117,6 +127,11 @@ fn read<T>(r: Result<T>, cause: &mut Option<RetryClass>) -> Read<T> {
             Read::Failed(format!("{e:#}"))
         }
     }
+}
+
+/// Whether the canonical manifest is a success that delivered no part (an empty cursor run).
+fn names_no_part(manifest: &Read<Option<RunManifest>>) -> bool {
+    matches!(manifest, Read::Done(Some(m)) if m.status == crate::manifest::ManifestStatus::Success && m.parts.is_empty())
 }
 
 /// Whether the canonical manifest read is the delivered success of `run`.
