@@ -1426,7 +1426,7 @@ pub(crate) fn refuse_stream_text_declaration(
     table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
-/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a pair that some value of the column does not fit, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1445,10 +1445,11 @@ pub(crate) fn refuse_by_override_table(
                     T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
-            ) || matches!(target, T::Json)
-                && (crate::types::override_table::is_never_json_mapping(engine, m)
-                    && seeded!("json-override-skips-cdc-routing", false, true)
-                    || seeded!("json-override-routes-json-text-columns", true, false))
+            ) || crate::types::override_table::is_decided_by_type(&m.rivet_type, target)
+                || matches!(target, T::Json)
+                    && (crate::types::override_table::is_never_json_mapping(engine, m)
+                        && seeded!("json-override-skips-cdc-routing", false, true)
+                        || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true)
                 || m.delivery

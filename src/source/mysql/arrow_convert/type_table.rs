@@ -38,57 +38,57 @@ fn table() -> Vec<Case> {
         case(
             "tinyint",
             of(MYSQL_TYPE_TINY, UTF8, 4, none, 0),
-            "int16 | Int16 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int16 | Int16 | native | exact | reads int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "tinyint unsigned",
             of(MYSQL_TYPE_TINY, UTF8, 3, UNSIGNED, 0),
-            "int16 | Int16 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int16 | Int16 | native | exact | reads int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "smallint",
             of(MYSQL_TYPE_SHORT, UTF8, 6, none, 0),
-            "int16 | Int16 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int16 | Int16 | native | exact | reads int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "smallint unsigned",
             of(MYSQL_TYPE_SHORT, UTF8, 5, UNSIGNED, 0),
-            "int32 | Int32 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "mediumint",
             of(MYSQL_TYPE_INT24, UTF8, 9, none, 0),
-            "int32 | Int32 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "mediumint unsigned",
             of(MYSQL_TYPE_INT24, UTF8, 8, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "int",
             of(MYSQL_TYPE_LONG, UTF8, 11, none, 0),
-            "int32 | Int32 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "int unsigned",
             of(MYSQL_TYPE_LONG, UTF8, 10, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "bigint",
             of(MYSQL_TYPE_LONGLONG, UTF8, 20, none, 0),
-            "int64 | Int64 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "bigint unsigned",
             of(MYSQL_TYPE_LONGLONG, UTF8, 20, UNSIGNED, 0),
-            "uint64 | UInt64 | native | exact | reads bool,int16,int32,int64,uint64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "uint64 | UInt64 | native | exact | reads uint64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "year",
             of(MYSQL_TYPE_YEAR, UTF8, 4, none, 0),
-            "int16 | Int16 | native | exact | reads bool,int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int16 | Int16 | native | exact | reads int16,int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "float",
@@ -273,7 +273,7 @@ fn table() -> Vec<Case> {
         case(
             "bit(64)",
             of(MYSQL_TYPE_BIT, BIN, 64, UNSIGNED, 0),
-            "uint64 | UInt64 | native | exact | reads int64,uint64,string,binary",
+            "uint64 | UInt64 | native | exact | reads uint64,string,binary",
         ),
         case(
             "geometry",

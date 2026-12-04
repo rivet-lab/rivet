@@ -103,11 +103,7 @@ fn check_refuses_a_timestamp_with_a_time_declared_date_oracle() {
         .export_line("columns:")
         .export_line("  D: \"date\"")
         .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike_by(
-        rig,
-        &name,
-        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
-    );
+    check_and_run_refuse_alike(rig, &name);
 }
 
 /// `check` exits 0 and prints the values-unread note on stderr only for an export that declares `columns:`.

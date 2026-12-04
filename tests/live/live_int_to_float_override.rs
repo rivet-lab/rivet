@@ -520,7 +520,6 @@ fn outcome(eng: Eng, case: &Case) -> String {
 
 const D: &str = "delivered";
 const W: &str = "refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
-const U: &str = "refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
 const R: &str = "refused";
 
 /// Pinned outcome per case in `CASES` order: MySQL, PostgreSQL, SQL Server, Oracle.
@@ -531,9 +530,9 @@ const EXPECTED: [[&str; 4]; 14] = [
     [D, W, R, D],
     [D, W, R, D],
     [D, D, R, D],
+    [W, W, R, W],
     [D, D, R, D],
-    [D, D, R, D],
-    [U, W, R, W],
+    [W, W, R, W],
     [D, D, D, D],
     [W, W, R, W],
     [W, W, R, W],

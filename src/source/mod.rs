@@ -648,6 +648,26 @@ fn is_probe_refusal(err: &anyhow::Error) -> bool {
     })
 }
 
+/// The overridden columns the probe can order by whose pair the table admits yet still reads the value of, sorted by name.
+fn value_read_columns<'a>(
+    source_type: crate::config::SourceType,
+    detected: &'a [crate::types::TypeMapping],
+    overrides: &ColumnOverrides,
+) -> Vec<&'a str> {
+    let mut columns: Vec<&str> = detected
+        .iter()
+        .filter(|m| {
+            query::is_sortable(source_type, &m.source_native_type)
+                && overrides.get(&m.column_name).is_some_and(|target| {
+                    crate::types::override_table::reads_values(&m.rivet_type, target)
+                })
+        })
+        .map(|m| m.column_name.as_str())
+        .collect();
+    columns.sort_unstable();
+    columns
+}
+
 /// Returns the run's refusal for a `columns:` override.
 pub(crate) fn refuse_override_wire_mismatch(
     src: &mut dyn Source,
@@ -667,7 +687,14 @@ pub(crate) fn refuse_override_wire_mismatch(
     if source_type == crate::config::SourceType::Mongo {
         return Ok(());
     }
-    let probe = query::first_row_probe_sql(source_type, base_query);
+    let Ok(detected) = src.type_mappings(base_query, &ColumnOverrides::new()) else {
+        return Ok(());
+    };
+    let read = value_read_columns(source_type, &detected, column_overrides);
+    if read.is_empty() {
+        return Ok(());
+    }
+    let probe = query::first_row_probe_sql(source_type, base_query, &read);
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {
@@ -1195,16 +1222,21 @@ mod override_probe_tests {
             Ok(None)
         }
 
-        fn type_mappings(&mut self, _q: &str, _o: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
+        fn type_mappings(&mut self, _q: &str, o: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
             match self.table_fail {
-                Some(code) => Err(anyhow::Error::new(CodedError::new(code, "table"))),
-                None => Ok(Vec::new()),
+                Some(code) if !o.is_empty() => {
+                    Err(anyhow::Error::new(CodedError::new(code, "table")))
+                }
+                _ => Ok(vec![TypeMapping::from_source(
+                    &crate::types::SourceColumn::simple("a", "text", true),
+                    RivetType::Text,
+                )]),
             }
         }
     }
 
     fn overrides() -> ColumnOverrides {
-        ColumnOverrides::from([("a".to_string(), RivetType::String)])
+        ColumnOverrides::from([("a".to_string(), RivetType::Int64)])
     }
 
     #[test]
@@ -1255,7 +1287,7 @@ mod override_probe_tests {
         assert_eq!(
             src.seen,
             vec![(
-                query::first_row_probe_sql(SourceType::Postgres, "SELECT 1"),
+                query::first_row_probe_sql(SourceType::Postgres, "SELECT 1", &["a"]),
                 Some("SELECT 1".to_string())
             )]
         );
@@ -1315,6 +1347,54 @@ mod override_probe_tests {
         refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
             .unwrap();
         assert_eq!(src.seen.len(), 1);
+    }
+
+    /// A pair the table decides by its types reads no row: no probe is sent for an integer, a date-time or a text declared text.
+    #[test]
+    fn a_pair_the_table_decides_reads_no_row() {
+        for declared in [RivetType::Text, RivetType::Json] {
+            let mut src = Scripted::default();
+            let same = ColumnOverrides::from([("a".to_string(), declared.clone())]);
+            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &same)
+                .unwrap();
+            assert_eq!(src.seen.len(), usize::from(declared == RivetType::Json));
+        }
+    }
+
+    /// The columns a probe orders by are the overridden ones whose pair still reads the value, sorted by name.
+    #[test]
+    fn the_probe_orders_by_the_overridden_columns_that_read_a_value_sorted() {
+        let text = |c: &str| {
+            TypeMapping::from_source(
+                &crate::types::SourceColumn::simple(c, "text", true),
+                RivetType::Text,
+            )
+        };
+        let int = TypeMapping::from_source(
+            &crate::types::SourceColumn::simple("i", "int", true),
+            RivetType::Int64,
+        );
+        let detected = [text("z"), int, text("b"), text("untouched")];
+        let declared = ColumnOverrides::from([
+            ("z".to_string(), RivetType::Int64),
+            ("b".to_string(), RivetType::Json),
+            ("i".to_string(), RivetType::Int32),
+        ]);
+        let pg = SourceType::Postgres;
+        assert_eq!(value_read_columns(pg, &detected, &declared), vec!["b", "z"]);
+        assert!(value_read_columns(pg, &detected, &ColumnOverrides::new()).is_empty());
+        let lob = TypeMapping::from_source(
+            &crate::types::SourceColumn::simple("l", "ntext", true),
+            RivetType::Text,
+        );
+        let both = ColumnOverrides::from([("l".to_string(), RivetType::Json)]);
+        assert!(
+            value_read_columns(SourceType::Mssql, std::slice::from_ref(&lob), &both).is_empty()
+        );
+        assert_eq!(
+            value_read_columns(SourceType::Mysql, std::slice::from_ref(&lob), &both),
+            vec!["l"]
+        );
     }
 
     #[test]
