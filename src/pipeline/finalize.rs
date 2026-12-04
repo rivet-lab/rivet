@@ -418,6 +418,7 @@ fn put_success_marker(
 ) -> crate::error::Result<()> {
     let tmp = tempfile::NamedTempFile::new()?;
     std::fs::write(tmp.path(), body.as_bytes())?;
+    crate::test_hook::maybe_fail_at("success_marker_write")?;
     dest.write(tmp.path(), crate::manifest::SUCCESS_FILENAME)?;
     Ok(())
 }
