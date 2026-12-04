@@ -201,8 +201,10 @@ fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bo
         .and_then(|text| Config::from_yaml(&text))
         .ok()
         .and_then(|config| {
-            let export = config.exports.iter().find(|e| e.name == export_name)?;
-            Some(!warehouse_keeps_column_type(&config, export))
+            let export = crate::config::declared_exports(&config, Some(export_name))
+                .ok()?
+                .pop()?;
+            Some(!warehouse_keeps_column_type(&config, &export))
         })
         .unwrap_or(false)
 }
