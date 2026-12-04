@@ -1591,6 +1591,23 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
 
+  - name: cdc-first-run-release-ignores-leg-parts
+    class: "a first CDC run whose baseline parts are durable but whose manifest or `_SUCCESS` write fails releases the anchor, so a row deleted before the retry stays in the destination with no delete"
+    history: "issue #1353: the release read the stream's own file_log rows only, while a baseline leg records its parts under `<export>__snapshot_<table>`; RED on release/0.34.1 2026-12-04 (a fault injected at the `_SUCCESS` write, PostgreSQL, MySQL, SQL Server, MongoDB)"
+    scope: source
+    switch: cdc-first-run-release-ignores-leg-parts
+    engines:
+      postgres:
+        cells: [pg_cdc_first_snapshot_whose_marker_write_failed_keeps_its_slot]
+      mysql:
+        cells: [mysql_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint]
+
   - name: failed-baseline-stream-runs-anyway
     class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
     history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"

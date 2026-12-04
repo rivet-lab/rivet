@@ -363,7 +363,6 @@ pub(crate) fn failed_marker_first_snapshot_keeps_its_anchor(
             Leftover::ChunkCheckpoint,
             Leftover::OrphanPart,
             Leftover::FileLog,
-            Leftover::SuccessManifest,
             Leftover::ObservedSchema,
         ],
         "a first run whose marker write failed keeps its parts, their manifest and the anchor it created",

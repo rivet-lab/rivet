@@ -68,13 +68,19 @@ impl StateStore {
         })
     }
 
-    /// Whether the state DB holds any delivery of the CDC export `export_name`.
+    /// Whether the state DB holds any delivery of the CDC export `export_name`: a finished baseline, or a part of the stream or of one of its baseline legs.
     pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
+        let legs = seeded!(
+            "cdc-first-run-release-ignores-leg-parts",
+            format!("{export_name}\u{0}"),
+            crate::manifest::snapshot_leg_name(export_name, "")
+        );
         Ok(self
             .query_opt(
                 "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1) \
-                      + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1)",
-                &[export_name.into()],
+                      + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1 \
+                         OR substr(export_name, 1, length(?2)) = ?2)",
+                &[export_name.into(), legs.as_str().into()],
                 |r| r.i64(0),
             )?
             .unwrap_or(0)
@@ -274,6 +280,28 @@ mod tests {
         .unwrap();
         assert!(t.cdc_delivery_recorded("e").unwrap());
         assert!(!t.cdc_delivery_recorded("other").unwrap());
+    }
+
+    /// A part a baseline leg recorded under `<export>__snapshot_<table>` is a delivery of its export, and of no other.
+    #[test]
+    fn a_baseline_leg_part_is_a_recorded_delivery_of_its_export() {
+        let s = StateStore::open_in_memory().unwrap();
+        let leg = crate::manifest::snapshot_leg_name("e_1", "public.a");
+        s.record_file(crate::state::FilePart {
+            run_id: "r1",
+            export_name: &leg,
+            file_name: "part-0",
+            rows: 1,
+            bytes: 1,
+            format: "parquet",
+            compression: None,
+            cursor_high: None,
+        })
+        .unwrap();
+        assert!(s.cdc_delivery_recorded("e_1").unwrap());
+        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(!s.cdc_delivery_recorded("e%1").unwrap());
+        assert!(!s.cdc_delivery_recorded("e_1__snapshot_public").unwrap());
     }
 
     #[test]
