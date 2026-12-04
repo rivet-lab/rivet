@@ -1374,18 +1374,17 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint() {
+fn mongo_cdc_first_snapshot_whose_manifest_write_failed_keeps_its_checkpoint() {
     let db = unique_name("cdc_mfirst");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
         port: mongo_rs_port(),
         db: db.clone(),
     };
-    crate::live_operator_contract::failed_marker_first_snapshot_keeps_its_anchor(
+    crate::live_operator_contract::failed_manifest_first_snapshot_keeps_its_anchor(
         Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
         "_id",
         &mut |op| mongo_churn(&m, "a", op),
-        "success_marker_write",
         &[],
     );
 }
