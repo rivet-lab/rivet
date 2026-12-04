@@ -1939,11 +1939,6 @@ fn oracle_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
     ora_exec(&format!("INSERT INTO {name} VALUES (4, 40)"));
     for _ in 0..2 {
         let out = r.run_args(&[]);
-        assert!(
-            !out.status.success(),
-            "the run after `{name}` became another table exited 0:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
     }
     follow_rebaseline_remedy(&mut r, false);

@@ -594,10 +594,5 @@ fn a_rename_onto_the_captured_collection_stops_the_run_under_grants_mongo() {
         )
         .expect("renameCollection with dropTarget");
     let out = rig.run_args(&[]);
-    assert!(
-        !out.status.success(),
-        "a rename onto the captured collection exited 0:\n{}",
-        said_by(&out)
-    );
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
 }
