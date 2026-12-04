@@ -139,8 +139,15 @@ pub(crate) fn rehydrate_manifest_parts_from_file_log(
     Ok(rehydrate_manifest_parts_probed(state, run_id, summary, None)?.0)
 }
 
-/// [`rehydrate_manifest_parts_from_file_log`] with a DESTINATION PRESENCE probe.
-pub(crate) type Listed = std::collections::HashMap<String, u64>;
+/// One object a prefix listing returned: its size and the MD5 the store lists, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListedPart {
+    pub size: u64,
+    pub md5: Option<String>,
+}
+
+/// [`rehydrate_manifest_parts_from_file_log`] with a DESTINATION PRESENCE probe, by basename.
+pub(crate) type Listed = std::collections::HashMap<String, ListedPart>;
 
 /// One part the probe found MISSING at the destination.
 pub(crate) type MissingPart = (Option<u32>, String);
@@ -193,12 +200,16 @@ pub(crate) fn rehydrate_manifest_parts_probed(
         if !is_surviving_attempt(&f.file_name, &surviving) {
             continue;
         }
+        let base = f.file_name.rsplit('/').next().unwrap_or(&f.file_name);
+        let listed_md5 = present
+            .and_then(|p| p.get(base))
+            .and_then(|p| p.md5.clone())
+            .unwrap_or_default();
         if let Some(present) = present {
-            let base = f.file_name.rsplit('/').next().unwrap_or(&f.file_name);
             if seeded!(
                 "resume-trusts-a-part-of-another-size",
                 !present.contains_key(base),
-                present.get(base).copied() != u64::try_from(f.bytes).ok()
+                present.get(base).map(|p| p.size) != u64::try_from(f.bytes).ok()
             ) {
                 let idx = super::chunk_index_of(&f.file_name).and_then(|i| i.parse::<u32>().ok());
                 surviving.remove(super::chunk_index_of(&f.file_name).unwrap_or_default());
@@ -216,7 +227,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
                 rows,
                 size_bytes: bytes,
                 content_fingerprint: String::new(),
-                content_md5: String::new(),
+                content_md5: listed_md5,
                 status: crate::manifest::PartStatus::Committed,
             },
         );
@@ -469,13 +480,17 @@ pub(crate) fn apply_m8_resume_decisions(
     Ok(stats)
 }
 
-/// The basenames of a prefix listing, each with its size.
-fn listing_basenames(listing: &[crate::destination::ObjectMeta]) -> Listed {
+/// The basenames of a prefix listing, each with its size and listed MD5.
+pub(crate) fn listing_basenames(listing: &[crate::destination::ObjectMeta]) -> Listed {
     listing
         .iter()
         .map(|m| {
             let base = m.key.rsplit('/').next().unwrap_or(&m.key).to_string();
-            (base, m.size_bytes)
+            let part = ListedPart {
+                size: m.size_bytes,
+                md5: m.content_md5.clone(),
+            };
+            (base, part)
         })
         .collect()
 }
@@ -598,6 +613,20 @@ pub(crate) mod tests {
     use crate::state::FilePart;
 
     use super::*;
+
+    /// A listing of `(basename, size)` with no MD5.
+    fn listed(parts: &[(&str, u64)]) -> Listed {
+        parts
+            .iter()
+            .map(|(name, size)| {
+                let part = ListedPart {
+                    size: *size,
+                    md5: None,
+                };
+                (name.to_string(), part)
+            })
+            .collect()
+    }
     use crate::state::ChunkTaskInfo;
 
     #[test]
@@ -712,7 +741,7 @@ pub(crate) mod tests {
         state.exec_for_test(
             "UPDATE chunk_task SET status = 'completed' WHERE run_id = 'r_sizes' AND chunk_index = 3",
         );
-        let present: Listed = [(whole.to_string(), 5), (cut.to_string(), 4)].into();
+        let present = listed(&[(whole, 5), (cut, 4)]);
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 
@@ -771,7 +800,10 @@ pub(crate) mod tests {
                 })
                 .unwrap();
         }
-        let present: Listed = [("orders_chunk0_p0.parquet".to_string(), 1024)].into();
+        let mut present = listed(&[("orders_chunk0_p0.parquet", 1024)]);
+        if let Some(p) = present.get_mut("orders_chunk0_p0.parquet") {
+            p.md5 = Some("1B2M2Y8AsgTpgAmY7PhCfg==".into());
+        }
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 
@@ -779,6 +811,10 @@ pub(crate) mod tests {
             rehydrate_manifest_parts_probed(&state, run_id, &mut summary, Some(&present)).unwrap();
 
         assert_eq!(n, 1);
+        assert_eq!(
+            summary.manifest_parts[0].content_md5, "1B2M2Y8AsgTpgAmY7PhCfg==",
+            "a rehydrated part keeps the MD5 the store lists (#1349)"
+        );
         let declared: Vec<&str> = summary
             .manifest_parts
             .iter()
@@ -1738,10 +1774,7 @@ pub(crate) mod tests {
         state
             .complete_chunk_task(run_id, 2, 10, Some(short))
             .unwrap();
-        let present: Listed = [logged, unlogged, short]
-            .into_iter()
-            .map(|name| (name.to_string(), 5))
-            .collect();
+        let present = listed(&[(logged, 5), (unlogged, 5), (short, 5)]);
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 

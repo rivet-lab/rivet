@@ -1269,6 +1269,70 @@ fn resume_force_on(mut rig: Rig) {
     );
 }
 
+/// The bucket the resumed-md5 cells write to.
+const MD5_BUCKET: &str = "oc-resumemd5";
+
+/// #1349: a run killed at `point` (after its third chunk or page), then `run --resume`, leaves a manifest whose every part carries the MD5 the store lists, so `rivet validate` under `verify: content` passes; the rig oracle grades each run against the source.
+fn resume_keeps_the_md5_of_parts_written_before_the_crash(rig: Rig, point: &str) {
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(MD5_BUCKET);
+    let rig = rig
+        .dest_gcs(MD5_BUCKET, &unique_name("p"), FAKE_GCS_ENDPOINT)
+        .export_line("verify: content");
+    let crash = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
+    assert!(
+        !crash.status.success(),
+        "fixture: the run dies at {point}: {}",
+        text(&crash)
+    );
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    let validated = rig.cli(&["validate"]);
+    assert!(
+        validated.status.success(),
+        "validate under verify: content: {}",
+        text(&validated)
+    );
+}
+
+/// A range-chunked and a keyset rig over `table`, both checkpointed, `chunk_size: 5`.
+fn md5_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 5",
+        "chunk_checkpoint: true",
+    ];
+    [
+        range_checkpoint_rig(engine, table),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+    ]
+}
+
+fn resume_md5_sql(engine: SqlEngine) {
+    for (i, point) in ["after_chunk_complete:2", "after_keyset_page:2"]
+        .into_iter()
+        .enumerate()
+    {
+        let (table, _guard) = range_table(engine, "oc_resmd5", ROWS);
+        resume_keeps_the_md5_of_parts_written_before_the_crash(
+            md5_rigs(engine, &table).into_iter().nth(i).unwrap(),
+            point,
+        );
+    }
+}
+
+fn resume_md5_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_resmd5", ROWS);
+    resume_keeps_the_md5_of_parts_written_before_the_crash(
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 5, resume: true"),
+        "after_keyset_page:2",
+    );
+}
+
 const CHECKPOINT_INVALID: Refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
 const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
 
@@ -5270,4 +5334,35 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 #[ignore = "live: requires docker compose mongo-rs"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and fake-gcs"]
+fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_postgres() {
+    resume_md5_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql and fake-gcs"]
+fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_mysql() {
+    resume_md5_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql and fake-gcs"]
+fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_mssql() {
+    resume_md5_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle and fake-gcs"]
+fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_oracle() {
+    resume_md5_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo and fake-gcs"]
+fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_mongo() {
+    resume_md5_mongo();
 }
