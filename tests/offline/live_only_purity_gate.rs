@@ -981,7 +981,7 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
         "density_probe",
         "pg_run_export",
         "append_renamed",
-        "materialize",
+        "stage",
     ] {
         assert!(
             names.contains(&expect),

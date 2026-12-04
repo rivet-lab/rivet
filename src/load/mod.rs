@@ -105,19 +105,34 @@ impl ObjectKind {
     }
 }
 
+/// What a whole-table load landed beside its target before the target is replaced.
+#[derive(Debug)]
+pub struct Staged {
+    /// Rows the warehouse counts in the staged object; `None` when only the write itself can count them.
+    pub rows: Option<u64>,
+    /// The staged object; `None` when publishing writes the target from the Parquet itself.
+    pub object: Option<String>,
+}
+
 /// A warehouse **adapter** — the small, warehouse-specific seam the [driver](run_load) drives.
 pub trait TargetLoader {
     /// Fully-qualify `table` for this warehouse (`project.dataset.t` / `db.schema.t`).
     fn fqtn(&self, table: &str) -> String;
 
-    /// Overwrite `table` with the Parquet at `uris`, materializing the native column types in `specs`.
-    fn materialize(
+    /// Land the Parquet at `uris` beside `table` in the native column types of `specs`, leaving `table` untouched, and count what the warehouse holds there.
+    fn stage(&self, table: &str, specs: &[TargetColumnSpec], uris: &[String]) -> Result<Staged>;
+
+    /// Replace `table` with what [`TargetLoader::stage`] prepared for `uris`, and return the rows `table` now holds.
+    fn publish(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
-        expected_rows: Option<u64>,
+        staged: Staged,
     ) -> Result<u64>;
+
+    /// Drop what [`TargetLoader::stage`] landed, leaving `table` as it was.
+    fn discard(&self, staged: Staged);
 
     /// Append the CDC change Parquet into `<table>__changes` (created if absent), prepending the `__op` / `__pos` / `__seq` meta columns to `specs`.
     fn append_changelog(
@@ -924,8 +939,7 @@ pub fn run_load(
         ownership,
     ))?;
 
-    let rows_loaded = loader.materialize(table, specs, uris, expected_rows)?;
-    check_loaded_rows(&loader.fqtn(table), rows_loaded, expected_rows)?;
+    let rows_loaded = replace_whole_table(loader, table, specs, uris, expected_rows)?;
 
     let source_cleaned = maybe_cleanup(cleanup);
     Ok(LoadReport {
@@ -935,6 +949,27 @@ pub fn run_load(
     })
 }
 
+/// Stage the load, judge the warehouse's own count against `expected_rows`, and only then replace `table`.
+pub(crate) fn replace_whole_table(
+    loader: &dyn TargetLoader,
+    table: &str,
+    specs: &[TargetColumnSpec],
+    uris: &[String],
+    expected_rows: Option<u64>,
+) -> Result<u64> {
+    let fqtn = loader.fqtn(table);
+    let staged = loader.stage(table, specs, uris)?;
+    if let Some(rows) = staged.rows
+        && let Err(e) = check_loaded_rows(&fqtn, rows, expected_rows)
+    {
+        loader.discard(staged);
+        return Err(e);
+    }
+    let rows = loader.publish(table, specs, uris, staged)?;
+    check_loaded_rows(&fqtn, rows, expected_rows)?;
+    Ok(rows)
+}
+
 /// Refuse a whole-table load that landed another row count than its runs declare.
 pub(crate) fn check_loaded_rows(fqtn: &str, rows_loaded: u64, expected: Option<u64>) -> Result<()> {
     if let Some(expected) = expected
@@ -942,8 +977,9 @@ pub(crate) fn check_loaded_rows(fqtn: &str, rows_loaded: u64, expected: Option<u
     {
         crate::rivet_bail!(
             crate::error::codes::LOAD_COUNT_MISMATCH,
-            "count validation failed for `{fqtn}`: loaded {rows_loaded} rows, expected {expected} — \
-             NOT cleaning up source; investigate before re-running"
+            "count validation failed for `{fqtn}`: the warehouse counted {rows_loaded} staged rows, \
+             expected {expected} — the table was not replaced and the source is NOT cleaned up; \
+             investigate before re-running"
         );
     }
     Ok(())
@@ -1718,12 +1754,18 @@ pub(crate) mod tests {
             self.counts.borrow_mut().insert(changes, rows);
             Ok(())
         }
-        fn materialize(
+        fn stage(&self, table: &str, _: &[TargetColumnSpec], _: &[String]) -> Result<Staged> {
+            Ok(Staged {
+                rows: Some(self.rows),
+                object: Some(format!("{table}__staged")),
+            })
+        }
+        fn publish(
             &self,
             table: &str,
             _: &[TargetColumnSpec],
             _: &[String],
-            _: Option<u64>,
+            _: Staged,
         ) -> Result<u64> {
             self.wrote(format!("materialize {table}"));
             self.kinds
@@ -1731,6 +1773,11 @@ pub(crate) mod tests {
                 .insert(table.into(), ObjectKind::Table);
             self.materialized.borrow_mut().push(table.into());
             Ok(self.rows)
+        }
+        fn discard(&self, staged: Staged) {
+            self.calls
+                .borrow_mut()
+                .push(format!("discard {}", staged.object.unwrap_or_default()));
         }
         fn append_changelog(
             &self,
@@ -1945,10 +1992,14 @@ pub(crate) mod tests {
             Ownership::Own,
         )
         .unwrap_err();
-        assert_eq!(*wrote.materialized.borrow(), ["t"]);
+        assert!(
+            wrote.materialized.borrow().is_empty(),
+            "a count the warehouse disputes never replaces the table"
+        );
+        assert_eq!(*wrote.calls.borrow(), ["discard t__staged"]);
         assert!(
             !err.is::<Refused>(),
-            "the count gate fails AFTER the write: {err:#}"
+            "the count gate is an integrity failure, not a refusal: {err:#}"
         );
         assert!(format!("{err:#}").contains("count validation failed"));
     }
@@ -2296,14 +2347,20 @@ pub(crate) mod tests {
             fn adopt_as_changelog(&self, t: &str) -> Result<()> {
                 self.0.adopt_as_changelog(t)
             }
-            fn materialize(
+            fn stage(&self, t: &str, s: &[TargetColumnSpec], u: &[String]) -> Result<Staged> {
+                self.0.stage(t, s, u)
+            }
+            fn publish(
                 &self,
                 t: &str,
                 s: &[TargetColumnSpec],
                 u: &[String],
-                e: Option<u64>,
+                staged: Staged,
             ) -> Result<u64> {
-                self.0.materialize(t, s, u, e)
+                self.0.publish(t, s, u, staged)
+            }
+            fn discard(&self, staged: Staged) {
+                self.0.discard(staged)
             }
             fn append_changelog(
                 &self,
@@ -2353,14 +2410,20 @@ pub(crate) mod tests {
             fn adopt_as_changelog(&self, t: &str) -> Result<()> {
                 self.0.adopt_as_changelog(t)
             }
-            fn materialize(
+            fn stage(&self, t: &str, s: &[TargetColumnSpec], u: &[String]) -> Result<Staged> {
+                self.0.stage(t, s, u)
+            }
+            fn publish(
                 &self,
                 t: &str,
                 s: &[TargetColumnSpec],
                 u: &[String],
-                n: Option<u64>,
+                staged: Staged,
             ) -> Result<u64> {
-                self.0.materialize(t, s, u, n)
+                self.0.publish(t, s, u, staged)
+            }
+            fn discard(&self, staged: Staged) {
+                self.0.discard(staged)
             }
             fn append_changelog(
                 &self,

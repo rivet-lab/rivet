@@ -735,12 +735,16 @@ exclude_re = [
     # (`partition_budget::plan_load_batches`), the row it parses
     # (`bq_rest::parse_first_row`). Live: live_load_spec, live_cdc_compact,
     # live_load_partition_batches, the `warehouse_layout` / `partner_shape` gate cells.
-    # The look-alike rename path (materialize's RENAME step, `append_renamed`):
+    # The look-alike rename path (stage_beside's RENAME step, `append_renamed`):
     # live_init_delta::a_cyrillic_lookalike_column_lands_under_its_latin_name_with_every_value,
     # RED against a dropped RENAME and against a stubbed `append_renamed`.
     "replace BigQueryLoader::batches -> Result<Vec<Vec<String>>>",
     "replace BigQueryLoader::count_rows -> Result<u64>",
-    "replace <impl TargetLoader for BigQueryLoader>::materialize -> Result<u64>",
+    "replace <impl TargetLoader for BigQueryLoader>::stage -> Result<crate::load::Staged>",
+    "replace <impl TargetLoader for BigQueryLoader>::publish -> Result<u64>",
+    "replace BigQueryLoader::stage_beside -> Result<crate::load::Staged>",
+    "replace BigQueryLoader::load_directly -> Result<\\(\\)>",
+    "replace BigQueryLoader::empty_target -> Result<\\(\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::append_changelog -> Result<u64>",
     "replace BigQueryLoader::append_renamed -> Result<\\(\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::changes_has_prior_changes -> Result<bool>",
@@ -763,7 +767,7 @@ exclude_re = [
     # `create_table_sql`, `pull_source`, `CLICKHOUSE_VERSION_EXPR`), the count
     # (`footer_rows`), the catalog decode (`object_kind_of`), the view text
     # (`clickhouse_final_view`). Live, each stub is caught: tests/live/live_clickhouse_load.rs
-    # (a stubbed insert_uris/materialize/append_changelog fails the count gate or the
+    # (a stubbed insert_uris/stage/publish/append_changelog fails the count gate or the
     # source comparison; a stubbed changes_has_prior_changes/object_kind/column_overlap/
     # row_count/adopt_as_changelog breaks the incremental adoption and re-key cells) and
     # the `clickhouse_load` gate row, which also runs the three lib live tests
@@ -776,7 +780,8 @@ exclude_re = [
     "replace ClickhouseLoader::insert_uris -> Result<u64>",
     "replace ClickhouseLoader::existing_changelog_conflict -> Result<Option<String>>",
     "replace ClickhouseLoader::store -> Result<&GcsStore>",
-    "replace <impl TargetLoader for ClickhouseLoader>::materialize -> Result<u64>",
+    "replace <impl TargetLoader for ClickhouseLoader>::stage -> Result<super::Staged>",
+    "replace <impl TargetLoader for ClickhouseLoader>::publish -> Result<u64>",
     "replace <impl TargetLoader for ClickhouseLoader>::append_changelog -> Result<u64>",
     "replace <impl TargetLoader for ClickhouseLoader>::create_view -> Result<\\(\\)>",
     "replace <impl TargetLoader for ClickhouseLoader>::create_current_view -> Result<\\(\\)>",
