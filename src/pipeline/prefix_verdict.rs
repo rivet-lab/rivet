@@ -253,30 +253,25 @@ fn inspect_with_manifest(
     }
     let rec = reconcile_manifest_against_listing(m, listing, "");
     let untracked = rec.untracked.iter().map(|o| o.key.clone()).collect();
-    let unfinished = ev.state.unfinished_run.is_some()
-        || ev.state.last_run_failed
-        || m.status != ManifestStatus::Success
-        || !marker;
-    let verdict = if unfinished {
+    let delivered = m.status == ManifestStatus::Success && marker;
+    let parts: Vec<GonePart> = rec
+        .per_part
+        .into_iter()
+        .filter(|c| !matches!(c.presence, PartPresence::Present { .. }))
+        .map(|c| GonePart {
+            range: part_range(ev, m, &c.path),
+            path: c.path,
+            presence: c.presence,
+        })
+        .collect();
+    let verdict = if delivered && ev.state.unfinished_run.is_none() && !parts.is_empty() {
+        PrefixVerdict::CompleteGone { parts }
+    } else if !delivered || ev.state.unfinished_run.is_some() || ev.state.last_run_failed {
         PrefixVerdict::Partial {
             run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
         }
     } else {
-        let parts: Vec<GonePart> = rec
-            .per_part
-            .into_iter()
-            .filter(|c| !matches!(c.presence, PartPresence::Present { .. }))
-            .map(|c| GonePart {
-                range: part_range(ev, m, &c.path),
-                path: c.path,
-                presence: c.presence,
-            })
-            .collect();
-        if parts.is_empty() {
-            PrefixVerdict::Complete
-        } else {
-            PrefixVerdict::CompleteGone { parts }
-        }
+        PrefixVerdict::Complete
     };
     PrefixInspection { verdict, untracked }
 }
@@ -651,6 +646,15 @@ mod tests {
         for ev in [failed, open, running, unmarked] {
             assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Partial, "{ev:?}");
         }
+    }
+
+    /// A later failed run does not hide a gone part of the delivered manifest: the parts are lost whatever ran after.
+    #[test]
+    fn a_failed_run_after_a_delivery_keeps_its_gone_part() {
+        let mut ev = complete_prefix();
+        ev.state.last_run_failed = true;
+        ev.listing = Read::Done(Vec::new());
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::CompleteGone);
     }
 
     /// A run killed after its first part, before any manifest, is Partial when the state records it (owner decision 5).

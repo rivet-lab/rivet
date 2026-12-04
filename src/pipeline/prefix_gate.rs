@@ -68,7 +68,7 @@ fn read_evidence(
             &export.name,
             &super::finalize::destination_uri_for_manifest(dest_config),
         ),
-        part_ranges: chunk_part_ranges(state, &export.name),
+        part_ranges: BTreeMap::new(),
     };
     let dest = match crate::destination::create_destination(dest_config) {
         Ok(d) => d,
@@ -83,6 +83,11 @@ fn read_evidence(
     }
     ev.marker = read(dest.head(SUCCESS_FILENAME).map(|m| m.is_some()));
     ev.manifest = read(read_manifest(dest.as_ref()));
+    if let Read::Done(Some(m)) = &ev.manifest {
+        ev.part_ranges = page_ranges(state, &m.run_id);
+    }
+    ev.part_ranges
+        .extend(chunk_part_ranges(state, &export.name));
     ev.listing = read(dest.list_prefix(""));
     ev
 }
@@ -107,19 +112,18 @@ fn read_manifest(dest: &dyn crate::destination::Destination) -> Result<Option<Ru
     }
 }
 
-/// What the state records about `export`'s runs at `uri`; an unreadable state reads as an unfinished run.
+/// What the state records about `export`'s runs at `uri`; a row the state cannot read lifts no refusal.
 fn state_view(state: &StateStore, export: &str, uri: &str) -> StateView {
     let newest = state.newest_run(export);
     let unfinished_run = match &newest {
         Ok(Some((id, status))) if matches!(status.as_str(), "running" | "interrupted") => {
             Some(id.clone())
         }
-        Ok(_) => None,
-        Err(e) => Some(format!("<state unreadable: {e:#}>")),
+        _ => None,
     };
     StateView {
         unfinished_run,
-        last_run_failed: last_run_failed(state, export).unwrap_or(true),
+        last_run_failed: last_run_failed(state, export).unwrap_or(false),
         last_run_id: newest.ok().flatten().map(|(id, _)| id),
         recorded_success: state.has_recorded_success(export, uri).unwrap_or(false),
     }
@@ -129,6 +133,26 @@ fn state_view(state: &StateStore, export: &str, uri: &str) -> StateView {
 fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
     let newest = state.get_metrics(Some(export_name), 1)?;
     Ok(newest.first().is_some_and(|m| m.status == "failed"))
+}
+
+/// The key range of each keyset page `run_id` logged: from the previous page's high to its own.
+fn page_ranges(state: &StateStore, run_id: &str) -> BTreeMap<String, PartRange> {
+    let pages = state.page_cursor_highs(run_id).unwrap_or_default();
+    if pages.iter().all(|(_, hi)| hi.is_none()) {
+        return BTreeMap::new();
+    }
+    let mut lo = None;
+    pages
+        .into_iter()
+        .map(|(file, hi)| {
+            let range = PartRange::Part {
+                lo: lo.clone(),
+                hi: hi.clone(),
+            };
+            lo = hi;
+            (file, range)
+        })
+        .collect()
 }
 
 /// The recorded key range of each part the newest chunk run wrote.
@@ -166,7 +190,9 @@ pub(crate) fn refusal_error(
             "export '{name}': --resume refused: the destination prefix holds _SUCCESS, but {} \
              part(s) its manifest.json names are gone or changed: {}. Run `rivet state reset -c \
              <config> --export {declared}`, then `rivet run -c <config> --export {declared}` \
-             without --resume, or use a different destination prefix.",
+             without --resume; that run reads every row again beside the parts already at the \
+             prefix, so to keep one copy of each row point the export at a different \
+             destination prefix first.",
             parts.len(),
             describe_gone(parts)
         ),
@@ -191,7 +217,7 @@ pub(crate) fn refusal_error(
             format!(
                 "export '{name}': --resume refused: the destination prefix holds the manifest.json \
                  of export '{family}' (run '{run_id}'), not of this export. Give the export its \
-                 own destination prefix, or resume '{family}' instead."
+                 own destination prefix."
             )
         }
         (Refusal::Unreadable, PrefixVerdict::Unreadable { step, cause }) => format!(
