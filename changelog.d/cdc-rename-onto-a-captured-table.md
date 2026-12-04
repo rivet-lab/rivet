@@ -11,8 +11,9 @@
   `rivet_relations` logical message when a run pins its bound (or at the end of a
   `until_current: false` run), and re-reads the catalog after every batch. Oracle records the
   `OBJECT_ID` of each captured table in the checkpoint (`objects`); a checkpoint from an
-  earlier release has none and is given them on the next run. SQL Server already stops: the
-  capture instance follows the renamed table, so the next run is refused with
-  `RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH`. **What to do:** re-baseline the export as the
+  earlier release has none and is given them on the next run. On PostgreSQL the message also
+  names the `pg_replication_slot_advance` that gets the slot past the record. SQL Server
+  already stops: the capture instance follows the renamed table, so the next run is refused
+  with `RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH` (exit 1). **What to do:** re-baseline the export as the
   message says. A rename between collections or tables the export does not capture is read as
   before.
