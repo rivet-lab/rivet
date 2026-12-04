@@ -496,6 +496,16 @@ mod tests {
         .expect("the fixture config loads")
     }
 
+    /// A recorded microsecond column makes the planning guard read the source; without a state there is nothing to read.
+    #[test]
+    fn planning_meets_the_recorded_unit_guard_through_the_state() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let guard =
+            |state| refuse_recorded_unit(state, &config, &config.exports[0], Path::new("."), None);
+        guard(Some(&state)).expect_err("the source is read");
+        guard(None).unwrap();
+    }
+
     /// The catalog admission refuses a Lossy column under `--strict` and admits it otherwise.
     #[test]
     fn admit_columns_refuses_a_lossy_column_only_under_strict() {

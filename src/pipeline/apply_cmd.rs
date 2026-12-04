@@ -495,6 +495,19 @@ mod tests {
         );
     }
 
+    /// A sealed plan whose config loads reads the source before it is admitted over recorded microseconds of its export.
+    #[test]
+    fn a_loadable_plan_config_meets_the_unit_guard() {
+        let (yaml, _, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        let mut artifact = fresh_artifact();
+        artifact.config_path = Some(path.to_string_lossy().into_owned());
+        let plan = unreachable_plan();
+        admitted_config(&artifact, &state, dir.path(), &plan).expect_err("the source is read");
+    }
+
     fn unreachable_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {
             compression: CompressionType::Zstd,

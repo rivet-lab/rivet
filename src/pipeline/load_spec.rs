@@ -328,7 +328,7 @@ fn capture_and_record(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::types::SourceColumn;
 
@@ -398,6 +398,44 @@ mod tests {
         guarded(source, load, mode, extra, timestamp("at", unit, false))
     }
 
+    /// The config text of one export `orders` over a source nothing listens on.
+    fn yaml_of(source: &str, load: &str, mode: &str, extra: &str) -> String {
+        format!(
+            "source:\n  type: {source}\n  url: \"{}://u:p@127.0.0.1:1/db\"\n  tuning: {{ max_retries: 0 }}\nexports:\n  - name: orders\n    \
+             table: orders\n    {mode}\n    format: parquet\n{extra}    \
+             destination: {{ type: gcs, bucket: b, prefix: p/ }}\n{load}",
+            if source == "mssql" {
+                "sqlserver"
+            } else {
+                "postgresql"
+            }
+        )
+    }
+
+    /// A state holding `columns` as the recorded load spec of `config`'s export `orders`.
+    fn state_recording(config: &Config, columns: &[LoadSpecColumn]) -> StateStore {
+        let state = StateStore::open_in_memory().unwrap();
+        let key = config.source.state_key();
+        state
+            .record_load_spec("orders", None, &key, columns, None, "run-1")
+            .unwrap();
+        state
+    }
+
+    /// A SQL Server incremental BigQuery export, its text and a state holding `at` at microseconds.
+    pub(crate) fn kept_microseconds() -> (String, Config, StateStore) {
+        let yaml = yaml_of(
+            "mssql",
+            "load: { target: bigquery, project: p, dataset: d }\n",
+            "mode: incremental\n    cursor_column: id",
+            "",
+        );
+        let config = Config::from_yaml(&yaml).unwrap();
+        let columns = [timestamp("at", TimeUnit::Microsecond, false)];
+        let state = state_recording(&config, &columns);
+        (yaml, config, state)
+    }
+
     /// `guard` over one recorded column of any type.
     fn guarded(
         source: &str,
@@ -406,19 +444,8 @@ mod tests {
         extra: &str,
         column: LoadSpecColumn,
     ) -> Result<()> {
-        let config = Config::from_yaml(&format!(
-            "source:\n  type: {source}\n  url: \"{}://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    \
-             table: orders\n    {mode}\n    format: parquet\n{extra}    \
-             destination: {{ type: gcs, bucket: b, prefix: p/ }}\n{load}",
-            if source == "mssql" { "sqlserver" } else { "postgresql" }
-        ))
-        .unwrap();
-        let state = StateStore::open_in_memory().unwrap();
-        let columns = [column];
-        let key = config.source.state_key();
-        state
-            .record_load_spec("orders", None, &key, &columns, None, "run-1")
-            .unwrap();
+        let config = Config::from_yaml(&yaml_of(source, load, mode, extra)).unwrap();
+        let state = state_recording(&config, &[column]);
         let overrides = declared_overrides(&config, &config.exports[0])?;
         let export = &config.exports[0];
         refuse_recorded_microseconds(&config, export, &state, Path::new("."), None, &overrides)
@@ -449,6 +476,44 @@ mod tests {
             guard(source, load, mode, extra, unit)
                 .unwrap_or_else(|e| panic!("{source} {load} {mode} {extra} {unit:?}: {e:#}"));
         }
+    }
+
+    /// Each recorded microsecond kind is declared by its own keyword.
+    #[test]
+    fn each_recorded_microsecond_kind_takes_its_own_declaration() {
+        let (_, config, _) = kept_microseconds();
+        let us = TimeUnit::Microsecond;
+        let time = LoadSpecColumn {
+            rivet_type: RivetType::Time { unit: us },
+            ..timestamp("t", us, false)
+        };
+        let columns = [
+            timestamp("naive", us, false),
+            timestamp("zoned", us, true),
+            time,
+            timestamp("nanos", TimeUnit::Nanosecond, false),
+        ];
+        let state = state_recording(&config, &columns);
+        let recorded = recorded_microseconds(
+            &config.source,
+            "orders",
+            vec![None],
+            &state,
+            &ColumnOverrides::new(),
+        )
+        .unwrap();
+        let declared: Vec<(&str, &str)> = recorded
+            .iter()
+            .map(|r| (r.column.as_str(), r.declare))
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                ("naive", "timestamp"),
+                ("zoned", "timestamp_tz"),
+                ("t", "time")
+            ]
+        );
     }
 
     /// The refusal carries its code and prints the declaration per column, qualified by table for a multiplex unit.
