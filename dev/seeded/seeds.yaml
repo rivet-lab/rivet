@@ -1589,6 +1589,26 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
 
+  - name: failed-reconcile-stays-loadable
+    class: "a run `--reconcile` refused keeps a `success` manifest, so `rivet load` selects the very run whose count disagreed"
+    history: "see #1352 - a CDC first snapshot that failed `--reconcile` left `status: success`: after the next good run every `rivet load` (ClickHouse, BigQuery) refused RIVET_LOAD_SOURCE_FILE_MISMATCH on the failed run, passable only with allow_source_drift; the same for a full load whose latest run failed"
+    scope: source
+    switch: failed-reconcile-stays-loadable
+    engines:
+      lib:
+        cells:
+          - "lib:a_run_that_failed_reconcile_is_selected_by_no_load"
+      postgres:
+        cells: [pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      mysql:
+        cells: [mysql_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+
   - name: failed-baseline-stream-runs-anyway
     class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
     history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"

@@ -174,7 +174,7 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
 fn delivered_run_may_stay(rig: Rig) -> Rig {
     rig.a_failed_run_may_leave(
         &[Leftover::DeliveredRun],
-        "`run --validate` / `--reconcile` is a verdict on an export that completed: its parts, manifest and success row stay",
+        "`run --validate` / `--reconcile` is a verdict on an export that completed: its parts, manifest (`failed` after `--reconcile`) and success row stay",
     )
 }
 
@@ -352,7 +352,7 @@ fn first_snapshot_rig(rig: Rig) -> Rig {
     )
 }
 
-/// A first snapshot that fails `--reconcile` leaves no `_SUCCESS` and keeps its anchor, so every later change is delivered.
+/// A first snapshot that fails `--reconcile` is recorded `failed`, leaves no `_SUCCESS` and keeps its anchor, so every later change is delivered.
 pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
     rig: Rig,
     key: &str,
@@ -385,6 +385,19 @@ pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
     }
     let failed = run.wait_with_output().expect("reap the --reconcile run");
     let marker_left = snap.join("_SUCCESS").exists();
+    let failed_statuses: Vec<String> = std::fs::read_dir(&snap)
+        .expect("the snapshot prefix")
+        .map(|e| e.expect("an entry").path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("manifest"))
+        })
+        .map(|p| {
+            let body = std::fs::read(p).expect("a manifest");
+            let doc: serde_json::Value = serde_json::from_slice(&body).expect("a JSON manifest");
+            doc["status"].as_str().expect("a status").to_string()
+        })
+        .collect();
     exec(Churn::Insert(100));
     let next = rig.run();
     exec(Churn::Insert(101));
@@ -413,6 +426,7 @@ pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
             failed.status.code(),
             text(&failed).contains("reconcile MISMATCH for"),
             marker_left,
+            failed_statuses,
             next.status.code(),
             last.status.code(),
             retaken,
@@ -423,13 +437,14 @@ pub(crate) fn failed_reconcile_first_snapshot_is_taken_again(
             Some(3),
             true,
             false,
+            vec!["failed".to_string(); 2],
             Some(0),
             Some(0),
             (2..=30).chain([100]).collect(),
             true,
             Vec::new()
         ),
-        "(failed run exit, by --reconcile, _SUCCESS after it, next run exit, last run exit, keys of the canonical snapshot, delete of key 1 in the changes, keys missing)\n{}\n{}",
+        "(failed run exit, by --reconcile, _SUCCESS after it, manifest statuses after it, next run exit, last run exit, keys of the canonical snapshot, delete of key 1 in the changes, keys missing)\n{}\n{}",
         text(&failed),
         text(&next)
     );
