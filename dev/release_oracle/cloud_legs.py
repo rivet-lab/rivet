@@ -280,9 +280,9 @@ def staged_rows(staged: dict[str, bytes]) -> list[dict]:
 
 def grade_columns(cell: str, bq: list[dict], staged: dict[str, bytes]) -> Result:
     """The load statement's column list and part list against the parquet footers the store holds."""
-    jobs = job_inserts(bq)
+    jobs = [j for j in job_inserts(bq) if "LOAD DATA" in json.loads(j["body"])["configuration"]["query"]["query"]]
     if len(jobs) != 1:
-        return red(cell, COLUMN_DROPPED, f"{len(jobs)} job inserts, expected the one LOAD DATA")
+        return red(cell, COLUMN_DROPPED, f"{len(jobs)} LOAD DATA job inserts, expected one")
     declared, uris = sql_columns(jobs[0]["body"]), sql_uris(jobs[0]["body"])
     parts = parts_of(staged)
     if not parts:

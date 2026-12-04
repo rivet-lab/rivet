@@ -716,7 +716,6 @@ exclude_re = [
     "replace <impl TargetLoader for BigQueryLoader>::stage -> Result<crate::load::Staged>",
     "replace <impl TargetLoader for BigQueryLoader>::publish -> Result<u64>",
     "replace BigQueryLoader::stage_beside -> Result<crate::load::Staged>",
-    "replace BigQueryLoader::load_directly -> Result<\\(\\)>",
     "replace BigQueryLoader::empty_target -> Result<\\(\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::append_changelog -> Result<u64>",
     "replace BigQueryLoader::append_renamed -> Result<\\(\\)>",

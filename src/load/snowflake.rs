@@ -237,7 +237,7 @@ impl TargetLoader for SnowflakeLoader {
         });
         match landed {
             Ok(rows) => Ok(super::Staged {
-                rows: Some(rows),
+                rows,
                 object: Some(staging),
             }),
             Err(e) => {
@@ -254,20 +254,20 @@ impl TargetLoader for SnowflakeLoader {
         _uris: &[String],
         staged: super::Staged,
     ) -> Result<u64> {
-        let (Some(staging), Some(rows)) = (staged.object, staged.rows) else {
+        let Some(staging) = staged.object else {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_LOAD_INVARIANT,
                 "a Snowflake whole-table load reached publish with nothing staged for `{table}`"
             );
         };
         if !seeded!("snowflake-full-load-empties-before-copy", false, true) {
-            return Ok(rows);
+            return Ok(staged.rows);
         }
         let published = self.run_sql(&self.build_clone_in_sql(table, &staging));
         if published.is_err() {
             self.drop_staging(&staging);
         }
-        published.map(|_| rows)
+        published.map(|_| staged.rows)
     }
 
     fn discard(&self, staged: super::Staged) {

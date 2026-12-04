@@ -108,9 +108,9 @@ impl ObjectKind {
 /// What a whole-table load landed beside its target before the target is replaced.
 #[derive(Debug)]
 pub struct Staged {
-    /// Rows the warehouse counts in the staged object; `None` when only the write itself can count them.
-    pub rows: Option<u64>,
-    /// The staged object; `None` when publishing writes the target from the Parquet itself.
+    /// Rows the warehouse counts in the staged object.
+    pub rows: u64,
+    /// The staged object; `None` when publishing empties the target.
     pub object: Option<String>,
 }
 
@@ -959,15 +959,11 @@ pub(crate) fn replace_whole_table(
 ) -> Result<u64> {
     let fqtn = loader.fqtn(table);
     let staged = loader.stage(table, specs, uris)?;
-    if let Some(rows) = staged.rows
-        && let Err(e) = check_loaded_rows(&fqtn, rows, expected_rows)
-    {
+    if let Err(e) = check_loaded_rows(&fqtn, staged.rows, expected_rows) {
         loader.discard(staged);
         return Err(e);
     }
-    let rows = loader.publish(table, specs, uris, staged)?;
-    check_loaded_rows(&fqtn, rows, expected_rows)?;
-    Ok(rows)
+    loader.publish(table, specs, uris, staged)
 }
 
 /// Refuse a whole-table load that landed another row count than its runs declare.
@@ -1756,7 +1752,7 @@ pub(crate) mod tests {
         }
         fn stage(&self, table: &str, _: &[TargetColumnSpec], _: &[String]) -> Result<Staged> {
             Ok(Staged {
-                rows: Some(self.rows),
+                rows: self.rows,
                 object: Some(format!("{table}__staged")),
             })
         }
