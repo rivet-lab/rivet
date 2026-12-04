@@ -293,6 +293,28 @@ class Source:
     drop_sql = "DROP TABLE IF EXISTS {t}"
     column = staticmethod(str)
 
+    def create(self, sit: str, table: str) -> None:
+        """Create the cell's source table for its situation."""
+        self.execute(setup_statements(sit, table, self.engine))
+
+    def append(self, table: str, offset: int) -> None:
+        """Append copies of the first 1000 source rows with ids shifted by offset."""
+        self.execute([
+            f"INSERT INTO {table} ({PROJ}) SELECT id + {offset}, name, email, age, balance, is_active, bio, "
+            f"created_at, updated_at FROM {table} WHERE id <= 1000"])
+
+    def add_column(self, table: str) -> None:
+        """Add a column to the source table."""
+        self.execute([self.add_column_sql.format(t=table)])
+
+    def drop(self, table: str) -> None:
+        """Drop the cell's source table."""
+        self.execute([self.drop_sql.format(t=table)])
+
+    def delivered(self, files: str) -> str:
+        """Return the DuckDB relation over the delivered parquet files."""
+        return f"read_parquet({files}, hive_partitioning=false)"
+
     def __init__(self, engine: str, url: str):
         """Attach the source database to a DuckDB session."""
         import duckdb
@@ -369,7 +391,81 @@ class OracleSource(Source):
         self.con.close()
 
 
-SOURCES = {"postgres": Source, "mysql": Source, "oracle": OracleSource}
+class MongoSource(Source):
+    """MongoDB read by pymongo; the delivered JSON documents are unpacked into the same columns."""
+
+    def __init__(self, engine: str, url: str):
+        """Open the Mongo database and an empty DuckDB session."""
+        import duckdb
+        import pymongo
+        self.engine, self.con = engine, duckdb.connect()
+        self.client = pymongo.MongoClient(url)
+        self.db = self.client.get_default_database()
+
+    def create(self, sit: str, table: str) -> None:
+        """Create the cell's collection with 150000 deterministic documents, or none."""
+        from bson.decimal128 import Decimal128
+        if sit in NO_SOURCE:
+            return
+        if SOURCE_TABLE.get(sit, "users") != "users":
+            raise ValueError(f"no MongoDB source setup for situation {sit}")
+        self.db.drop_collection(table)
+        self.db.create_collection(table)
+        if sit == "empty_source":
+            return
+        start = datetime(2023, 1, 1)
+        for lo in range(1, 150001, 10000):
+            self.db[table].insert_many([
+                {"_id": i, "id": i, "name": f"name {i}", "email": f"u{i}@example.com", "age": 18 + i % 60,
+                 "balance": Decimal128(f"{i % 100000}.{i % 100:02d}"), "is_active": i % 2 == 0, "bio": f"bio {i}",
+                 "created_at": start + timedelta(minutes=i), "updated_at": start + timedelta(minutes=i)}
+                for i in range(lo, lo + 10000)])
+
+    def append(self, table: str, offset: int) -> None:
+        """Append copies of the first 1000 documents with ids shifted by offset."""
+        docs = list(self.db[table].find({"_id": {"$lte": 1000}}))
+        for d in docs:
+            d["_id"] = d["id"] = d["id"] + offset
+        if docs:
+            self.db[table].insert_many(docs)
+
+    def drop(self, table: str) -> None:
+        """Drop the cell's collection."""
+        self.db.drop_collection(table)
+
+    def relation(self, table: str) -> str:
+        """Copy the collection's current documents into DuckDB and return that table."""
+        import pyarrow as pa
+        names = [c.strip() for c in PROJ.split(",")]
+        types = [pa.int64(), pa.string(), pa.string(), pa.int64(), pa.decimal128(12, 2), pa.bool_(), pa.string(),
+                 pa.timestamp("us"), pa.timestamp("us")]
+        docs = list(self.db[table].find({}))
+        cols = [[d["balance"].to_decimal() if n == "balance" else d[n] for d in docs] for n in names]
+        arrow = pa.table([pa.array(c, t) for c, t in zip(cols, types)], names=names)
+        self.con.register("mongo_rows", arrow)
+        self.con.execute("CREATE OR REPLACE TABLE source_rows AS SELECT * FROM mongo_rows")
+        self.con.unregister("mongo_rows")
+        return "source_rows"
+
+    def delivered(self, files: str) -> str:
+        """Unpack the delivered document column; a document whose id differs from _id yields a NULL id."""
+        d = "document"
+        return (
+            f"(SELECT CASE WHEN _id = ({d}->>'$.id') THEN CAST({d}->>'$.id' AS BIGINT) END AS id, "
+            f"{d}->>'$.name' AS name, {d}->>'$.email' AS email, CAST({d}->>'$.age' AS BIGINT) AS age, "
+            f"CAST({d}->>'$.balance.\"$numberDecimal\"' AS DECIMAL(12,2)) AS balance, "
+            f"CAST({d}->>'$.is_active' AS BOOLEAN) AS is_active, {d}->>'$.bio' AS bio, "
+            f"CAST({d}->>'$.created_at.\"$date\"' AS TIMESTAMP) AS created_at, "
+            f"CAST({d}->>'$.updated_at.\"$date\"' AS TIMESTAMP) AS updated_at "
+            f"FROM read_parquet({files}, hive_partitioning=false))")
+
+    def close(self) -> None:
+        """Close both sessions."""
+        self.client.close()
+        self.con.close()
+
+
+SOURCES = {"postgres": Source, "mysql": Source, "oracle": OracleSource, "mongo": MongoSource}
 
 
 def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
@@ -407,9 +503,7 @@ class Ctx:
 
     def append(self, offset: int) -> None:
         """Append 1000 copies of the first 1000 source rows with ids shifted by offset."""
-        self.source.execute([
-            f"INSERT INTO {self.table} ({PROJ}) SELECT id + {offset}, name, email, age, balance, is_active, bio, "
-            f"created_at, updated_at FROM {self.table} WHERE id <= 1000"])
+        self.source.append(self.table, offset)
 
 
 def prime(ctx: Ctx) -> None:
@@ -446,7 +540,7 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bo
     try:
         con, rel = ctx.source.con, ctx.source.relation(ctx.table)
         src = f"SELECT {cols} FROM {rel} WHERE {where}"
-        dst = (f"SELECT {cols} FROM read_parquet({lst}, hive_partitioning=false) WHERE {where}" if files
+        dst = (f"SELECT {cols} FROM {ctx.source.delivered(lst)} WHERE {where}" if files
                else f"SELECT {cols} FROM {rel} WHERE false")
         res["delivered"] = con.execute(f"SELECT count(*) FROM ({dst})").fetchone()[0]
         res["expected"] = con.execute(f"SELECT count(*) FROM ({src})").fetchone()[0]
@@ -530,7 +624,7 @@ def h_time_window(ctx: Ctx):
 def h_schema_change(ctx: Ctx):
     """Prime a run, add a column to the source, and observe a run that must refuse the drift."""
     prime(ctx)
-    ctx.source.execute([ctx.source.add_column_sql.format(t=ctx.table)])
+    ctx.source.add_column(ctx.table)
     return [("manifest", "true", PROJ)]
 
 
@@ -804,7 +898,7 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     try:
         source = SOURCES[engine](engine, url)
         if sit != "bad_or_missing_secret":
-            source.execute(setup_statements(sit, table, engine))
+            source.create(sit, table)
         base_where = "true"
         if shape_def and shape_def["id"] == "time_window":
             days, cutoff = time_window_days(source, table)
@@ -843,7 +937,7 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
             out_dir.chmod(0o755)
         if source is not None:
             try:
-                source.execute([source.drop_sql.format(t=table)])
+                source.drop(table)
             finally:
                 source.close()
     return rec

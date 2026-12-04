@@ -537,7 +537,6 @@ nonchunked_overrides: &nonchunk
 run_shapes:
   - id: full
     config: {mode: full}
-    na: {mongo: *na_mongo}
     command_na: {reconcile: *na_rc, repair_execute: *na_rp}
     overrides: *nonchunk
     undocumented_situations: *undoc
@@ -599,6 +598,5 @@ run_shapes:
     config: {mode: cdc}
     driver: false
     not_run: "CDC needs the docker cdc profile stack (logical WAL, binlog, supplemental logging), which the driver does not start"
-    na: {mongo: *na_mongo}
     command_na: {reconcile: *na_rc, repair_execute: *na_rp}
     undocumented_situations: *undoc
