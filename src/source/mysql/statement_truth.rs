@@ -22,7 +22,7 @@ fn class_of(refusal: &QueryRefusal) -> Class {
     match refusal {
         QueryRefusal::Truncate(_) => Class::Truncate,
         QueryRefusal::ColumnRename(_) => Class::RenameColumn,
-        QueryRefusal::TableRename(_) => Class::RenameTable,
+        QueryRefusal::TableRename(_) | QueryRefusal::TableReplaced(_) => Class::RenameTable,
         QueryRefusal::Drop(_) | QueryRefusal::DropDatabase(_) => Class::Drop,
         QueryRefusal::PartitionRows(_) => Class::DataChange,
         QueryRefusal::StatementWrite(_) | QueryRefusal::Mention(_) => Class::StatementWrite,
