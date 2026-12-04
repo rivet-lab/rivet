@@ -801,7 +801,10 @@ mod tests {
         assert_eq!(id(Refusal::PartsGone), "RIVET_DEST_COMMITTED_PART_GONE");
         assert_eq!(id(Refusal::DeliveryLost), "RIVET_DEST_COMMITTED_PART_GONE");
         assert_eq!(id(Refusal::ForeignMode), "RIVET_DEST_PREFIX_MODE_MISMATCH");
-        assert_eq!(id(Refusal::ForeignExport), "RIVET_DEST_PREFIX_FOREIGN_EXPORT");
+        assert_eq!(
+            id(Refusal::ForeignExport),
+            "RIVET_DEST_PREFIX_FOREIGN_EXPORT"
+        );
         assert_eq!(id(Refusal::Unreadable), "RIVET_DEST_PREFIX_UNLISTABLE");
     }
 }

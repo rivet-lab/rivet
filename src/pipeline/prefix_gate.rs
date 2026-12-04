@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{DestinationConfig, ExportConfig, ExportMode};
+use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
 use crate::state::StateStore;
 
 use super::prefix_verdict::{
-    Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
-    Read, Refusal, ResumeAction, StateView, inspect, resume_action,
+    Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
+    Refusal, ResumeAction, StateView, inspect, resume_action,
 };
 
 /// The verdict of one export's prefix and what `--resume` does about it.
@@ -18,12 +18,14 @@ pub(crate) struct ResumeVerdict {
     pub action: ResumeAction,
 }
 
-/// The mode class of an export: one column of the resume table.
-pub(crate) fn mode_class(export: &ExportConfig) -> ModeClass {
+/// The mode class of an export: one column of the resume table; a continued-key export (`keyset_incremental`, Mongo `resume`) is a cursor.
+pub(crate) fn mode_class(config: &Config, export: &ExportConfig) -> ModeClass {
+    if crate::plan::build::continued_key(config, export).is_some() {
+        return ModeClass::Cursor;
+    }
     match export.mode {
         ExportMode::Cdc => ModeClass::Cdc,
         ExportMode::Incremental => ModeClass::Cursor,
-        ExportMode::Chunked if export.keyset_incremental => ModeClass::Cursor,
         ExportMode::Chunked if export.chunk_checkpoint => ModeClass::CheckpointedPaging,
         ExportMode::Chunked => ModeClass::UncheckpointedPaging,
         ExportMode::Full | ExportMode::TimeWindow => ModeClass::Snapshot,
@@ -32,13 +34,14 @@ pub(crate) fn mode_class(export: &ExportConfig) -> ModeClass {
 
 /// Inspect `dest` for `export` and look up the resume table.
 pub(crate) fn resume_verdict(
+    config: &Config,
     dest: &DestinationConfig,
     export: &ExportConfig,
     state: &StateStore,
     force: bool,
 ) -> ResumeVerdict {
     let inspection = inspect(&read_evidence(dest, export, state));
-    let action = resume_action(inspection.verdict.kind(), mode_class(export), force);
+    let action = resume_action(inspection.verdict.kind(), mode_class(config, export), force);
     ResumeVerdict { inspection, action }
 }
 
@@ -48,7 +51,11 @@ fn read_evidence(
     export: &ExportConfig,
     state: &StateStore,
 ) -> PrefixEvidence {
-    let manifest_mode = if export.mode == ExportMode::Cdc { "cdc" } else { "batch" };
+    let manifest_mode = if export.mode == ExportMode::Cdc {
+        "cdc"
+    } else {
+        "batch"
+    };
     let mut ev = PrefixEvidence {
         inspectable: true,
         export_family: export.family(),
@@ -56,7 +63,11 @@ fn read_evidence(
         marker: Read::Done(false),
         manifest: Read::Done(None),
         listing: Read::Done(Vec::new()),
-        state: state_view(state, &export.name, &super::finalize::destination_uri_for_manifest(dest_config)),
+        state: state_view(
+            state,
+            &export.name,
+            &super::finalize::destination_uri_for_manifest(dest_config),
+        ),
         part_ranges: chunk_part_ranges(state, &export.name),
     };
     let dest = match crate::destination::create_destination(dest_config) {
@@ -87,9 +98,13 @@ fn read_manifest(dest: &dyn crate::destination::Destination) -> Result<Option<Ru
         return Ok(None);
     }
     let bytes = super::validate_manifest::read_capped(dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES)?;
-    Ok(Some(serde_json::from_slice(&bytes).map_err(|e| {
-        anyhow::anyhow!("{MANIFEST_FILENAME} does not parse: {e}")
-    })?))
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) => crate::rivet_bail!(
+            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
+            "{MANIFEST_FILENAME} does not parse: {e}"
+        ),
+    }
 }
 
 /// What the state records about `export`'s runs at `uri`; an unreadable state reads as an unfinished run.
@@ -139,7 +154,11 @@ fn chunk_part_ranges(state: &StateStore, export: &str) -> BTreeMap<String, PartR
 }
 
 /// The refusal `--resume` raises for `export`, naming the verdict's evidence and the remedy (R4, R6).
-pub(crate) fn refusal_error(export: &ExportConfig, verdict: &PrefixVerdict, why: Refusal) -> anyhow::Error {
+pub(crate) fn refusal_error(
+    export: &ExportConfig,
+    verdict: &PrefixVerdict,
+    why: Refusal,
+) -> anyhow::Error {
     let name = &export.name;
     let declared = export.declared_name();
     let text = match (why, verdict) {
@@ -180,7 +199,10 @@ pub(crate) fn refusal_error(export: &ExportConfig, verdict: &PrefixVerdict, why:
              ({step:?}: {cause}), so what it holds is unknown. Restore read and list access to \
              the prefix and retry the resume."
         ),
-        (_, v) => format!("export '{name}': --resume refused: the destination prefix reads {:?}.", v.kind()),
+        (_, v) => format!(
+            "export '{name}': --resume refused: the destination prefix reads {:?}.",
+            v.kind()
+        ),
     };
     anyhow::Error::new(crate::error::CodedError::new(why.code(), text))
 }
@@ -203,7 +225,9 @@ fn describe_gone(parts: &[GonePart]) -> String {
         .iter()
         .map(|p| {
             let range = match &p.range {
-                PartRange::Part { lo, hi } => format!("key range {} .. {}", or_open(lo), or_open(hi)),
+                PartRange::Part { lo, hi } => {
+                    format!("key range {} .. {}", or_open(lo), or_open(hi))
+                }
                 PartRange::RunOnly { lo, hi } => format!(
                     "part range not recorded; its run covered cursor {} .. {}",
                     or_open(lo),

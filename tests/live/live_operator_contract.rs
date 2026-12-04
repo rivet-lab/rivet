@@ -5277,29 +5277,37 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
 const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
 const FOREIGN_EXPORT: Refused = Refused::by_code("RIVET_DEST_PREFIX_FOREIGN_EXPORT", 5);
 
-/// The source ids read by the engine's client and every id DuckDB reads under `out`, both sorted with multiplicity.
-fn source_and_delivered(engine: SqlEngine, table: &str, out: &std::path::Path) -> (Vec<i64>, Vec<i64>) {
-    let source: Vec<i64> = engine.id_v_pairs(table).into_iter().map(|(id, _)| id).collect();
-    let mut delivered = duckdb_dir_parquet_ids(out);
-    delivered.sort_unstable();
-    (source, delivered)
-}
-
 /// An incremental rig and a `keyset_incremental` rig over `table`.
 fn cursor_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
-    let keyset = ["chunk_by_key: id", "chunk_size: 10", "chunk_checkpoint: true", "keyset_incremental: true"];
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+    ];
     [
-        engine.rig(table).mode("incremental").export_line("cursor_column: id"),
-        keyset.iter().fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+        engine
+            .rig(table)
+            .mode("incremental")
+            .export_line("cursor_column: id"),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
     ]
 }
 
 /// A range-chunked and a keyset rig over `table`, both checkpointed, and a `mode: full` rig.
 fn finished_rigs(engine: SqlEngine, table: &str) -> [Rig; 3] {
-    let keyset = ["chunk_by_key: id", "chunk_size: 10", "chunk_checkpoint: true"];
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+    ];
     [
         range_checkpoint_rig(engine, table),
-        keyset.iter().fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
         engine.rig(table),
     ]
 }
@@ -5307,11 +5315,15 @@ fn finished_rigs(engine: SqlEngine, table: &str) -> [Rig; 3] {
 /// The first part the prefix's current `manifest.json` names.
 fn a_declared_part(out: &std::path::Path) -> String {
     let m: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).expect("a manifest")).unwrap();
-    m["parts"][0]["path"].as_str().expect("fixture: a declared part").to_string()
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).expect("a manifest"))
+            .unwrap();
+    m["parts"][0]["path"]
+        .as_str()
+        .expect("fixture: a declared part")
+        .to_string()
 }
 
-/// Class C x Complete is Delta: `apply --resume` and `run --resume` over a finished cursor export deliver the rows appended since (#1342 A).
+/// Class C x Complete is Delta: `apply --resume` and `run --resume` over a finished cursor export deliver the rows appended since, graded after each by the rig oracle against the source (#1342 A).
 fn resume_cursor_delivers_the_delta(engine: SqlEngine) {
     for i in 0..2 {
         let (table, _guard) = range_table(engine, "oc_vdelta", ROWS);
@@ -5325,9 +5337,11 @@ fn resume_cursor_delivers_the_delta(engine: SqlEngine) {
                 "apply" => rig.apply_env(&rig.config_path(), &["--resume"], &[]),
                 _ => rig.run_args(&["--resume"]),
             };
-            assert!(out.status.success(), "{entry} --resume: {}", text(&out));
-            let (source, delivered) = source_and_delivered(engine, &table, &rig.out_dir());
-            assert_eq!(delivered, source, "rig {i}, {entry} --resume: the destination holds the source");
+            assert!(
+                out.status.success(),
+                "rig {i}, {entry} --resume: {}",
+                text(&out)
+            );
         }
     }
 }
@@ -5336,12 +5350,20 @@ fn resume_cursor_delivers_the_delta(engine: SqlEngine) {
 fn resume_refuses_a_gone_part(mut rig: Rig) {
     rig.run_ok();
     let intact = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
-    assert!(intact.status.success(), "an intact finished export is skipped: {}", text(&intact));
+    assert!(
+        intact.status.success(),
+        "an intact finished export is skipped: {}",
+        text(&intact)
+    );
     let part = a_declared_part(&rig.out_dir());
     std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the part");
     let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
     assert_refused(&applied, PART_GONE);
-    assert!(text(&applied).contains(&part), "the refusal names '{part}': {}", text(&applied));
+    assert!(
+        text(&applied).contains(&part),
+        "the refusal names '{part}': {}",
+        text(&applied)
+    );
     let export = rig.export_name().to_string();
     let kept = export.clone();
     rig.refuses_twice_and_walks_out(
@@ -5349,14 +5371,22 @@ fn resume_refuses_a_gone_part(mut rig: Rig) {
         &[],
         PART_GONE,
         vec![
-            Remedy::new("Run `rivet state reset -c <config> --export", Then::DeliversTheSource, move |r| {
-                let reset = r.cli(&["state", "reset", "--export", &export]);
-                assert!(reset.status.success(), "{}", text(&reset));
-            })
+            Remedy::new(
+                "Run `rivet state reset -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                },
+            )
             .rerun_as(&["run"]),
-            Remedy::wrong("resets the export's state and keeps `--resume`", Then::Refuses(PART_GONE), move |r| {
-                r.cli(&["state", "reset", "--export", &kept]);
-            }),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
         ],
     );
 }
@@ -5364,7 +5394,10 @@ fn resume_refuses_a_gone_part(mut rig: Rig) {
 /// Class C x CompleteGone: a part the last run delivered and the current manifest names is gone, so `--resume` is refused naming the run's cursor range (#1359, #1364; owner decision 2).
 fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
     let (table, _guard) = range_table(engine, "oc_vlast", ROWS);
-    let rig = engine.rig(&table).mode("incremental").export_line("cursor_column: id");
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
     rig.run_ok();
     insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
     rig.run_ok();
@@ -5374,7 +5407,10 @@ fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
         let out = rig.run_args(argv);
         assert_refused(&out, PART_GONE);
         let said = text(&out);
-        assert!(said.contains(&part) && said.contains("cursor"), "{argv:?}: names the part and its range: {said}");
+        assert!(
+            said.contains(&part) && said.contains("cursor"),
+            "{argv:?}: names the part and its range: {said}"
+        );
     }
     let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
     assert_refused(&applied, PART_GONE);
@@ -5399,7 +5435,10 @@ fn resume_gone_part_sql(engine: SqlEngine) {
 
 fn resume_foreign_sql(engine: SqlEngine) {
     let (table, _guard) = range_table(engine, "oc_vforeign", ROWS);
-    resume_refuses_a_foreign_export(engine.rig(&table), engine.rig(&table).export_named("oc_vforeign_other"));
+    resume_refuses_a_foreign_export(
+        engine.rig(&table),
+        engine.rig(&table).export_named("oc_vforeign_other"),
+    );
 }
 
 fn resume_gone_part_mongo() {
@@ -5417,7 +5456,9 @@ fn resume_foreign_mongo() {
     let (url, _m, _guard) = mongo_db("oc_vforeign", ROWS);
     resume_refuses_a_foreign_export(
         Rig::mongo_batch("t").source_url(&url),
-        Rig::mongo_batch("t").source_url(&url).export_named("oc_vforeign_other"),
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .export_named("oc_vforeign_other"),
     );
 }
 

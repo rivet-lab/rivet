@@ -1768,7 +1768,7 @@ fn run_export_job_inner(
     let (plan, diags) = (planned.plan, planned.diags);
 
     if opts.resume
-        && let Err(e) = check_success_gate_for_resume(&plan, export, state, opts.force)
+        && let Err(e) = check_success_gate_for_resume(config, &plan, export, state, opts.force)
     {
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
