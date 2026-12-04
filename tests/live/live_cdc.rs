@@ -9432,13 +9432,13 @@ fn pg_cdc_the_relations_record_rolls_back_and_forward_across_the_previous_releas
     assert!(written.contains("\"relations\""), "{written}");
 }
 
-/// With `cdc.checkpoint:` the relations the checkpoint records stop the next run when a run consumed past the WAL record and ended without writing another (killed), so no record is left in the window (#1356).
+/// With `cdc.checkpoint:` the relations the checkpoint records stop the next run when a run consumed past the WAL record and ended without writing another (killed), the stop leaves the slot where it was, and the printed remedy delivers (#1356).
 #[test]
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
 fn pg_cdc_the_checkpoint_stops_a_rename_onto_a_captured_name_the_wal_no_longer_records() {
     let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnck");
     let ckpt = tempfile::tempdir().unwrap();
-    let rig = rig.checkpoint_path(ckpt.path().join("pg.ckpt"));
+    let mut rig = rig.checkpoint_path(ckpt.path().join("pg.ckpt"));
     rig.run_ok();
     let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
     let lsn: String = cdc_db
@@ -9454,7 +9454,7 @@ fn pg_cdc_the_checkpoint_stops_a_rename_onto_a_captured_name_the_wal_no_longer_r
     let mut saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert!(saved.get("relations").is_some(), "{saved}");
-    saved["lsn"] = serde_json::Value::String(lsn);
+    saved["lsn"] = serde_json::Value::String(lsn.clone());
     std::fs::write(&path, saved.to_string()).unwrap();
     c(&format!(
         "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
@@ -9463,6 +9463,25 @@ fn pg_cdc_the_checkpoint_stops_a_rename_onto_a_captured_name_the_wal_no_longer_r
     let out = rig.run_args(&[]);
     assert_refused(&out, REPLACED);
     names_the_table(&out, &tbl);
+    let confirmed: String = cdc_db
+        .connect()
+        .query_one(
+            "SELECT confirmed_flush_lsn::text FROM pg_replication_slots \
+             WHERE database = current_database()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(confirmed, lsn, "the refused run moved the slot");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let advance = said
+        .split("SELECT pg_replication_slot_advance(")
+        .nth(1)
+        .and_then(|rest| rest.split_once(");"))
+        .map(|(args, _)| format!("SELECT pg_replication_slot_advance({args})"))
+        .unwrap_or_else(|| panic!("the stop names no slot advance:\n{said}"));
+    cdc_db.connect().batch_execute(&advance).unwrap();
+    follow_rebaseline_remedy(&mut rig, false);
 }
 
 /// A bare captured name that the search_path now sends to another schema stops the next run (#1356).
