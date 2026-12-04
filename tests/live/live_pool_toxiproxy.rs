@@ -224,14 +224,7 @@ fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
         .also_export_line("parallel_safe: true");
     let cfg = rig.config_path();
 
-    // 1. Prime the durations — no split. The giant records a wall that dominates
-    //    the small (200k wide rows vs 1k), which is what `advise_split` reads next.
-    let prime = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[]);
-    assert!(
-        prime.status.success(),
-        "priming run must succeed:\n{}",
-        String::from_utf8_lossy(&prime.stderr)
-    );
+    prime_split_history(&cfg, &[], rig.export_name(), "pool_split_small");
 
     // 2. Clear the outputs so the split run writes into clean prefixes. The state
     //    DB (durations) lives next to the config, not under these dirs, so it
@@ -352,13 +345,7 @@ fn pool_split_prefix_is_manifest_coherent() {
         .also_export_line("parallel_safe: true");
     let cfg = rig.config_path();
 
-    // Prime durations, clear, then split (advise_split keys off recorded duration).
-    let prime = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[]);
-    assert!(
-        prime.status.success(),
-        "prime: {}",
-        String::from_utf8_lossy(&prime.stderr)
-    );
+    prime_split_history(&cfg, &[], rig.export_name(), "mcoh_small");
     for d in [rig.out_dir(), rig.out_dir_for("mcoh_small")] {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -476,13 +463,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
         .also_export_line("parallel_safe: true");
     let cfg = rig.config_path();
 
-    // Prime durations, clear, so the split fires on run 1.
-    assert!(
-        run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[])
-            .status
-            .success(),
-        "priming run must succeed"
-    );
+    prime_split_history(&cfg, &[], rig.export_name(), "pr_resume_small");
     for d in [rig.out_dir(), rig.out_dir_for("pr_resume_small")] {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -587,12 +568,7 @@ fn pool_split_over_a_nullable_chunk_column_refuses_instead_of_dropping_null_keys
         )
         .also_export_line("parallel_safe: true");
     let cfg = rig.config_path();
-    let prime = run_rivet_env(&["apply", cfg.to_str().unwrap(), "--pool", "2"], &[]);
-    assert!(
-        prime.status.success(),
-        "priming run must succeed:\n{}",
-        String::from_utf8_lossy(&prime.stderr)
-    );
+    prime_split_history(&cfg, &[], rig.export_name(), "pool_split_nullable_small");
 
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (NULL, 'n1', 'n1'), (NULL, 'n2', 'n2')"
