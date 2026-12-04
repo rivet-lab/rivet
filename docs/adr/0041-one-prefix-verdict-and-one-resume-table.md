@@ -1,6 +1,6 @@
 # ADR-0041: One Verdict for What a Destination Prefix Holds, and One `--resume` Table
 
-- **Status:** Proposed. Design only: no code changes with this ADR, and none start before the owner accepts it.
+- **Status:** Proposed. Open decisions 1 to 5 decided by the owner on 2026-12-04 as recommended (see that section). Design only: no code changes with this ADR.
 - **Date:** 2026-12-04
 - **Context:** Several commands answer "what is already at this destination prefix, and what may `--resume` do about it?", each from its own evidence. They disagree, and where the evidence is thin the answer is exit 0 over rows that were never delivered (#1342, #1359). The code below was read at `aacbf36` (`main`); nothing here was run by the author of this ADR unless a line says so.
 
@@ -97,7 +97,7 @@ Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is
 | `Untracked` | Run + warning (today's rerun warning) | Run, quarantine untracked | Refuse (R1) | Run + warning | Run + warning | Run + warning |
 | `Partial` | Run (nothing to continue from) | Continue | Refuse (R1) | Continue the interrupted run | Continue from the checkpoint | Continue |
 | `Complete` | Skip | Refuse `DEST_ALREADY_COMPLETE` unless `--force` | Refuse (R1) | Delta | Delta | Skip |
-| `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | decided in Open decision 2 | n/a (CDC parts are consumer-owned, see Open decision 2) | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
+| `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Refuse `DEST_COMMITTED_PART_GONE` for a part the current `manifest.json` names; parts of earlier runs are not checked (owner decision 2) | n/a (CDC parts are consumer-owned, as earlier runs' parts in owner decision 2) | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
 | `Lost` | Refuse `VERIFY_DELIVERY_ABSENT` | same | Refuse (R1) | same | same | same |
 | `Foreign` | Refuse (existing manifest-owner code) | same | same | same | same | same |
 | `Unreadable` | Refuse `DEST_PREFIX_UNLISTABLE` | same | same | same | same | same |
@@ -105,7 +105,7 @@ Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is
 
 Rules that make the table total:
 
-- **R1 - `--resume` without a checkpoint is refused, everywhere.** A run that cannot resume has nothing for the flag to do; accepting it (keyset: exit 0 plus WARN) reads as success. The refusal is the existing `RIVET_CLI_OPTION_UNSUPPORTED` and names `chunk_checkpoint` (or `keyset_incremental`) and the plain command. (Owner recommendation, Open decision 1.)
+- **R1 - `--resume` without a checkpoint is refused, everywhere.** A run that cannot resume has nothing for the flag to do; accepting it (keyset: exit 0 plus WARN) reads as success. The refusal is the existing `RIVET_CLI_OPTION_UNSUPPORTED`. It names both ways out: run without `--resume` (a full pass), or enable `chunk_checkpoint` (or `keyset_incremental`) so that a later run can resume. Example: `export 'orders': --resume has nothing to continue: this export keeps no checkpoint. Run \`rivet run -c <cfg> --export orders\` without --resume for a full pass, or set chunk_checkpoint: true so a later run can resume.` (Owner decision 1.)
 - **R2 - One run, one verdict.** The verdict is computed once per export per run, before the first write, and passed down. The runner does not re-list for the gate.
 - **R3 - `Skip` is a verdict, not a marker.** `needs_run` and `split::skip_completed` skip an export or unit only on `Complete`; `_SUCCESS` or a manifest copy alone is never enough (this is the principle of #1347, stated once).
 - **R4 - A refusal names its evidence.** Verdict, the parts and ranges that decided it, and a remedy that exists in the CLI tree (ADR-0040 I4).
@@ -113,7 +113,7 @@ Rules that make the table total:
 - **R6 - A refusal never calls a prefix "complete" unless the verdict is `Complete`.** The behaviour matrix counts 56 refusals that say "complete" over a prefix with rows missing; their text is generated from the verdict name.
 - **R7 - `apply <plan-file> --resume`** keeps ignoring the flag (sealed plan); the log line stays.
 
-`validate` is not a `--resume` entry, but it reads the prefix. It calls the same function and reports the same verdict. `Absent` and `Untracked` stay `legacy_run`, exit 0 (compatibility with pre-manifest prefixes, `docs/reference/cli.md`); `CompleteGone`, `Foreign` and `Lost` fail as they do today. One case is open: a run killed after its first part leaves parts and no manifest, which `validate --depth full` passes today as `legacy_run`, exit 0 (pinned by a test in `validate_cmd.rs`, documented in `cli.md`). The verdict calls it `Partial` when the state records the run; whether `validate` then fails is Open decision 5. A change to the table reaches `validate` by construction, because the check is one code path.
+`validate` is not a `--resume` entry, but it reads the prefix. It calls the same function and reports the same verdict. `Absent` and `Untracked` stay `legacy_run`, exit 0 (compatibility with pre-manifest prefixes, `docs/reference/cli.md`); `CompleteGone`, `Foreign` and `Lost` fail as they do today. One case changes (owner decision 5): a run killed after its first part leaves parts and no manifest, which `validate --depth full` passes today as `legacy_run`, exit 0 (pinned by a test in `validate_cmd.rs`, documented in `cli.md`). The verdict calls it `Partial` when the state records the run, and `validate` then fails, naming the run and the command that finishes it. A change to the table reaches `validate` by construction, because the check is one code path.
 
 ### D3 - Tests are generated from the table
 
@@ -129,22 +129,24 @@ Each step is one PR, with the defect RED on `main` first.
 
 ---
 
-## Open decisions for the owner
+## Owner decisions (2026-12-04)
 
-| # | Question | Recommendation |
+All five were decided as recommended.
+
+| # | Question | Decision |
 |---|---|---|
 | 1 | `--resume` with no checkpoint: today range refuses (exit 1) and keyset exits 0 with a WARN. | **Refuse everywhere (R1).** It removes the 9 undecided matrix cells and the one place `--resume` can look like success. Behaviour change for a keyset user who passes `--resume` out of habit: they get a refusal naming the plain command. |
 | 2 | Class C (and CDC parts): is a removed delivered part a refusal? #1347 says no ("those files belong to the consumer, and `manifest.json` names only the last run"); #1359 and the matrix say rows are lost. | **Check the parts the current `manifest.json` names (the last run), refuse `CompleteGone`; do not look at earlier runs' parts.** The cursor has moved past those rows, so a missing part of the last run is lost data; parts of older runs may be legitimately consumed (loaded, then deleted) and stay unchecked. This leaves part of #1359 open (an older run's removed part), by decision, to be said in its comment. |
 | 3 | `Unreadable` prefix: today chunked goes on with state only (logged "not fatal"). | **Refuse** (`DEST_PREFIX_UNLISTABLE`), as split does. A resume that cannot see the destination is how a resume silently gaps. Behaviour change: a flaky listing now fails the run instead of resuming on state. |
 | 4 | Order against open PR #1347, which fixes the same seams instance by instance; its own shape (removed-part guard only, or build id plus state v40, or nothing) is still your choice there. | If #1347 goes ahead as the removed-part guard: **land the seam first and rebase #1347 onto it** (its tests become table cells). If #1347 lands first, the seam replaces its three call sites. The first avoids two rewrites of `needs_run`; the second ships the fix sooner. I recommend the first. |
-| 5 | A run killed after its first part: `validate --depth full` exits 0 as `legacy_run`. | **Refuse** when the state records the run (`Partial`): the parts are not a dataset. A prefix the state knows nothing about stays `legacy_run`, exit 0. Behaviour change for `validate`, with a `changelog.d` fragment. |
+| 5 | A run killed after its first part: `validate --depth full` exits 0 as `legacy_run`. | **Refuse** when the state records the run (`Partial`): the parts are not a dataset. A prefix the state knows nothing about stays `legacy_run`, exit 0. The refusal names the run and the command that finishes it (R4), for example `the run '<run_id>' stopped after 1 part; run \`rivet run -c <cfg> --export <name>\` again (with --resume when the export keeps a checkpoint)`. `validate` itself never re-runs: it writes nothing. Behaviour change for `validate`, with a `changelog.d` fragment. |
 
 ---
 
 ## Compatibility and rollback
 
 - **State and config:** no schema change, no new key. A state database or config of the previous release runs unchanged; an older binary reads what a newer one wrote, because nothing persisted is added by this ADR. (#1347's schema v40 `split_apply` is its own change and is independent of the seam.)
-- **Exit codes:** every refusal uses an existing code (`DEST_ALREADY_COMPLETE`, `DEST_COMMITTED_PART_GONE`, `DEST_PREFIX_UNLISTABLE`, `CLI_OPTION_UNSUPPORTED`). New situations that now refuse (Open decisions 1, 2, 3 and 5) were exit 0 or "not fatal" before; each needs a `changelog.d` fragment with its remedy.
+- **Exit codes:** every refusal uses an existing code (`DEST_ALREADY_COMPLETE`, `DEST_COMMITTED_PART_GONE`, `DEST_PREFIX_UNLISTABLE`, `CLI_OPTION_UNSUPPORTED`). New situations that now refuse (owner decisions 1, 2, 3 and 5) were exit 0 or "not fatal" before; each needs a `changelog.d` fragment with its remedy.
 - **Rollback:** revert the PR; no data written by the seam needs undoing.
 - **Out of scope:** re-extracting a removed range (#1364 item 2), `rivet load` and `compact` restarts, any CDC checkpoint format.
 
@@ -152,7 +154,7 @@ Each step is one PR, with the defect RED on `main` first.
 
 - **Fix each entry point where it is (the #1347 shape).** Closes the instance, and the matrix already shows the class returning: eight places decide and each fix touches one.
 - **Make `_SUCCESS` carry the verdict** (write part checks into the marker). A marker is written once and read later; a removal happens after it, so it cannot say a part is still there.
-- **Always verify every part of every run in the state `file_log`.** Ruled out by Open decision 2: consumers delete delivered files by design.
+- **Always verify every part of every run in the state `file_log`.** Ruled out by owner decision 2: consumers delete delivered files by design.
 
 ## Not verified (command to check)
 
