@@ -26,7 +26,7 @@ import yaml
 
 from dev.pytools import evidence
 from dev.release_oracle import stand_health
-from dev.release_oracle.core import Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, self_skipped
+from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, self_skipped
 from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env
 from dev.seeded import run_record
 from dev.seeded.patch_seeds import PATCH_SEEDS
@@ -644,6 +644,15 @@ def grade_seeds(led: Ledger, live: list[Row], control: dict[str, str], control_s
     return verdicts
 
 
+def control_line(led: Ledger, label: str, cell: str, verdict: str, skipped: dict[str, str]) -> None:
+    """One control cell's line: green on PASS, a named skip on a self-skip `SKIP_ALLOWED` lists, red otherwise."""
+    keys = [k for k in skipped if k.split("::")[-1] == cell.removeprefix(LIB)]
+    if verdict == "SKIP" and keys and all(k in SKIP_ALLOWED for k in keys):
+        led.skip(f"{label} {cell}: SKIP, listed in SKIP_ALLOWED: {SKIP_ALLOWED[keys[0]]}")
+    else:
+        (led.ok if verdict == "PASS" else led.bad)(f"{label} {cell}: {verdict}")
+
+
 def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], cargo: Cargo, logs: Path,
                    book: stand_health.Book | None = None) -> dict[Row, Verdict]:
     """Grade each switched seed on ONE `seeded` build of the clean tree: its own control with RIVET_SEED unset, then its cells with RIVET_SEED=<switch>."""
@@ -659,7 +668,7 @@ def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], 
     control_stand = stand_health.judge("", since)
     skips = {**control_skips, **cargo.skipped}
     for c, v in control.items():
-        (led.ok if v == "PASS" else led.bad)(f"switched control {c}: {v}")
+        control_line(led, "switched control", c, v, skips)
     out: dict[Row, Verdict] = {}
     for switch in sorted({r.switch for r in live}):
         group = [r for r in live if r.switch == switch]
@@ -724,7 +733,7 @@ def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: b
             control_stand = stand_health.judge("", since)
             control_skips = dict(cargo.skipped)
             for c, v in control.items():
-                (led.ok if v == "PASS" else led.bad)(f"control {c}: {v}")
+                control_line(led, "control", c, v, control_skips)
 
     verdicts.update(grade_seeds(led, live, control, control_skips, workers, logs, control_stand=control_stand))
 
@@ -923,6 +932,7 @@ def patch_form_self_test() -> None:
 def self_test() -> int:
     """Manifest parsing and the CAUGHT / MISSED / STALE / BROKEN / NO-CONTROL logic, on fakes."""
     import tempfile
+    from unittest import mock
 
     with tempfile.TemporaryDirectory() as d:
         pd = Path(d)
@@ -1071,6 +1081,12 @@ def self_test() -> int:
                "      - COUNT(*): source 10, delivered 6\n\n"
                "    thread 'live_a::t4' panicked at tests/x.rs:2:2:\n    Connection reset by peer (os error 104)\n\n"
                "    thread 'live_a::t5' panicked at tests/x.rs:3:3:\n    assertion `left == right` failed\n")
+    spoke = Ledger(colour=False)
+    spoke._buf = []
+    with mock.patch.dict(SKIP_ALLOWED, {"live_a::listed": "why"}):
+        for cell, verdict in (("listed", "SKIP"), ("other", "SKIP"), ("listed", "FAIL"), ("lib:ok", "PASS")):
+            control_line(spoke, "control", cell, verdict, {"live_a::listed": "r", "live_a::other": "r"})
+    assert [line.split()[0] for line in spoke._buf] == ["⊘", "✗", "✗", "✓"], spoke._buf
     cells = ("t1", "t2", "t3", "t4", "t5")
     assert cell_outcomes(crashed, {}, cells) == {"t1": STAND, "t2": STAND, "t3": "FAIL", "t4": "FAIL", "t5": "FAIL"}, \
         "a red whose panic is the oracle's own crash graded nothing, a disagreement or a product io error is a verdict"

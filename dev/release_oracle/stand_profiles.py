@@ -47,9 +47,10 @@ def is_up(url: str) -> bool:
 
 
 def profile_flag(name: str, spec: dict) -> list[str]:
-    """The `--profile` argument of a gate profile (none for a service of the default set)."""
+    """The `docker compose` flags of a gate profile: `-p`/`-f` for another compose file, `--profile` unless the service is in the default set."""
+    elsewhere = ["-p", spec["project"], "-f", spec["file"]] if spec.get("file") else []
     profile = spec.get("profile", name)
-    return ["--profile", profile] if profile else []
+    return elsewhere + (["--profile", profile] if profile else [])
 
 
 def missing_sources(mounts_json: str) -> list[str]:
@@ -57,14 +58,14 @@ def missing_sources(mounts_json: str) -> list[str]:
     return [m["Source"] for m in (json.loads(mounts_json or "null") or []) if m.get("Type") == "bind" and not os.path.exists(m["Source"])]
 
 
-def drifted_files(mounts_json: str, checkout: str, read: Callable[[str], str | None]) -> list[str]:
+def drifted_files(mounts_json: str, checkout: str, read: Callable[[str], str | None], project_dir: Path = ROOT) -> list[str]:
     """The config files a container started from `checkout` reads in another text than this checkout holds."""
     out = []
     for m in json.loads(mounts_json or "null") or []:
         if m.get("Type") != "bind" or not checkout or not m["Source"].startswith(checkout + "/"):
             continue
         rel = m["Source"][len(checkout) + 1:]
-        if (ROOT / rel).is_file() and read(m["Destination"]) != (ROOT / rel).read_text():
+        if (project_dir / rel).is_file() and read(m["Destination"]) != (project_dir / rel).read_text():
             out.append(f"{rel} read in the container differs from this checkout")
     return out
 
@@ -84,7 +85,8 @@ def stale_mounts(name: str, spec: dict) -> list[str]:
             mounts = run(["docker", "inspect", "--format", "{{json .Mounts}}", cid], timeout=60).out
             checkout = run(["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.project.working_dir"}}', cid], timeout=60).out.strip()
             stale += [f"{svc}: source gone: {src}" for src in missing_sources(mounts)]
-            stale += [f"{svc}: {why}" for why in drifted_files(mounts, checkout, lambda path: container_file(cid, path))]
+            project_dir = (ROOT / spec.get("file", "docker-compose.yaml")).parent
+            stale += [f"{svc}: {why}" for why in drifted_files(mounts, checkout, lambda path: container_file(cid, path), project_dir)]
     return stale
 
 
@@ -338,6 +340,8 @@ def self_test() -> None:
     assert seen == [seed_args(seeded["c"])] and seen[0][:3] == ["exec", "-T", "sc"] and seen[0][-1] == "SELECT 1", seen
     assert bring_up(seeded, up=is_it_up, compose=lambda args: False, mounts=healthy) == {"c": "its seed statement failed"}
     assert registry.gate_profiles()["governor"]["seed_sql"] == "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
+    assert profile_flag("pg18-batch", registry.gate_profiles()["pg18-batch"]) == \
+        ["-p", "stand", "-f", "dev/stand/docker-compose.yaml", "--profile", "batch"], "pg18-batch is the `stand` project's service, not the gate's"
     calls.clear()
     state.update(a=True, b=True, c=True)
     gone = {"c": ["sc: source gone: /deleted/worktree/dev/x.xml"]}
@@ -358,10 +362,17 @@ def self_test() -> None:
     for old in (here.replace("<access_management>1</access_management>", ""), None):
         assert drifted_files(held, "/other/checkout", lambda path: old) == [f"{xml} read in the container differs from this checkout"], \
             "a container reading an older or unreadable config is stale"
+    stand = ROOT / "dev/stand"
+    seed = "seeds/common/postgres.sql"
+    replies = {"compose": "cid\n", "{{json .Mounts}}": json.dumps([{"Type": "bind", "Source": f"{stand}/{seed}", "Destination": "/s.sql"}]),
+               "exec": (stand / seed).read_text()}
+    docker = lambda args, **kw: Proc(args, 0, replies.get(args[1], replies.get(args[3], f"{stand}\n")), "")  # noqa: E731
+    with mock.patch.dict(globals(), {"run": docker}):
+        assert stale_mounts("pg18-batch", registry.gate_profiles()["pg18-batch"]) == [], "a mount is read against its compose file's directory"
     assert set(registry.gate_profiles()) >= {"shard", "tz", "mysql-stmt", "clickhouse", "governor", "minio", "fake-gcs", "azurite", "mongo-auth"}, \
         "the gate must start shard, tz, mysql-stmt, clickhouse, governor, mongo-auth and the three object stores"
-    compose_file = yaml.safe_load((ROOT / "docker-compose.yaml").read_text())["services"]
     for name, p in registry.gate_profiles().items():
+        compose_file = yaml.safe_load((ROOT / p.get("file", "docker-compose.yaml")).read_text())["services"]
         for svc in p["services"]:
             assert p.get("profile", name) in (compose_file[svc].get("profiles") or [""]), f"gate profile {name}: compose service {svc} is not in it"
     owned = {(p.get("profile", n), s) for n, p in registry.gate_profiles().items() for s in p["services"]}
