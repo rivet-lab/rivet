@@ -723,7 +723,6 @@ impl PgChangeStream {
             )?;
         }
         let relations = super::relation_identity::resolve(&mut client, configured_tables)?;
-        crate::test_hook::maybe_pause_at("pg_cdc_after_relations_read");
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
