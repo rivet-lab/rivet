@@ -420,6 +420,8 @@ mod live_single_abort;
 #[path = "live/soak_spill.rs"]
 mod soak_spill;
 
+#[path = "live/live_load_unit_upgrade.rs"]
+mod live_load_unit_upgrade;
 #[path = "live/live_session_state.rs"]
 mod live_session_state;
 #[path = "live/live_state_backend.rs"]

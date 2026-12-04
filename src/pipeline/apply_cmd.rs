@@ -236,6 +236,23 @@ pub fn run_apply_command(
         .as_deref()
         .and_then(|p| crate::config::Config::load(p).ok());
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
+    if let Some(config) = &config
+        && let Some(export) = config
+            .exports
+            .iter()
+            .find(|e| e.name == artifact.export_name)
+    {
+        super::load_spec::refuse_recorded_microseconds(
+            config,
+            export,
+            &state,
+            std::path::Path::new(plan_file)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".")),
+            None,
+            &plan.column_overrides,
+        )?;
+    }
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,
         &state,

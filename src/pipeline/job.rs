@@ -1448,6 +1448,20 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
+        super::load_spec::refuse_recorded_microseconds(
+            config,
+            export,
+            state,
+            config_dir,
+            opts.params,
+            &overrides,
+        )
+    }) {
+        let summary = synthetic_failed_summary(&export.name, &e);
+        crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+        return (Err(e), summary);
+    }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
     if result.is_ok() {
