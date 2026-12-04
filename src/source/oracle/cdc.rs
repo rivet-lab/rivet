@@ -1571,7 +1571,11 @@ impl OracleChangeStream {
                 self.from,
             )
         {
-            with_identity(&self.frontier.position(), &self.identity).save(&self.checkpoint)?;
+            with_objects(
+                &with_identity(&self.frontier.position(), &self.identity),
+                &self.tables,
+            )
+            .save(&self.checkpoint)?;
             self.from = self.frontier;
         }
         Ok(())
