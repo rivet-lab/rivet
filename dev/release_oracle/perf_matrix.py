@@ -46,8 +46,6 @@ _BATCH_MONGO = Gap("Mongo is graded in the off-happy-path full pair only; keyset
                    "a Mongo batch cell set is added (0.34.1)")
 _CONNS_BATCH = Gap("the batch connection cells seed through upgrade._seed, which has no Mongo arm and no Oracle int-key chunk cell",
                    "the batch connection cell seeds and inits both engines (0.34.1)")
-_CDC_ORACLE = Gap("the Oracle CDC stream has no harness-side read counter, so a drain cannot be graded against the previous release",
-                  "the V$SQL counter and the Oracle CDC probe land (0.34.1)")
 _HARM_ORACLE = Gap("the harm fixture (harm_probe) has no Oracle seed, so one export cannot be graded against the previous release",
                    "_harm_seed gains the Oracle arm and the cell runs (0.34.1)")
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
@@ -55,11 +53,11 @@ _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it re
 PERF_MATRIX: dict[str, dict[str, Cell]] = {
     "batch": {"postgres": None, "mysql": None, "mssql": None, "oracle": _BATCH_ORACLE, "mongo": _BATCH_MONGO},
     "batch-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": _CONNS_BATCH, "mongo": _CONNS_BATCH},
-    "cdc": {"postgres": None, "mysql": None, "mssql": None, "oracle": _CDC_ORACLE, "mongo": None},
+    "cdc": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "cdc-spill": {"postgres": None, "mysql": None, "mssql": None, "oracle": _NO_BUFFER, "mongo": _NO_BUFFER},
-    "cdc-resume": {"postgres": None, "mysql": None, "mssql": None, "oracle": _CDC_ORACLE, "mongo": None},
-    "cdc-snapshot": {"postgres": None, "mysql": None, "mssql": None, "oracle": _CDC_ORACLE, "mongo": None},
-    "cdc-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": _CDC_ORACLE, "mongo": None},
+    "cdc-resume": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
+    "cdc-snapshot": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
+    "cdc-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
     "harm": {"postgres": None, "mysql": None, "mssql": None, "oracle": _HARM_ORACLE, "mongo": None},
 }
 

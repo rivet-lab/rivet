@@ -87,7 +87,7 @@ MIB = 1024 * 1024
 # What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
-    "postgres": 2, "mysql": 2, "mssql": 2, "mongo": 6,
+    "postgres": 2, "mysql": 2, "mssql": 2, "mongo": 6, "oracle": 2,
 }  # ratchet-pin: end
 
 
