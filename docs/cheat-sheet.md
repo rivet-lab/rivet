@@ -440,7 +440,7 @@ rivet run -c rivet.yaml --reconcile     # + source COUNT(*) == exported rows (a 
 ```yaml
 exports:
   - name: {{NAME}}
-    verify: content          # size (default) | content: require MD5 match per part (no download)
+    verify: content          # size (default) | content: require MD5 match per part (GCS / Azure; --validate refuses it on local and S3)
     on_schema_drift: fail    # warn (default) | continue | fail (exit 4)
     quality:
       row_count_min: 1000

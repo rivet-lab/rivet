@@ -574,7 +574,7 @@ fn continued_after(engine: SqlEngine, argv: &[&str], sabotage: impl FnOnce(&Rig)
     continued_after_with(engine, &[], argv, sabotage);
 }
 
-/// [`continued_after`] with `extra` settings beside the range checkpoint; under `verify: content` the local destination cannot pass `validate` (no checksum, docs/reference/config.md), so the oracle and the declared ids grade it.
+/// [`continued_after`] with `extra` settings beside the range checkpoint; under `verify: content` `validate` is refused on the local destination, so the oracle and the declared ids grade it.
 fn continued_after_with(
     engine: SqlEngine,
     extra: &[&str],

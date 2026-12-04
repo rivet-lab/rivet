@@ -65,6 +65,8 @@ pub struct RunSummary {
     pub chunks_precomputed: bool,
     /// True once this run entered `run_export` — the shared batch-runner dispatch choke point, which always has a `StateStore`.
     pub state_backed: bool,
+    /// Whether no `--validate` of this export could meet its `verify:` mode on its destination.
+    pub content_unmeetable: bool,
     pub validated: Option<bool>,
     pub schema_changed: Option<bool>,
     pub quality_passed: Option<bool>,
@@ -212,6 +214,7 @@ impl RunSummary {
             resumed: false,
             chunks_precomputed: false,
             state_backed: false,
+            content_unmeetable: plan.verify.unmeetable_on(plan.destination.destination_type),
             validated: None,
             schema_changed: None,
             quality_passed: None,
@@ -280,6 +283,7 @@ impl RunSummary {
             resumed: false,
             chunks_precomputed: false,
             state_backed: false,
+            content_unmeetable: false,
             validated: None,
             schema_changed: None,
             quality_passed: None,
@@ -646,11 +650,12 @@ impl RunSummary {
             && self.validated.is_none()
             && self.reconciled.is_none()
         {
-            rows.push((
-                "verify",
+            let nudge = if self.content_unmeetable {
+                "not run — `rivet validate --depth light` (manifest); `verify: content` cannot be met here, set `verify: size` for `--validate` / `--reconcile`"
+            } else {
                 "not run — add `--reconcile` (count vs source) or `rivet validate` (re-read outputs)"
-                    .into(),
-            ));
+            };
+            rows.push(("verify", nudge.into()));
         }
         rows
     }
