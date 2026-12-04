@@ -1393,7 +1393,7 @@ mod tests {
         assert!(hard.is_empty(), "{hard:?}");
         for r in &results {
             let v = &r.verification;
-            assert!(verdict_fails_exit(v), "{}: {v:?}", r.name);
+            assert!(v.fails_the_exit(), "{}: {v:?}", r.name);
             assert!(!v.has_verified_wrong_failure(), "{}: {v:?}", r.name);
             assert!(
                 v.failures
