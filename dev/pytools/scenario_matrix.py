@@ -283,7 +283,7 @@ def sql_literal(s: str) -> str:
 
 
 class Source:
-    """The second client for one engine's source, as DuckDB relations; attached directly for postgres and mysql."""
+    """The second client for one engine's source, as DuckDB tables; DuckDB attaches postgres and mysql."""
 
     add_column_sql = "ALTER TABLE {t} ADD COLUMN extra_col integer DEFAULT 7"
     drop_sql = "DROP TABLE IF EXISTS {t}"
@@ -308,8 +308,9 @@ class Source:
         self.con.execute(f"CALL {clear}()")
 
     def relation(self, table: str) -> str:
-        """Return the DuckDB relation that reads the source table now."""
-        return f"src.{table}"
+        """Copy the source table's current rows into DuckDB and return that table."""
+        self.con.execute(f"CREATE OR REPLACE TABLE source_rows AS SELECT * FROM src.{table}")
+        return "source_rows"
 
     def close(self) -> None:
         """Close the DuckDB session."""
@@ -352,9 +353,9 @@ class OracleSource(Source):
         arrow = pa.table([pa.array([int(v) if t == pa.int64() and v is not None else v for v in col], t)
                           for col, t in zip(cols, types)], names=names)
         self.con.register("ora_rows", arrow)
-        self.con.execute("CREATE OR REPLACE TABLE ora_source AS SELECT * FROM ora_rows")
+        self.con.execute("CREATE OR REPLACE TABLE source_rows AS SELECT * FROM ora_rows")
         self.con.unregister("ora_rows")
-        return "ora_source"
+        return "source_rows"
 
     def close(self) -> None:
         """Close both sessions."""
