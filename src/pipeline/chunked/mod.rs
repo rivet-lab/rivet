@@ -1613,6 +1613,29 @@ mod incomplete_run_tests {
         }
     }
 
+    /// Settling after a re-claim counts the chunk still pending, lists every task, and keeps only the failures no completion made good.
+    #[test]
+    fn settling_after_a_reclaim_drops_only_the_failure_it_made_good() {
+        let s = crate::state::StateStore::open_in_memory().unwrap();
+        s.create_chunk_run("run_1", "orders", "h", 3).unwrap();
+        s.insert_chunk_tasks("run_1", &[(0, 9), (10, 19)]).unwrap();
+        s.claim_next_chunk_task("run_1").unwrap();
+        s.fail_chunk_task("run_1", 0, "connection closed", true)
+            .unwrap();
+        s.claim_next_chunk_task("run_1").unwrap();
+        s.complete_chunk_task("run_1", 0, 10, Some("f.parquet"))
+            .unwrap();
+        let failures = vec![
+            ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
+            ("chunk 1".to_string(), anyhow::anyhow!("never reached")),
+        ];
+        let (pending, tasks, kept) =
+            super::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
+        assert_eq!((pending, tasks.len()), (1, 2));
+        let kept: Vec<String> = kept.into_iter().map(|(label, _)| label).collect();
+        assert_eq!(kept, ["chunk 1"]);
+    }
+
     /// A failure of a chunk the settled tasks show completed is dropped; one of a chunk still failed, and a state failure of a completed chunk, stay.
     #[test]
     fn only_the_failure_of_a_chunk_completed_later_is_dropped() {
