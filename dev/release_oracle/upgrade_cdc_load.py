@@ -48,6 +48,7 @@ class Src:
     init_args: tuple[str, ...] = ("--tls", "disable")
     bq_id = "id"
     bq_v = "CAST(v AS BIGINT)"
+    bq_epoch_this = ""
     bq_epoch = "epoch(created_at)"
     tz_note = ""
 
@@ -182,6 +183,7 @@ class Postgres(Src):
 
 
 class MSSQL(Src):
+    bq_epoch_this = "created_at // 1000000000"
     CT_OP = {"ins": "insert", "set_v": "update", "set_ts": "update", "neg": "update", "del": "delete"}
     ts_type = "DATETIMEOFFSET"
     anchor_first = True
@@ -438,6 +440,7 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
     # 0.30.0's init writes no baseline for a per-table stream; this tree's always does.
     anchor_first = CDC_LOAD_ENGINES[engine][0].anchor_first and not init_this
     src = CDC_LOAD_ENGINES[engine][0](url, tz, tag)
+    src.bq_epoch = (init_this and src.bq_epoch_this) or src.bq_epoch
     tables = [src.name(k) for k in range(CDC_TABLES)]
     dset = bq_tmp(f"upgcdc_{tag}")
     pfx = f"upgrade-cdc/{tag}"

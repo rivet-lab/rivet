@@ -1530,6 +1530,23 @@ fn command_beside(engine: SqlEngine, tag: &str, command: &[&str]) {
     recovers(&rig, &[]);
 }
 
+/// `rivet repair --execute` beside a live checkpointed run held mid-export: refused by the run's lease; the run delivers or refuses by code; a run then delivers the source.
+fn repair_beside_a_live_run(engine: SqlEngine) {
+    let (table, rig, _guard) = live(engine, "sab_repair", Shape::RangeCheckpoint);
+    let argv = ["repair", "--export", table.as_str(), "--execute"];
+    let met = rig.beside_a_held_run(Rig::has_a_part, |r| r.cli(&argv));
+    let what = "`rivet repair --execute` beside a live run";
+    rig.delivered_or_failed_loudly(what, &met.acted);
+    let said = String::from_utf8_lossy(&met.acted.stderr);
+    assert!(
+        said.contains("RIVET_STATE_RUN_IN_PROGRESS"),
+        "{what} was not refused by the run's lease (exit {:?})\n{said}",
+        met.acted.status.code()
+    );
+    rig.delivered_or_refused("the live run a command met", &met.run);
+    recovers(&rig, &[]);
+}
+
 // kill_*: the process killed at a named point of each runner
 
 /// Crash `rig`'s run at `point` (a fault hook of src/test_hook.rs: a panic, or a hard exit of a parallel worker).
@@ -4446,31 +4463,19 @@ fn reconcile_beside_a_live_run_delivers_or_fails_loudly_oracle() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn repair_beside_a_live_run_delivers_or_fails_loudly_postgres() {
-    command_beside(
-        SqlEngine::Pg,
-        "sab_repair",
-        &["repair", "--export", "{export}", "--execute"],
-    );
+    repair_beside_a_live_run(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn repair_beside_a_live_run_delivers_or_fails_loudly_mysql() {
-    command_beside(
-        SqlEngine::Mysql,
-        "sab_repair",
-        &["repair", "--export", "{export}", "--execute"],
-    );
+    repair_beside_a_live_run(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn repair_beside_a_live_run_delivers_or_fails_loudly_mssql() {
-    command_beside(
-        SqlEngine::Mssql,
-        "sab_repair",
-        &["repair", "--export", "{export}", "--execute"],
-    );
+    repair_beside_a_live_run(SqlEngine::Mssql);
 }
 
 #[test]
