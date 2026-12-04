@@ -626,6 +626,22 @@ mod tests {
         }
     }
 
+    /// A split whose plan cannot read the giant's source fails with that error rather than realizing no split.
+    #[test]
+    fn a_split_whose_plan_cannot_read_the_source_fails() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        let (url, _queries) = recording_server();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: {url}\nexports:\n\
+             \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+             \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
+        ))
+        .unwrap();
+        let split = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2);
+        assert!(split.is_err(), "{split:?}");
+    }
+
     #[test]
     fn a_split_unit_resumes_only_with_a_checkpoint_and_a_plain_export_keeps_the_flag() {
         let state = StateStore::open_in_memory().unwrap();
