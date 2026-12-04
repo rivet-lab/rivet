@@ -142,26 +142,69 @@ fn recorded_microseconds(
     Ok(recorded)
 }
 
-/// Passes `why` the config does not load unless SQL Server recorded units of the export would go unchecked, then refuses with it.
+/// Passes `why` the config does not load unless a recorded unit of a table that keeps it is now delivered at nanoseconds.
 pub(crate) fn refuse_unchecked_microseconds(
     source: &SourceConfig,
     export_name: &str,
     state: &StateStore,
     overrides: &ColumnOverrides,
+    config_path: &str,
+    probe: impl FnOnce() -> Result<Vec<TypeMapping>>,
     why: anyhow::Error,
 ) -> Result<()> {
     if source.source_type != SourceType::Mssql {
         return Ok(());
     }
     let recorded = recorded_microseconds(source, export_name, vec![None], state, overrides)?;
-    if recorded.is_empty() {
+    let written = std::fs::read_to_string(config_path).unwrap_or_default();
+    let unset = crate::config::unset_vars(&written);
+    if recorded.is_empty() || feeds_no_kept_table(&written, &unset, export_name) {
         return Ok(());
     }
-    let named: Vec<String> = recorded.iter().map(|c| format!("`{}`", c.key())).collect();
-    Err(why.context(format!(
-        "apply: export '{export_name}' has columns recorded for the warehouse at microseconds ({}), which can only be checked against the plan's config, and it does not load. Set each `${{...}}` variable it names as an environment variable for `rivet apply`, or use `rivet run -c <config> --param name=value`. Nothing was written",
-        named.join(", ")
-    )))
+    let mappings = probe()?;
+    let changed: Vec<String> = recorded
+        .iter()
+        .filter(|r| delivered_at_nanoseconds(r, None, &mappings))
+        .map(|r| format!("`{}`", r.key()))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let head = format!(
+        "apply: export '{export_name}' now delivers at nanoseconds {}, recorded for the warehouse at microseconds, and the plan's config {config_path} does not load, so its load cannot be checked",
+        changed.join(", ")
+    );
+    Err(unloadable(head, &unset, why))
+}
+
+/// The refusal under a config that does not load: set its unset variables, or else repair it.
+fn unloadable(head: String, unset: &[String], why: anyhow::Error) -> anyhow::Error {
+    if unset.is_empty() {
+        return why.context(format!(
+            "{head}. Repair or restore that file and apply again. Nothing was written"
+        ));
+    }
+    let named: Vec<String> = unset.iter().map(|n| format!("`{n}`")).collect();
+    crate::error::coded(
+        crate::error::codes::CONFIG_SECRET_UNSET,
+        format!(
+            "{head}. Set {} in the environment of `rivet apply` and apply again. Nothing was written",
+            named.join(", ")
+        ),
+    )
+}
+
+/// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps the column type.
+fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bool {
+    let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
+    crate::config::resolve_vars(written, Some(&stubs))
+        .and_then(|text| Config::from_yaml(&text))
+        .ok()
+        .and_then(|config| {
+            let export = config.exports.iter().find(|e| e.name == export_name)?;
+            Some(!warehouse_keeps_column_type(&config, export))
+        })
+        .unwrap_or(false)
 }
 
 /// The refusal naming the columns whose unit changed and the declaration that keeps the recorded one.
@@ -483,17 +526,36 @@ mod tests {
         run("    columns: { at: time }\n", TimeUnit::Microsecond).unwrap();
     }
 
-    /// A config that does not load is passed over only when no recorded SQL Server unit would go unchecked.
+    /// A config that does not load is passed over unless a recorded unit of a kept table is now delivered at nanoseconds.
     #[test]
-    fn an_unloadable_config_is_refused_only_over_recorded_sql_server_units() {
-        let outcome = |kind: &str, scheme: &str, recorded: TimeUnit, declared: &[&str]| {
+    fn an_unloadable_config_is_refused_only_over_changed_units_of_a_kept_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.yaml");
+        let path = path.to_str().unwrap();
+        let yaml = |load: &str| {
+            format!(
+                "source:\n  type: mssql\n  url: \"sqlserver://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: {{ type: gcs, bucket: b, prefix: \"${{fxns_unset_tag}}\" }}\n{load}"
+            )
+        };
+        let kept = yaml("load: { target: bigquery, project: p, dataset: d }\n");
+        let other = yaml(
+            "load: { target: snowflake, account: a, user: u, private_key_path: k, warehouse: w, database: d, schema: s, storage_integration: i }\n",
+        );
+        let us = TimeUnit::Microsecond;
+        let ns = TimeUnit::Nanosecond;
+        let outcome = |kind: &str, written: Option<&str>, recorded, now, declared: &[&str]| {
+            match written {
+                Some(text) => std::fs::write(path, text).unwrap(),
+                None => drop(std::fs::remove_file(path)),
+            }
             let source = Config::from_yaml(&format!(
-                "source:\n  type: {kind}\n  url: \"{scheme}://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: {{ type: local, path: p }}\n"
+                "source:\n  type: {kind}\n  url: \"{}://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: {{ type: local, path: p }}\n",
+                if kind == "mssql" { "sqlserver" } else { "postgresql" }
             ))
             .unwrap()
             .source;
             let state = StateStore::open_in_memory().unwrap();
-            let columns = [timestamp("at", recorded, false)];
+            let columns = [timestamp("at", recorded, false), timestamp("dt", us, false)];
             state
                 .record_load_spec("orders", None, &source.state_key(), &columns, None, "run-1")
                 .unwrap();
@@ -501,25 +563,57 @@ mod tests {
                 .iter()
                 .map(|c| (c.to_string(), RivetType::Date))
                 .collect();
-            let why =
-                crate::error::coded(crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT, "unset");
-            refuse_unchecked_microseconds(&source, "orders", &state, &overrides, why)
+            let delivered = |name: &str, unit| {
+                TypeMapping::from_source(
+                    &SourceColumn::simple(name, "datetime2", false),
+                    RivetType::Timestamp {
+                        unit,
+                        timezone: None,
+                    },
+                )
+            };
+            let probe = || Ok(vec![delivered("at", now), delivered("dt", us)]);
+            let why = crate::error::coded(crate::error::codes::CONFIG_FILE_UNREADABLE, "why");
+            refuse_unchecked_microseconds(&source, "orders", &state, &overrides, path, probe, why)
         };
-        let us = TimeUnit::Microsecond;
-        let err = outcome("mssql", "sqlserver", us, &[]).unwrap_err();
+        let head = format!(
+            "apply: export 'orders' now delivers at nanoseconds `at`, recorded for the warehouse at microseconds, and the plan's config {path} does not load, so its load cannot be checked"
+        );
+        let err = outcome("mssql", Some(&kept), us, ns, &[]).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
-            Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")
+            Some("RIVET_CONFIG_SECRET_UNSET")
         );
-        let text = format!("{err:#}");
-        assert!(
-            text.contains("recorded for the warehouse at microseconds (`at`)")
-                && text.contains("Set each `${...}` variable it names as an environment variable for `rivet apply`")
-                && text.ends_with("unset"),
-            "{text}"
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{head}. Set `fxns_unset_tag` in the environment of `rivet apply` and apply again. Nothing was written"
+            )
         );
-        outcome("postgres", "postgresql", us, &[]).unwrap();
-        outcome("mssql", "sqlserver", TimeUnit::Nanosecond, &[]).unwrap();
-        outcome("mssql", "sqlserver", us, &["at"]).unwrap();
+        for written in [None, Some("exports: [\n")] {
+            let err = outcome("mssql", written, us, ns, &[]).unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some("RIVET_CONFIG_FILE_UNREADABLE")
+            );
+            assert_eq!(
+                format!("{err:#}"),
+                format!(
+                    "{head}. Repair or restore that file and apply again. Nothing was written: why"
+                )
+            );
+        }
+        for (kind, written, recorded, now, declared) in [
+            ("mssql", Some(other.as_str()), us, ns, &[][..]),
+            ("mssql", Some(&yaml("")), us, ns, &[]),
+            ("mssql", Some(&kept), us, us, &[]),
+            ("mssql", None, us, us, &[]),
+            ("mssql", None, ns, ns, &[]),
+            ("mssql", None, us, ns, &["at"]),
+            ("postgres", None, us, ns, &[]),
+        ] {
+            outcome(kind, written, recorded, now, declared)
+                .unwrap_or_else(|e| panic!("{kind} {written:?} {recorded:?} {now:?}: {e:#}"));
+        }
     }
 }

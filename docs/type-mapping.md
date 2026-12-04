@@ -158,7 +158,9 @@ plain `timestamp` is microsecond with full date range. `time` is a microsecond
 time of day: over a SQL Server `time(7)` it drops the 100 ns digit on batch and
 on CDC and is graded `lossy`. `time_ns` is read over a column already delivered
 at nanoseconds and refused over a microsecond time column
-(`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`). An undeclared Oracle
+(`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`). A MySQL `TIME` takes neither `time` nor
+`time_ns` (the same code, batch and CDC): remove the override and it is delivered as
+`[-]hh:mm:ss.ffffff` text. An undeclared Oracle
 `TIMESTAMP(7..9)` column is delivered as nanosecond text (`YYYY-MM-DDTHH:MM:SS.fffffffff`, a trailing `Z` when zoned) in any year, on batch and on CDC, rather than truncated.
 
 A `timestamp` or `timestamp_tz` declared over a result column finer than a

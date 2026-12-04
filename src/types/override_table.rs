@@ -365,13 +365,15 @@ pub(crate) fn override_is_read(
         return false;
     }
     if s == Time
-        && src != tgt
-        && matches!(
-            tgt,
-            RivetType::Time {
-                unit: TimeUnit::Nanosecond
-            }
-        )
+        && t == Time
+        && (engine == Engine::Mysql
+            || src != tgt
+                && matches!(
+                    tgt,
+                    RivetType::Time {
+                        unit: TimeUnit::Nanosecond
+                    }
+                ))
     {
         return false;
     }
@@ -623,7 +625,15 @@ pub fn refusal_message(
     target: &RivetType,
 ) -> String {
     let spatial = engine == Engine::Mysql && native_class(native) == Native::Spatial;
+    let mysql_time = engine == Engine::Mysql
+        && matches!(
+            (detected, target),
+            (RivetType::Time { .. }, RivetType::Time { .. })
+        );
     let remedy = match target {
+        _ if mysql_time => "Remove the override: the column is delivered as \
+             `[-]hh:mm:ss.ffffff` text on batch and on CDC."
+            .to_string(),
         _ if spatial => {
             "Instead: declare `text` (the standard WKB as lowercase hex, the form an undeclared \
              column has) or `binary` (MySQL's internal bytes), or remove the override."
@@ -663,7 +673,9 @@ pub fn refusal_message(
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
     };
-    let consequence = if spatial {
+    let consequence = if mysql_time {
+        "and a MySQL TIME is a signed duration to 838:59:59 that no time of day holds"
+    } else if spatial {
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
     } else if matches!(target, RivetType::Json) && is_never_json_column(engine, native, detected) {
         "and its text is never JSON"
@@ -687,11 +699,32 @@ mod tests {
     fn time_ns_is_read_only_over_a_nanosecond_time() {
         let time = |unit| RivetType::Time { unit };
         let (us, ns) = (time(TimeUnit::Microsecond), time(TimeUnit::Nanosecond));
-        for engine in [Engine::Mssql, Engine::Postgres, Engine::Mysql] {
+        for engine in [Engine::Mssql, Engine::Postgres] {
             assert!(!override_is_read(engine, "time", &us, &ns), "{engine:?}");
             assert!(override_is_read(engine, "time", &us, &us), "{engine:?}");
             assert!(override_is_read(engine, "time", &ns, &ns), "{engine:?}");
             assert!(override_is_read(engine, "time", &ns, &us), "{engine:?}");
+        }
+    }
+
+    /// A MySQL TIME reads neither `time` nor `time_ns`, and the refusal says how it is delivered.
+    #[test]
+    fn a_mysql_time_reads_no_time_declaration() {
+        let time = |unit| RivetType::Time { unit };
+        let us = time(TimeUnit::Microsecond);
+        for target in [us.clone(), time(TimeUnit::Nanosecond)] {
+            assert!(!override_is_read(Engine::Mysql, "time", &us, &target));
+            assert_eq!(
+                refusal_message(Engine::Mysql, "c", "time", &us, &target),
+                format!(
+                    "column `c` is time (read as {}) and `columns:` declares it {} — Mysql does not \
+                     convert that pair, and a MySQL TIME is a signed duration to 838:59:59 that no \
+                     time of day holds. Remove the override: the column is delivered as \
+                     `[-]hh:mm:ss.ffffff` text on batch and on CDC.",
+                    us.label(),
+                    target.label()
+                )
+            );
         }
     }
 

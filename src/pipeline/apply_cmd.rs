@@ -304,6 +304,16 @@ fn admitted_config(
                 &artifact.export_name,
                 state,
                 overrides,
+                path,
+                || {
+                    let mut src = crate::source::create_source(&plan.source)?;
+                    crate::preflight::type_report::probe_mappings(
+                        src.as_mut(),
+                        false,
+                        &plan.base_query,
+                        overrides,
+                    )
+                },
                 why,
             )?;
             Ok(None)
@@ -442,16 +452,14 @@ mod tests {
     };
     use chrono::{Duration, Utc};
 
-    /// A sealed plan whose config does not load is refused over recorded SQL Server microseconds, never admitted unchecked.
+    /// A sealed plan whose config does not load reads the source before it is admitted over recorded microseconds of a kept table.
     #[test]
     fn an_unloadable_plan_config_does_not_skip_the_unit_guard() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.yaml");
-        std::fs::write(
-            &path,
-            "source:\n  type: sqlserver\n  url: \"sqlserver://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: { type: local, path: \"${fxns_unset_tag}\" }\n",
-        )
-        .unwrap();
+        let yaml = "source:\n  type: mssql\n  url: \"sqlserver://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: { type: gcs, bucket: b, prefix: \"${fxns_unset_tag}\" }\n";
+        let kept = format!("{yaml}load: {{ target: bigquery, project: p, dataset: d }}\n");
+        std::fs::write(&path, &kept).unwrap();
         let mut plan = unreachable_plan();
         plan.source.source_type = crate::config::SourceType::Mssql;
         let mut artifact = fresh_artifact();
@@ -477,12 +485,14 @@ mod tests {
         state
             .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
             .unwrap();
-        let err = admitted_config(&artifact, &state, dir.path(), &plan).unwrap_err();
-        assert_eq!(
-            crate::error::error_code(&err),
-            Some("RIVET_CONFIG_SECRET_UNSET")
+        admitted_config(&artifact, &state, dir.path(), &plan)
+            .expect_err("a kept table: the source is read");
+        std::fs::write(&path, yaml).unwrap();
+        assert!(
+            admitted_config(&artifact, &state, dir.path(), &plan)
+                .unwrap()
+                .is_none()
         );
-        assert!(format!("{err:#}").contains("(`at`)"), "{err:#}");
     }
 
     fn unreachable_plan() -> ResolvedRunPlan {
