@@ -5422,6 +5422,18 @@ fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
     assert_refused(&applied, FOREIGN_EXPORT);
 }
 
+const NO_CHECKPOINT: Refused = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
+
+/// R1 (owner decision 1): `--resume` of a keyset export that keeps no checkpoint is refused under `run` and `apply`, before and after a finished run.
+fn resume_without_a_checkpoint_is_refused(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vnockpt", ROWS);
+    let rig = engine.rig(&table).mode("chunked").export_line("chunk_by_key: id").export_line("chunk_size: 10");
+    assert_refused(&rig.run_args(&["--resume"]), NO_CHECKPOINT);
+    rig.run_ok();
+    assert_refused(&rig.run_args(&["--resume"]), NO_CHECKPOINT);
+    assert_refused(&rig.apply_env(&rig.config_path(), &["--resume"], &[]), NO_CHECKPOINT);
+}
+
 fn resume_gone_part_sql(engine: SqlEngine) {
     for i in 0..3 {
         let (table, _guard) = range_table(engine, "oc_vgone", ROWS);
@@ -5568,4 +5580,29 @@ fn resume_over_a_finished_export_with_a_gone_part_is_refused_mongo() {
 #[ignore = "live: requires docker compose mongo"]
 fn resume_over_another_exports_prefix_is_refused_mongo() {
     resume_foreign_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_postgres() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_mysql() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_mssql() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_oracle() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Oracle);
 }
