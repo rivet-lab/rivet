@@ -2062,3 +2062,86 @@ fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success() {
         String::from_utf8_lossy(&next.stderr)
     );
 }
+
+/// A chunk whose connection is cut is failed, re-claimed in the same run and completed: the run exits 0 and its manifest declares the source.
+fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32) {
+    require_alive(LiveService::Postgres);
+    let table = seed_pg_numeric_table(40);
+    let export_name = unique_name("reclaim_chunk");
+    let rig = Rig::pg_batch(&export_name)
+        .query(&format!("SELECT id, name FROM {}", table.name()))
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 10")
+        .export_line("chunk_checkpoint: true")
+        .export_line(&format!("parallel: {parallel}"))
+        .export_line("chunk_max_attempts: 3")
+        .export_line("tuning: {max_retries: 0}");
+    let marker = std::env::temp_dir().join(format!("rivet-{export_name}.paused"));
+    let _ = std::fs::remove_file(&marker);
+    let marker_env = marker.to_string_lossy().into_owned();
+    let mut run = rig.spawn_args_env(
+        &["--export", &export_name],
+        &[
+            ("RIVET_TEST_PAUSE_AT", "pg_after_snapshot_open:3000"),
+            ("RIVET_TEST_PAUSE_MARKER", &marker_env),
+        ],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !marker.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never paused after its first fetch"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let cut = pg_connect()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+             AND state = 'idle in transaction'",
+            &[],
+        )
+        .expect("cut the paused chunk's connection")
+        .len();
+    let out = run.wait_with_output().expect("reap the run");
+    let _ = std::fs::remove_file(&marker);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(cut >= 1, "fixture: no paused connection was cut\n{said}");
+    assert!(
+        said.contains("failed"),
+        "fixture: the cut chunk failed before it was re-claimed\n{said}"
+    );
+    assert!(
+        out.status.success(),
+        "every chunk completed after the re-claim, so the run succeeds; stderr:\n{said}"
+    );
+    let expected: std::collections::BTreeSet<i64> = pg_connect()
+        .query(&format!("SELECT id::bigint FROM {}", table.name()), &[])
+        .expect("read the source")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        duckdb_declared_dir_id_set(&rig.out_dir()),
+        expected,
+        "the manifest declares every source row"
+    );
+    assert_eq!(
+        duckdb_declared_dir_scalar(&rig.out_dir(), "COUNT(*)"),
+        expected.len() as i64,
+        "the manifest declares every source row once"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres() {
+    a_chunk_reclaimed_in_the_run_completes_it(1);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres() {
+    a_chunk_reclaimed_in_the_run_completes_it(2);
+}
