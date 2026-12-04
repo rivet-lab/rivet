@@ -1,7 +1,7 @@
 //! **Layer: Observability**
 
 use super::ipc::{self, ChildEvent};
-use super::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
+use super::{clamp_line, format_bytes, multi_export_mode, strip_chunked_recovery_hint};
 use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
 use crate::manifest::ManifestPart;
 use crate::plan::ResolvedRunPlan;
@@ -742,7 +742,7 @@ impl RunSummary {
 fn compact_error(raw: &str) -> String {
     const MAX_CHARS: usize = 240;
     if let Some(summary) = summarize_parallel_chunk_errors(raw) {
-        return clamp_chars(&summary, MAX_CHARS);
+        return clamp_line(&summary, MAX_CHARS);
     }
     let collapsed: String = raw
         .lines()
@@ -750,7 +750,7 @@ fn compact_error(raw: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("; ");
-    clamp_chars(&collapsed, MAX_CHARS)
+    clamp_line(&collapsed, MAX_CHARS)
 }
 
 /// Derive the summary block's `cursor:` line from a `skip_reason`.
@@ -790,7 +790,7 @@ fn summarize_parallel_chunk_errors(raw: &str) -> Option<String> {
         return None;
     }
     let first_chunk_full = chunk_lines[0];
-    let first_chunk_short = clamp_chars(first_chunk_full, 140);
+    let first_chunk_short = clamp_line(first_chunk_full, 140);
     let prefix = if prefix.is_empty() {
         String::new()
     } else {
@@ -802,19 +802,6 @@ fn summarize_parallel_chunk_errors(raw: &str) -> Option<String> {
         chunk_lines.len(),
         first_chunk_short
     ))
-}
-
-fn clamp_chars(s: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max_chars {
-        return s.to_string();
-    }
-    let keep = max_chars.saturating_sub(1);
-    let mut out: String = s.chars().take(keep).collect();
-    out.push('…');
-    out
 }
 
 /// Render a `── name ─────…─` header plus one indented `label.
