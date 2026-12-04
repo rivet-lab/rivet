@@ -1548,6 +1548,11 @@ pub mod codes {
         "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL",
         "point `settle.column` at a date or timestamp column, or omit it to settle on the cursor",
     );
+    /// A validation asked of an export whose `verify: content` its destination can never meet.
+    pub const CONFIG_VERIFY_CONTENT_UNAVAILABLE: Code = usage(
+        "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE",
+        "set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`)",
+    );
     /// A `--pool --split` export whose destination holds a run-varying placeholder, so a split resume could not find its prior partition.
     pub const CONFIG_SPLIT_PREFIX_UNSTABLE: Code = usage(
         "RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE",
@@ -2088,6 +2093,7 @@ pub mod codes {
         PLAN_CURSOR_NULLABLE,
         PLAN_CURSOR_TYPE_UNSUPPORTED,
         CONFIG_SETTLE_COLUMN_NOT_TEMPORAL,
+        CONFIG_VERIFY_CONTENT_UNAVAILABLE,
         CONFIG_SPLIT_PREFIX_UNSTABLE,
         CONFIG_EXPORT_NAME_RESERVED,
         CONFIG_BATCH_MEMORY_EXCEEDED,
