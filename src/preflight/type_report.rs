@@ -2070,7 +2070,7 @@ exports:
             reason,
             "the source column holds more than 6 fraction digits of a second and this override keeps 6 \
              — the finer digits are truncated at run; this is lossy, not exact. To keep them, drop the \
-             override on SQL Server (`datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
+             override on SQL Server (`time(7)`, `datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
              or declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
         );
         for kept in [

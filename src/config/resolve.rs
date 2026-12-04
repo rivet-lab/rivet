@@ -30,6 +30,18 @@ pub fn resolve_vars(
     })
 }
 
+/// The `${name}` placeholders of `input` that the environment does not resolve, each once.
+pub(crate) fn unset_vars(input: &str) -> Vec<String> {
+    let mut unset = std::collections::BTreeSet::new();
+    let _ = substitute(input, |name| {
+        if resolve_env_vars(&format!("${{{name}}}")).is_err() {
+            unset.insert(name.to_string());
+        }
+        Ok(String::new())
+    });
+    unset.into_iter().collect()
+}
+
 /// `input` with every `${name}` replaced by `value_of(name)`, the one scan of the placeholder grammar.
 fn substitute(
     input: &str,

@@ -1450,7 +1450,10 @@ pub(crate) fn refuse_by_override_table(
                     && seeded!("json-override-skips-cdc-routing", false, true)
                     || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
-                    && seeded!("mysql-spatial-override-raw-bytes", false, true))
+                    && seeded!("mysql-spatial-override-raw-bytes", false, true)
+                || m.delivery
+                    == crate::types::Delivery::Text(crate::types::TextForm::TimeBeyondDay)
+                    && matches!(target, T::Time { .. }))
             .then(|| (m.column_name.clone(), target.clone()))
         })
         .collect();
@@ -3811,6 +3814,19 @@ mod override_table_tests {
                 "{engine:?} {native}"
             );
         }
+    }
+
+    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
+    #[test]
+    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
+        use crate::types::{TextForm, TimeUnit};
+        let us = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
+        assert!(routed(beyond_day(), us.clone()));
+        assert!(!routed(beyond_day(), RivetType::Text));
+        assert!(!routed(column("time", us.clone()), us));
     }
 
     struct OfEngine(Option<crate::config::SourceType>, TableSource);

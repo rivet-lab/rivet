@@ -759,16 +759,30 @@ fn wire_labels<'a>(e: &'a ChangeEvent, column: &str) -> Option<&'a value::WireLa
 
 type NameMemo<'a> = Option<(&'a Arc<[String]>, Option<usize>)>;
 
+/// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
+fn cut_to_micros(v: RivetValue) -> RivetValue {
+    match v {
+        RivetValue::TimeNanos(ns) => RivetValue::TimeMicros(ns.div_euclid(1_000)),
+        other => other,
+    }
+}
+
 /// The cells of one column after the engine fix and the batch text form, or `None` when neither applies.
 fn column_cells(
     events: &[ChangeEvent],
     (i, m): (usize, &TypeMapping),
-    (engine, dt): (CdcEngine, &DataType),
+    (engine, dt, declared): (CdcEngine, &DataType, bool),
     fix: Option<&value::MysqlCellFix>,
     (schema_names, memo): (&[&str], NameMemo),
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
-    if fix.is_none()
+    let cut = declared
+        && matches!(
+            dt,
+            DataType::Time64(arrow::datatypes::TimeUnit::Microsecond)
+        );
+    if !cut
+        && fix.is_none()
         && iso.is_none()
         && !value::prints_stamp_text(engine, &m.source_native_type, dt)
     {
@@ -788,6 +802,7 @@ fn column_cells(
                     };
                     Ok(match iso {
                         Some(zoned) => value::stamp_iso_nanos(zoned, fixed),
+                        None if cut => cut_to_micros(fixed),
                         None => value::stamp_text(engine, dt, fixed),
                     })
                 })
@@ -856,7 +871,7 @@ fn flush(
         let owned = column_cells(
             events,
             (i, m),
-            (engine, dt),
+            (engine, dt, overridden.contains(&m.column_name)),
             fix.as_ref(),
             (&schema_names, memo),
         )
@@ -1696,7 +1711,7 @@ mod tests {
             let cells = column_cells(
                 &events,
                 (0, &col(native)),
-                (CdcEngine::Oracle, &DataType::Utf8),
+                (CdcEngine::Oracle, &DataType::Utf8, false),
                 None,
                 (&["v"], None),
             )
@@ -1707,6 +1722,47 @@ mod tests {
                 "{native} {year}"
             );
         }
+    }
+
+    /// A declared microsecond `time` cuts the 100 ns digit of a stream cell; an undeclared or nanosecond one is left as read.
+    #[test]
+    fn a_declared_microsecond_time_cuts_the_stream_cell() {
+        use crate::types::TypeFidelity;
+        let col = TypeMapping {
+            column_name: "v".into(),
+            source_native_type: "time".into(),
+            rivet_type: crate::types::RivetType::Time {
+                unit: crate::types::TimeUnit::Microsecond,
+            },
+            arrow_type: None,
+            fidelity: TypeFidelity::Exact,
+            nullable: true,
+            warnings: vec![],
+            delivery: crate::types::Delivery::Native,
+            refusal: None,
+        };
+        let events = [ChangeEvent {
+            after: Some(vec![RivetValue::TimeNanos(5_100)]),
+            image_names: Some(std::sync::Arc::from(vec!["v".to_string()])),
+            ..insert(0)
+        }];
+        let cells = |dt: arrow::datatypes::TimeUnit, declared| {
+            column_cells(
+                &events,
+                (0, &col),
+                (CdcEngine::Mssql, &DataType::Time64(dt), declared),
+                None,
+                (&["v"], None),
+            )
+            .expect("no refusal")
+        };
+        use arrow::datatypes::TimeUnit::{Microsecond, Nanosecond};
+        assert_eq!(
+            cells(Microsecond, true),
+            Some(vec![Some(RivetValue::TimeMicros(5))])
+        );
+        assert_eq!(cells(Microsecond, false), None);
+        assert_eq!(cells(Nanosecond, true), None);
     }
 
     /// An Oracle date or timestamp under a text column is handed to the writer as the batch text; every other engine, native type or target is left to the default path.
@@ -1737,7 +1793,7 @@ mod tests {
             column_cells(
                 &events,
                 (0, &col(native)),
-                (engine, dt),
+                (engine, dt, false),
                 None,
                 (&["v"], None),
             )
