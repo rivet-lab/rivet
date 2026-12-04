@@ -670,6 +670,36 @@ pub(crate) fn refuse_unmineable(
     }
 }
 
+/// The catalog rows of one table as `(owner, table, columns)`, refused by [`unmineable`] when LogMiner cannot capture the table whole.
+fn refuse_unmineable_rows(
+    rows: &[Vec<Option<String>>],
+    major: u32,
+) -> Result<(String, String, Vec<CatalogColumn>)> {
+    let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
+    let (owner, table) = (cell(&rows[0], 0), cell(&rows[0], 1));
+    let catalog: Vec<CatalogColumn> = rows.iter().map(|r| catalog_column(r)).collect();
+    refuse_unmineable(&owner, &table, &catalog, major)?;
+    Ok((owner, table, catalog))
+}
+
+/// Refuse `configured` when LogMiner cannot capture it whole, asked through the catalog reads of `read`; a table the catalog does not show is left to the run.
+pub(crate) fn refuse_unmineable_by(
+    configured: &str,
+    mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
+) -> Result<()> {
+    let (owner, table) = crate::sql::oracle_catalog_preds(configured);
+    let rows = read(&catalog_columns_sql(&owner, &table))?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let major = read(MAJOR_VERSION_SQL)?
+        .first()
+        .and_then(|r| r.first().cloned().flatten())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    refuse_unmineable_rows(&rows, major).map(|_| ())
+}
+
 /// The catalog row `(owner, table, column, type, identity, virtual)` as a [`CatalogColumn`].
 pub(crate) fn catalog_column(r: &[Option<String>]) -> CatalogColumn {
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
@@ -735,11 +765,7 @@ fn catalog_of(
              upper-case; check the spelling and that the capture user can SELECT it"
         )
     }
-    let cell = |r: &Vec<Option<String>>, i: usize| r[i].clone().unwrap_or_default();
-    let (o, t) = (cell(&cols[0], 0), cell(&cols[0], 1));
-    let catalog: Vec<CatalogColumn> = cols.iter().map(|r| catalog_column(r)).collect();
-    refuse_unmineable(&o, &t, &catalog, major)?;
-    Ok((o, t, catalog))
+    refuse_unmineable_rows(cols, major)
 }
 
 /// Refuse, by the code a run raises, a configured table LogMiner cannot capture whole; `check` asks it before any run.
@@ -1065,7 +1091,7 @@ fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> Strin
     format!(
         "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
          COMMIT_SCN > {after_commit} AND OPERATION IN ('INSERT', 'UPDATE', 'DELETE', \
-         'UNSUPPORTED', 'DDL') AND ({}))",
+         'UNSUPPORTED', 'DDL') AND (CSF = 0 OR OPERATION = 'DDL') AND ({}))",
         contents_select(tables).join(", "),
         captured.join(" OR ")
     )
@@ -1927,7 +1953,7 @@ mod tests {
             sql.ends_with(
                 " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (COMMIT_SCN > 7 AND \
                  OPERATION IN ('INSERT', 'UPDATE', 'DELETE', 'UNSUPPORTED', 'DDL') AND \
-                 ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
+                 (CSF = 0 OR OPERATION = 'DDL') AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
             ),
             "{sql}"
         );
@@ -2571,6 +2597,49 @@ mod renderer_twins {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
+
+    /// The check's catalog read refuses a table the run refuses, by the same code, and leaves a missing table to the run.
+    #[test]
+    fn the_catalog_read_refuses_what_the_capture_refuses() {
+        let rows = |ty: &str| {
+            vec![
+                vec![
+                    Some("O".into()),
+                    Some("T".into()),
+                    Some("ID".into()),
+                    Some("NUMBER".into()),
+                    None,
+                    None,
+                ],
+                vec![
+                    Some("O".into()),
+                    Some("T".into()),
+                    Some("C".into()),
+                    Some(ty.into()),
+                    None,
+                    None,
+                ],
+            ]
+        };
+        let by = |ty: &'static str, found: bool| {
+            refuse_unmineable_by("O.T", move |sql| {
+                Ok(if sql.contains("product_component_version") {
+                    vec![vec![Some("23".into())]]
+                } else if found {
+                    rows(ty)
+                } else {
+                    Vec::new()
+                })
+            })
+        };
+        crate::error::assert_coded(
+            &by("CLOB", true).unwrap_err(),
+            "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED",
+            1,
+        );
+        assert!(by("VARCHAR2", true).is_ok());
+        assert!(by("CLOB", false).is_ok());
+    }
 
     /// A name past LogMiner's limit, an unmined column type, or too many columns: one code, usage, exit 1.
     #[test]

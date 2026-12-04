@@ -53,6 +53,7 @@ PostgreSQL and MySQL sources):
 | binary / `bytea` | `BINARY` — raw bytes, `0xFF`-safe | `BINARY_AS_TEXT = FALSE` in the inline Parquet format, `$1:col::BINARY` in the COPY transform |
 | multi-byte UTF-8 | intact (`日本語 🚀`) | — |
 | `BIGINT UNSIGNED > 2^63-1` | exact `NUMBER` | a `decimal(20,0)` column override at extract |
+| `decimal(p,s)` with scale past 37 (`decimal(38,38)`) | refused before any write: `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` (exit 1), `rivet check` marks the column failing | Snowflake `NUMBER` holds a scale of 0 to 37; declare the column `text` under `columns:` to deliver it as text, or narrow the scale at the source |
 
 A CDC export (`mode: cdc`) additionally appends a `<table>__changes` log and
 rebuilds a `(__pos, __seq)`-ordered current-state view (`PARSE_JSON(__pos)` on
