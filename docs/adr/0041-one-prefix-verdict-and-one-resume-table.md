@@ -82,10 +82,10 @@ Mode classes (an export belongs to exactly one):
 
 | Class | Modes |
 |---|---|
-| S snapshot | `full`, `time_window`, MongoDB `full` (including `resume: true`) |
+| S snapshot | `full`, `time_window`, MongoDB `full` without `resume: true` |
 | P checkpointed paging | range `chunked` with `chunk_checkpoint`; `keyset` with `chunk_checkpoint` |
 | N no-checkpoint paging | range `chunked` or `keyset` without the checkpoint |
-| C cursor | `incremental`, `keyset_incremental` |
+| C cursor | `incremental`, `keyset_incremental`, MongoDB `full` with `resume: true` (owner decision 7) |
 | D CDC | every `cdc` source |
 | U split unit | one unit of `--split` (class of its own export, window pinned) |
 
@@ -131,7 +131,7 @@ Each step is one PR, with the defect RED on `main` first.
 
 ## Owner decisions (2026-12-04)
 
-All six were decided as recommended.
+Decisions 1 to 6 were taken as recommended. Decision 7 was taken later the same day.
 
 | # | Question | Decision |
 |---|---|---|
@@ -141,6 +141,7 @@ All six were decided as recommended.
 | 4 | Order against open PR #1347, which fixes the same seams instance by instance; its own shape (removed-part guard only, or build id plus state v40, or nothing) is still your choice there. | If #1347 goes ahead as the removed-part guard: **land the seam first and rebase #1347 onto it** (its tests become table cells). If #1347 lands first, the seam replaces its three call sites. The first avoids two rewrites of `needs_run`; the second ships the fix sooner. I recommend the first. |
 | 5 | A run killed after its first part: `validate --depth full` exits 0 as `legacy_run`. | **Refuse** when the state records the run (`Partial`): the parts are not a dataset. A prefix the state knows nothing about stays `legacy_run`, exit 0. The refusal names the run and the command that finishes it (R4), for example `the run '<run_id>' stopped after 1 part; run \`rivet run -c <cfg> --export <name>\` again (with --resume when the export keeps a checkpoint)`. `validate` itself never re-runs: it writes nothing. Behaviour change for `validate`, with a `changelog.d` fragment. |
 | 6 | `Foreign` for a manifest of another export or window: no code exists (found while coding D4 step 1). | **Add `RIVET_DEST_PREFIX_FOREIGN_EXPORT`** (refusal, exit 5) in step 2, when a caller first emits it, with its `errors.md` row and a refusal cell. |
+| 7 | MongoDB `full` with `resume: true` and `page_size`: the plan (`continued_key`, `src/plan/build.rs:396`) and the load treat it as a delta; this ADR and #1347 called it a snapshot. | **Class C (cursor): a delta.** A clean rerun reads past the stored `_id` and delivers only the new documents, as `tests/live/live_mongo.rs:364` already pins; re-reading the whole collection is what `resume: true` exists to avoid. `ModeClass::of` derives it from the plan, so every reader agrees, and a manifest of such a run must not claim to hold the whole collection. |
 
 ---
 
