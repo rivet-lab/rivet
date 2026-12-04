@@ -2122,10 +2122,22 @@ mod tests {
 
     /// A `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block and a checkpoint of two `_id` types.
     fn mixed_mongo_run(dir: &std::path::Path, cdc_block: &str) -> Result<()> {
+        mongo_cdc_run(dir, "app", "", cdc_block, false, false)
+    }
+
+    /// One run of that config with extra export lines, under the given validation flags.
+    fn mongo_cdc_run(
+        dir: &std::path::Path,
+        database: &str,
+        export_lines: &str,
+        cdc_block: &str,
+        validate: bool,
+        reconcile: bool,
+    ) -> Result<()> {
         let yaml = format!(
-            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n  tls: {{ mode: disable }}\n\
+            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/{database}?serverSelectionTimeoutMS=300\"\n  tls: {{ mode: disable }}\n\
              load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [_id] }}\n\
-             exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n{cdc_block}      checkpoint: ./o.ckpt\n    \
+             exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n{export_lines}    cdc:\n{cdc_block}      checkpoint: ./o.ckpt\n    \
              destination: {{ type: local, path: ./out }}\n"
         );
         let path = dir.join("a.yaml");
@@ -2139,8 +2151,8 @@ mod tests {
         let config = crate::config::Config::load(&config_path).unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let opts = RunOptions {
-            validate: false,
-            reconcile: false,
+            validate,
+            reconcile,
             resume: false,
             force: false,
             params: None,
@@ -2156,6 +2168,24 @@ mod tests {
             &opts,
         )
         .0
+    }
+
+    /// `--validate` alone and `--reconcile` alone each refuse a pending baseline `verify: content` cannot pass.
+    #[test]
+    fn either_validation_flag_refuses_an_unmeetable_pending_baseline() {
+        for (validate, reconcile) in [(true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let err = mongo_cdc_run(
+                dir.path(),
+                "unmet",
+                "    verify: content\n",
+                "      initial: snapshot\n",
+                validate,
+                reconcile,
+            )
+            .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
     }
 
     /// A pending baseline snapshot over a mixed `_id` checkpoint is refused by code before any write.

@@ -487,6 +487,25 @@ mod tests {
         .expect("the fixture config loads")
     }
 
+    /// The batch plan refuses an unmeetable `verify: content` under `--validate` alone and `--reconcile` alone.
+    #[test]
+    fn either_validation_flag_makes_the_batch_plan_refuse_an_unmeetable_content_verify() {
+        let mut config = one_export_config("postgres", "");
+        config.exports[0].verify = crate::config::VerifyMode::Content;
+        for (validate, reconcile) in [(true, false), (false, true)] {
+            let flags = PlanFlags {
+                validate,
+                reconcile,
+                ..PlanFlags::default()
+            };
+            let export = &config.exports[0];
+            let err = plan_batch_export(None, &config, export, Path::new("."), flags, None)
+                .err()
+                .expect("a validated export `content` cannot pass");
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
+    }
+
     /// The catalog admission refuses a Lossy column under `--strict` and admits it otherwise.
     #[test]
     fn admit_columns_refuses_a_lossy_column_only_under_strict() {

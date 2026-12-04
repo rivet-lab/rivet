@@ -1573,6 +1573,53 @@ mod subcommand_error_tests {
             "{err:#}"
         );
     }
+
+    /// A text-mode `check` closes with the next-run hint only when it ends clean.
+    #[test]
+    fn only_a_clean_check_prints_the_next_run_hint() {
+        const CLEAN: &str = "rivet_check_hint_child_clean";
+        const UNCLEAN: &str = "rivet_check_hint_child_type_report";
+        let child = std::env::args().find(|a| a == CLEAN || a == UNCLEAN);
+        if let Some(mode) = child {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = dir.path().join("rivet.yaml");
+            std::fs::write(
+                &cfg,
+                "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
+                 \x20 tls: { mode: disable }\n\
+                 exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n\
+                 \x20   cdc: { checkpoint: ./o.ckpt }\n\
+                 \x20   destination: { type: local, path: ./out }\n",
+            )
+            .unwrap();
+            let path = cfg.to_str().unwrap().to_string();
+            super::dispatch_check(path, None, vec![], mode == UNCLEAN, false, false, None).unwrap();
+            return;
+        }
+        for (mode, hinted) in [(CLEAN, true), (UNCLEAN, false)] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::dispatch::subcommand_error_tests::only_a_clean_check_prints_the_next_run_hint",
+                    "--nocapture",
+                    "--skip",
+                    mode,
+                ])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                said.contains("Looks good. Next: rivet run"),
+                hinted,
+                "{mode}: {said}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
