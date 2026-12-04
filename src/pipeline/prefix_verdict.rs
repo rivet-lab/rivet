@@ -40,6 +40,7 @@ pub enum PartRange {
 #[derive(Debug, Clone)]
 pub struct PrefixEvidence {
     pub inspectable: bool,
+    pub export_family: String,
     pub manifest_mode: String,
     pub marker: Read<bool>,
     pub manifest: Read<Option<RunManifest>>,
@@ -73,9 +74,16 @@ pub enum PrefixVerdict {
     Lost,
     Complete,
     CompleteGone { parts: Vec<GonePart> },
-    Foreign { mode: String, run_id: String },
+    Foreign(Foreign),
     Unreadable { step: ReadStep, cause: String },
     NotInspectable,
+}
+
+/// Whose manifest sits at a prefix that is not this export's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Foreign {
+    Mode { mode: String, run_id: String },
+    Export { family: String, run_id: String },
 }
 
 /// A verdict and the objects under the prefix no manifest names.
@@ -94,7 +102,8 @@ pub enum VerdictKind {
     Complete,
     CompleteGone,
     Lost,
-    Foreign,
+    ForeignMode,
+    ForeignExport,
     Unreadable,
     NotInspectable,
 }
@@ -118,6 +127,7 @@ pub enum Refusal {
     PartsGone,
     DeliveryLost,
     ForeignMode,
+    ForeignExport,
     Unreadable,
 }
 
@@ -134,14 +144,15 @@ pub enum ResumeAction {
 }
 
 impl VerdictKind {
-    pub const ALL: [VerdictKind; 9] = [
+    pub const ALL: [VerdictKind; 10] = [
         VerdictKind::Absent,
         VerdictKind::Untracked,
         VerdictKind::Partial,
         VerdictKind::Complete,
         VerdictKind::CompleteGone,
         VerdictKind::Lost,
-        VerdictKind::Foreign,
+        VerdictKind::ForeignMode,
+        VerdictKind::ForeignExport,
         VerdictKind::Unreadable,
         VerdictKind::NotInspectable,
     ];
@@ -168,7 +179,8 @@ impl PrefixVerdict {
             PrefixVerdict::Lost => VerdictKind::Lost,
             PrefixVerdict::Complete => VerdictKind::Complete,
             PrefixVerdict::CompleteGone { .. } => VerdictKind::CompleteGone,
-            PrefixVerdict::Foreign { .. } => VerdictKind::Foreign,
+            PrefixVerdict::Foreign(Foreign::Mode { .. }) => VerdictKind::ForeignMode,
+            PrefixVerdict::Foreign(Foreign::Export { .. }) => VerdictKind::ForeignExport,
             PrefixVerdict::Unreadable { .. } => VerdictKind::Unreadable,
             PrefixVerdict::NotInspectable => VerdictKind::NotInspectable,
         }
@@ -176,15 +188,16 @@ impl PrefixVerdict {
 }
 
 impl Refusal {
-    /// The existing error code each refusal carries.
-    pub fn code(self) -> Code {
+    /// The error code each refusal carries; `ForeignExport` has none until its first caller adds `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (ADR-0041 owner decision 6).
+    pub fn code(self) -> Option<Code> {
         use crate::error::codes;
         match self {
-            Refusal::NoCheckpoint => codes::CLI_OPTION_UNSUPPORTED,
-            Refusal::AlreadyComplete => codes::DEST_ALREADY_COMPLETE,
-            Refusal::PartsGone | Refusal::DeliveryLost => codes::DEST_COMMITTED_PART_GONE,
-            Refusal::ForeignMode => codes::DEST_PREFIX_MODE_MISMATCH,
-            Refusal::Unreadable => codes::DEST_PREFIX_UNLISTABLE,
+            Refusal::NoCheckpoint => Some(codes::CLI_OPTION_UNSUPPORTED),
+            Refusal::AlreadyComplete => Some(codes::DEST_ALREADY_COMPLETE),
+            Refusal::PartsGone | Refusal::DeliveryLost => Some(codes::DEST_COMMITTED_PART_GONE),
+            Refusal::ForeignMode => Some(codes::DEST_PREFIX_MODE_MISMATCH),
+            Refusal::ForeignExport => None,
+            Refusal::Unreadable => Some(codes::DEST_PREFIX_UNLISTABLE),
         }
     }
 }
@@ -231,12 +244,9 @@ fn inspect_with_manifest(
     marker: bool,
     listing: &[ObjectMeta],
 ) -> PrefixInspection {
-    if !m.mode.is_empty() && m.mode != ev.manifest_mode {
+    if let Some(found) = foreign(ev, m) {
         return PrefixInspection {
-            verdict: PrefixVerdict::Foreign {
-                mode: m.mode.clone(),
-                run_id: m.run_id.clone(),
-            },
+            verdict: PrefixVerdict::Foreign(found),
             untracked: Vec::new(),
         };
     }
@@ -270,6 +280,20 @@ fn inspect_with_manifest(
     PrefixInspection { verdict, untracked }
 }
 
+/// The manifest's owner when it is not this export: another mode, or another recorded family (a manifest that records no family is not judged).
+fn foreign(ev: &PrefixEvidence, m: &RunManifest) -> Option<Foreign> {
+    if !m.mode.is_empty() && m.mode != ev.manifest_mode {
+        return Some(Foreign::Mode {
+            mode: m.mode.clone(),
+            run_id: m.run_id.clone(),
+        });
+    }
+    (!m.export_family.is_empty() && m.export_family != ev.export_family).then(|| Foreign::Export {
+        family: m.export_family.clone(),
+        run_id: m.run_id.clone(),
+    })
+}
+
 /// The verdict of a prefix with no `manifest.json`.
 fn inspect_without_manifest(
     state: &StateView,
@@ -277,9 +301,9 @@ fn inspect_without_manifest(
     listing: &[ObjectMeta],
 ) -> PrefixVerdict {
     let holds_objects = marker || listing.iter().any(|o| !is_control_object(&o.key));
-    if let Some(run_id) = &state.unfinished_run {
+    if state.unfinished_run.is_some() || (state.last_run_failed && holds_objects) {
         return PrefixVerdict::Partial {
-            run_id: Some(run_id.clone()),
+            run_id: state.unfinished_run.clone(),
         };
     }
     match (state.recorded_success, holds_objects) {
@@ -292,8 +316,11 @@ fn inspect_without_manifest(
 /// Whether a key is rivet's own bookkeeping rather than a delivered part.
 fn is_control_object(key: &str) -> bool {
     let base = key.rsplit('/').next().unwrap_or(key);
+    let quarantine = crate::manifest::QUARANTINE_PREFIX;
     base == crate::manifest::DOCTOR_PROBE_FILENAME
-        || key.starts_with(crate::manifest::QUARANTINE_PREFIX)
+        || crate::manifest::is_run_unique_manifest_name(base)
+        || key == quarantine
+        || key.starts_with(&format!("{quarantine}/"))
 }
 
 /// The recorded range of a gone part: its own, else the run's, else none.
@@ -317,7 +344,8 @@ pub fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> Resume
     use VerdictKind as V;
     match (kind, class) {
         (V::Unreadable, _) => A::Refuse(Refusal::Unreadable),
-        (V::Foreign, _) => A::Refuse(Refusal::ForeignMode),
+        (V::ForeignMode, _) => A::Refuse(Refusal::ForeignMode),
+        (V::ForeignExport, _) => A::Refuse(Refusal::ForeignExport),
         (_, M::UncheckpointedPaging) => A::Refuse(Refusal::NoCheckpoint),
         (V::Absent | V::NotInspectable, _) => A::Run,
         (V::Untracked, M::CheckpointedPaging) => A::RunQuarantineUntracked,
@@ -355,7 +383,7 @@ mod tests {
             manifest_version: MANIFEST_VERSION,
             run_id: "r1".into(),
             export_name: "orders".into(),
-            export_family: String::new(),
+            export_family: "orders".into(),
             started_at: "2026-12-04T00:00:00Z".into(),
             finished_at: "2026-12-04T00:01:00Z".into(),
             status,
@@ -404,6 +432,7 @@ mod tests {
     fn evidence(marker: bool, m: Option<RunManifest>, listing: Vec<ObjectMeta>) -> PrefixEvidence {
         PrefixEvidence {
             inspectable: true,
+            export_family: "orders".into(),
             manifest_mode: "batch".into(),
             marker: Read::Done(marker),
             manifest: Read::Done(m),
@@ -525,12 +554,69 @@ mod tests {
         }
     }
 
-    /// A manifest of the other mode is Foreign.
+    /// A manifest of the other mode is Foreign by mode.
     #[test]
     fn a_manifest_of_the_other_mode_is_foreign() {
         let mut ev = complete_prefix();
         ev.manifest_mode = "cdc".into();
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Foreign);
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::ForeignMode);
+    }
+
+    /// A complete manifest of another export's recorded family is Foreign, never Complete.
+    #[test]
+    fn a_manifest_of_another_export_is_foreign_not_complete() {
+        let mut ev = complete_prefix();
+        ev.export_family = "customers".into();
+        assert_eq!(
+            inspect(&ev).verdict,
+            PrefixVerdict::Foreign(Foreign::Export {
+                family: "orders".into(),
+                run_id: "r1".into()
+            })
+        );
+    }
+
+    /// A manifest that records no family is not judged by family.
+    #[test]
+    fn a_manifest_without_a_recorded_family_is_not_judged_by_it() {
+        let mut ev = complete_prefix();
+        ev.export_family = "customers".into();
+        if let Read::Done(Some(m)) = &mut ev.manifest {
+            m.export_family.clear();
+        }
+        assert_eq!(inspect(&ev).verdict, PrefixVerdict::Complete);
+    }
+
+    /// A failed last run that left parts and no manifest is Partial, not Untracked (owner decision 5).
+    #[test]
+    fn a_failed_run_with_parts_and_no_manifest_is_partial() {
+        let mut ev = evidence(false, None, vec![obj("part-1.parquet", 10)]);
+        ev.state.last_run_failed = true;
+        assert_eq!(
+            inspect(&ev).verdict,
+            PrefixVerdict::Partial { run_id: None }
+        );
+        let mut empty = evidence(false, None, vec![]);
+        empty.state.last_run_failed = true;
+        assert_eq!(inspect(&empty).verdict, PrefixVerdict::Absent);
+    }
+
+    /// Only the quarantine folder is bookkeeping; a user file whose name starts with it is not.
+    #[test]
+    fn the_quarantine_filter_matches_the_folder_not_a_name_prefix() {
+        assert_eq!(
+            inspect(&evidence(
+                false,
+                None,
+                vec![obj("_quarantine_old.parquet", 1)]
+            ))
+            .verdict,
+            PrefixVerdict::Untracked
+        );
+        assert_eq!(
+            inspect(&evidence(false, None, vec![obj("manifest-r1.json", 1)])).verdict,
+            PrefixVerdict::Absent
+        );
     }
 
     /// A failed last run, a running manifest, a missing marker or an open run is Partial.
@@ -619,9 +705,10 @@ mod tests {
         let lost = A::Refuse(Refusal::DeliveryLost);
         let r1 = A::Refuse(Refusal::NoCheckpoint);
         let foreign = A::Refuse(Refusal::ForeignMode);
+        let other = A::Refuse(Refusal::ForeignExport);
         let unread = A::Refuse(Refusal::Unreadable);
         let w = A::RunWarnUntracked;
-        let expected: [(VerdictKind, [ResumeAction; 6]); 9] = [
+        let expected: [(VerdictKind, [ResumeAction; 6]); 10] = [
             (
                 VerdictKind::Absent,
                 [A::Run, A::Run, r1, A::Run, A::Run, A::Run],
@@ -657,7 +744,8 @@ mod tests {
                 [gone, gone, r1, gone, A::Delta, gone],
             ),
             (VerdictKind::Lost, [lost, lost, r1, lost, lost, lost]),
-            (VerdictKind::Foreign, [foreign; 6]),
+            (VerdictKind::ForeignMode, [foreign; 6]),
+            (VerdictKind::ForeignExport, [other; 6]),
             (VerdictKind::Unreadable, [unread; 6]),
             (
                 VerdictKind::NotInspectable,
@@ -689,32 +777,34 @@ mod tests {
         }
     }
 
-    /// Every refusal carries an existing code.
+    /// Every refusal carries an existing code, except ForeignExport until its code lands (owner decision 6).
     #[test]
     fn each_refusal_carries_its_existing_code() {
+        let id = |r: Refusal| r.code().map(|c| c.id);
         assert_eq!(
-            Refusal::NoCheckpoint.code().id,
-            "RIVET_CLI_OPTION_UNSUPPORTED"
+            id(Refusal::NoCheckpoint),
+            Some("RIVET_CLI_OPTION_UNSUPPORTED")
         );
         assert_eq!(
-            Refusal::AlreadyComplete.code().id,
-            "RIVET_DEST_ALREADY_COMPLETE"
+            id(Refusal::AlreadyComplete),
+            Some("RIVET_DEST_ALREADY_COMPLETE")
         );
         assert_eq!(
-            Refusal::PartsGone.code().id,
-            "RIVET_DEST_COMMITTED_PART_GONE"
+            id(Refusal::PartsGone),
+            Some("RIVET_DEST_COMMITTED_PART_GONE")
         );
         assert_eq!(
-            Refusal::DeliveryLost.code().id,
-            "RIVET_DEST_COMMITTED_PART_GONE"
+            id(Refusal::DeliveryLost),
+            Some("RIVET_DEST_COMMITTED_PART_GONE")
         );
         assert_eq!(
-            Refusal::ForeignMode.code().id,
-            "RIVET_DEST_PREFIX_MODE_MISMATCH"
+            id(Refusal::ForeignMode),
+            Some("RIVET_DEST_PREFIX_MODE_MISMATCH")
         );
+        assert_eq!(id(Refusal::ForeignExport), None);
         assert_eq!(
-            Refusal::Unreadable.code().id,
-            "RIVET_DEST_PREFIX_UNLISTABLE"
+            id(Refusal::Unreadable),
+            Some("RIVET_DEST_PREFIX_UNLISTABLE")
         );
     }
 }
