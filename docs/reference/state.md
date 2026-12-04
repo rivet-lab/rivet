@@ -140,20 +140,19 @@ rivet never deletes a copy. Delete it yourself once the upgrade is accepted.
 
 ### SQLite
 
-The state file is the one the config's runs use: `.rivet_state.db` in the config's directory, or
-the file a `RIVET_STATE_URL=sqlite:<path>` names (a relative path is taken from the config's
-directory). Its copies are `<state file>.v<old version>.<UTC time>.bak` beside it; the newest UTC
-time is the state as it was before the last migration.
+In the directory that holds the config, with `RIVET_STATE_URL` as the config's runs have it. The
+state file is `.rivet_state.db` there, or the file a `RIVET_STATE_URL=sqlite:<path>` names (a
+relative path is taken from the config's directory). Its copies are
+`<state file>.v<old version>.<UTC time>.bak` beside it; the newest UTC time is the state as it was
+before the last migration.
 
 ```sh
-CONFIG=/etc/rivet/rivet.yaml   # the config whose state you roll back
 case "${RIVET_STATE_URL:-}" in
-  "")       STATE="$(dirname "$CONFIG")/.rivet_state.db" ;;
-  sqlite:*) P="${RIVET_STATE_URL#sqlite:}"; P="${P#//}"
-            case "$P" in /*) STATE="$P" ;; *) STATE="$(dirname "$CONFIG")/$P" ;; esac ;;
+  "")       STATE=.rivet_state.db ;;
+  sqlite:*) P="${RIVET_STATE_URL#sqlite:}"; P="${P#//}"; STATE="$P" ;;
   *)        echo "RIVET_STATE_URL is not a SQLite state: use the PostgreSQL block" >&2; exit 1 ;;
 esac
-COPY="$(ls -1 "$STATE".v*.bak 2>/dev/null | awk -F. '{ print $(NF-1) "\t" $0 }' | sort | tail -n 1 | cut -f2-)"
+COPY="$({ ls -1 "$STATE".v*.bak 2>/dev/null || true; } | awk -F. '{ print $(NF-1) "\t" $0 }' | sort | tail -n 1 | cut -f2-)"
 [ -n "$COPY" ] || { echo "no copy of $STATE: nothing to roll back to" >&2; exit 1; }
 cp -p "$COPY" "$STATE"
 rm -f "$STATE-wal" "$STATE-shm"
