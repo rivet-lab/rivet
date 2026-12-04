@@ -1869,20 +1869,29 @@ mod tests {
         let at = |objects: serde_json::Value| {
             Position::new(serde_json::json!({ "commit_scn": "1", OBJECTS: objects }))
         };
-        let why =
-            replaced_object(&at(serde_json::json!({ "APP.ORDERS": "69" })), &[t.clone()]).unwrap();
+        let why = replaced_object(
+            &at(serde_json::json!({ "APP.ORDERS": "69" })),
+            std::slice::from_ref(&t),
+        )
+        .unwrap();
         assert!(why.contains("`APP.ORDERS` was object 69"), "{why}");
         assert!(why.ends_with(crate::source::cdc::checkpoint_identity::RECOVER));
         assert_eq!(
-            replaced_object(&at(serde_json::json!({ "APP.ORDERS": "70" })), &[t.clone()]),
+            replaced_object(
+                &at(serde_json::json!({ "APP.ORDERS": "70" })),
+                std::slice::from_ref(&t)
+            ),
             None
         );
         assert_eq!(
-            replaced_object(&at(serde_json::json!({ "APP.OTHER": "69" })), &[t.clone()]),
+            replaced_object(
+                &at(serde_json::json!({ "APP.OTHER": "69" })),
+                std::slice::from_ref(&t)
+            ),
             None
         );
         let old = Position::new(serde_json::json!({ "commit_scn": "1" }));
-        assert_eq!(replaced_object(&old, &[t.clone()]), None);
+        assert_eq!(replaced_object(&old, std::slice::from_ref(&t)), None);
         assert_eq!(
             with_objects(&old, &[t]).json()[OBJECTS],
             serde_json::json!({ "APP.ORDERS": "70" })
