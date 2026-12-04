@@ -3171,3 +3171,53 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
         },
     );
 }
+
+/// A table renamed onto a captured table's name between runs stops the next run: the capture instance follows the renamed object, not the name (#1356).
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let table = unique_name("rivet_cdc_msrn");
+    let other = format!("{table}_o");
+    let ci = format!("dbo_{table}");
+    for t in [&table, &other, &format!("{table}_old")] {
+        mssql_cdc_drop_table(&format!("dbo.{t}"));
+    }
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT); \
+         CREATE TABLE dbo.{other}(id INT PRIMARY KEY, v INT); \
+         INSERT INTO dbo.{other} VALUES (3,30)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let rig = mssql_cdc_rig(
+        &table,
+        &ci,
+        &d.path().join("cdc.ckpt"),
+        &d.path().join("out"),
+    );
+    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10),(2,20)"));
+    wait_for_capture(&ci, 2);
+    rig.run_ok();
+    mssql_cdc_exec(&format!(
+        "EXEC sp_rename 'dbo.{table}', '{table}_old'; EXEC sp_rename 'dbo.{other}', '{table}'; \
+         INSERT INTO dbo.{table} VALUES (4,40)"
+    ));
+    let out = rig.run_args(&[]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    for t in [&table, &format!("{table}_old")] {
+        mssql_cdc_drop_table(&format!("dbo.{t}"));
+    }
+    assert!(
+        !out.status.success(),
+        "the run after `{table}` became another table exited 0:\n{said}"
+    );
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 2),
+    );
+}

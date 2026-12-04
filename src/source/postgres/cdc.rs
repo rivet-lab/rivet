@@ -41,7 +41,7 @@ pub(crate) struct PgChangeStream {
     frontier: u64,
     /// A peek that yields no NEW transaction, or returns fewer than a full batch, has drained everything readable *from the current slot position*.
     exhausted: bool,
-    /// A TRUNCATE of a captured table, seen but NOT yet raised.
+    /// A TRUNCATE or a replacement of a captured table, seen but NOT yet raised.
     pending_truncate_refusal: Option<String>,
     /// Open-time COMMIT-LSN ceiling for a bounded run.
     bound: Option<u64>,
@@ -59,6 +59,8 @@ pub(crate) struct PgChangeStream {
     checkpoint: Option<std::path::PathBuf>,
     /// `columns_from: grants`: the columns each captured table may deliver, as the run resolved them.
     readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
+    /// The relation each captured name resolved to at open.
+    relations: Vec<super::relation_identity::Relation>,
 }
 
 /// The run-start warning emitted when a logical replication slot has to be CREATED — i.e.
@@ -664,6 +666,8 @@ impl PgChangeStream {
                 Probe::of(readable.as_deref()),
             )?;
         }
+        let relations = super::relation_identity::resolve(&mut client, configured_tables)?;
+        crate::test_hook::maybe_pause_at("pg_cdc_after_relations_read");
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
@@ -678,6 +682,9 @@ impl PgChangeStream {
         } else {
             None
         };
+        if bound.is_some() {
+            super::relation_identity::emit(&mut client, &relations);
+        }
         let barrier_nonce = mode
             .is_bounded()
             .then(|| {
@@ -721,6 +728,7 @@ impl PgChangeStream {
             barrier_nonce,
             checkpoint: checkpoint.map(std::path::Path::to_path_buf),
             readable,
+            relations,
         })
     }
 
@@ -736,6 +744,9 @@ impl PgChangeStream {
             )
         })?;
         self.refuse_grants_moved()?;
+        if let Some(why) = super::relation_identity::moved(&mut self.client, &self.relations)? {
+            return Err(crate::source::cdc::checkpoint_identity::truncated(why));
+        }
         let n_rows = rows.len();
         let mut tx = TxBuffer::new(
             crate::source::cdc::CdcEngine::Postgres,
@@ -793,6 +804,13 @@ impl PgChangeStream {
                 tx.clear();
                 self.exhausted = true;
                 break;
+            } else if let Some(why) = self.stop_line(&data) {
+                if !yielded_any {
+                    return Err(crate::source::cdc::checkpoint_identity::truncated(why));
+                }
+                self.pending_truncate_refusal = Some(why);
+                self.exhausted = true;
+                break;
             } else if is_standalone_message(&data) {
                 if past_the_bound(&lsn, self.bound) {
                     self.exhausted = true;
@@ -805,17 +823,6 @@ impl PgChangeStream {
                 );
             } else if data.starts_with("BEGIN") {
                 tx.clear();
-            } else if let Some((schema, table)) = truncate_targets(&data)
-                .into_iter()
-                .find(|(sc, tb)| routes(&self.configured_tables, &self.bare_schema, sc, tb))
-            {
-                let why = truncate_refusal_message(&schema, &table);
-                if !yielded_any {
-                    return Err(crate::source::cdc::checkpoint_identity::truncated(why));
-                }
-                self.pending_truncate_refusal = Some(why);
-                self.exhausted = true;
-                break;
             } else if let Some(ev) = self.parse(&lsn, &data)? {
                 if is_a_foreign_twin(
                     &self.configured_tables,
@@ -836,6 +843,15 @@ impl PgChangeStream {
             self.exhausted = true;
         }
         Ok(())
+    }
+
+    /// The stop a line carries: a TRUNCATE of a captured table, or a record of a captured name as another relation.
+    fn stop_line(&self, data: &str) -> Option<String> {
+        truncate_targets(data)
+            .into_iter()
+            .find(|(sc, tb)| routes(&self.configured_tables, &self.bare_schema, sc, tb))
+            .map(|(schema, table)| truncate_refusal_message(&schema, &table))
+            .or_else(|| super::relation_identity::contradicted(data, &self.relations))
     }
 
     /// One wire row as a change, cut to the columns the run may deliver.
@@ -1299,6 +1315,9 @@ impl ChangeStream for PgChangeStream {
             }
             self.release_empty_frontier();
             if self.exhausted {
+                if self.bound.is_none() {
+                    super::relation_identity::emit(&mut self.client, &self.relations);
+                }
                 return None;
             }
         }

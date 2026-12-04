@@ -1919,3 +1919,30 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| ora_exec(&op.sql(t)),
     );
 }
+
+/// A table renamed onto a captured table's name between runs stops the next run: LogMiner names both tables' redo by their current names (#1356).
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_rnto", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let other = cdc_table("ora_rnto_o", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let (name, old) = (t.name().to_string(), format!("{}_X", t.name()));
+    let r = rig(&t, &d.path().join("c.ckpt"), &d.path().join("out"));
+    ora_exec(&format!("INSERT INTO {name} VALUES (1, 10)"));
+    ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", other.name()));
+    r.run_ok();
+    ora_exec(&format!("INSERT INTO {name} VALUES (2, 20)"));
+    ora_exec(&format!("ALTER TABLE {name} RENAME TO {old}"));
+    ora_exec(&format!("ALTER TABLE {} RENAME TO {name}", other.name()));
+    ora_exec(&format!("INSERT INTO {name} VALUES (4, 40)"));
+    let out = r.run_args(&[]);
+    ora_exec(&format!("DROP TABLE {old} PURGE"));
+    assert!(
+        !out.status.success(),
+        "the run after `{name}` became another table exited 0:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
+}

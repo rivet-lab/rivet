@@ -465,9 +465,18 @@ fn the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds_mys
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
 fn a_captured_table_renamed_away_or_swapped_stops_the_stream_mysql() {
     for (label, steps) in [
-        ("seam_rs", vec!["RENAME TABLE kinds TO kinds_old, other TO kinds"]),
-        ("seam_ra", vec!["RENAME TABLE kinds TO kinds_old", CREATE_KINDS]),
-        ("seam_aa", vec!["ALTER TABLE kinds RENAME TO kinds_old", CREATE_KINDS]),
+        (
+            "seam_rs",
+            vec!["RENAME TABLE kinds TO kinds_old, other TO kinds"],
+        ),
+        (
+            "seam_ra",
+            vec!["RENAME TABLE kinds TO kinds_old", CREATE_KINDS],
+        ),
+        (
+            "seam_aa",
+            vec!["ALTER TABLE kinds RENAME TO kinds_old", CREATE_KINDS],
+        ),
     ] {
         let s = Seam::new(label);
         let steps: Vec<String> = steps.into_iter().map(str::to_string).collect();

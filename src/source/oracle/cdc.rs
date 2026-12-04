@@ -304,6 +304,58 @@ fn with_identity(position: &Position, id: &OraIdentity) -> Position {
     Position::new(v)
 }
 
+/// The checkpoint key that records which table each captured name was.
+const OBJECTS: &str = "objects";
+
+/// `position` with the `OBJECT_ID` of each captured table, keyed `OWNER.TABLE`.
+fn with_objects(position: &Position, tables: &[Captured]) -> Position {
+    let mut v = position.json().clone();
+    let objects: serde_json::Map<String, serde_json::Value> = tables
+        .iter()
+        .filter_map(|t| {
+            Some((
+                format!("{}.{}", t.owner, t.table),
+                t.object_id.clone()?.into(),
+            ))
+        })
+        .collect();
+    if let Some(o) = v.as_object_mut() {
+        o.insert(OBJECTS.into(), objects.into());
+    }
+    Position::new(v)
+}
+
+/// The stop for the first captured name the checkpoint recorded as another table than the catalog holds now.
+fn replaced_object(saved: &Position, tables: &[Captured]) -> Option<String> {
+    let recorded = saved.json().get(OBJECTS)?;
+    tables.iter().find_map(|t| {
+        let key = format!("{}.{}", t.owner, t.table);
+        let was = recorded.get(&key)?.as_str()?;
+        let now = t.object_id.as_deref()?;
+        (was != now).then(|| {
+            format!(
+                "oracle cdc: captured table `{key}` was object {was} when the stream last read it \
+                 and is object {now} now: it was renamed away or dropped and another table was \
+                 renamed or created onto its name, and LogMiner names the redo of both by the \
+                 table's current name. Reading on would leave the rows it held live in the \
+                 destination and miss the rows the table now under the name holds. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            )
+        })
+    })
+}
+
+/// Refuse a captured name the checkpoint recorded as another table; record the tables in a checkpoint that names none.
+fn vouch_objects(saved: &Position, tables: &[Captured], path: &Path) -> Result<()> {
+    if let Some(why) = replaced_object(saved, tables) {
+        return Err(crate::source::cdc::checkpoint_identity::truncated(why));
+    }
+    if saved.json().get(OBJECTS).is_none() {
+        with_objects(saved, tables).save(path)?;
+    }
+    Ok(())
+}
+
 /// One redo log file as the catalog lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LogFile {
@@ -492,6 +544,8 @@ struct Captured {
     names: Arc<[String]>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     rowid_stable: bool,
+    /// The catalog's `OBJECT_ID` of the table the name resolved to.
+    object_id: Option<String>,
 }
 
 /// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere.
@@ -824,6 +878,15 @@ fn resolve_tables(
             ),
         )?
         .is_some();
+        let object_id = scalar(
+            conn,
+            &format!(
+                "SELECT TO_CHAR(object_id) FROM all_objects \
+                   WHERE owner = {} AND object_name = {} AND object_type = 'TABLE'",
+                lit(&o),
+                lit(&t)
+            ),
+        )?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -832,6 +895,7 @@ fn resolve_tables(
             columns,
             names,
             rowid_stable,
+            object_id,
         });
     }
     Ok(out)
@@ -1199,21 +1263,23 @@ impl OracleChangeStream {
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
         let frontier = pin_frontier(&conn, low_water)?;
-        let from = match Position::load(checkpoint)? {
+        let (from, saved) = match Position::load(checkpoint)? {
             Some(pos) => {
                 let path = checkpoint.display().to_string();
                 identity_verdict(OraIdentity::from_position(&pos).as_ref(), &identity).enforce()?;
-                Scns::from_position(&pos, &path)?
+                (Scns::from_position(&pos, &path)?, pos)
             }
             None => {
-                with_identity(&frontier.position(), &identity).save(checkpoint)?;
-                frontier
+                let pos = with_identity(&frontier.position(), &identity);
+                pos.save(checkpoint)?;
+                (frontier, pos)
             }
         };
         let captured = match captured_early {
             Some(captured) => captured,
             None => vetted_tables(&conn, tables, grants.as_deref())?,
         };
+        vouch_objects(&saved, &captured, checkpoint)?;
         let mut stream = Self {
             conn,
             exhausted: from.commit_scn >= frontier.commit_scn,
@@ -1680,7 +1746,7 @@ impl ChangeStream for OracleChangeStream {
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
-        with_identity(position, &self.identity)
+        with_objects(&with_identity(position, &self.identity), &self.tables)
     }
 
     fn engine(&self) -> CdcEngine {
@@ -1788,7 +1854,35 @@ mod tests {
                 .collect(),
             names: Arc::from(cols.iter().map(|c| c.to_string()).collect::<Vec<_>>()),
             rowid_stable: true,
+            object_id: Some("70".into()),
         }
+    }
+
+    /// A captured name the checkpoint recorded as another object is refused; the same object, an unrecorded name and an old checkpoint read on.
+    #[test]
+    fn a_captured_name_recorded_as_another_object_is_refused() {
+        let t = captured("APP", "ORDERS", &["ID"]);
+        let at = |objects: serde_json::Value| {
+            Position::new(serde_json::json!({ "commit_scn": "1", OBJECTS: objects }))
+        };
+        let why =
+            replaced_object(&at(serde_json::json!({ "APP.ORDERS": "69" })), &[t.clone()]).unwrap();
+        assert!(why.contains("`APP.ORDERS` was object 69"), "{why}");
+        assert!(why.ends_with(crate::source::cdc::checkpoint_identity::RECOVER));
+        assert_eq!(
+            replaced_object(&at(serde_json::json!({ "APP.ORDERS": "70" })), &[t.clone()]),
+            None
+        );
+        assert_eq!(
+            replaced_object(&at(serde_json::json!({ "APP.OTHER": "69" })), &[t.clone()]),
+            None
+        );
+        let old = Position::new(serde_json::json!({ "commit_scn": "1" }));
+        assert_eq!(replaced_object(&old, &[t.clone()]), None);
+        assert_eq!(
+            with_objects(&old, &[t]).json()[OBJECTS],
+            serde_json::json!({ "APP.ORDERS": "70" })
+        );
     }
 
     fn catalog_of(names: &[&str]) -> Vec<(String, ColKind)> {
