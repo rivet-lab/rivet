@@ -768,7 +768,9 @@ exclude_re = [
     # (`clickhouse_final_view`). Live, each stub is caught: tests/live/live_clickhouse_load.rs
     # (a stubbed insert_uris/stage/publish/append_changelog fails the count gate or the
     # source comparison; a stubbed changes_has_prior_changes/object_kind/column_overlap/
-    # row_count/adopt_as_changelog breaks the incremental adoption and re-key cells) and
+    # row_count/adopt_as_changelog breaks the incremental adoption and re-key cells; a stubbed
+    # discard leaves `__rivet_swap`, which a_full_load_that_stages_fewer_rows_keeps_the_old_table_*
+    # asserts gone) and
     # the `clickhouse_load` gate row, which also runs the three lib live tests
     # `the_change_log_keeps_the_latest_source_position…`, `an_unknown_position_shape…`
     # and `a_pulled_part_lands…`, which cover create_current_view and the pull.
@@ -781,6 +783,7 @@ exclude_re = [
     "replace ClickhouseLoader::store -> Result<&GcsStore>",
     "replace <impl TargetLoader for ClickhouseLoader>::stage -> Result<super::Staged>",
     "replace <impl TargetLoader for ClickhouseLoader>::publish -> Result<u64>",
+    "replace <impl TargetLoader for ClickhouseLoader>::discard",
     "replace <impl TargetLoader for ClickhouseLoader>::append_changelog -> Result<u64>",
     "replace <impl TargetLoader for ClickhouseLoader>::create_view -> Result<\\(\\)>",
     "replace <impl TargetLoader for ClickhouseLoader>::create_current_view -> Result<\\(\\)>",
