@@ -1,0 +1,9 @@
+- **Behaviour change: a first CDC run that committed baseline parts keeps its anchor when the run fails.**
+  A first run with `initial: snapshot` whose snapshot wrote its parts and then could not write `manifest.json` or
+  `_SUCCESS` (`RIVET_DEST_MANIFEST_NOT_WRITTEN`) released the anchor it had just created (the PostgreSQL slot or the
+  checkpoint file). The next run anchored anew and exited 0, and a row deleted at the source in between stayed in the
+  destination with no delete (see #1353). **Now** a baseline that committed a part keeps the anchor, whatever failed
+  after it, so the next run takes the table again and delivers the delete. A first run that failed before it committed
+  any part releases the anchor as before. **What to do:** a kept PostgreSQL slot holds WAL until a run succeeds; drop
+  it if you abandon the export. A stream an earlier version released this way and then ran again has lost those
+  deletes: re-baseline it by the steps in the `--validate` entry below.

@@ -1324,6 +1324,23 @@ fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_swi
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let db = unique_name("cdc_nomark");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        "_SUCCESS",
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let db = unique_name("cdc_vfirst");
     let m = MongoTest::connect(mongo_rs_port(), &db);

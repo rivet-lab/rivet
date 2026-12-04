@@ -344,6 +344,49 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     );
 }
 
+/// A first snapshot whose `blocked` object cannot be written keeps its anchor, so a row deleted before the retry reaches the destination as a delete.
+pub(crate) fn unrecorded_first_snapshot_keeps_its_anchor(
+    rig: Rig,
+    blocked: &str,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = first_snapshot_rig(rig);
+    let snap = rig.out_dir().join("snapshot");
+    let blocker = snap.join(blocked);
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let failed = rig.run();
+    let parts_left = parts_below(&snap).len();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    let next = rig.run();
+    exec(Churn::Insert(7));
+    let last = rig.run();
+    let delete_delivered = parts_below(&rig.out_dir())
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .any(|row| row == (1, Some("delete".to_string())));
+    assert_eq!(
+        (
+            failed.status.success(),
+            text(&failed).contains("RIVET_DEST_MANIFEST_NOT_WRITTEN"),
+            parts_left > 0,
+            next.status.code(),
+            last.status.code(),
+            delete_delivered,
+            snap.join("_SUCCESS").is_file(),
+        ),
+        (false, true, true, Some(0), Some(0), true, true),
+        "(failed run passed, coded, it left parts, next run exit, last run exit, delete of key 1 in the changes, _SUCCESS at the end)\n{}\n{}",
+        text(&failed),
+        text(&next)
+    );
+}
+
 /// A first-run `initial: snapshot` rig whose failed verdict may leave the baseline, the anchor and the stream's state row.
 fn first_snapshot_rig(rig: Rig) -> Rig {
     delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(

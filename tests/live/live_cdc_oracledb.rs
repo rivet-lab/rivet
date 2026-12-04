@@ -1887,6 +1887,19 @@ fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let (tables, t) = ora_trio("ora_nomark");
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::oracle_cdc(tables[0].name()),
+        "_SUCCESS",
+        "ID",
+        &mut |op| ora_exec(&op.sql(&t[0])),
+    );
+}
+
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
 fn oracle_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let _serial = cross_process_serial("oracle_cdc");
     let (tables, t) = ora_trio("ora_vfirst");

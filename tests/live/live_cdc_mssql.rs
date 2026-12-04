@@ -3147,6 +3147,34 @@ fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_ms_nomark");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let mut changes = 0;
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mssql_cdc(&table, &ci),
+        "_SUCCESS",
+        "id",
+        &mut |op| {
+            mssql_cdc_exec(&op.sql(&format!("dbo.{table}")));
+            changes += 1;
+            wait_for_capture(&ci, changes);
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
 fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_cdc_ms_vfirst");

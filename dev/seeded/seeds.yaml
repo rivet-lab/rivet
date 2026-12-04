@@ -1567,6 +1567,28 @@ seeds:
           - oracle_cdc_first_snapshot_that_failed_validate_is_taken_again
           - oracle_cdc_first_snapshot_that_failed_reconcile_is_taken_again
 
+  - name: committed-baseline-parts-release-the-anchor
+    class: "a first CDC run whose baseline committed parts and then could not write `manifest.json` or `_SUCCESS` releases the anchor, so a row deleted before the retry stays in the destination with no delete"
+    history: "see #1353 - read from code after #1337: the failed leg's parts are recorded under the leg's name, so the release found no delivery and dropped the slot or checkpoint; the retry exits 0 with the delete lost"
+    scope: source
+    switch: committed-baseline-parts-release-the-anchor
+    engines:
+      lib:
+        cells:
+          - "lib:a_baseline_leg_holds_the_anchor_by_its_parts_or_its_verdict"
+      postgres:
+        cells:
+          - pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor
+          - pg_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor
+      mysql:
+        cells: [mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor]
+
   - name: failed-reconcile-still-publishes-success
     class: "`run --reconcile` fails and still writes `_SUCCESS`, so a CDC snapshot that failed it counts as done and a first run releases its anchor"
     history: "see #1346 - a row deleted between the snapshot read and the count fails the first snapshot's `--reconcile`: _SUCCESS stays, the slot or checkpoint is released and the next run is refused exit 5; PG, MySQL, MSSQL, MongoDB, Oracle"
