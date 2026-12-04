@@ -775,6 +775,23 @@ fn mongo_cdc_delete_carries_the_pre_image_when_the_collection_has_one() {
          Got: {}",
         del.document
     );
+
+    let upd = changes
+        .iter()
+        .find(|c| c.op == "update" && c.id == "9")
+        .expect("the update of the doomed document is captured");
+    assert!(
+        upd.document.is_empty(),
+        "the update lookup of a document deleted before the read finds nothing, so the update \
+         row carries NULL. Got: {}",
+        upd.document
+    );
+    assert!(
+        upd.pos < del.pos,
+        "the delete that supersedes the NULL update row is ordered after it: update {} delete {}",
+        upd.pos,
+        del.pos
+    );
 }
 
 /// The OTHER side of the same window: a crash after the checkpoint is persisted.
@@ -1318,6 +1335,39 @@ fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_swi
         Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
         ["a", "b"],
         &|r, t| r.repoint(t),
+        &mut |t, op| mongo_churn(&m, t, op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let db = unique_name("cdc_vfirst");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
+    let db = unique_name("cdc_vadd");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        ["a", "c", "b"],
+        "_id",
         &mut |t, op| mongo_churn(&m, t, op),
     );
 }

@@ -2064,11 +2064,7 @@ mod token_endpoint_tests {
 
     #[test]
     fn an_unreachable_token_endpoint_stops_unavailable() {
-        let port = {
-            let l = crate::test_stub::bind();
-            l.local_addr().unwrap().port()
-        };
-        let url = format!("http://127.0.0.1:{port}/token");
+        let url = format!("{}token", silent_listener(b""));
         for (creds, mint) in [(kinds()[1].1, SITES[1].1), (kinds()[0].1, SITES[0].1)] {
             let err = mint(creds(&url)).expect_err("nothing listens there");
             crate::error::assert_coded(&err, UNAVAILABLE, 2);
@@ -2242,12 +2238,8 @@ mod token_endpoint_tests {
 
     #[test]
     fn a_send_that_could_not_connect_alone_is_transient() {
-        let port = {
-            let l = crate::test_stub::bind();
-            l.local_addr().unwrap().port()
-        };
         let err = reqwest::blocking::Client::new()
-            .get(format!("http://127.0.0.1:{port}/"))
+            .get("http://127.0.0.1:1/")
             .send()
             .unwrap_err();
         assert!(err.is_connect() && !err.is_timeout());

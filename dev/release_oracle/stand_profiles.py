@@ -2,7 +2,7 @@
 
 A live cell whose stand is down panics `live test requires ... reachable on`; on the previous release that read as a fix
 cell proven red. The gate brings every gate profile up before any cell and names the one that did not come up. A container
-whose bind-mount source is gone (a deleted worktree) is recreated from this checkout, and named if it stays broken.
+with a stale bind mount (a deleted worktree, an outdated config file) is recreated from this checkout or named.
 
     python3 -m dev.release_oracle.stand_profiles --self-test
 """
@@ -57,14 +57,35 @@ def missing_sources(mounts_json: str) -> list[str]:
     return [m["Source"] for m in (json.loads(mounts_json or "null") or []) if m.get("Type") == "bind" and not os.path.exists(m["Source"])]
 
 
-def gone_mounts(name: str, spec: dict) -> list[str]:
-    """`service: source` for every bind-mount source of the profile's containers that no longer exists."""
-    gone: list[str] = []
+def drifted_files(mounts_json: str, checkout: str, read: Callable[[str], str | None]) -> list[str]:
+    """The config files a container started from `checkout` reads in another text than this checkout holds."""
+    out = []
+    for m in json.loads(mounts_json or "null") or []:
+        if m.get("Type") != "bind" or not checkout or not m["Source"].startswith(checkout + "/"):
+            continue
+        rel = m["Source"][len(checkout) + 1:]
+        if (ROOT / rel).is_file() and read(m["Destination"]) != (ROOT / rel).read_text():
+            out.append(f"{rel} read in the container differs from this checkout")
+    return out
+
+
+def container_file(cid: str, path: str) -> str | None:
+    """The text a running container reads at `path`, None when it cannot be read."""
+    p = run(["docker", "exec", cid, "cat", path], timeout=60)
+    return p.stdout if p.ok else None
+
+
+def stale_mounts(name: str, spec: dict) -> list[str]:
+    """`service: why` for every bind mount of the profile's containers whose source is gone or whose file text is not this checkout's."""
+    stale: list[str] = []
     for svc in spec["services"]:
         ids = run(["docker", "compose", *profile_flag(name, spec), "ps", "-aq", svc], cwd=ROOT, timeout=60).out.split()
         for cid in ids:
-            gone += [f"{svc}: {src}" for src in missing_sources(run(["docker", "inspect", "--format", "{{json .Mounts}}", cid], timeout=60).out)]
-    return gone
+            mounts = run(["docker", "inspect", "--format", "{{json .Mounts}}", cid], timeout=60).out
+            checkout = run(["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.project.working_dir"}}', cid], timeout=60).out.strip()
+            stale += [f"{svc}: source gone: {src}" for src in missing_sources(mounts)]
+            stale += [f"{svc}: {why}" for why in drifted_files(mounts, checkout, lambda path: container_file(cid, path))]
+    return stale
 
 
 def seed_args(spec: dict) -> list[str]:
@@ -99,9 +120,9 @@ def diagnose(name: str, spec: dict) -> str:
 
 def bring_up(profiles: dict[str, dict] | None = None, up: Callable[[str], bool] = is_up,
              compose: Callable[[list[str]], bool] = compose_logged,
-             mounts: Callable[[str, dict], list[str]] = gone_mounts,
+             mounts: Callable[[str, dict], list[str]] = stale_mounts,
              explain: Callable[[str, dict], str] = diagnose) -> dict[str, str]:
-    """Start each profile whose stand is down or mounts a source that is gone, recreating it once if it is still down; profile -> why it is still unusable, with its containers and logs printed."""
+    """Start each profile whose stand is down or has a stale bind mount, recreating it once if it is still down; profile -> why it is still unusable, with its containers and logs printed."""
     profiles = registry.gate_profiles() if profiles is None else profiles
     for name, spec in profiles.items():
         recreate = bool(mounts(name, spec))
@@ -116,9 +137,9 @@ def bring_up(profiles: dict[str, dict] | None = None, up: Callable[[str], bool] 
                 break
     still: dict[str, str] = {}
     for name, spec in profiles.items():
-        gone = mounts(name, spec)
-        if gone:
-            still[name] = "bind-mount source gone: " + ", ".join(gone)
+        stale = mounts(name, spec)
+        if stale:
+            still[name] = "stale bind mount: " + ", ".join(stale)
         elif not up(spec["url"]):
             still[name] = "did not come up"
             print(explain(name, spec), flush=True)
@@ -319,16 +340,24 @@ def self_test() -> None:
     assert registry.gate_profiles()["governor"]["seed_sql"] == "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
     calls.clear()
     state.update(a=True, b=True, c=True)
-    gone = {"c": ["sc: /deleted/worktree/dev/x.xml"]}
+    gone = {"c": ["sc: source gone: /deleted/worktree/dev/x.xml"]}
     broken = bring_up(spec, up=is_it_up, compose=compose, mounts=lambda name, s: gone.get(name, []))
     assert calls == [["up", "-d", "--wait", "--wait-timeout", str(UP_WAIT_SECS), "--force-recreate", "--no-deps", "sc"]], calls
-    assert broken == {"c": "bind-mount source gone: sc: /deleted/worktree/dev/x.xml"}, broken
+    assert broken == {"c": "stale bind mount: sc: source gone: /deleted/worktree/dev/x.xml"}, broken
     text = refusal(broken, spec)
-    assert "c: bind-mount source gone" in text and "up -d --wait --force-recreate --no-deps sc" in text, text
+    assert "c: stale bind mount" in text and "up -d --wait --force-recreate --no-deps sc" in text, text
     assert refusal({}, spec) == "" and "--profile b up -d --wait --force-recreate --no-deps sb1 sb2" in refusal({"b": "did not come up"}, spec)
     with tempfile.TemporaryDirectory() as d:
         mounts = json.dumps([{"Type": "bind", "Source": d}, {"Type": "bind", "Source": d + "/deleted"}, {"Type": "volume", "Source": "/var/lib/docker/volumes/x"}])
         assert missing_sources(mounts) == [d + "/deleted"] and missing_sources("") == [] and missing_sources("null") == []
+    xml = "dev/clickhouse/rivet_user.xml"
+    held = json.dumps([{"Type": "bind", "Source": f"/other/checkout/{xml}", "Destination": "/etc/u.xml"},
+                       {"Type": "bind", "Source": "/other/checkout/dev/clickhouse/tls", "Destination": "/etc/tls"}])
+    here = (ROOT / xml).read_text()
+    assert drifted_files(held, "/other/checkout", lambda path: here) == [], "the same text from another checkout is not drift"
+    for old in (here.replace("<access_management>1</access_management>", ""), None):
+        assert drifted_files(held, "/other/checkout", lambda path: old) == [f"{xml} read in the container differs from this checkout"], \
+            "a container reading an older or unreadable config is stale"
     assert set(registry.gate_profiles()) >= {"shard", "tz", "mysql-stmt", "clickhouse", "governor", "minio", "fake-gcs", "azurite", "mongo-auth"}, \
         "the gate must start shard, tz, mysql-stmt, clickhouse, governor, mongo-auth and the three object stores"
     compose_file = yaml.safe_load((ROOT / "docker-compose.yaml").read_text())["services"]
