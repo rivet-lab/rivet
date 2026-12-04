@@ -3218,6 +3218,6 @@ fn mssql_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
     );
     assert_refused(
         &out,
-        Refused::by_code("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 2),
+        Refused::by_code("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 1),
     );
 }

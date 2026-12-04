@@ -859,7 +859,7 @@ impl PgChangeStream {
                 tx.clear();
                 self.exhausted = true;
                 break;
-            } else if let Some(why) = self.stop_line(&data) {
+            } else if let Some(why) = self.stop_line(&lsn, &data) {
                 if !yielded_any {
                     return Err(crate::source::cdc::checkpoint_identity::truncated(why));
                 }
@@ -901,12 +901,14 @@ impl PgChangeStream {
     }
 
     /// The stop a line carries: a TRUNCATE of a captured table, or a record of a captured name as another relation.
-    fn stop_line(&self, data: &str) -> Option<String> {
+    fn stop_line(&self, lsn: &str, data: &str) -> Option<String> {
         truncate_targets(data)
             .into_iter()
             .find(|(sc, tb)| routes(&self.configured_tables, &self.bare_schema, sc, tb))
             .map(|(schema, table)| truncate_refusal_message(&schema, &table))
-            .or_else(|| super::relation_identity::contradicted(data, &self.relations))
+            .or_else(|| {
+                super::relation_identity::contradicted(data, &self.relations, &self.slot, lsn)
+            })
     }
 
     /// One wire row as a change, cut to the columns the run may deliver.

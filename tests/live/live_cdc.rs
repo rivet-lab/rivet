@@ -9332,7 +9332,7 @@ fn assert_replaced_stop(out: &std::process::Output, tbl: &str) {
 #[test]
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
 fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergence() {
-    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnto");
+    let (cdc_db, _slot, tbl, other, mut rig) = pg_rename_cell("cdc_rnto");
     rig.run_ok();
     cdc_db
         .connect()
@@ -9342,7 +9342,17 @@ fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergenc
         ))
         .unwrap();
     assert_replaced_stop(&rig.run_args(&[]), &tbl);
-    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+    let out = rig.run_args(&[]);
+    assert_replaced_stop(&out, &tbl);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let advance = said
+        .split("SELECT pg_replication_slot_advance(")
+        .nth(1)
+        .and_then(|rest| rest.split_once(");"))
+        .map(|(args, _)| format!("SELECT pg_replication_slot_advance({args})"))
+        .unwrap_or_else(|| panic!("the stop names no slot advance:\n{said}"));
+    cdc_db.connect().batch_execute(&advance).unwrap();
+    follow_rebaseline_remedy(&mut rig, false);
 }
 
 /// A captured table dropped and created again under its name between runs stops the next run (#1356).
