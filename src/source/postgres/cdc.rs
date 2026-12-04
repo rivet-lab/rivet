@@ -4431,7 +4431,7 @@ mod tests {
                 }
             }
         }
-        assert!(bare.is_empty(), "casts not naming pg_catalog: {bare:#?}");
+        assert_eq!(bare, Vec::<String>::new(), "casts not naming pg_catalog");
     }
 
     /// Live: a user type named like a built-in the catalog statements cast to, first on the search path, leaves the open and the read as they are.
