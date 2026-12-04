@@ -57,7 +57,7 @@ A single-level wrapper with an outer `ORDER BY` on the coalesced expression (so 
 SELECT _rivet.*,
        COALESCE(_rivet."updated_at", _rivet."created_at") AS "_rivet_coalesced_cursor"
 FROM (<your query>) AS _rivet
-WHERE COALESCE(_rivet."updated_at", _rivet."created_at") > '<last cursor>'
+WHERE COALESCE(_rivet."updated_at", _rivet."created_at") >= '<last cursor>'
 ORDER BY COALESCE(_rivet."updated_at", _rivet."created_at"),
          _rivet."updated_at",
          _rivet."created_at"

@@ -57,7 +57,7 @@ fn explain_mode(
                 "the cursor is NOT indexed, so the watermark predicate scans the table"
             };
             format!(
-                "Mode incremental on `{col}`: resumes from the last stored watermark and pulls only newer rows ({index_note})."
+                "Mode incremental on `{col}`: resumes from the last stored watermark and pulls the rows at or after it ({index_note})."
             )
         }
         ExtractionStrategy::Snapshot if export.mode == ExportMode::Chunked => format!(

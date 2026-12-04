@@ -143,7 +143,7 @@ exports:
     mode: incremental
     cursor_column: updated_at
     format: parquet
-    skip_empty: true            # a run with no new rows reports `skipped`
+    skip_empty: true            # a run with 0 rows reports `skipped` (an incremental run re-reads the boundary rows)
     destination:
       type: local
       path: ./output

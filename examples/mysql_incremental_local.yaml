@@ -27,7 +27,7 @@ exports:
     format: parquet
     compression: zstd
 
-    skip_empty: true                # no file on runs with no new orders
+    skip_empty: true                # no file on runs that return 0 rows (the boundary rows keep an incremental run non-empty)
 
     # Rivet derives `DECIMAL` precision/scale from the MySQL wire column
     # metadata automatically; declaring it here is an optional pin, needed

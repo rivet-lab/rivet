@@ -41,7 +41,7 @@ exports:
 # First run — exports all rows (no cursor yet)
 rivet run --config orders.yaml --validate --reconcile
 
-# Second run — only exports rows with updated_at > last cursor
+# Second run — exports rows with updated_at >= last cursor
 rivet run --config orders.yaml --validate
 
 # Check current cursor position
@@ -53,12 +53,13 @@ rivet state reset --config orders.yaml --export orders_incremental
 
 ## What happens
 
-![First run exports all rows and saves cursor; second run is skipped when no new data](../gifs/incremental-cursor.gif)
+![First run exports all rows and saves cursor; second run reads from the cursor](../gifs/incremental-cursor.gif)
 
 1. First run: no cursor exists, so all rows matching the query are exported
 2. Rivet records the maximum value of `cursor_column` as the cursor
-3. Subsequent runs: Rivet wraps your query in a subquery, adds `WHERE updated_at > <last cursor>`, and orders by the cursor column (the cursor is an inlined literal on Postgres/SQL Server — Postgres uses the escaped `E'…'` form — and a bind parameter on MySQL)
-4. Only new/updated rows are exported; the cursor advances after a successful write. A run that does not pass `--validate` leaves the cursor where it was, so the next run exports the same window again
+3. Subsequent runs: Rivet wraps your query in a subquery, adds `WHERE updated_at >= <last cursor>`, and orders by the cursor column (the cursor is an inlined literal on Postgres/SQL Server — Postgres uses the escaped `E'…'` form — and a bind parameter on MySQL)
+4. Only rows at or after the cursor are exported: new and updated rows, plus the rows equal to the stored cursor, which are delivered again on every run. The boundary value is read again on every run, so rows equal to the stored cursor are delivered again (at-least-once on the boundary): a warehouse current-state view that dedups by key absorbs them, and a plain Parquet consumer sees the boundary rows in each run's part.
+5.  the cursor advances after a successful write. A run that does not pass `--validate` leaves the cursor where it was, so the next run exports the same window again
 
 ```
 Run 1 (no cursor):  SELECT * FROM (SELECT ... FROM orders) AS _rivet ORDER BY "updated_at"
@@ -67,8 +68,8 @@ Run 1 (no cursor):  SELECT * FROM (SELECT ... FROM orders) AS _rivet ORDER BY "u
                       on the cursor column matters)
 
 Run 2 (with cursor): SELECT * FROM (SELECT ... FROM orders) AS _rivet
-                       WHERE "updated_at" > E'2026-04-05 23:59:59' ORDER BY "updated_at"
-                      → 47 rows (only changes since last run)
+                       WHERE "updated_at" >= E'2026-04-05 23:59:59' ORDER BY "updated_at"
+                      → 47 rows (changes since last run, plus the boundary rows)
 ```
 
 ## Cursor column tips
@@ -125,7 +126,7 @@ exports:
     mode: incremental
     cursor_column: updated_at
     format: parquet
-    skip_empty: true            # a run with no new rows reports `skipped`
+    skip_empty: true            # a run with 0 rows reports `skipped` (an incremental run re-reads the boundary rows)
     meta_columns:
       exported_at: true         # add _rivet_exported_at for dedup downstream
     destination:
@@ -198,7 +199,7 @@ A snapshot does not cover everything. A transaction that stamps its rows, commit
 
 **`the stored cursor ... was written for ...`** -- The export's cursor changed (a new `cursor_column`, or a keyset `chunk_by_key` export switched to incremental on another column). The old value means nothing for the new column; `rivet state reset --config ... --export <name>` starts the new cursor with a full pass.
 
-**A run with no new rows reports `success`** -- Add `skip_empty: true` to record it as `skipped` (no file is written for 0 rows either way).
+**A run with no new rows still reads the boundary rows** -- the rows equal to the stored cursor are delivered again, so on a non-empty table the run reports `success` with those rows and `skip_empty: true` does not fire; it fires only when the query returns 0 rows (for example after the boundary rows were deleted).
 
 **Data appears duplicated across runs** -- Ensure `cursor_column` updates when rows are modified. If rows are updated without changing `updated_at`, they will be missed.
 

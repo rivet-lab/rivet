@@ -15,13 +15,13 @@ exports:
     mode: incremental
 
     # cursor_column must be monotonically increasing and present in the SELECT.
-    # Rivet appends: WHERE updated_at > '<last_cursor_value>'
+    # Rivet appends: WHERE updated_at >= '<last_cursor_value>' (rows equal to it are delivered again)
     cursor_column: updated_at
 
     format: parquet
     compression: zstd
 
-    skip_empty: true                # no file if no new rows since last run
+    skip_empty: true                # no file when the query returns 0 rows (the boundary rows keep an incremental run non-empty)
 
     meta_columns:
       exported_at: true

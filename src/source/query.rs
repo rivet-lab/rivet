@@ -58,7 +58,7 @@ pub(crate) fn build_incremental_query(
                 expr: &bare,
             },
         );
-        preds.push(format!("{cursor} > {rhs}"));
+        preds.push(cursor_not_before(&cursor, &rhs));
         cursor_param = param;
     }
     if let Some(settle) = &plan.settle {
@@ -150,7 +150,10 @@ fn settle_predicates(
                 base: base_query,
                 expr: &bare,
             };
-            young_where.push(format!("{young} > {}", inline_literal(source_type, v, of)));
+            young_where.push(cursor_not_before(
+                &young,
+                &inline_literal(source_type, v, of),
+            ));
         }
         young_where.push(format!("{} >= {threshold}", target(&young_ref)));
         preds.push(format!(
@@ -441,7 +444,12 @@ pub(crate) fn first_row_probe_sql(source_type: SourceType, base: &str) -> String
     }
 }
 
-/// Produce the `>` right-hand side for the cursor predicate plus any bind value.
+/// The incremental cursor predicate against the stored value: `expr >= stored`, so a row re-updated to exactly the stored cursor is read again.
+pub(crate) fn cursor_not_before(expr: &str, stored: &str) -> String {
+    format!("{expr} >= {stored}")
+}
+
+/// Produce the right-hand side for the cursor predicate plus any bind value.
 fn cursor_rhs(source_type: SourceType, value: &str, of: KeyOf) -> (String, Option<String>) {
     match source_type {
         SourceType::Mysql => ("?".to_string(), Some(value.to_string())),
@@ -769,7 +777,7 @@ mod tests {
             Some(&cursor_with(Some("42"))),
             SourceType::Mysql,
         );
-        assert!(q.sql.contains("WHERE `id` > ?"), "{}", q.sql);
+        assert!(q.sql.contains("WHERE `id` >= ?"), "{}", q.sql);
         assert!(
             !q.sql.contains("'42'"),
             "cursor must not appear inline: {}",
@@ -856,7 +864,7 @@ mod tests {
             Some(&cursor_with(Some("42"))),
             SourceType::Postgres,
         );
-        assert!(q.sql.contains("WHERE \"id\" > E'42'"), "{}", q.sql);
+        assert!(q.sql.contains("WHERE \"id\" >= E'42'"), "{}", q.sql);
         assert_eq!(
             q.cursor_param, None,
             "Postgres path never binds — values are embedded as E'…' literals"
@@ -886,7 +894,7 @@ mod tests {
             SourceType::Mysql,
         );
         assert!(!q.sql.contains("O'Brien"), "{}", q.sql);
-        assert!(q.sql.contains("> ?"), "{}", q.sql);
+        assert!(q.sql.contains(">= ?"), "{}", q.sql);
         assert_eq!(q.cursor_param.as_deref(), Some("O'Brien"));
     }
 
@@ -900,9 +908,9 @@ mod tests {
             Some(&cursor_with(Some(malicious))),
             SourceType::Postgres,
         );
-        let rhs_start = q.sql.find("> E'").expect("E'-quoted literal");
+        let rhs_start = q.sql.find(">= E'").expect("E'-quoted literal");
         let tail = &q.sql[rhs_start..];
-        assert!(tail.starts_with("> E'\\';"), "payload not escaped: {tail}");
+        assert!(tail.starts_with(">= E'\\';"), "payload not escaped: {tail}");
         assert!(tail.ends_with("--' ORDER BY \"tenant_id\""), "tail: {tail}");
         assert_eq!(q.cursor_param, None);
     }
@@ -955,7 +963,7 @@ mod tests {
             q.sql
         );
         assert!(q.sql.contains("WHERE COALESCE"), "{}", q.sql);
-        assert!(q.sql.contains("> E'2024-01-01'"), "{}", q.sql);
+        assert!(q.sql.contains(">= E'2024-01-01'"), "{}", q.sql);
         assert_eq!(q.cursor_param, None);
     }
 
@@ -1129,7 +1137,7 @@ mod tests {
         );
         assert_eq!(
             next.sql,
-            "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE `updated_at` > ? AND \
+            "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE `updated_at` >= ? AND \
              (`updated_at` IS NULL OR `updated_at` < (NOW() - INTERVAL 3600 SECOND)) \
              ORDER BY `updated_at`"
         );
@@ -1290,11 +1298,11 @@ mod tests {
         );
         assert_eq!(
             q.sql,
-            "SELECT * FROM (SELECT * FROM lva) AS _rivet WHERE `idlink_va` > ? AND \
+            "SELECT * FROM (SELECT * FROM lva) AS _rivet WHERE `idlink_va` >= ? AND \
              (`server_time` IS NULL OR `server_time` < (NOW() - INTERVAL 3600 SECOND)) AND \
              `idlink_va` < ALL (SELECT _rivet_young.`idlink_va` FROM (SELECT * FROM lva) AS \
              _rivet_young WHERE _rivet_young.`idlink_va` IS NOT NULL AND \
-             _rivet_young.`idlink_va` > '42' AND \
+             _rivet_young.`idlink_va` >= '42' AND \
              _rivet_young.`server_time` >= (NOW() - INTERVAL 3600 SECOND)) ORDER BY `idlink_va`"
         );
         assert_eq!(q.cursor_param.as_deref(), Some("42"));
@@ -1320,14 +1328,14 @@ mod tests {
             Some(&cursor_with(Some(evil))),
             SourceType::Postgres,
         );
-        assert!(pg.sql.contains(r"> E'1\' OR \'1\'=\'1'"), "{}", pg.sql);
+        assert!(pg.sql.contains(r">= E'1\' OR \'1\'=\'1'"), "{}", pg.sql);
         let ms = build_incremental_query(
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some(evil))),
             SourceType::Mssql,
         );
-        assert!(ms.sql.contains("> '1'' OR ''1''=''1'"), "{}", ms.sql);
+        assert!(ms.sql.contains(">= '1'' OR ''1''=''1'"), "{}", ms.sql);
     }
 
     #[test]
@@ -1342,7 +1350,7 @@ mod tests {
         let c = "COALESCE(_rivet.\"updated_at\", _rivet.\"created_at\")";
         assert!(
             q.sql.contains(&format!(
-                "WHERE {c} > E'2024-01-01' AND ({c} IS NULL OR {c} < (now() - INTERVAL '3600 seconds'))"
+                "WHERE {c} >= E'2024-01-01' AND ({c} IS NULL OR {c} < (now() - INTERVAL '3600 seconds'))"
             )),
             "{}",
             q.sql

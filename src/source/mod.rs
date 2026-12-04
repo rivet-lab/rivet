@@ -260,7 +260,7 @@ impl<'a> ExportRequest<'a> {
         self
     }
 
-    /// Attach the incremental cursor plan (the driver builds the `WHERE cursor > ?
+    /// Attach the incremental cursor plan (the driver builds the `WHERE cursor >= ?
     pub fn with_incremental(mut self, plan: Option<&'a IncrementalCursorPlan>) -> Self {
         self.incremental = plan;
         self

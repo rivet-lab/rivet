@@ -144,3 +144,57 @@ fn settle_holds_back_young_rows_until_they_age_oracle() {
 fn settle_on_another_column_never_skips_an_out_of_order_row_oracle() {
     settle_on_another_column_never_skips_an_out_of_order_row(SqlEngine::Oracle);
 }
+
+/// A row updated again to exactly the stored cursor is read by the next run, and an idle cycle delivers the boundary row again.
+fn a_row_updated_to_the_stored_cursor_is_read_again(engine: SqlEngine) {
+    engine.alive();
+    let (table, _guard) = engine.table("bound_eq");
+    engine.insert(&table, 1..=1, 60, Some(1));
+    engine.insert(&table, 2..=2, 120, Some(1));
+    let out = tempfile::tempdir().unwrap();
+    let key = if engine.folds_upper() { "ID" } else { "id" };
+    let rig = settled_rig(engine, &table, out.path(), &["cursor_column: server_time"]).census_key(key);
+
+    rig.run_ok();
+    assert_eq!(read_id_spent(out.path()), vec![(1, Some(1)), (2, Some(1))]);
+
+    engine.exec(&format!("UPDATE {table} SET time_spent = 2 WHERE id = 1"));
+    rig.run_ok();
+    assert_eq!(
+        read_id_spent(out.path()),
+        vec![(1, Some(1)), (1, Some(2)), (2, Some(1))],
+        "the update that left the cursor at the stored value must reach the parts"
+    );
+
+    rig.run_ok();
+    assert_eq!(
+        read_id_spent(out.path()),
+        vec![(1, Some(1)), (1, Some(2)), (1, Some(2)), (2, Some(1))],
+        "an idle cycle delivers the boundary row again"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_row_updated_to_the_stored_cursor_is_read_again_mysql() {
+    a_row_updated_to_the_stored_cursor_is_read_again(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_row_updated_to_the_stored_cursor_is_read_again_postgres() {
+    a_row_updated_to_the_stored_cursor_is_read_again(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_row_updated_to_the_stored_cursor_is_read_again_mssql() {
+    a_row_updated_to_the_stored_cursor_is_read_again(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_row_updated_to_the_stored_cursor_is_read_again_oracle() {
+    a_row_updated_to_the_stored_cursor_is_read_again(SqlEngine::Oracle);
+}

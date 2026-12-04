@@ -314,7 +314,7 @@ scenarios:
     oracle:   { test: every_seeded_oracle_table_exports_every_row }
 
   - id: incremental_cursor
-    what: "mode: incremental — WHERE cursor > last_value, re-run picks up only new rows"
+    what: "mode: incremental — WHERE cursor >= last_value, re-run picks up new rows and re-reads the boundary rows"
     postgres: { test: incremental_third_run_picks_up_newly_inserted_rows }
     mysql:    { test: mysql_incremental_third_run_picks_up_newly_inserted_rows }
     mssql:    { test: mssql_incremental_third_run_picks_up_newly_inserted_rows }

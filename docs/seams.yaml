@@ -111,3 +111,11 @@ seams:
       - "\"REDACTED\""
       - "\"***\""
     exceptions: []
+  - id: incremental-cursor-predicate
+    owner: src/source/query.rs::cursor_not_before
+    reads: "the incremental comparison of a cursor expression against the stored last_cursor_value: at or after it, so a row re-updated to exactly the stored value is read again"
+    scope: [src/source/mysql/, src/source/postgres/, src/source/mssql/, src/source/oracle/, src/pipeline/, src/plan/]
+    bypass:
+      - "cursor_rhs ("
+      - ". last_cursor_value . as_deref ( )"
+    exceptions: []
