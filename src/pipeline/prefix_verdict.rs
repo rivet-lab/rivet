@@ -264,7 +264,7 @@ fn inspect_with_manifest(
             presence: c.presence,
         })
         .collect();
-    let verdict = if delivered && ev.state.unfinished_run.is_none() && !parts.is_empty() {
+    let verdict = if delivered && !parts.is_empty() {
         PrefixVerdict::CompleteGone { parts }
     } else if !delivered || ev.state.unfinished_run.is_some() || ev.state.last_run_failed {
         PrefixVerdict::Partial {
@@ -302,15 +302,18 @@ fn inspect_without_manifest(
     listing: &[ObjectMeta],
 ) -> PrefixVerdict {
     let holds_objects = marker || listing.iter().any(|o| !is_control_object(&o.key));
+    if state.recorded_success {
+        return PrefixVerdict::Lost;
+    }
     if state.unfinished_run.is_some() || (state.last_run_failed && holds_objects) {
         return PrefixVerdict::Partial {
             run_id: state.unfinished_run.clone().or(state.last_run_id.clone()),
         };
     }
-    match (state.recorded_success, holds_objects) {
-        (true, _) => PrefixVerdict::Lost,
-        (false, true) => PrefixVerdict::Untracked,
-        (false, false) => PrefixVerdict::Absent,
+    if holds_objects {
+        PrefixVerdict::Untracked
+    } else {
+        PrefixVerdict::Absent
     }
 }
 
@@ -648,13 +651,29 @@ mod tests {
         }
     }
 
-    /// A later failed run does not hide a gone part of the delivered manifest: the parts are lost whatever ran after.
+    /// A later failed or unfinished run does not hide a gone part of the delivered manifest, nor a lost delivery: the rows are gone whatever ran after.
     #[test]
-    fn a_failed_run_after_a_delivery_keeps_its_gone_part() {
-        let mut ev = complete_prefix();
-        ev.state.last_run_failed = true;
-        ev.listing = Read::Done(Vec::new());
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::CompleteGone);
+    fn a_later_run_keeps_a_gone_part_and_a_lost_delivery() {
+        for (failed, open) in [
+            (true, None),
+            (false, Some("r2".to_string())),
+            (true, Some("r2".to_string())),
+        ] {
+            let mut gone = complete_prefix();
+            gone.state.last_run_failed = failed;
+            gone.state.unfinished_run = open.clone();
+            gone.listing = Read::Done(Vec::new());
+            assert_eq!(
+                inspect(&gone).verdict.kind(),
+                VerdictKind::CompleteGone,
+                "{failed} {open:?}"
+            );
+            let mut lost = evidence(false, None, vec![obj("part-1.parquet", 10)]);
+            lost.state.recorded_success = true;
+            lost.state.last_run_failed = failed;
+            lost.state.unfinished_run = open;
+            assert_eq!(inspect(&lost).verdict.kind(), VerdictKind::Lost);
+        }
     }
 
     /// A run killed after its first part, before any manifest, is Partial when the state records it (owner decision 5).

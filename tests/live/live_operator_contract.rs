@@ -5425,11 +5425,31 @@ fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
 /// Foreign export: `--resume` over a prefix holding another export's manifest is refused by its own code (owner decision 6).
 fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
     owner.run_ok();
-    let intruder = intruder.dest_path(owner.out_dir());
-    let out = intruder.run_args(&["--resume"]);
-    assert_refused(&out, FOREIGN_EXPORT);
+    let mut intruder = intruder.dest_path(owner.out_dir());
     let applied = intruder.apply_env(&intruder.config_path(), &["--resume"], &[]);
     assert_refused(&applied, FOREIGN_EXPORT);
+    let export = intruder.export_name().to_string();
+    intruder.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        FOREIGN_EXPORT,
+        vec![
+            Remedy::new(
+                "Give the export its own destination prefix",
+                Then::DeliversTheSource,
+                |r| {
+                    r.resume_into_fresh_dest();
+                },
+            ),
+            Remedy::wrong(
+                "resets the export's state and keeps the prefix",
+                Then::Refuses(FOREIGN_EXPORT),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &export]);
+                },
+            ),
+        ],
+    );
 }
 
 const NO_CHECKPOINT: Refused = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
@@ -5437,17 +5457,38 @@ const NO_CHECKPOINT: Refused = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 
 /// R1 (owner decision 1): `--resume` of a keyset export that keeps no checkpoint is refused under `run` and `apply`, before and after a finished run.
 fn resume_without_a_checkpoint_is_refused(engine: SqlEngine) {
     let (table, _guard) = range_table(engine, "oc_vnockpt", ROWS);
-    let rig = engine
+    let mut rig = engine
         .rig(&table)
         .mode("chunked")
         .export_line("chunk_by_key: id")
         .export_line("chunk_size: 10");
     assert_refused(&rig.run_args(&["--resume"]), NO_CHECKPOINT);
     rig.run_ok();
-    assert_refused(&rig.run_args(&["--resume"]), NO_CHECKPOINT);
     assert_refused(
         &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
         NO_CHECKPOINT,
+    );
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        NO_CHECKPOINT,
+        vec![
+            Remedy::new(
+                "without --resume for a full pass",
+                Then::DeliversTheSource,
+                |_| {},
+            )
+            .rerun_as(&["run"]),
+            Remedy::new(
+                "set chunk_checkpoint: true",
+                Then::Refuses(ALREADY_COMPLETE),
+                |r| {
+                    r.amend_export_lines(&["chunk_checkpoint: true"]);
+                },
+            ),
+            Remedy::wrong("passes --force", Then::Refuses(NO_CHECKPOINT), |_| {})
+                .rerun_as(&["run", "--resume", "--force"]),
+        ],
     );
 }
 
@@ -5493,17 +5534,48 @@ fn resume_refuses_a_gone_part_after_a_failed_run(engine: SqlEngine) {
     }
 }
 
-/// `Lost`: the state records a delivery at the prefix and the prefix holds no manifest, so `--resume` is refused, also with `--force`.
-fn resume_refuses_a_lost_delivery(rig: Rig) {
+/// `Lost`: the state records a delivery at the prefix and the prefix holds no manifest, so `--resume` is refused, also with `--force` and after a later run died; the printed remedy delivers the source.
+fn resume_refuses_a_lost_delivery(mut rig: Rig) {
     rig.run_ok();
     for control in ["manifest.json", "_SUCCESS"] {
         std::fs::remove_file(rig.out_dir().join(control)).expect("remove a control object");
     }
     assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_source_read")]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies: {}",
+        text(&killed)
+    );
     assert_refused(&rig.run_args(&["--resume", "--force"]), PART_GONE);
     assert_refused(
         &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
         PART_GONE,
+    );
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "Run `rivet state reset -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
+        ],
     );
 }
 
@@ -5542,6 +5614,54 @@ fn resume_mongo_cursor_delivers_the_delta() {
         };
         assert!(out.status.success(), "{entry} --resume: {}", text(&out));
     }
+}
+
+/// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
+fn resume_refuses_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(), point: &str) {
+    rig.run_ok();
+    grow();
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies at {point}: {}",
+        text(&killed)
+    );
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+fn resume_killed_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vkilled", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_refuses_a_gone_part_after_a_killed_run(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        "after_source_read",
+    );
+}
+
+fn resume_killed_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vkilled", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_refuses_a_gone_part_after_a_killed_run(
+        rig,
+        || m.append_objectid("t", 5),
+        "keyset_after_open_before_first_page",
+    );
 }
 
 fn resume_gone_part_sql(engine: SqlEngine) {
@@ -5787,4 +5907,35 @@ fn resume_over_a_lost_delivery_is_refused_mongo() {
 #[ignore = "live: requires docker compose mongo"]
 fn resume_over_a_finished_cursor_export_delivers_the_delta_mongo() {
     resume_mongo_cursor_delivers_the_delta();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_postgres() {
+    resume_killed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mysql() {
+    resume_killed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mssql() {
+    resume_killed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_oracle() {
+    resume_killed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mongo() {
+    resume_killed_mongo();
 }

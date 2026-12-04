@@ -558,11 +558,17 @@ pub(super) fn check_success_gate_for_resume(
     }
     let v = resume_verdict(config, &plan.destination, export, state, force);
     match v.action {
-        ResumeAction::Refuse(why) => Err(refusal_error(export, &v.inspection.verdict, why)),
+        ResumeAction::Refuse(why) => Err(refusal_error(
+            export,
+            &v.inspection.verdict,
+            why,
+            v.read_cause,
+        )),
         ResumeAction::Skip if !force => Err(refusal_error(
             export,
             &v.inspection.verdict,
             Refusal::AlreadyComplete,
+            None,
         )),
         _ => Ok(()),
     }

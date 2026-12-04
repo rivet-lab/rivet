@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
 use crate::error::Result;
+use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
 use crate::state::StateStore;
 
@@ -16,6 +17,7 @@ use super::prefix_verdict::{
 pub(crate) struct ResumeVerdict {
     pub inspection: PrefixInspection,
     pub action: ResumeAction,
+    pub read_cause: Option<RetryClass>,
 }
 
 /// The mode class of an export: one column of the resume table; a continued-key export (`keyset_incremental`, Mongo `resume`) is a cursor.
@@ -40,17 +42,22 @@ pub(crate) fn resume_verdict(
     state: &StateStore,
     force: bool,
 ) -> ResumeVerdict {
-    let inspection = inspect(&read_evidence(dest, export, state));
+    let (evidence, read_cause) = read_evidence(dest, export, state);
+    let inspection = inspect(&evidence);
     let action = resume_action(inspection.verdict.kind(), mode_class(config, export), force);
-    ResumeVerdict { inspection, action }
+    ResumeVerdict {
+        inspection,
+        action,
+        read_cause,
+    }
 }
 
-/// Read the prefix and the state for `export` once (ADR-0041 R2).
+/// Read the prefix and the state for `export` once (ADR-0041 R2), with the typed verdict of the first read that failed.
 fn read_evidence(
     dest_config: &DestinationConfig,
     export: &ExportConfig,
     state: &StateStore,
-) -> PrefixEvidence {
+) -> (PrefixEvidence, Option<RetryClass>) {
     let manifest_mode = if export.mode == ExportMode::Cdc {
         "cdc"
     } else {
@@ -70,31 +77,38 @@ fn read_evidence(
         ),
         part_ranges: BTreeMap::new(),
     };
+    let mut cause = None;
     let dest = match crate::destination::create_destination(dest_config) {
         Ok(d) => d,
         Err(e) => {
-            ev.marker = Read::Failed(format!("{e:#}"));
-            return ev;
+            ev.marker = read(Err(e), &mut cause);
+            return (ev, cause);
         }
     };
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         ev.inspectable = false;
-        return ev;
+        return (ev, cause);
     }
-    ev.marker = read(dest.head(SUCCESS_FILENAME).map(|m| m.is_some()));
-    ev.manifest = read(read_manifest(dest.as_ref()));
+    ev.marker = read(dest.head(SUCCESS_FILENAME).map(|m| m.is_some()), &mut cause);
+    ev.manifest = read(read_manifest(dest.as_ref()), &mut cause);
     if let Read::Done(Some(m)) = &ev.manifest {
-        ev.part_ranges = page_ranges(state, &m.run_id);
+        ev.part_ranges = page_ranges(state, m);
     }
     ev.part_ranges
         .extend(chunk_part_ranges(state, &export.name));
-    ev.listing = read(dest.list_prefix(""));
-    ev
+    ev.listing = read(dest.list_prefix(""), &mut cause);
+    (ev, cause)
 }
 
-/// One read as the verdict takes it.
-fn read<T>(r: Result<T>) -> Read<T> {
-    r.map_or_else(|e| Read::Failed(format!("{e:#}")), Read::Done)
+/// One read as the verdict takes it; the first failure's typed verdict is kept in `cause`.
+fn read<T>(r: Result<T>, cause: &mut Option<RetryClass>) -> Read<T> {
+    match r {
+        Ok(v) => Read::Done(v),
+        Err(e) => {
+            cause.get_or_insert(crate::error::retry::classify_error(&e));
+            Read::Failed(format!("{e:#}"))
+        }
+    }
 }
 
 /// The prefix's `manifest.json`, `None` when there is none; one that does not parse is a failed read.
@@ -135,13 +149,17 @@ fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
     Ok(newest.first().is_some_and(|m| m.status == "failed"))
 }
 
-/// The key range of each keyset page `run_id` logged: from the previous page's high to its own.
-fn page_ranges(state: &StateStore, run_id: &str) -> BTreeMap<String, PartRange> {
-    let pages = state.page_cursor_highs(run_id).unwrap_or_default();
+/// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
+fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
+    let pages = state.page_cursor_highs(&m.run_id).unwrap_or_default();
     if pages.iter().all(|(_, hi)| hi.is_none()) {
         return BTreeMap::new();
     }
-    let mut lo = None;
+    let mut lo = m
+        .source
+        .extraction
+        .as_ref()
+        .and_then(|x| x.cursor_low.clone());
     pages
         .into_iter()
         .map(|(file, hi)| {
@@ -182,6 +200,7 @@ pub(crate) fn refusal_error(
     export: &ExportConfig,
     verdict: &PrefixVerdict,
     why: Refusal,
+    cause: Option<RetryClass>,
 ) -> anyhow::Error {
     let name = &export.name;
     let declared = export.declared_name();
@@ -230,7 +249,11 @@ pub(crate) fn refusal_error(
             v.kind()
         ),
     };
-    anyhow::Error::new(crate::error::CodedError::new(why.code(), text))
+    let stop = crate::error::CodedError::new(why.code(), text);
+    anyhow::Error::new(match cause {
+        Some(class) if why == Refusal::Unreadable => stop.over(class),
+        _ => stop,
+    })
 }
 
 /// The refusal text of a prefix whose verdict is `Complete`.
@@ -270,4 +293,37 @@ fn describe_gone(parts: &[GonePart]) -> String {
 /// A recorded bound, or `-` when none was recorded.
 fn or_open(b: &Option<String>) -> &str {
     b.as_deref().unwrap_or("-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::prefix_verdict::ReadStep;
+
+    /// An unreadable prefix keeps its cause's typed verdict: a transient read exits 2, a permanent one 1.
+    #[test]
+    fn an_unreadable_prefix_keeps_the_exit_class_of_its_cause() {
+        let export: ExportConfig = serde_yaml_ng::from_str(
+            "name: orders\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: /unused\n",
+        )
+        .unwrap();
+        let verdict = PrefixVerdict::Unreadable {
+            step: ReadStep::Listing,
+            cause: "timed out".into(),
+        };
+        let transient = RetryClass::Transient {
+            needs_reconnect: false,
+            extra_delay_ms: 0,
+        };
+        let exit = |cause| {
+            crate::error::classify_exit(&refusal_error(
+                &export,
+                &verdict,
+                Refusal::Unreadable,
+                cause,
+            ))
+        };
+        assert_eq!(exit(Some(transient)), 2);
+        assert_eq!(exit(Some(RetryClass::Permanent)), 1);
+    }
 }
