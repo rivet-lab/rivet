@@ -369,6 +369,8 @@ mod live_value_refusal_text_remedy_load;
 mod live_wave_apply;
 #[path = "live/live_zero_date_fidelity.rs"]
 mod live_zero_date_fidelity;
+#[path = "live/override_pair_by_type.rs"]
+mod override_pair_by_type;
 #[path = "live/preflight_missing_table.rs"]
 mod preflight_missing_table;
 #[path = "live/preflight_target_fail_note.rs"]

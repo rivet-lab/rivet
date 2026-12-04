@@ -217,6 +217,39 @@ fn decimal_fits(engine: Engine, tgt: &RivetType) -> bool {
     }
 }
 
+/// The width of a fixed-width integer kind, `None` for any other.
+fn int_width(k: Kind) -> Option<u8> {
+    match k {
+        I16 => Some(1),
+        I32 => Some(2),
+        I64 => Some(3),
+        _ => None,
+    }
+}
+
+/// Whether every value of a `src` column fits a `tgt` declaration: false for an integer into a flag or a narrower integer, an unsigned 64-bit into a signed integer, and a date-time into a date.
+fn holds_every_value(src: Kind, tgt: Kind) -> bool {
+    match (src, tgt) {
+        (I16 | I32 | I64 | U64, Bool) | (U64, I16 | I32 | I64) => false,
+        (Naive | Utc | NaiveNs | UtcNs, Date) => false,
+        _ => match (int_width(src), int_width(tgt)) {
+            (Some(from), Some(to)) => from <= to,
+            _ => true,
+        },
+    }
+}
+
+/// Whether a `src` column declared `tgt` is refused by its types alone, because some value of the column does not fit the declaration.
+pub(crate) fn is_decided_by_type(src: &RivetType, tgt: &RivetType) -> bool {
+    !holds_every_value(kind_of(src), kind_of(tgt))
+}
+
+/// Whether a pair the table admits still reads the value: a text, binary or decimal column retyped to a kind that parses or rescales it.
+pub(crate) fn reads_values(src: &RivetType, tgt: &RivetType) -> bool {
+    let (s, t) = (kind_of(src), kind_of(tgt));
+    src != tgt && matches!(s, Text | Binary | Dec) && t != Text
+}
+
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
 fn narrows(src: &RivetType, t: Kind) -> bool {
     match src {
@@ -397,7 +430,7 @@ pub(crate) fn override_is_read(
     ) {
         return true;
     }
-    if !decimal_fits(engine, tgt) || narrows(src, t) {
+    if !decimal_fits(engine, tgt) || narrows(src, t) || !holds_every_value(s, t) {
         return false;
     }
     if seeded!(
@@ -616,6 +649,19 @@ pub fn text_remedy(column: &str) -> String {
     )
 }
 
+/// The remedy for a pair refused because a value may not fit: keep the source's type, or derive the declared one in the query.
+fn keep_or_derive_remedy(column: &str, target: &RivetType) -> String {
+    let derive = match target {
+        RivetType::Bool => format!("a flag is `{column} <> 0 AS flag`"),
+        RivetType::Date => format!("a date is `CAST({column} AS DATE)`"),
+        _ => format!("a narrower integer is a `CAST({column} AS ...)` the server checks"),
+    };
+    format!(
+        "Instead: keep the source's own type (remove the override), or derive the declared type in \
+         the export's `query:` ({derive}; a `mode: cdc` export has no `query:`: remove the override)."
+    )
+}
+
 /// The refusal text for a pair the table does not read: names the column, both types and the two remedies.
 pub fn refusal_message(
     engine: Engine,
@@ -669,6 +715,7 @@ pub fn refusal_message(
         )
         }
         RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
+        _ if is_decided_by_type(detected, target) => keep_or_derive_remedy(column, target),
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
@@ -679,6 +726,8 @@ pub fn refusal_message(
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
     } else if matches!(target, RivetType::Json) && is_never_json_column(engine, native, detected) {
         "and its text is never JSON"
+    } else if is_decided_by_type(detected, target) {
+        "and a value of the column may not fit it, which rivet decides by the two types, never by the rows"
     } else {
         "and writing it as NULL would lose every value"
     };
@@ -1279,15 +1328,6 @@ mod tests {
                 RivetType::Text,
             ),
             (Engine::Mssql, "smallint", RivetType::Int16, dec(10, 2)),
-            (
-                Engine::Oracle,
-                "DATE",
-                RivetType::Timestamp {
-                    unit: TimeUnit::Microsecond,
-                    timezone: None,
-                },
-                RivetType::Date,
-            ),
             (Engine::Oracle, "BOOLEAN", RivetType::Bool, RivetType::Text),
             (
                 Engine::Oracle,
@@ -1336,19 +1376,16 @@ mod tests {
         ));
     }
 
+    /// No engine reads an integer as a flag: only 0 and 1 fit, which no type tells.
     #[test]
-    fn an_integer_is_read_as_a_flag_only_where_the_engine_checks_each_value() {
+    fn an_integer_is_never_read_as_a_flag_on_any_engine() {
         for (native, ty) in [
             ("tinyint", RivetType::Int16),
             ("int", RivetType::Int32),
             ("bigint", RivetType::Int64),
-            ("bigint unsigned", RivetType::Int64),
+            ("bigint unsigned", RivetType::UInt64),
         ] {
-            assert!(
-                override_is_read(Engine::Mysql, native, &ty, &RivetType::Bool),
-                "mysql {native}"
-            );
-            for engine in [Engine::Postgres, Engine::Mssql, Engine::Oracle] {
+            for engine in ENGINES {
                 assert!(
                     !override_is_read(engine, native, &ty, &RivetType::Bool),
                     "{engine:?} {native}"
@@ -2087,7 +2124,12 @@ mod tests {
         }
         for native in ["bit", "BIT", "Bit(1)", "bit(64)"] {
             assert!(
-                !override_is_read(Engine::Mysql, native, &RivetType::Int64, &RivetType::Bool),
+                !override_is_read(
+                    Engine::Mysql,
+                    native,
+                    &RivetType::Int64,
+                    &RivetType::Float64
+                ),
                 "{native}"
             );
             assert!(
@@ -2097,7 +2139,12 @@ mod tests {
         }
         for native in ["bi", "tinyint", "xbit"] {
             assert!(
-                override_is_read(Engine::Mysql, native, &RivetType::Int64, &RivetType::Bool),
+                override_is_read(
+                    Engine::Mysql,
+                    native,
+                    &RivetType::Int64,
+                    &RivetType::Float64
+                ),
                 "{native}"
             );
             assert!(
@@ -2189,5 +2236,181 @@ mod tests {
         assert_eq!(named(Engine::Postgres, &text(&["absent"])), None);
         assert_eq!(named(Engine::Postgres, &ColumnOverrides::new()), None);
         assert_eq!(named(Engine::Mysql, &text(&["d"])), None);
+    }
+
+    fn micros() -> RivetType {
+        RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        }
+    }
+
+    /// An integer into a flag or a narrower integer, an unsigned 64-bit into a signed integer and a date-time into a date are decided by type; a pair every value fits is not.
+    #[test]
+    fn a_pair_some_value_does_not_fit_is_decided_by_type() {
+        let ints = [
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Int64,
+            RivetType::UInt64,
+        ];
+        for (i, from) in ints.iter().enumerate() {
+            assert!(
+                is_decided_by_type(from, &RivetType::Bool),
+                "{from:?} -> bool"
+            );
+            assert!(
+                !is_decided_by_type(&RivetType::Bool, from),
+                "bool -> {from:?}"
+            );
+            for (j, to) in ints.iter().enumerate() {
+                let narrower = j < i || *from == RivetType::UInt64 && *to != RivetType::UInt64;
+                assert_eq!(is_decided_by_type(from, to), narrower, "{from:?} -> {to:?}");
+            }
+        }
+        assert!(is_decided_by_type(&micros(), &RivetType::Date));
+        assert!(!is_decided_by_type(&RivetType::Date, &micros()));
+        assert!(!is_decided_by_type(&RivetType::Int64, &RivetType::Float64));
+        assert!(!is_decided_by_type(&RivetType::String, &RivetType::Int64));
+    }
+
+    /// Every engine refuses a pair decided by type, whatever the engine's own list says.
+    #[test]
+    fn no_engine_reads_a_pair_decided_by_type() {
+        let sources = [
+            (RivetType::Int16, "smallint"),
+            (RivetType::Int32, "int"),
+            (RivetType::Int64, "bigint"),
+            (RivetType::UInt64, "bigint unsigned"),
+            (micros(), "timestamp"),
+        ];
+        let targets = [
+            RivetType::Bool,
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Int64,
+            RivetType::Date,
+        ];
+        for engine in ENGINES {
+            for (src, native) in &sources {
+                for tgt in targets.iter().filter(|t| is_decided_by_type(src, t)) {
+                    assert!(
+                        !override_is_read(engine, native, src, tgt),
+                        "{engine:?} {native} -> {tgt:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pairs of issue 995 are refused on MySQL, and the pairs every value fits stay read.
+    #[test]
+    fn mysql_refuses_the_unsigned_bit_and_timestamp_pairs_and_keeps_the_exact_ones() {
+        let read = |native, src: RivetType, tgt: RivetType| {
+            override_is_read(Engine::Mysql, native, &src, &tgt)
+        };
+        assert!(!read("bigint unsigned", RivetType::UInt64, RivetType::Bool));
+        assert!(!read(
+            "bigint unsigned",
+            RivetType::UInt64,
+            RivetType::Int64
+        ));
+        assert!(!read("bit", RivetType::UInt64, RivetType::Int64));
+        assert!(!read("bit", RivetType::UInt64, RivetType::Int32));
+        assert!(!read("int", RivetType::Int32, RivetType::Bool));
+        assert!(!read("timestamp", micros(), RivetType::Date));
+        assert!(read("bit", RivetType::Int64, RivetType::Int64));
+        assert!(read("int", RivetType::Int32, RivetType::Int64));
+        assert!(read("bigint unsigned", RivetType::UInt64, RivetType::Text));
+        assert!(read("tinyint", RivetType::Bool, RivetType::Int64));
+    }
+
+    /// Oracle refuses a date-time under `date` by type; PostgreSQL refuses a wider integer under a narrower one.
+    #[test]
+    fn oracle_and_postgres_refuse_what_some_value_does_not_fit() {
+        let oracle =
+            |tgt: RivetType| override_is_read(Engine::Oracle, "timestamp", &micros(), &tgt);
+        assert!(!oracle(RivetType::Date));
+        assert!(oracle(micros()));
+        let pg = |native, src: RivetType, tgt: RivetType| {
+            override_is_read(Engine::Postgres, native, &src, &tgt)
+        };
+        assert!(!pg("int8", RivetType::Int64, RivetType::Int32));
+        assert!(!pg("int4", RivetType::Int32, RivetType::Int16));
+        assert!(pg("int4", RivetType::Int32, RivetType::Int64));
+        assert!(pg("int2", RivetType::Int16, RivetType::Int32));
+    }
+
+    /// A text, binary or decimal column retyped to another kind still reads the value; text over any column, the same type and every other source do not.
+    #[test]
+    fn reads_values_is_a_parse_or_a_rescale_of_text_binary_or_decimal() {
+        let dec = |scale| RivetType::Decimal {
+            precision: 10,
+            scale,
+        };
+        assert!(reads_values(&RivetType::String, &RivetType::Int64));
+        assert!(reads_values(&RivetType::Text, &RivetType::Json));
+        assert!(reads_values(&RivetType::Binary, &RivetType::Uuid));
+        assert!(reads_values(&dec(2), &dec(4)));
+        assert!(reads_values(&dec(0), &RivetType::Int64));
+        assert!(!reads_values(&dec(2), &dec(2)));
+        assert!(!reads_values(&dec(2), &RivetType::Text));
+        assert!(!reads_values(&RivetType::String, &RivetType::Text));
+        assert!(!reads_values(&RivetType::Int64, &RivetType::Int32));
+        assert!(!reads_values(&micros(), &RivetType::Date));
+    }
+
+    /// The refusal of a pair decided by type names the two remedies: keep the type, or derive the declared one in the query.
+    #[test]
+    fn the_refusal_of_a_pair_decided_by_type_names_the_remedies() {
+        let said = |src: RivetType, tgt: RivetType| {
+            refusal_message(Engine::Mysql, "c", "bigint unsigned", &src, &tgt)
+        };
+        let flag = said(RivetType::UInt64, RivetType::Bool);
+        assert!(
+            flag.contains("keep the source's own type (remove the override)"),
+            "{flag}"
+        );
+        assert!(flag.contains("`c <> 0 AS flag`"), "{flag}");
+        assert!(flag.contains("never by the rows"), "{flag}");
+        assert!(
+            flag.contains("a `mode: cdc` export has no `query:`"),
+            "{flag}"
+        );
+        let date = said(micros(), RivetType::Date);
+        assert!(date.contains("`CAST(c AS DATE)`"), "{date}");
+        let int = said(RivetType::UInt64, RivetType::Int32);
+        assert!(
+            int.contains("a narrower integer is a `CAST(c AS ...)` the server checks"),
+            "{int}"
+        );
+        let other = said(RivetType::Float64, RivetType::Float32);
+        assert!(!other.contains("keep the source's own type"), "{other}");
+    }
+
+    /// `resolve_column` refuses a pair decided by type with the table's code, and passes the pair every value fits.
+    #[test]
+    fn resolve_column_refuses_a_pair_decided_by_type_by_code() {
+        let err = resolve_column(
+            Engine::Mysql,
+            &one("c", RivetType::Bool),
+            "c",
+            "bigint unsigned",
+            || RivetType::UInt64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
+        );
+        let kept = resolve_column(
+            Engine::Mysql,
+            &one("c", RivetType::Int64),
+            "c",
+            "int",
+            || RivetType::Int32,
+        )
+        .unwrap();
+        assert_eq!(kept, RivetType::Int64);
     }
 }
