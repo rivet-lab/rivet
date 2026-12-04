@@ -72,7 +72,7 @@ impl StateStore {
     pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
         let legs = seeded!(
             "cdc-first-run-release-ignores-leg-parts",
-            format!("{export_name}\u{0}"),
+            "\u{1}".to_string(),
             crate::manifest::snapshot_leg_name(export_name, "")
         );
         Ok(self
