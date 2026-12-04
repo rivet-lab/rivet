@@ -151,10 +151,14 @@ exports:
 ```
 
 Supported override types: `bool`, `int2/int4/int8`, `float4/float8`,
-`decimal(p,s)`, `date`, `timestamp`, `timestamp_ns`, `timestamp_tz`,
+`decimal(p,s)`, `date`, `time`, `time_ns`, `timestamp`, `timestamp_ns`, `timestamp_tz`,
 `timestamp_tz_ns`, `text`, `binary`, `json`, `uuid`. The `_ns` timestamp
 variants preserve sub-microsecond precision (range 1677–2262; see gap 4) — the
-plain `timestamp` is microsecond with full date range. An undeclared Oracle
+plain `timestamp` is microsecond with full date range. `time` is a microsecond
+time of day: over a SQL Server `time(7)` it drops the 100 ns digit on batch and
+on CDC and is graded `lossy`. `time_ns` is read over a column already delivered
+at nanoseconds and refused over a microsecond time column
+(`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`). An undeclared Oracle
 `TIMESTAMP(7..9)` column is delivered as nanosecond text (`YYYY-MM-DDTHH:MM:SS.fffffffff`, a trailing `Z` when zoned) in any year, on batch and on CDC, rather than truncated.
 
 A `timestamp` or `timestamp_tz` declared over a result column finer than a
@@ -439,7 +443,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `float` | `float64` | `Float64` | float text | | live matrix |
 | `date` | `date` | `Date32` | ISO date | | live matrix |
 | `time(0..6)` | `time(µs)` | `Time64(µs)` | time text | µs precision | live matrix |
-| `time(7)` (the bare `time`) | `time(ns)` | `Time64(ns)` | time text | the 100 ns tick is kept; ClickHouse `Decimal(18, 9)`, BigQuery INT64 nanoseconds of day, Snowflake NUMBER recovered with `TIME_FROM_PARTS` | live matrix |
+| `time(7)` (the bare `time`) | `time(ns)` | `Time64(ns)` | time text | the 100 ns tick is kept; ClickHouse `Decimal(18, 9)`, BigQuery INT64 nanoseconds of day, Snowflake NUMBER recovered with `TIME_FROM_PARTS`; declare `time` to keep microseconds | live matrix |
 | `datetime2(0..6)` / `datetime` / `smalldatetime` | `timestamp(µs, none)` | `Timestamp(µs, None)` | datetime text | naive; µs, full range | live matrix |
 | `datetime2(7)` | `timestamp(ns, none)` | `Timestamp(ns, None)` | datetime text | naive; the 100 ns tick is kept, 1677-09-21..2262-04-11 (a value outside it is refused); declare `timestamp` for µs over the full range, see known gap 4 | live matrix |
 | `datetimeoffset(0..6)` | `timestamp_tz(µs, UTC)` | `Timestamp(µs, UTC)` | datetime text | normalised to UTC | type_roundtrip |

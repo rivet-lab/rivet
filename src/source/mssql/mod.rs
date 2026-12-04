@@ -1248,12 +1248,12 @@ pub(crate) fn finer_time_sql(schema: &str, table: &str) -> String {
     )
 }
 
-/// SQL for the CHAR(31)-joined `datetime2` / `datetimeoffset` columns a query's first result set types finer than a microsecond, through an alias type too.
+/// SQL for the CHAR(31)-joined `time` / `datetime2` / `datetimeoffset` columns a query's first result set types finer than a microsecond, through an alias type too.
 pub(crate) fn finer_than_microsecond_in_query_sql(query: &str) -> String {
     format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), name), CHAR(31)) \
          FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) \
-         WHERE system_type_id IN (42, 43) AND scale > {}",
+         WHERE system_type_id IN (41, 42, 43) AND scale > {}",
         query.replace('\'', "''"),
         crate::source::keyset_key::MICROSECOND_DIGITS
     )
@@ -1893,7 +1893,7 @@ mod key_probe_sql_tests {
         let sql = finer_than_microsecond_in_query_sql("SELECT 'a' AS x");
         assert!(sql.contains("N'SELECT ''a'' AS x'"), "{sql}");
         assert!(
-            sql.contains("system_type_id IN (42, 43) AND scale > 6"),
+            sql.contains("system_type_id IN (41, 42, 43) AND scale > 6"),
             "{sql}"
         );
     }

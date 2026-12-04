@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
 use crate::error::Result;
-use crate::plan::{PlanArtifact, StalenessCheck};
+use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
 use super::chunked::ChunkSource;
@@ -231,7 +231,7 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = admitted_config(&artifact, &state, plan_dir, &plan.column_overrides)?;
+    let config = admitted_config(&artifact, &state, plan_dir, &plan)?;
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,
@@ -279,23 +279,36 @@ fn admitted_config(
     artifact: &PlanArtifact,
     state: &StateStore,
     plan_dir: &Path,
-    overrides: &crate::types::ColumnOverrides,
+    plan: &ResolvedRunPlan,
 ) -> Result<Option<crate::config::Config>> {
-    let config = artifact
-        .config_path
-        .as_deref()
-        .and_then(|p| crate::config::Config::load(p).ok());
-    if let Some(config) = &config
-        && let Some(export) = config
-            .exports
-            .iter()
-            .find(|e| e.name == artifact.export_name)
-    {
-        super::load_spec::refuse_recorded_microseconds(
-            config, export, state, plan_dir, None, overrides,
-        )?;
+    let Some(path) = artifact.config_path.as_deref() else {
+        return Ok(None);
+    };
+    let overrides = &plan.column_overrides;
+    match crate::config::Config::load(path) {
+        Ok(config) => {
+            if let Some(export) = config
+                .exports
+                .iter()
+                .find(|e| e.name == artifact.export_name)
+            {
+                super::load_spec::refuse_recorded_microseconds(
+                    &config, export, state, plan_dir, None, overrides,
+                )?;
+            }
+            Ok(Some(config))
+        }
+        Err(why) => {
+            super::load_spec::refuse_unchecked_microseconds(
+                &plan.source,
+                &artifact.export_name,
+                state,
+                overrides,
+                why,
+            )?;
+            Ok(None)
+        }
     }
-    Ok(config)
 }
 
 /// The one-export document `rivet apply` writes on `--summary-output` / `--json`.
@@ -428,6 +441,49 @@ mod tests {
         ComputedPlanData, ExtractionStrategy, PlanArtifact, PlanDiagnostics, ResolvedRunPlan,
     };
     use chrono::{Duration, Utc};
+
+    /// A sealed plan whose config does not load is refused over recorded SQL Server microseconds, never admitted unchecked.
+    #[test]
+    fn an_unloadable_plan_config_does_not_skip_the_unit_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.yaml");
+        std::fs::write(
+            &path,
+            "source:\n  type: sqlserver\n  url: \"sqlserver://u:p@127.0.0.1:1/db\"\nexports:\n  - name: orders\n    table: orders\n    format: parquet\n    destination: { type: local, path: \"${fxns_unset_tag}\" }\n",
+        )
+        .unwrap();
+        let mut plan = unreachable_plan();
+        plan.source.source_type = crate::config::SourceType::Mssql;
+        let mut artifact = fresh_artifact();
+        artifact.config_path = Some(path.to_string_lossy().into_owned());
+        let state = StateStore::open_in_memory().unwrap();
+        assert!(
+            admitted_config(&artifact, &state, dir.path(), &plan)
+                .unwrap()
+                .is_none()
+        );
+        let columns = [crate::state::LoadSpecColumn {
+            name: "at".into(),
+            source_type: "time".into(),
+            rivet_type: crate::types::RivetType::Time {
+                unit: crate::types::TimeUnit::Microsecond,
+            },
+            fidelity: crate::types::TypeFidelity::Exact,
+            nullable: false,
+            warnings: Vec::new(),
+            finer_than_microsecond: false,
+        }];
+        let key = plan.source.state_key();
+        state
+            .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
+            .unwrap();
+        let err = admitted_config(&artifact, &state, dir.path(), &plan).unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_SECRET_UNSET")
+        );
+        assert!(format!("{err:#}").contains("(`at`)"), "{err:#}");
+    }
 
     fn unreachable_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {

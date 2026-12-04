@@ -364,6 +364,17 @@ pub(crate) fn override_is_read(
     {
         return false;
     }
+    if s == Time
+        && src != tgt
+        && matches!(
+            tgt,
+            RivetType::Time {
+                unit: TimeUnit::Nanosecond
+            }
+        )
+    {
+        return false;
+    }
     if src == tgt
         || s == Unsupported && engine != Engine::Postgres && !spatial
         || s == t && !matches!(s, Dec)
@@ -670,6 +681,19 @@ pub fn refusal_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `time` reads a time of either unit; `time_ns` only one the source already holds at nanoseconds.
+    #[test]
+    fn time_ns_is_read_only_over_a_nanosecond_time() {
+        let time = |unit| RivetType::Time { unit };
+        let (us, ns) = (time(TimeUnit::Microsecond), time(TimeUnit::Nanosecond));
+        for engine in [Engine::Mssql, Engine::Postgres, Engine::Mysql] {
+            assert!(!override_is_read(engine, "time", &us, &ns), "{engine:?}");
+            assert!(override_is_read(engine, "time", &us, &us), "{engine:?}");
+            assert!(override_is_read(engine, "time", &ns, &ns), "{engine:?}");
+            assert!(override_is_read(engine, "time", &ns, &us), "{engine:?}");
+        }
+    }
 
     /// `declares_text` is true only for an override whose target is text.
     #[test]

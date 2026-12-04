@@ -1312,7 +1312,7 @@ pub mod codes {
     /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
     pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
         "RIVET_LOAD_COLUMN_UNIT_CHANGED",
-        "declare the columns the message names `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+        "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
     );
     /// The warehouse object at the target name is not what this load writes.
     pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
