@@ -465,6 +465,177 @@ fn stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mssql() {
     run_pool_split_resume_after_a_unit_never_began(Eng::Ms);
 }
 
+/// A view over a dense split fixture whose scan errors on every id listed in its poison table.
+struct PoisonView {
+    eng: Eng,
+    view: String,
+    bad: String,
+}
+
+impl PoisonView {
+    /// Run one statement on the engine under test.
+    fn exec(eng: Eng, sql: &str) {
+        match eng {
+            Eng::Pg => pg_connect().batch_execute(sql).expect("pg statement"),
+            Eng::My => mysql_connect().query_drop(sql).expect("mysql statement"),
+            Eng::Ms => mssql_exec(sql),
+            Eng::Or => ora(sql),
+        }
+    }
+
+    /// Create the view and its empty poison table over `table`.
+    fn over(eng: Eng, table: &str) -> Self {
+        let view = eng.table_name("stand_poison_view");
+        let bad = eng.table_name("stand_poison_ids");
+        let fail = match eng {
+            Eng::My => "t.id + 9223372036854775807",
+            Eng::Pg | Eng::Ms | Eng::Or => "1 / (t.payload - t.payload)",
+        };
+        Self::exec(eng, &format!("CREATE TABLE {bad} (id INT)"));
+        Self::exec(
+            eng,
+            &format!(
+                "CREATE VIEW {view} AS SELECT t.id, \
+                 CASE WHEN b.id IS NULL THEN t.payload ELSE {fail} END AS payload, t.pad \
+                 FROM {table} t LEFT JOIN {bad} b ON b.id = t.id"
+            ),
+        );
+        PoisonView { eng, view, bad }
+    }
+
+    /// Replace the poisoned ids.
+    fn poison(&self, ids: &[i64]) {
+        Self::exec(self.eng, &format!("DELETE FROM {}", self.bad));
+        for id in ids {
+            let sql = format!("INSERT INTO {} (id) VALUES ({id})", self.bad);
+            Self::exec(self.eng, &sql);
+        }
+    }
+}
+
+impl Drop for PoisonView {
+    fn drop(&mut self) {
+        let eng = self.eng;
+        for sql in [
+            format!("DROP VIEW {}", self.view),
+            format!("DROP TABLE {}", self.bad),
+        ] {
+            let _ = std::panic::catch_unwind(|| Self::exec(eng, &sql));
+        }
+    }
+}
+
+/// A `--pool 4 --split` apply whose units #1 and #2 fail, then two resumes: each begins only the units still undelivered, on `eng`.
+fn run_pool_split_resume_begins_only_failed_units(eng: Eng) {
+    const N: i64 = 60_000;
+    let (table, _t) = seed_dense_wide_for_split(eng, N);
+    let source = PoisonView::over(eng, &table);
+    let mut rig = eng
+        .rig(&source.view)
+        .mode("chunked")
+        .export_line(&format!("chunk_column: {}", eng.col("id")))
+        .export_line(&format!("chunk_size: {}", N / 4))
+        .export_line("parallel_safe: true")
+        .no_oracle("two units fail beside siblings that succeed into one prefix, which the failed-run grade cannot attribute to a unit; assert_delivers_the_source grades the delivery");
+    let slow: Vec<String> = (0..3)
+        .map(|i| unique_name(&format!("split_slow{i}")))
+        .collect();
+    for name in &slow {
+        rig = rig
+            .also_export(name, &format!("SELECT * FROM {}", eng.qualified(&table)))
+            .also_export_line("parallel_safe: true");
+    }
+    let cfg = rig.config_path();
+    let giant = rig.export_name().to_string();
+    let units: Vec<String> = (0..4).map(|i| format!("{giant}#{i}")).collect();
+    let split = |extra: &[&str]| {
+        set_recorded_duration_ms(&cfg, &giant, 3_500_000);
+        for name in &slow {
+            set_recorded_duration_ms(&cfg, name, 1_000_000);
+        }
+        for (ms, unit) in [900_000, 800_000, 700_000, 600_000].iter().zip(&units) {
+            set_recorded_duration_ms(&cfg, unit, *ms);
+        }
+        let mut args = vec!["--pool", "4", "--split"];
+        args.extend(extra);
+        rig.apply_env(&cfg, &args, &[])
+    };
+    let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let begun = || -> Vec<i64> { units.iter().map(|u| begun_runs(&cfg, u)).collect() };
+
+    let primed = rig.apply_env(&cfg, &["--pool", "4"], &[]);
+    assert!(primed.status.success(), "{}", said(&primed));
+    let first = split(&[]);
+    assert!(first.status.success(), "{}", said(&first));
+    assert_eq!(
+        begun(),
+        [1, 1, 1, 1],
+        "fixture: four units: {}",
+        said(&first)
+    );
+    std::fs::remove_dir_all(rig.out_dir()).unwrap();
+    std::fs::create_dir_all(rig.out_dir()).unwrap();
+
+    source.poison(&[N / 4 + N / 8, N / 2 + N / 8]);
+    let failed = split(&[]);
+    assert!(!failed.status.success(), "fixture: two units fail");
+    assert_eq!(begun(), [2, 2, 2, 2], "fixture: {}", said(&failed));
+    let windows: Vec<_> = units.iter().map(|u| newest_run_window(&cfg, u)).collect();
+    let statuses: Vec<&str> = windows.iter().map(|w| w.0.as_str()).collect();
+    assert_eq!(
+        statuses,
+        ["success", "failed", "failed", "success"],
+        "fixture: {}",
+        said(&failed)
+    );
+    assert!(
+        windows[0].2 < windows[3].1,
+        "fixture: unit #0 finished before the last unit began: {windows:?}"
+    );
+
+    source.poison(&[N / 2 + N / 8]);
+    let resumed = split(&["--resume"]);
+    assert!(!resumed.status.success(), "fixture: unit #2 fails again");
+    assert_eq!(
+        begun(),
+        [2, 3, 3, 2],
+        "the resume begins only the units that failed: {}",
+        said(&resumed)
+    );
+
+    source.poison(&[]);
+    let healed = split(&["--resume"]);
+    assert!(healed.status.success(), "{}", said(&healed));
+    assert_eq!(
+        begun(),
+        [2, 3, 4, 2],
+        "the second resume begins only the unit still undelivered: {}",
+        said(&healed)
+    );
+    assert_delivers_the_source(eng, &source.view, &rig.out_dir(), &said(&healed));
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d postgres"]
+fn stand_pool_split_resume_begins_only_the_failed_units_postgres() {
+    Eng::Pg.require();
+    run_pool_split_resume_begins_only_failed_units(Eng::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mysql"]
+fn stand_pool_split_resume_begins_only_the_failed_units_mysql() {
+    Eng::My.require();
+    run_pool_split_resume_begins_only_failed_units(Eng::My);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mssql"]
+fn stand_pool_split_resume_begins_only_the_failed_units_mssql() {
+    Eng::Ms.require();
+    run_pool_split_resume_begins_only_failed_units(Eng::Ms);
+}
+
 /// `--split --resume` over a finished split that lost a part, then over one whose later run died, on `eng`.
 fn run_pool_split_resume_over_a_finished_prefix(eng: Eng) {
     const N: i64 = 300_000;
@@ -3631,6 +3802,13 @@ mod oracle_cells {
     fn stand_pool_split_resume_over_a_finished_prefix_oracle() {
         Eng::Or.require();
         run_pool_split_resume_over_a_finished_prefix(Eng::Or);
+    }
+
+    #[test]
+    #[ignore = "live: requires docker compose up -d oracle"]
+    fn stand_pool_split_resume_begins_only_the_failed_units_oracle() {
+        Eng::Or.require();
+        run_pool_split_resume_begins_only_failed_units(Eng::Or);
     }
 
     #[test]

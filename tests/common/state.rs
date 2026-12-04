@@ -415,6 +415,27 @@ pub fn begun_runs(cfg: &std::path::Path, export: &str) -> i64 {
     }
 }
 
+/// `(status, started_at, finished_at)` of the newest run the ledger opened for `export`.
+pub fn newest_run_window(cfg: &std::path::Path, export: &str) -> (String, String, String) {
+    const SQL: &str = "SELECT status, started_at, COALESCE(finished_at, '') FROM run_status \
+                       WHERE export_name = $1 ORDER BY started_at DESC LIMIT 1";
+    match state_url_under_test() {
+        Some(url) => {
+            let row = postgres::Client::connect(&url, postgres::NoTls)
+                .expect("connect to the Postgres state")
+                .query_one(SQL, &[&export])
+                .expect("read the newest run");
+            (row.get(0), row.get(1), row.get(2))
+        }
+        None => StateDb::next_to_config(cfg)
+            .conn
+            .query_row(&SQL.replace("$1", "?1"), [export], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("read the newest run"),
+    }
+}
+
 /// The run ids of `export` a later run could continue: its in-progress chunk runs and keyset anchors.
 pub fn unfinished_runs(cfg: &std::path::Path, export: &str) -> Vec<String> {
     const SQL: &str = "SELECT run_id FROM chunk_run WHERE export_name = $1 AND status = 'in_progress' \

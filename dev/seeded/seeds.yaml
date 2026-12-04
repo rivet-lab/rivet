@@ -8540,3 +8540,26 @@ seeds:
       lib:
         cells:
           - "lib:a_unit_whose_copy_predates_the_familys_newest_run_runs_again"
+  - name: resume-reads-delivered-units-again
+    class: --resume reads from the source again a unit the apply it resumes already delivered
+    history: "apply --pool --split --resume compared each unit's copy with the newest unit start of the failed apply, so a unit that finished before a sibling started was read again; verifier probe on #1347, 2026-12-04"
+    scope: source
+    switch: resume-reads-delivered-units-again
+    engines:
+      postgres:
+        cells:
+          - stand_pool_split_resume_begins_only_the_failed_units_postgres
+      mysql:
+        cells:
+          - stand_pool_split_resume_begins_only_the_failed_units_mysql
+      mssql:
+        cells:
+          - stand_pool_split_resume_begins_only_the_failed_units_mssql
+      mongo:
+        na: "a MongoDB export has no chunked mode, so `--split` never splits it (mongo_source_is_not_range_split_capable)"
+      oracle:
+        cells:
+          - stand_pool_split_resume_begins_only_the_failed_units_oracle
+      lib:
+        cells:
+          - "lib:a_split_apply_keeps_every_unit_it_delivered_however_late_a_sibling_began"

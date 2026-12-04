@@ -481,6 +481,7 @@ pub(crate) fn realize(
                  so).",
                 broken / 60.0,
             );
+            note_split_apply(state, giant, &config.source.state_key(), resume)?;
             Ok(Some(Realized {
                 family: base.family(),
                 dest: base.destination,
@@ -488,6 +489,14 @@ pub(crate) fn realize(
             }))
         }
     }
+}
+
+/// Move `giant`'s resume anchor to now, unless this split apply is itself a `--resume`.
+fn note_split_apply(state: &StateStore, giant: &str, source: &str, resume: bool) -> Result<()> {
+    if seeded!("resume-reads-delivered-units-again", true, resume) {
+        return Ok(());
+    }
+    state.record_split_apply(giant, source, &chrono::Utc::now().to_rfc3339())
 }
 
 /// Drop `unit`'s unfinished runs unless they were all opened over the window it runs now.
@@ -513,7 +522,7 @@ fn prefix_dest(realized: &Realized) -> Result<Box<dyn crate::destination::Destin
     crate::destination::create_destination(&expanded)
 }
 
-/// The instant a unit's copy must have finished after: the family's newest run start, `None` once the prefix was sealed after it.
+/// The instant a unit's copy must have finished after: the family's resume anchor, `None` once the prefix was sealed after it.
 fn copies_current_since(
     realized: &Realized,
     unit: &str,
@@ -521,7 +530,7 @@ fn copies_current_since(
     state: &StateStore,
 ) -> Result<Option<String>> {
     let giant = super::pool::split_unit_name(unit).map_or(unit, |(giant, _)| giant);
-    let Some(start) = state.newest_family_start(giant, source)? else {
+    let Some(start) = state.split_resume_anchor(giant, source)? else {
         return Ok(None);
     };
     let sealed = super::finalize::sealed_at(prefix_dest(realized)?.as_ref());
@@ -895,16 +904,21 @@ mod tests {
         synthesize(&giant, "id", &[boundary.into()])
     }
 
+    /// A config naming the source the skip tests read.
+    fn config_without_exports() -> crate::config::Config {
+        serde_yaml_ng::from_str(
+            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
+        )
+        .unwrap()
+    }
+
     /// The names `skip_completed` leaves to run of `units`, over `realized` and `state`.
     fn left_to_run(
         realized: &Realized,
         units: Vec<ExportConfig>,
         state: &StateStore,
     ) -> Vec<String> {
-        let config: crate::config::Config = serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
-        )
-        .unwrap();
+        let config = config_without_exports();
         let mut effective = units;
         skip_completed(&config, Some(realized), &mut effective, state).unwrap();
         effective.into_iter().map(|e| e.name).collect()
@@ -969,6 +983,52 @@ mod tests {
         assert_eq!(
             left_to_run(&realized, units_over("10"), &state),
             ["orders#1"]
+        );
+    }
+
+    #[test]
+    fn a_split_apply_keeps_every_unit_it_delivered_however_late_a_sibling_began() {
+        let (dir, realized, _) = prefix_with_unit_zero("2126-08-21T00:00:10Z");
+        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        let source = config_without_exports().source.state_key();
+        let ran = || left_to_run(&realized, units_over("10"), &state);
+        let applied = |giant: &str, source: &str, at: &str| {
+            state.record_split_apply(giant, source, at).unwrap()
+        };
+        let began = |run: &str, export: &str, at: &str| {
+            state.begin_run(run, export, "file:///out", at).unwrap()
+        };
+        let ended = |run: &str, status: &str, at: &str| state.finish_run(run, status, at).unwrap();
+        began("r0", "orders#0", "2126-08-21T00:00:06Z");
+        ended("r0", "success", "2126-08-21T00:00:10Z");
+        began("r1", "orders#1", "2126-08-21T00:00:20Z");
+        ended("r1", "failed", "2126-08-21T00:00:21Z");
+        note_split_apply(&state, "orders", &source, true).unwrap();
+        assert_eq!(ran(), ["orders#0", "orders#1"], "a resume records no apply");
+
+        note_split_apply(&state, "orders", &source, false).unwrap();
+        assert_eq!(ran(), ["orders#1"], "a sibling began after #0 finished");
+
+        began("r2", "orders#1", "2126-08-21T00:00:30Z");
+        ended("r2", "failed", "2126-08-21T00:00:31Z");
+        applied("orders_eu", &source, "2126-08-21T00:00:40Z");
+        applied("orders", "pg/other", "2126-08-21T00:00:40Z");
+        assert_eq!(ran(), ["orders#1"], "no later unit run or other apply");
+
+        began("r3", "orders", "2126-08-21T00:00:15Z");
+        assert_eq!(ran(), ["orders#0", "orders#1"], "a later whole-export run");
+
+        applied("orders", &source, "2126-08-21T00:00:50Z");
+        assert_eq!(
+            ran(),
+            ["orders#0", "orders#1"],
+            "an apply that began no unit"
+        );
+        let (_kept, fresh, _) = prefix_with_unit_zero("2126-08-21T00:01:00Z");
+        assert_eq!(
+            left_to_run(&fresh, units_over("10"), &state),
+            ["orders#1"],
+            "a copy finished after that apply is current"
         );
     }
 

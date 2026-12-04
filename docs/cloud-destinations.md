@@ -55,10 +55,14 @@ is new, without checking earlier parts. Every other export, `mode: full` with `s
 included, keeps its finished prefix: over it `--resume` reads `manifest.json` and lists the prefix
 once, and a part the manifest names that is gone or changed size is refused with
 `RIVET_DEST_COMMITTED_PART_GONE`. A `--pool --split` unit is skipped under `--resume` only when its
-manifest copy finished after the newest run of the split export started (or the prefix `_SUCCESS` was
+manifest copy finished after the start of the apply being resumed (or the prefix `_SUCCESS` was
 written after that start), its newest run ended, the copy covers the window it is about to run and
-the parts the copy names are in place. A unit that runs again continues its unfinished chunk run
-when that run was opened over the same window.
+the parts the copy names are in place. The apply being resumed is the last `--pool --split` apply of
+that export without `--resume`, or a later run of the export as a whole; a `--resume` apply does not
+move that start, so every unit that apply or an earlier resume of it delivered is skipped. A state
+that records no such apply (none since it was upgraded to v40) compares with the newest run of the
+export or of any of its units instead, which can read a delivered unit again. A unit that runs again
+continues its unfinished chunk run when that run was opened over the same window.
 
 The contract is *atomic at write boundaries*, not at the prefix:
 `manifest.json` is written before `_SUCCESS`, so an Airflow / CI sensor

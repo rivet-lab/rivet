@@ -65,6 +65,7 @@ const STATE_TABLES: &[(&str, Role)] = &[
     ("export_state", Role::Rows(Leftover::ResumePoint)),
     ("export_progression", Role::Rows(Leftover::ResumePoint)),
     ("loaded_source_run", Role::Rows(Leftover::ResumePoint)),
+    ("split_apply", Role::Rows(Leftover::ResumePoint)),
     ("cdc_snapshot", Role::Rows(Leftover::ResumePoint)),
     ("export_load_spec", Role::Rows(Leftover::ResumePoint)),
     ("export_load_spec_run", Role::Rows(Leftover::ResumePoint)),

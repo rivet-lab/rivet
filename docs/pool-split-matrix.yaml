@@ -153,3 +153,11 @@ scenarios:
     mssql:    { test: stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mssql }
     mongo:    { na: "a MongoDB giant is never range-split (mongo_source_is_not_range_split_capable), so no split unit exists" }
     oracle:   { test: stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_oracle }
+
+  - id: split_resume_begins_only_the_failed_units
+    what: "range split: two of four units of a pool apply fail, one slot running them in turn; `--split --resume`, and a second one, begin only the units still not delivered and the prefix equals the source"
+    postgres: { test: stand_pool_split_resume_begins_only_the_failed_units_postgres }
+    mysql:    { test: stand_pool_split_resume_begins_only_the_failed_units_mysql }
+    mssql:    { test: stand_pool_split_resume_begins_only_the_failed_units_mssql }
+    mongo:    { na: "a MongoDB giant is never range-split (mongo_source_is_not_range_split_capable), so no split unit exists" }
+    oracle:   { test: stand_pool_split_resume_begins_only_the_failed_units_oracle }

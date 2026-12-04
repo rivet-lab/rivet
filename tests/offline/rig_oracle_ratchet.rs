@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 // 2026-12-03 (#1342): +1 - the Mongo `resume: true` full export cell: the oracle grades that stream as a delta, and `apply --resume` keeps the finished prefix; closed when the oracle reads a --resume skip of a mode: full Mongo export.
+// 2026-12-04 (#1342): +1 - the split resume unit-count cells: the failed-run grade reads the success manifests of the sibling units as leftovers of the whole apply; closed when it attributes a split unit's files to the unit.
 // ratchet-pin: no-oracle-opt-outs (review 2027-02-01) count tests/live/ \.no_oracle\(|run_rivet_ok_no_oracle\(|"RIVET_TEST_NO_ORACLE"|NO_ORACLE_ENV
 
 // Typed declarations in tests/live of what a run that does not exit 0 may leave. History frozen at 2026-11-04.

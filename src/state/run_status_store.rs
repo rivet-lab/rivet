@@ -67,6 +67,21 @@ impl StateStore {
         Ok(())
     }
 
+    /// Record, by the client's clock that also stamps manifests, that a non-`--resume` split apply of `family` starts its units.
+    pub(crate) fn record_split_apply(
+        &self,
+        family: &str,
+        source: &str,
+        started_at: &str,
+    ) -> Result<()> {
+        self.execute(
+            "INSERT INTO split_apply (family, source, started_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(family, source) DO UPDATE SET started_at = excluded.started_at",
+            &[family.into(), source.into(), started_at.into()],
+        )?;
+        Ok(())
+    }
+
     /// Transition a run to a terminal status (`success` | `failed` | `interrupted`) at finalize.
     pub fn finish_run(&self, run_id: &str, status: &str, finished_at: &str) -> Result<()> {
         self.execute(
@@ -127,12 +142,16 @@ impl StateStore {
             .next())
     }
 
-    /// The start of the newest run `source` began of the export `family` or of one of its `family#<n>` split units.
-    pub(crate) fn newest_family_start(&self, family: &str, source: &str) -> Result<Option<String>> {
+    /// The later of `family`'s last split apply and whole-export run on `source`; unit runs count only while no split apply is recorded.
+    pub(crate) fn split_resume_anchor(&self, family: &str, source: &str) -> Result<Option<String>> {
         self.query_opt(
-            "SELECT started_at FROM run_status \
-             WHERE (export_name = ?1 OR substr(export_name, 1, length(?1) + 1) = ?1 || '#') \
-             AND (source = ?2 OR source IS NULL) ORDER BY started_at DESC LIMIT 1",
+            "SELECT started_at FROM ( \
+                 SELECT started_at FROM split_apply WHERE family = ?1 AND source = ?2 \
+                 UNION ALL \
+                 SELECT started_at FROM run_status WHERE (source = ?2 OR source IS NULL) \
+                 AND (export_name = ?1 OR (substr(export_name, 1, length(?1) + 1) = ?1 || '#' \
+                      AND NOT EXISTS (SELECT 1 FROM split_apply WHERE family = ?1 AND source = ?2))) \
+             ) AS starts ORDER BY started_at DESC LIMIT 1",
             &[family.into(), source.into()],
             |r| r.text(0),
         )
