@@ -1023,6 +1023,14 @@ mod tests {
         assert!(r(OperationType::Drop, Some("orders")));
         assert!(r(OperationType::Rename, Some("orders")));
         assert!(
+            r(OperationType::Drop, None),
+            "a drop that names no collection"
+        );
+        assert!(
+            r(OperationType::Rename, None),
+            "a rename that names no collection"
+        );
+        assert!(
             !r(OperationType::Drop, Some("audit_log")),
             "another collection's drop is skipped"
         );

@@ -3673,6 +3673,83 @@ mod tests {
         );
     }
 
+    fn a_relation() -> super::super::relation_identity::Relation {
+        super::super::relation_identity::Relation {
+            configured: "t".into(),
+            schema: "public".into(),
+            table: "t".into(),
+            oid: 10,
+        }
+    }
+
+    const EMIT: &str = "SELECT pg_logical_emit_message(false, $1, $2)";
+
+    /// An unbounded stream writes its relations record when it is dropped; a bounded one does not.
+    #[test]
+    fn an_unbounded_stream_writes_its_relations_record_when_it_ends() {
+        use crate::connect::postgres::wire_recorder::{recording_server, sent};
+        for (bound, want) in [(None, vec![EMIT]), (Some(1), vec![])] {
+            let (url, queries) = recording_server();
+            let mut stream =
+                stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+            stream.relations = vec![a_relation()];
+            stream.bound = bound;
+            drop(stream);
+            assert_eq!(sent(queries), want, "bound {bound:?}");
+        }
+    }
+
+    /// A bounded run writes its relations record first at its bound; an unbounded one writes nothing there.
+    #[test]
+    fn a_bounded_run_marks_its_bound_with_the_relations_record_and_the_barrier() {
+        use crate::connect::postgres::wire_recorder::{recording_server, sent};
+        for (bounded, want) in [(true, vec![EMIT]), (false, vec![])] {
+            let (url, queries) = recording_server();
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let nonce = mark_the_bound(&mut client, "s", bounded, &[a_relation()]);
+            assert_eq!(nonce, None, "the recorder answers no statement");
+            drop(client);
+            assert_eq!(sent(queries), want, "bounded {bounded}");
+        }
+    }
+
+    /// The routing election asks the catalog and answers nothing it was not told.
+    #[test]
+    fn the_routing_election_asks_the_catalog() {
+        use crate::connect::postgres::wire_recorder::{recording_server, sent};
+        let (url, queries) = recording_server();
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let elected = PgChangeStream::elected_relation(&mut client, "public.t", false);
+        assert!(elected.is_err(), "the recorder answers no statement");
+        drop(client);
+        assert!(
+            sent(queries)[0]
+                .starts_with("SELECT n.nspname::text, c.relname::text, c.relkind::text"),
+        );
+    }
+
+    /// A checkpoint recording a captured name as another relation is refused by code; one recording none is stamped.
+    #[test]
+    fn a_checkpoint_recording_another_relation_is_refused_and_an_unstamped_one_is_stamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.ckpt");
+        let mut other = a_relation();
+        other.oid = 11;
+        super::super::relation_identity::stamp(&Position::new(json!({ "lsn": "0/1" })), &[other])
+            .save(&path)
+            .unwrap();
+        let err = vouch_relations(Some(&path), &[a_relation()], "s").unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_CDC_TRUNCATED")
+        );
+        Position::new(json!({ "lsn": "0/1" })).save(&path).unwrap();
+        vouch_relations(Some(&path), &[a_relation()], "s").unwrap();
+        let stamped = Position::load(&path).unwrap().unwrap();
+        assert_eq!(stamped.json()["relations"]["t"]["oid"], 10);
+        vouch_relations(None, &[a_relation()], "s").unwrap();
+    }
+
     #[test]
     fn timestamptz_offset_is_data_not_decoration() {
         use chrono::NaiveDate;
