@@ -2080,7 +2080,7 @@ fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32) {
     let marker = std::env::temp_dir().join(format!("rivet-{export_name}.paused"));
     let _ = std::fs::remove_file(&marker);
     let marker_env = marker.to_string_lossy().into_owned();
-    let mut run = rig.spawn_args_env(
+    let run = rig.spawn_args_env(
         &["--export", &export_name],
         &[
             ("RIVET_TEST_PAUSE_AT", "pg_after_snapshot_open:3000"),
@@ -2123,12 +2123,12 @@ fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32) {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(
-        duckdb_declared_dir_id_set(&rig.out_dir()),
+        dir_manifest_copy_id_set(&rig.out_dir()),
         expected,
         "the manifest declares every source row"
     );
     assert_eq!(
-        duckdb_declared_dir_scalar(&rig.out_dir(), "COUNT(*)"),
+        dir_manifest_copy_total_rows(&rig.out_dir()),
         expected.len() as i64,
         "the manifest declares every source row once"
     );
