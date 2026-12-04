@@ -1821,7 +1821,7 @@ pub mod codes {
     /// The destination prefix holds the manifest of another export (or another split window).
     pub const DEST_PREFIX_FOREIGN_EXPORT: Code = refusal(
         "RIVET_DEST_PREFIX_FOREIGN_EXPORT",
-        "give the export its own destination prefix, or resume the export whose manifest it holds",
+        "give the export its own destination prefix",
     );
     /// The object-store I/O runtime could not start: the OS refused a thread or a file descriptor.
     pub const DEST_IO_RUNTIME_UNAVAILABLE: Code = environment(

@@ -557,6 +557,12 @@ pub(super) fn check_success_gate_for_resume(
         return Ok(());
     }
     let v = resume_verdict(config, &plan.destination, export, state, force);
+    if let Some(e) = v.state_error {
+        return Err(e.context(format!(
+            "export '{}': --resume cannot tell what the state records for this export",
+            export.name
+        )));
+    }
     match v.action {
         ResumeAction::Refuse(why) => Err(refusal_error(
             export,
@@ -684,7 +690,7 @@ pub(crate) fn needs_run(
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
     let v = super::prefix_gate::resume_verdict(config, &expanded, export, state, false);
-    let finished = v.state_readable
+    let finished = v.state_error.is_none()
         && v.inspection.verdict.kind() == VerdictKind::Complete
         && matches!(
             super::prefix_gate::mode_class(config, export),

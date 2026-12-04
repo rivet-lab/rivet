@@ -5272,8 +5272,6 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
 }
 
-// ADR-0041 step 2: `--resume` over a finished prefix follows the prefix verdict
-
 const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
 const FOREIGN_EXPORT: Refused = Refused::by_code("RIVET_DEST_PREFIX_FOREIGN_EXPORT", 5);
 
@@ -5400,7 +5398,7 @@ fn resume_refuses_a_gone_part(mut rig: Rig, range: &str) {
 /// Class C x CompleteGone: a part the last run delivered and the current manifest names is gone, so `--resume` is refused naming the run's cursor range (#1359, #1364; owner decision 2).
 fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
     let (table, _guard) = range_table(engine, "oc_vlast", ROWS);
-    let rig = engine
+    let mut rig = engine
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id");
@@ -5420,6 +5418,40 @@ fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
     }
     let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
     assert_refused(&applied, PART_GONE);
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "point the export at a different destination prefix first",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                    r.resume_into_fresh_dest();
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
+        ],
+    );
+}
+
+/// A finished export whose `_SUCCESS` alone was removed keeps its delivery: `--resume` runs as base did, not refused as lost.
+fn resume_after_a_removed_marker(rig: Rig) {
+    rig.run_ok();
+    std::fs::remove_file(rig.out_dir().join("_SUCCESS")).expect("remove the marker");
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "{}", text(&out));
 }
 
 /// Foreign export: `--resume` over a prefix holding another export's manifest is refused by its own code (owner decision 6).
@@ -5591,11 +5623,15 @@ fn resume_lost_sql(engine: SqlEngine) {
         };
         resume_refuses_a_lost_delivery(rig);
     }
+    let (table, _guard) = range_table(engine, "oc_vmarker", ROWS);
+    resume_after_a_removed_marker(engine.rig(&table));
 }
 
 fn resume_lost_mongo() {
     let (url, _m, _guard) = mongo_db("oc_vlost", ROWS);
     resume_refuses_a_lost_delivery(Rig::mongo_batch("t").source_url(&url));
+    let (url, _m, _guard) = mongo_db("oc_vmarker", ROWS);
+    resume_after_a_removed_marker(Rig::mongo_batch("t").source_url(&url));
 }
 
 /// Owner decision 7: MongoDB `full` with `resume: true` and `page_size` is a cursor, so `apply --resume` and `run --resume` deliver the documents appended since, graded by the rig oracle.

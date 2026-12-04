@@ -21,7 +21,6 @@ pub struct StateView {
     pub last_run_failed: bool,
     pub last_run_id: Option<String>,
     pub recorded_success: bool,
-    pub readable: bool,
 }
 
 /// The key range one part covered, as far as the state or manifest recorded it.
@@ -263,7 +262,7 @@ fn inspect_with_manifest(
     let partial = || PrefixVerdict::Partial {
         run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
     };
-    let last = if delivered {
+    let last = if m.status == ManifestStatus::Success {
         Some(m)
     } else {
         last_delivery(ev)
@@ -735,6 +734,14 @@ mod tests {
         whole.last_delivery = gone.last_delivery.clone();
         assert_eq!(inspect(&whole).verdict.kind(), VerdictKind::Partial);
         assert_eq!(inspect(&failed()).verdict.kind(), VerdictKind::Lost);
+        let mut unmarked = complete_prefix();
+        unmarked.marker = Read::Done(false);
+        unmarked.state.recorded_success = true;
+        assert_eq!(
+            inspect(&unmarked).verdict.kind(),
+            VerdictKind::Partial,
+            "a success manifest without its marker is the delivery, not a lost one"
+        );
         let mut unread = failed();
         unread.last_delivery = Read::Failed("denied".into());
         assert_eq!(inspect(&unread).verdict.kind(), VerdictKind::Unreadable);

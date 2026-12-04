@@ -105,7 +105,7 @@ fn check_resume_without_checkpoint(diags: &mut Vec<Diagnostic>, plan: &ResolvedR
         let is_checkpointed = matches!(
             &plan.strategy,
             ExtractionStrategy::Chunked(cp) if cp.checkpoint
-        );
+        ) || matches!(&plan.strategy, ExtractionStrategy::Keyset(kp) if kp.checkpoint);
         if !is_checkpointed {
             diags.push(Diagnostic {
                 level: DiagnosticLevel::Warning,
