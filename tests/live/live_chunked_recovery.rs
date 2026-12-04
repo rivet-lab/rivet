@@ -2069,6 +2069,7 @@ fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32) {
     let table = seed_pg_numeric_table(40);
     let export_name = unique_name("reclaim_chunk");
     let rig = Rig::pg_batch(&export_name)
+        .source_url(&format!("{POSTGRES_URL}?application_name={export_name}"))
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -2098,9 +2099,8 @@ fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32) {
     let cut = pg_connect()
         .query(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-             WHERE datname = current_database() AND pid <> pg_backend_pid() \
-             AND state = 'idle in transaction'",
-            &[],
+             WHERE application_name = $1 AND state = 'idle in transaction'",
+            &[&export_name],
         )
         .expect("cut the paused chunk's connection")
         .len();
@@ -2109,7 +2109,7 @@ fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32) {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(cut >= 1, "fixture: no paused connection was cut\n{said}");
     assert!(
-        said.contains("failed"),
+        said.contains("chunk 0 failed"),
         "fixture: the cut chunk failed before it was re-claimed\n{said}"
     );
     assert!(
