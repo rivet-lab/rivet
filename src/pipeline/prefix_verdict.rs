@@ -1,5 +1,4 @@
 //! **Layer: Planning** (decision-only, no I/O)
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::BTreeMap;
 
@@ -10,14 +9,14 @@ use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_again
 
 /// One read of the prefix: its value, or why it could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Read<T> {
+pub enum Read<T> {
     Done(T),
     Failed(String),
 }
 
 /// What the state records about the export at this prefix.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct StateView {
+pub struct StateView {
     pub unfinished_run: Option<String>,
     pub last_run_failed: bool,
     pub recorded_success: bool,
@@ -25,7 +24,7 @@ pub(crate) struct StateView {
 
 /// The key range one part covered, as far as the state or manifest recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PartRange {
+pub enum PartRange {
     Part {
         lo: Option<String>,
         hi: Option<String>,
@@ -39,7 +38,7 @@ pub(crate) enum PartRange {
 
 /// Everything the verdict is decided from; the caller reads it, this module only classifies.
 #[derive(Debug, Clone)]
-pub(crate) struct PrefixEvidence {
+pub struct PrefixEvidence {
     pub inspectable: bool,
     pub manifest_mode: String,
     pub marker: Read<bool>,
@@ -51,7 +50,7 @@ pub(crate) struct PrefixEvidence {
 
 /// A part the manifest names that is not at the prefix as recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GonePart {
+pub struct GonePart {
     pub path: String,
     pub presence: PartPresence,
     pub range: PartRange,
@@ -59,7 +58,7 @@ pub(crate) struct GonePart {
 
 /// Which read of the prefix failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadStep {
+pub enum ReadStep {
     Marker,
     Manifest,
     Listing,
@@ -67,7 +66,7 @@ pub(crate) enum ReadStep {
 
 /// What the destination prefix holds for one export (ADR-0041 D1).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PrefixVerdict {
+pub enum PrefixVerdict {
     Absent,
     Untracked,
     Partial { run_id: Option<String> },
@@ -81,14 +80,14 @@ pub(crate) enum PrefixVerdict {
 
 /// A verdict and the objects under the prefix no manifest names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PrefixInspection {
+pub struct PrefixInspection {
     pub verdict: PrefixVerdict,
     pub untracked: Vec<String>,
 }
 
 /// The verdict without its evidence: one row of the resume table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum VerdictKind {
+pub enum VerdictKind {
     Absent,
     Untracked,
     Partial,
@@ -102,7 +101,7 @@ pub(crate) enum VerdictKind {
 
 /// The mode class of an export: one column of the resume table (ADR-0041 D2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ModeClass {
+pub enum ModeClass {
     Snapshot,
     CheckpointedPaging,
     UncheckpointedPaging,
@@ -113,7 +112,7 @@ pub(crate) enum ModeClass {
 
 /// Why `--resume` is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     NoCheckpoint,
     AlreadyComplete,
     PartsGone,
@@ -124,7 +123,7 @@ pub(crate) enum Refusal {
 
 /// What `--resume` does for one verdict and mode class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResumeAction {
+pub enum ResumeAction {
     Run,
     RunWarnUntracked,
     RunQuarantineUntracked,
@@ -135,7 +134,7 @@ pub(crate) enum ResumeAction {
 }
 
 impl VerdictKind {
-    pub(crate) const ALL: [VerdictKind; 9] = [
+    pub const ALL: [VerdictKind; 9] = [
         VerdictKind::Absent,
         VerdictKind::Untracked,
         VerdictKind::Partial,
@@ -149,7 +148,7 @@ impl VerdictKind {
 }
 
 impl ModeClass {
-    pub(crate) const ALL: [ModeClass; 6] = [
+    pub const ALL: [ModeClass; 6] = [
         ModeClass::Snapshot,
         ModeClass::CheckpointedPaging,
         ModeClass::UncheckpointedPaging,
@@ -161,7 +160,7 @@ impl ModeClass {
 
 impl PrefixVerdict {
     /// The table row this verdict reads.
-    pub(crate) fn kind(&self) -> VerdictKind {
+    pub fn kind(&self) -> VerdictKind {
         match self {
             PrefixVerdict::Absent => VerdictKind::Absent,
             PrefixVerdict::Untracked => VerdictKind::Untracked,
@@ -178,7 +177,7 @@ impl PrefixVerdict {
 
 impl Refusal {
     /// The existing error code each refusal carries.
-    pub(crate) fn code(self) -> Code {
+    pub fn code(self) -> Code {
         use crate::error::codes;
         match self {
             Refusal::NoCheckpoint => codes::CLI_OPTION_UNSUPPORTED,
@@ -191,7 +190,7 @@ impl Refusal {
 }
 
 /// Classify what the prefix holds from evidence the caller read once (ADR-0041 D1, R2).
-pub(crate) fn inspect(ev: &PrefixEvidence) -> PrefixInspection {
+pub fn inspect(ev: &PrefixEvidence) -> PrefixInspection {
     let verdict_only = |verdict| PrefixInspection {
         verdict,
         untracked: Vec::new(),
@@ -312,7 +311,7 @@ fn part_range(ev: &PrefixEvidence, m: &RunManifest, path: &str) -> PartRange {
 }
 
 /// The resume table of ADR-0041 D2 with R1 and R5: what `--resume` does for a verdict and a mode class.
-pub(crate) fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> ResumeAction {
+pub fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> ResumeAction {
     use ModeClass as M;
     use ResumeAction as A;
     use VerdictKind as V;

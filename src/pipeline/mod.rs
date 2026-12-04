@@ -78,6 +78,10 @@ pub(crate) use single::attach_connect_hint;
 pub mod for_tests {
     pub use super::chunked::generate_chunks;
     pub use super::manifest_writer::{ManifestBuilder, WriteOutcome, write_manifest};
+    pub use super::prefix_verdict::{
+        GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
+        ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,
+    };
     pub use super::report::{RunReport, report_dir, write_run_report};
     pub use super::resume_decisions::{
         PartDecision, QuarantineReason, ResumeDecision, ResumePlan, UntrackedDecision,
