@@ -231,28 +231,8 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = artifact
-        .config_path
-        .as_deref()
-        .and_then(|p| crate::config::Config::load(p).ok());
+    let config = admitted_config(&artifact, &state, plan_dir, &plan.column_overrides)?;
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
-    if let Some(config) = &config
-        && let Some(export) = config
-            .exports
-            .iter()
-            .find(|e| e.name == artifact.export_name)
-    {
-        super::load_spec::refuse_recorded_microseconds(
-            config,
-            export,
-            &state,
-            std::path::Path::new(plan_file)
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new(".")),
-            None,
-            &plan.column_overrides,
-        )?;
-    }
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,
         &state,
@@ -292,6 +272,30 @@ pub fn run_apply_command(
         json_output,
     );
     result
+}
+
+/// The plan's config, once the units recorded for its export still match what the source delivers.
+fn admitted_config(
+    artifact: &PlanArtifact,
+    state: &StateStore,
+    plan_dir: &Path,
+    overrides: &crate::types::ColumnOverrides,
+) -> Result<Option<crate::config::Config>> {
+    let config = artifact
+        .config_path
+        .as_deref()
+        .and_then(|p| crate::config::Config::load(p).ok());
+    if let Some(config) = &config
+        && let Some(export) = config
+            .exports
+            .iter()
+            .find(|e| e.name == artifact.export_name)
+    {
+        super::load_spec::refuse_recorded_microseconds(
+            config, export, state, plan_dir, None, overrides,
+        )?;
+    }
+    Ok(config)
 }
 
 /// The one-export document `rivet apply` writes on `--summary-output` / `--json`.

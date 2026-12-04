@@ -534,7 +534,7 @@ scenarios:
     what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
     postgres: { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
     mysql:    { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
-    mssql:    { test: "live_load_unit_upgrade::mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery" }
+    mssql:    { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
     mongo:    { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
     oracle:   { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
 
