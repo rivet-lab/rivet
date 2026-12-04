@@ -470,6 +470,10 @@ fn a_captured_table_renamed_away_or_swapped_stops_the_stream_mysql() {
             vec!["RENAME TABLE kinds TO kinds_old, other TO kinds"],
         ),
         (
+            "seam_rt",
+            vec!["RENAME TABLES kinds TO kinds_old, other TO kinds"],
+        ),
+        (
             "seam_ra",
             vec!["RENAME TABLE kinds TO kinds_old", CREATE_KINDS],
         ),

@@ -6,10 +6,15 @@
   The run ended with exit 0. The destination kept the rows the replaced table held and never
   received the rows of the table now under the name (#1356). **Now** the run stops with
   `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), naming the collection or table, and the checkpoint
-  stays before the change. PostgreSQL compares the relation each captured name resolves to
-  against the one the stream read under it: rivet writes that record into the WAL as a
-  `rivet_relations` logical message when a run pins its bound (or at the end of a
-  `until_current: false` run), and re-reads the catalog after every batch. Oracle records the
+  stays before the change. PostgreSQL records the relation each captured name resolves to (schema, table, oid, keyed by
+  the configured name) in the checkpoint (`relations`) when `cdc.checkpoint:` is set, and
+  compares it at every open; it also writes the same record into the WAL as a `rivet_relations`
+  logical message of the slot (past a bounded run's bound, or when an unbounded run ends while
+  the catalog still agrees), and re-reads the catalog after every batch. Without
+  `cdc.checkpoint:` the WAL record is the only one between runs, so a replacement after an
+  unbounded run that was killed, on a standby (which cannot write a logical message), or under a
+  role that may not call `pg_logical_emit_message` is seen only if a run reads while it happens:
+  set `cdc.checkpoint:`. A `rivet cdc` run without `--table` captures every table and records none. Oracle records the
   `OBJECT_ID` of each captured table in the checkpoint (`objects`); a checkpoint from an
   earlier release has none and is given them on the next run, so a replacement made before
   that first run is not seen. On PostgreSQL a role that may not call

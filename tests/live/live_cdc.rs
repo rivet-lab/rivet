@@ -9414,6 +9414,8 @@ fn pg_cdc_a_rename_between_uncaptured_tables_reads_on() {
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + RIVET_PREV_RELEASE_BIN"]
 fn pg_cdc_the_relations_record_rolls_back_and_forward_across_the_previous_release() {
     let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rnup");
+    let ckpt = tempfile::tempdir().unwrap();
+    let rig = rig.checkpoint_path(ckpt.path().join("pg.ckpt"));
     let Some(old) = rig.as_previous_release() else {
         return;
     };
@@ -9426,4 +9428,55 @@ fn pg_cdc_the_relations_record_rolls_back_and_forward_across_the_previous_releas
     c(&format!("UPDATE {tbl} SET v = 41 WHERE id = 4"));
     rig.run_ok();
     assert_eq!(ids_read_all(&rig.out_dir()), vec![1, 2, 4, 4, 5]);
+    let written = std::fs::read_to_string(ckpt.path().join("pg.ckpt")).unwrap();
+    assert!(written.contains("\"relations\""), "{written}");
+}
+
+/// With `cdc.checkpoint:` the relations the checkpoint records stop the next run when a run consumed past the WAL record and ended without writing another (killed), so no record is left in the window (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_the_checkpoint_stops_a_rename_onto_a_captured_name_the_wal_no_longer_records() {
+    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnck");
+    let ckpt = tempfile::tempdir().unwrap();
+    let rig = rig.checkpoint_path(ckpt.path().join("pg.ckpt"));
+    rig.run_ok();
+    let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
+    let lsn: String = cdc_db
+        .connect()
+        .query_one(
+            "SELECT (pg_replication_slot_advance(slot_name, pg_current_wal_lsn())).end_lsn::text \
+             FROM pg_replication_slots WHERE database = current_database()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let path = ckpt.path().join("pg.ckpt");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.get("relations").is_some(), "{saved}");
+    saved["lsn"] = serde_json::Value::String(lsn);
+    std::fs::write(&path, saved.to_string()).unwrap();
+    c(&format!(
+        "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
+         INSERT INTO {tbl} VALUES (4,40)"
+    ));
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+    names_the_table(&out, &tbl);
+}
+
+/// A bare captured name that the search_path now sends to another schema stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_bare_name_the_search_path_sends_to_another_schema_stops_the_next_run() {
+    let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rnsp");
+    let rig = rig.repoint(&tbl);
+    rig.run_ok();
+    let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
+    c(&format!(
+        "CREATE SCHEMA IF NOT EXISTS rivet; CREATE TABLE rivet.{tbl} (id BIGINT PRIMARY KEY, v INT); \
+         INSERT INTO rivet.{tbl} VALUES (9,90)"
+    ));
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
 }
