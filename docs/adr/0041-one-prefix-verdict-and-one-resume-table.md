@@ -55,7 +55,7 @@ Inputs: the destination (one `head` of `_SUCCESS` and `manifest.json`, one listi
 | `Lost` | the prefix holds no manifest of the export, but the state records a successful run of it there (today `RIVET_VERIFY_DELIVERY_ABSENT` in `validate` only) |
 | `Complete` | `_SUCCESS` and a success manifest of this export (and window); every part the manifest names is at its recorded size and fingerprint |
 | `CompleteGone { parts }` | as `Complete`, but one or more named parts are missing or differ; each carries its recorded range (chunk `start_key`/`end_key`, keyset `file_log.cursor_high`, incremental `cursor_low`/`cursor_high`) |
-| `Foreign` | a manifest of another export, source or window sits at the prefix |
+| `Foreign` | a manifest of another mode (batch beside CDC), or one whose recorded `export_family` is not this export's, sits at the prefix. A manifest written before `export_family` existed records none and is not judged by family: a CDC drain wrote the table, not the export, as its `export_name`, so the name alone would call rivet's own prefix foreign. Another split window is judged in step 2 with the split caller |
 | `Unreadable` | `head`, listing or manifest read failed; says which |
 | `NotInspectable` | a streaming destination with no prefix (the gate is skipped today and stays skipped) |
 
@@ -97,7 +97,7 @@ Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is
 | `Untracked` | Run + warning (today's rerun warning) | Run, quarantine untracked | Refuse (R1) | Run + warning | Run + warning | Run + warning |
 | `Partial` | Run (nothing to continue from) | Continue | Refuse (R1) | Continue the interrupted run | Continue from the checkpoint | Continue |
 | `Complete` | Skip | Refuse `DEST_ALREADY_COMPLETE` unless `--force` | Refuse (R1) | Delta | Delta | Skip |
-| `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Refuse `DEST_COMMITTED_PART_GONE` for a part the current `manifest.json` names; parts of earlier runs are not checked (owner decision 2) | n/a (CDC parts are consumer-owned, as earlier runs' parts in owner decision 2) | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
+| `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Refuse `DEST_COMMITTED_PART_GONE` for a part the current `manifest.json` names; parts of earlier runs are not checked (owner decision 2) | Delta: CDC parts are consumer-owned, as earlier runs' parts in owner decision 2, so a gone part does not stop the stream | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
 | `Lost` | Refuse `DEST_COMMITTED_PART_GONE` (the delivery is gone; `validate` reports it as `RIVET_VERIFY_DELIVERY_ABSENT`) | same | Refuse (R1) | same | same | same |
 | `Foreign` | Refuse: `DEST_PREFIX_MODE_MISMATCH` for a manifest of the other mode, `DEST_PREFIX_FOREIGN_EXPORT` for one of another export or window (owner decision 6) | same | same | same | same | same |
 | `Unreadable` | Refuse `DEST_PREFIX_UNLISTABLE` | same | same | same | same | same |
