@@ -53,9 +53,10 @@ load: { target: bigquery, project: my-proj, dataset: my_ds, pk: auto }
 - `rivet init --source-env SOURCE_URL --mode cdc` over two or more tables (MySQL,
   PostgreSQL `public`) scaffolds exactly this shape: one recipe per table — keyset
   where the table has a single-column keysettable key, range or `full` otherwise —
-  and one `tables:` stream with `backfill: auto`. A single table, SQL Server,
-  MongoDB, Oracle or a non-`public` schema get one stream per table with
-  `initial: snapshot` instead. Pass `--bigquery-project`/`--bigquery-dataset` and
+  and one `tables:` stream with `backfill: auto`. A single table that can be paged
+  by a key (MySQL, PostgreSQL `public`) gets its one recipe and one CDC export with
+  `backfill: auto`; a single table that cannot be paged, SQL Server, MongoDB, Oracle
+  or a non-`public` schema get one stream per table with `initial: snapshot` instead. Pass `--bigquery-project`/`--bigquery-dataset` and
   init writes the `load:` block too (not for Oracle: its CDC does not load yet,
   ADR-0037).
 - A stream over several tables rarely shares one partition column or one key.

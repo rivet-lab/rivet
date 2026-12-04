@@ -362,6 +362,14 @@ scenarios:
     mongo:    { na: "the escape lives in chunked_strategy_from_introspection, unreachable for Mongo (chunked mode bails at build.rs:313); no reltuples-based escape in the Mongo reader" }
     oracle:   { na: "same shared escape + override (src/plan/build.rs, PG-RED-proven). Oracle's estimate is ALL_TABLES.NUM_ROWS (0 until DBMS_STATS), so the escape fires only once stats exist — an intended downgrade; the resumability-preserving override is the shared PG-tested branch" }
 
+  - id: guard_stale_low_estimate_keeps_chunked
+    what: "mode: chunked over a table larger than chunk_size whose catalog estimate is stale and at most chunk_size is range-chunked by check and by run: the one-pass downgrade is confirmed by a read of at most chunk_size + 1 rows"
+    postgres: { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_postgres }
+    mysql:    { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mysql }
+    mssql:    { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql }
+    mongo:    { na: "chunked mode is refused for a Mongo collection before the planner reads an estimate" }
+    oracle:   { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle }
+
   # ── plans that ended in exit 0 and zero rows over a non-empty source ───────
   - id: range_query_aliases_chunk_column
     what: "query: aliases another column to the chunk column's name (SELECT legacy_id AS id ...) → the range is read from the query's own output, not the base table's column"

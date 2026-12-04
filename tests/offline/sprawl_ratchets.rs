@@ -102,11 +102,11 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/plan/build.rs::build_plan_on#1", 185),
     (
         "src/plan/build.rs::chunked_strategy_from_introspection#1",
-        161,
+        154,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 238),
-    ("src/preflight/mod.rs::check#1", 226),
+    ("src/preflight/mod.rs::check#1", 220),
     ("src/source/mssql/arrow_convert.rs::build_array#1", 220),
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
     ("src/source/mysql/cdc.rs::fill#1", 253),

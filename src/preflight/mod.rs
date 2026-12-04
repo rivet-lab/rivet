@@ -510,14 +510,8 @@ pub fn check(
                     }
                 }
                 Err(e) => {
-                    log::warn!("type report for '{}' failed: {:#}", export.name, e);
+                    warn_unbuilt_report(e, &export.name, &diag_by_export, &mut reports_failed)?;
                     clean = false;
-                    reports_failed += 1;
-                    if json_output
-                        && let Some(diag) = diag_by_export.get(export.name.as_str()).copied()
-                    {
-                        println!("{}", serde_json::to_string(diag)?);
-                    }
                 }
             }
         }
@@ -592,6 +586,38 @@ fn refuse_unknown_target(export_name: &str, target: Option<&str>) -> Result<()> 
         );
     }
     Ok(())
+}
+
+/// Write the JSON diagnostic of an export whose type report could not be built, when the run prints JSON.
+fn write_unbuilt_diagnostic(
+    out: &mut dyn std::io::Write,
+    by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+    name: &str,
+) -> Result<()> {
+    if let Some(diag) = by_export.get(name) {
+        writeln!(out, "{}", serde_json::to_string(diag)?)?;
+    }
+    Ok(())
+}
+
+/// A type report that could not be built is a counted warning with its JSON diagnostic; the stream-table refusal is the check's own stop.
+fn warn_unbuilt_report(
+    err: anyhow::Error,
+    name: &str,
+    by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+    failed: &mut usize,
+) -> Result<()> {
+    if stream_table_refused(&err) {
+        return Err(err);
+    }
+    log::warn!("type report for '{name}' failed: {err:#}");
+    *failed += 1;
+    write_unbuilt_diagnostic(&mut std::io::stdout(), by_export, name)
+}
+
+/// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
+fn stream_table_refused(err: &anyhow::Error) -> bool {
+    crate::error::code_of(err) == Some(crate::error::codes::SOURCE_CDC_TABLE_UNSUPPORTED)
 }
 
 /// `--strict` fails when any export's type report could not be built.
@@ -756,6 +782,46 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Only the stream-table refusal stops check; any other type-report failure, coded usage included, warns and is counted.
+    #[test]
+    fn a_type_report_failure_stops_check_only_for_the_stream_table_refusal() {
+        use crate::error::{coded, codes};
+        let by_export = std::collections::HashMap::new();
+        let mut failed = 0usize;
+        let mut settle =
+            |e: anyhow::Error| super::warn_unbuilt_report(e, "x", &by_export, &mut failed);
+        let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&stopped),
+            Some(codes::SOURCE_CDC_TABLE_UNSUPPORTED)
+        );
+        for other in [
+            codes::SOURCE_COLUMNS_UNREADABLE,
+            codes::SOURCE_CONNECT_FAILED,
+        ] {
+            assert!(settle(coded(other, "other")).is_ok(), "{}", other.id);
+        }
+        assert!(settle(anyhow::anyhow!("plain")).is_ok());
+        assert_eq!(failed, 3, "the refusal is not counted, each warning is");
+    }
+
+    /// An unbuilt report's diagnostic is one JSON line of its export, and nothing for an export without one.
+    #[test]
+    fn an_unbuilt_report_writes_its_exports_diagnostic_json() {
+        let diag = sample_diagnostic("orders");
+        let by_export = std::collections::HashMap::from([("orders", &diag)]);
+        let mut out = Vec::new();
+        write_unbuilt_diagnostic(&mut out, &by_export, "orders").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.ends_with('\n'), "{text:?}");
+        let line: Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(line["export_name"], "orders", "{text}");
+
+        let mut silent = Vec::new();
+        write_unbuilt_diagnostic(&mut silent, &by_export, "other").unwrap();
+        assert!(silent.is_empty(), "{silent:?}");
+    }
 
     #[test]
     fn strict_fails_on_unbuilt_reports_only_under_strict() {

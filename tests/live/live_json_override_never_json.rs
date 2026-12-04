@@ -20,7 +20,7 @@ pub(crate) enum Expect {
     Refused,
     RefusedByType,
     Json,
-    Verbatim(&'static str),
+    ValueRefused,
 }
 
 pub(crate) struct Case {
@@ -75,6 +75,82 @@ pub(crate) const CASES: &[Case] = &[
         NeverJsonCdcSplit,
     ),
     c(Postgres, "time", "TIME", "'03:04:05'", NeverJsonCdcSplit),
+    c(Postgres, "inet", "INET", "'10.0.0.1'", NeverJson),
+    c(Postgres, "cidr", "CIDR", "'10.0.0.0/8'", NeverJson),
+    c(
+        Postgres,
+        "macaddr",
+        "MACADDR",
+        "'08:00:2b:01:02:03'",
+        NeverJson,
+    ),
+    c(
+        Postgres,
+        "macaddr8",
+        "MACADDR8",
+        "'08:00:2b:01:02:03:04:05'",
+        NeverJson,
+    ),
+    c(Postgres, "timetz", "TIMETZ", "'03:04:05+00'", NeverJson),
+    c(Postgres, "point", "POINT", "'(1,2)'", NeverJson),
+    c(Postgres, "line", "LINE", "'{1,2,3}'", NeverJson),
+    c(Postgres, "lseg", "LSEG", "'[(1,2),(3,4)]'", NeverJson),
+    c(Postgres, "box", "BOX", "'(3,4),(1,2)'", NeverJson),
+    c(Postgres, "path", "PATH", "'[(1,2),(3,4)]'", NeverJson),
+    c(
+        Postgres,
+        "polygon",
+        "POLYGON",
+        "'((1,2),(3,4),(5,0))'",
+        NeverJson,
+    ),
+    c(Postgres, "circle", "CIRCLE", "'<(1,2),3>'", NeverJson),
+    c(Postgres, "int4range", "INT4RANGE", "'[1,5)'", NeverJson),
+    c(Postgres, "int8range", "INT8RANGE", "'[1,5)'", NeverJson),
+    c(
+        Postgres,
+        "daterange",
+        "DATERANGE",
+        "'[1999-01-02,1999-02-03)'",
+        NeverJson,
+    ),
+    c(Postgres, "tsvector", "TSVECTOR", "'a b'", NeverJson),
+    c(Postgres, "tsquery", "TSQUERY", "'a & b'", NeverJson),
+    c(Postgres, "pg_lsn", "PG_LSN", "'0/16B3748'", NeverJson),
+    c(Postgres, "tid", "TID", "'(0,1)'", NeverJson),
+    c(Postgres, "money", "MONEY", "'1.50'", NeverJson),
+    c(Postgres, "jsonpath", "JSONPATH", "'1'::jsonpath", Json),
+    c(
+        Postgres,
+        "aclitem",
+        "ACLITEM",
+        "'rivet=r/rivet'::aclitem",
+        NeverJson,
+    ),
+    c(
+        Postgres,
+        "pg_node_tree",
+        "PG_NODE_TREE",
+        "(SELECT ev_action FROM pg_rewrite LIMIT 1)",
+        NeverJson,
+    ),
+    c(Postgres, "composite", "{T}", "ROW(1, 'x')::{T}", NeverJson),
+    c(Postgres, "record", "INT", "1", NeverJson),
+    c(
+        Postgres,
+        "txid_snapshot",
+        "TXID_SNAPSHOT",
+        "txid_current_snapshot()",
+        NeverJson,
+    ),
+    c(
+        Postgres,
+        "pg_snapshot",
+        "PG_SNAPSHOT",
+        "pg_current_snapshot()",
+        NeverJson,
+    ),
+    c(Postgres, "numrange", "NUMRANGE", "'[1,5]'", Json),
     c(Postgres, "int4", "INT", "7", Refused),
     c(Postgres, "bool", "BOOLEAN", "true", Refused),
     c(Postgres, "bytea", "BYTEA", "'\\x0102'", RefusedByType),
@@ -97,9 +173,9 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Mysql, "time", "TIME", "'03:04:05'", Refused),
-    c(Mysql, "enum", "ENUM('a','b')", "'a'", Verbatim("a")),
-    c(Mysql, "set", "SET('a','b')", "'a,b'", Verbatim("a,b")),
-    c(Mysql, "char", "CHAR(8)", "'abc'", Verbatim("abc")),
+    c(Mysql, "enum", "ENUM('a','b')", "'a'", ValueRefused),
+    c(Mysql, "set", "SET('a','b')", "'a,b'", ValueRefused),
+    c(Mysql, "char", "CHAR(8)", "'abc'", ValueRefused),
     c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
     c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJsonCdcSplit),
@@ -265,6 +341,14 @@ pub(crate) const CASES: &[Case] = &[
     c(Oracle, "varchar2 json", "VARCHAR2(64)", "'{\"a\":1}'", Json),
 ];
 
+struct PgType(String);
+
+impl Drop for PgType {
+    fn drop(&mut self) {
+        let _ = pg_connect().batch_execute(&format!("DROP TYPE IF EXISTS {} CASCADE", self.0));
+    }
+}
+
 impl Eng {
     fn col(self) -> &'static str {
         match self {
@@ -306,6 +390,8 @@ impl Eng {
             return Ok((t.name().to_string(), Box::new(t)));
         }
         let table = unique_name("jon_x");
+        let pair = format!("{table}_t");
+        let (ty, value) = (ty.replace("{T}", &pair), value.replace("{T}", &pair));
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
         let dml = format!("INSERT INTO {table} (id, v) VALUES (1, {value}), (2, NULL)");
         let guard: Box<dyn std::any::Any> = match self {
@@ -319,10 +405,16 @@ impl Eng {
             }
             Eng::Postgres => {
                 let mut c = pg_connect();
+                let mut kept = Vec::new();
+                if ty.contains(&pair) {
+                    c.batch_execute(&format!("CREATE TYPE {pair} AS (a INT, b TEXT)"))
+                        .map_err(|e| e.to_string())?;
+                    kept.push(PgType(pair.clone()));
+                }
                 c.batch_execute(&ddl).map_err(|e| e.to_string())?;
                 let g = PgTable::adopt(table.clone());
                 c.batch_execute(&dml).map_err(|e| e.to_string())?;
-                Box::new(g)
+                Box::new((g, kept))
             }
             _ => {
                 mssql_exec_once(&ddl)?;
@@ -363,8 +455,15 @@ pub(crate) fn outcome(case: &Case) -> (String, String) {
             );
         }
     };
-    let rig =
-        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: json}}", eng.col()));
+    let base = eng.rig(&table);
+    let base = if case.label == "record" {
+        base.query(&format!(
+            "SELECT id, CASE WHEN id = 1 THEN ROW(1, 'x') END AS v FROM {table}"
+        ))
+    } else {
+        base
+    };
+    let rig = readback_only(base).export_line(&format!("columns: {{{}: json}}", eng.col()));
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr).replace('\n', " ");
     let ran = rig.run();
@@ -406,10 +505,7 @@ const WIRE_REFUSED: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const REFUSED: &str = "check refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); run refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const DELIVERED: &str = "check ok; run exit 0 delivered JSON as Utf8";
 
-/// The line of a column delivered as `text`, which is not JSON, under the JSON override.
-fn verbatim(text: &str) -> String {
-    format!("check ok; run exit 0 DELIVERED non-JSON {text:?} as Utf8")
-}
+const VALUE_REFUSED: &str = "check ok; run refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
 
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
@@ -424,7 +520,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         );
         let want = match case.expect {
             Json => DELIVERED.to_string(),
-            Verbatim(text) => verbatim(text),
+            ValueRefused => VALUE_REFUSED.to_string(),
             _ => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
@@ -433,7 +529,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             }
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused | RefusedByType => !said.contains(&remedy),
-            Json | Verbatim(_) => true,
+            Json | ValueRefused => true,
         };
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
@@ -563,11 +659,10 @@ fn stream_outcome(case: &Case) -> (String, String) {
             pg.batch_execute(&ddl).expect("create");
             let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
             let _slot = Slot::new(slot.clone());
-            let rig = readback_only(Rig::pg_cdc(&table, &slot))
-                .cdc_line("initial: snapshot")
-                .export_line(&over);
-            let _ = rig.run();
+            let mut rig = readback_only(Rig::pg_cdc(&table, &slot));
+            rig.run_ok();
             pg.batch_execute(&dml).expect("insert");
+            rig.amend_export_lines(&["columns:", &format!("  {}: \"json\"", case.eng.col())]);
             stream_line(case.eng, &rig)
         }
         _ => {
@@ -593,12 +688,15 @@ fn stream_line(eng: Eng, rig: &Rig) -> (String, String) {
 fn stream_matrix(eng: Eng) -> Vec<String> {
     require_alive(eng.live());
     let mut bad = Vec::new();
-    for case in CASES.iter().filter(|c| c.eng == eng) {
+    for case in CASES
+        .iter()
+        .filter(|c| c.eng == eng && !c.ty.contains("{T}") && c.label != "record")
+    {
         let (line, said) = stream_outcome(case);
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED.to_string(), true),
-            Verbatim(text) => (verbatim(text), true),
+            ValueRefused => (VALUE_REFUSED.to_string(), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
             NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
                 (REFUSED.to_string(), said.contains("its text is never JSON"))

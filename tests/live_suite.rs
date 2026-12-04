@@ -186,6 +186,10 @@ mod live_int_to_bool_override;
 mod live_int_to_float_override;
 #[path = "live/live_json_override_never_json.rs"]
 mod live_json_override_never_json;
+#[path = "live/live_json_override_stream_delivery.rs"]
+mod live_json_override_stream_delivery;
+#[path = "live/live_json_override_text.rs"]
+mod live_json_override_text;
 #[path = "live/live_keyset.rs"]
 mod live_keyset;
 #[path = "live/live_keyset_composite.rs"]
@@ -349,6 +353,8 @@ mod live_temp_spill;
 mod live_three_cycles;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
+#[path = "live/live_validate_source.rs"]
+mod live_validate_source;
 #[path = "live/live_value_refusal_text_remedy.rs"]
 mod live_value_refusal_text_remedy;
 #[path = "live/live_value_refusal_text_remedy_cdc.rs"]

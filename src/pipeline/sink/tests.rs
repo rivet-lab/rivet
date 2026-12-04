@@ -678,6 +678,21 @@ fn a_pipelined_sink_reports_nulled_cells_into_the_plan_shared_counter() {
     );
 }
 
+#[test]
+fn a_batch_with_non_json_text_in_a_declared_json_column_is_refused_before_any_write() {
+    use arrow_schema::extension::Json;
+    let mut sink = minimal_sink();
+    sink.override_columns = vec!["j".to_string()];
+    let field = Field::new("j", DataType::Utf8, true).with_extension_type(Json::default());
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![field])),
+        vec![Arc::new(StringArray::from(vec!["abc"]))],
+    )
+    .unwrap();
+    let err = crate::source::BatchSink::on_batch(&mut sink, &batch).unwrap_err();
+    crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+}
+
 fn minimal_sink() -> ExportSink {
     ExportSink {
         bytes_read: Default::default(),

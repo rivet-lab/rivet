@@ -61,6 +61,52 @@ pub(crate) fn derived(source_type: SourceType, name: &str) -> String {
     }
 }
 
+/// `COUNT` of the rows (`None`) or of the rows holding a value in `col`, for every column type the server stores.
+pub(crate) fn count_expr(source_type: SourceType, col: Option<&str>) -> String {
+    let count = match source_type {
+        SourceType::Mssql => "COUNT_BIG",
+        _ => "COUNT",
+    };
+    let Some(col) = col else {
+        return format!("{count}(*)");
+    };
+    let q = quote_ident(source_type, col);
+    match source_type {
+        SourceType::Mssql | SourceType::Oracle => {
+            format!("{count}(CASE WHEN {q} IS NULL THEN NULL ELSE 1 END)")
+        }
+        _ => format!("{count}({q})"),
+    }
+}
+
+/// `SELECT <items> FROM (<query>) <alias>`; a SQL Server query with a bare outer `ORDER BY` gets the `OFFSET 0 ROWS` a derived table requires.
+pub(crate) fn select_over(
+    source_type: SourceType,
+    items: &str,
+    query: &str,
+    alias: &str,
+) -> String {
+    let offset = if source_type == SourceType::Mssql && bare_order_by(query) {
+        "\nOFFSET 0 ROWS"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT {items} FROM ({query}{offset}) {}",
+        derived(source_type, alias)
+    )
+}
+
+/// Whether `query` has an outer `ORDER BY` and no outer `TOP`, and no `OFFSET` or `FOR` after it.
+fn bare_order_by(query: &str) -> bool {
+    outer_keyword(query, "top").is_none()
+        && outer_keyword(query, "order")
+            .and_then(|at| query.get(at..))
+            .is_some_and(|tail| {
+                outer_keyword(tail, "offset").is_none() && outer_keyword(tail, "for").is_none()
+            })
+}
+
 /// If `base_query` is exactly `SELECT * FROM <ident>` (the `table:` YAML
 /// shortcut form), return the table ident; otherwise `None`.
 ///
@@ -213,6 +259,24 @@ pub(crate) fn aggregate_sql(
             derived(source_type, "_rivet")
         ),
     }
+}
+
+/// `SELECT COUNT(*)` over at most `cap` rows of `table_ident`: the read stops at `cap`, so its cost never grows with the table.
+pub(crate) fn bounded_count_sql(source_type: SourceType, table_ident: &str, cap: usize) -> String {
+    let alias = derived(source_type, "_rivet_bounded");
+    let inner = match source_type {
+        SourceType::Mssql => format!("SELECT TOP ({cap}) 1 AS one FROM {table_ident}"),
+        SourceType::Postgres | SourceType::Mysql => {
+            format!("SELECT 1 AS one FROM {table_ident} LIMIT {cap}")
+        }
+        SourceType::Oracle => {
+            format!("SELECT 1 AS one FROM {table_ident} FETCH FIRST {cap} ROWS ONLY")
+        }
+        SourceType::Mongo => unreachable!(
+            "bounded_count_sql: MongoDB has no SQL (chunked mode is rejected for Mongo)"
+        ),
+    };
+    format!("SELECT COUNT(*) FROM ({inner}) {alias}")
 }
 
 /// Presence probe for NULL chunk keys: one row iff `<col>` has any NULL. Replaces
@@ -1136,6 +1200,27 @@ mod tests {
         );
     }
 
+    /// The bounded count reads at most `cap` rows on every dialect.
+    #[test]
+    fn bounded_count_sql_stops_at_the_cap_on_every_dialect() {
+        assert_eq!(
+            bounded_count_sql(SourceType::Postgres, "public.t", 6),
+            "SELECT COUNT(*) FROM (SELECT 1 AS one FROM public.t LIMIT 6) AS _rivet_bounded"
+        );
+        assert_eq!(
+            bounded_count_sql(SourceType::Mysql, "t", 6),
+            "SELECT COUNT(*) FROM (SELECT 1 AS one FROM t LIMIT 6) AS _rivet_bounded"
+        );
+        assert_eq!(
+            bounded_count_sql(SourceType::Mssql, "dbo.t", 6),
+            "SELECT COUNT(*) FROM (SELECT TOP (6) 1 AS one FROM dbo.t) AS _rivet_bounded"
+        );
+        assert_eq!(
+            bounded_count_sql(SourceType::Oracle, "t", 6),
+            "SELECT COUNT(*) FROM (SELECT 1 AS one FROM t FETCH FIRST 6 ROWS ONLY) \"_rivet_bounded\""
+        );
+    }
+
     #[test]
     fn null_key_probe_sql_is_a_presence_probe_not_a_count() {
         // Bare table / simple projection → probe the table directly (PG `LIMIT 1`).
@@ -1480,7 +1565,69 @@ mod tests {
         for engine in SQL_ENGINES {
             let _ = aggregate_sql(engine, "min", "id", query);
             let _ = null_key_probe_sql(engine, "id", query);
+            assert!(select_over(engine, &count_expr(engine, None), query, "r").contains(query));
+            let _ = bounded_count_sql(engine, query, 6);
         }
+    }
+
+    /// Only a SQL Server query with a bare outer ORDER BY gets `OFFSET 0 ROWS`; every other shape is wrapped as written.
+    #[test]
+    fn only_a_bare_outer_order_by_gets_offset_zero_on_sql_server() {
+        let wrap = |engine, q: &str| select_over(engine, "COUNT(*)", q, "r");
+        for q in [
+            "SELECT a FROM t ORDER BY a",
+            "SELECT a FROM t order\nby a DESC -- newest",
+            "SELECT [top], [for] FROM t ORDER BY [offset]",
+            "SELECT (SELECT TOP 1 b FROM u) AS b FROM t ORDER BY a",
+            "SELECT a FROM t FOR SYSTEM_TIME ALL ORDER BY a",
+        ] {
+            assert_eq!(
+                wrap(SourceType::Mssql, q),
+                format!("SELECT COUNT(*) FROM ({q}\nOFFSET 0 ROWS) AS r")
+            );
+            for engine in [SourceType::Postgres, SourceType::Mysql] {
+                assert_eq!(wrap(engine, q), format!("SELECT COUNT(*) FROM ({q}) AS r"));
+            }
+        }
+        for q in [
+            "SELECT a FROM t",
+            "SELECT TOP 5 a FROM t ORDER BY a",
+            "SELECT TOP(5) a FROM t ORDER BY a",
+            "SELECT a FROM t ORDER BY a OFFSET 1 ROWS",
+            "SELECT a FROM t ORDER BY a FOR XML AUTO",
+            "SELECT ROW_NUMBER() OVER (ORDER BY a) AS n FROM t",
+            "SELECT a FROM t WHERE b = 'order by' -- order by a",
+            "SELECT a AS [order] FROM t",
+        ] {
+            assert_eq!(
+                wrap(SourceType::Mssql, q),
+                format!("SELECT COUNT(*) FROM ({q}) AS r")
+            );
+        }
+        assert_eq!(
+            wrap(SourceType::Oracle, "SELECT a FROM t ORDER BY a"),
+            "SELECT COUNT(*) FROM (SELECT a FROM t ORDER BY a) \"r\""
+        );
+    }
+
+    /// SQL Server counts in BIGINT, and the engines that refuse `COUNT` over a large-object column count a CASE.
+    #[test]
+    fn a_count_is_written_for_every_column_type_the_server_stores() {
+        assert_eq!(count_expr(SourceType::Mssql, None), "COUNT_BIG(*)");
+        assert_eq!(
+            count_expr(SourceType::Mssql, Some("n")),
+            "COUNT_BIG(CASE WHEN [n] IS NULL THEN NULL ELSE 1 END)"
+        );
+        assert_eq!(
+            count_expr(SourceType::Oracle, Some("C")),
+            "COUNT(CASE WHEN \"C\" IS NULL THEN NULL ELSE 1 END)"
+        );
+        assert_eq!(count_expr(SourceType::Oracle, None), "COUNT(*)");
+        assert_eq!(
+            count_expr(SourceType::Postgres, Some("a b")),
+            "COUNT(\"a b\")"
+        );
+        assert_eq!(count_expr(SourceType::Mysql, Some("a")), "COUNT(`a`)");
     }
 
     proptest::proptest! {
