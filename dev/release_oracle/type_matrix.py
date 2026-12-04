@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from . import property_no_silent_null as nsn
@@ -77,6 +77,14 @@ class Unit:
         return f"{self.chunk.table}.{self.col.name}{'@' + str(self.ids[0]) if self.solo else ''}"
 
 
+def under_legs(r: dict, e: te.Edge) -> te.Edge:
+    """The edge with the load refusal a row's target `type` declares for every value that extracts."""
+    if e.x.kind == te.REFUSE:
+        return e
+    refused = {t: te.parse_verdict(v, te.LOAD) for t in te.TARGETS if (v := (r.get(t) or {}).get("type", "")).startswith("refuse:")}
+    return replace(e, by_target={**refused, **e.by_target})
+
+
 def column_of(engine: str, name: str, r: dict, declared: str = "") -> Column | None:
     """One ledger-grammar row as a seeded column, None when it has no literal to seed."""
     lits = te.lits_of(r)
@@ -89,7 +97,7 @@ def column_of(engine: str, name: str, r: dict, declared: str = "") -> Column | N
     d = r.get("delivery", "")
     bq = (r.get("bigquery") or {}).get("type", "")
     return Column(name, r["native_type"], d, nsn.family(r["native_type"], d, engine), te.row_verdict(r), tuple(lits),
-                  tuple(by_lit.get(x, te.Edge(x)) for x in lits), null, "" if bq.startswith("refuse:") else bq, declared)
+                  tuple(under_legs(r, by_lit.get(x, te.Edge(x))) for x in lits), under_legs(r, null), "" if bq.startswith("refuse:") else bq, declared)
 
 
 def columns(engine: str) -> list[Column]:
@@ -330,6 +338,11 @@ def self_test() -> None:
     finally:
         nsn.server_geometry = real
     assert cell_name("mysql", col, "x" * 50, "duck") == "mysql/INT[" + "x" * 40 + "~50]->duck"
+    row = {"native_type": "N", "delivery": "Decimal128(38, 38)", "snowflake": {"type": "refuse:RIVET_X"}, "sample": ["1", "2"]}
+    leg = column_of("oracle", "c002", row)
+    lch, refused = Chunk("t", (leg,)), refuse("RIVET_X", te.LOAD)
+    assert [expected(leg, i, lch, "snowflake") for i in (1, 2, lch.null_id)] == [refused] * 3, "a value no edge lists is refused where its row's target type is a refusal"
+    assert expected(leg, 1, lch, "duck") == exact and expected(leg, 1, lch, "bigquery") == exact and [u.solo for u in units(lch)] == [False, True, True]
     cols = columns("mysql")
     assert cols and all(c.lits for c in cols if not c.whole), "a ledger row seeds at least one value"
     assert len({c.name for c in cols}) == len(cols)
