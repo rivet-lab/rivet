@@ -1309,6 +1309,11 @@ pub mod codes {
         "RIVET_LOAD_COLUMN_RESPELLED",
         "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
     );
+    /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+    pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
+        "RIVET_LOAD_COLUMN_UNIT_CHANGED",
+        "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+    );
     /// The warehouse object at the target name is not what this load writes.
     pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
         "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
@@ -1542,6 +1547,11 @@ pub mod codes {
     pub const CONFIG_SETTLE_COLUMN_NOT_TEMPORAL: Code = usage(
         "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL",
         "point `settle.column` at a date or timestamp column, or omit it to settle on the cursor",
+    );
+    /// A validation asked of an export whose `verify: content` its destination can never meet.
+    pub const CONFIG_VERIFY_CONTENT_UNAVAILABLE: Code = usage(
+        "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE",
+        "set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`)",
     );
     /// A `--pool --split` export whose destination holds a run-varying placeholder, so a split resume could not find its prior partition.
     pub const CONFIG_SPLIT_PREFIX_UNSTABLE: Code = usage(
@@ -2037,6 +2047,7 @@ pub mod codes {
         LOAD_STAGING_OBJECT_UNSAFE,
         LOAD_SOURCES_SHARED,
         LOAD_COLUMN_RESPELLED,
+        LOAD_COLUMN_UNIT_CHANGED,
         LOAD_TARGET_OBJECT_CONFLICT,
         LOAD_COMPACT_BASE_MISSING,
         LOAD_CHANGELOG_PARTITION_CHANGED,
@@ -2082,6 +2093,7 @@ pub mod codes {
         PLAN_CURSOR_NULLABLE,
         PLAN_CURSOR_TYPE_UNSUPPORTED,
         CONFIG_SETTLE_COLUMN_NOT_TEMPORAL,
+        CONFIG_VERIFY_CONTENT_UNAVAILABLE,
         CONFIG_SPLIT_PREFIX_UNSTABLE,
         CONFIG_EXPORT_NAME_RESERVED,
         CONFIG_BATCH_MEMORY_EXCEEDED,

@@ -5,7 +5,7 @@ name: PR rules
 
 on:
   pull_request:
-    branches: [master, main, pre-0.34.0]
+    branches: [master, main, pre-0.34.0, release/0.34.1]
     types: [opened, edited, synchronize, reopened]
   merge_group:
 

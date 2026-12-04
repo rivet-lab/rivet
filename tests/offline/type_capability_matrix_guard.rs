@@ -182,6 +182,13 @@ fn row_violations(doc: &Value) -> Vec<String> {
                     "{at}: the DuckDB scanner cannot read this type; the row needs `render.server`"
                 ));
             }
+            let items_ok =
+                r["items"].is_null() || (r["items"].as_str() == Some("json") && d == "List(Utf8)");
+            if !items_ok {
+                bad.push(format!(
+                    "{at}: `items:` is `json` on a `List(Utf8)` delivery only (its elements are JSON documents)"
+                ));
+            }
             bad.extend(edge_violations(&at, r));
             bad.extend(cdc_violations(&at, r));
             bad.extend(csv_violations(&at, r));
@@ -394,6 +401,14 @@ fn canonical_decimal64(t: &str) -> String {
     }
 }
 
+/// The delivery a row's warehouse legs are derived from: a `List(Utf8)` whose `items` are `json` is a list of JSON documents.
+fn leg_delivery(r: &Value, d: &str) -> String {
+    match (r["items"].as_str(), d) {
+        (Some("json"), "List(Utf8)") => "List(arrow.json)".to_string(),
+        _ => d.to_string(),
+    }
+}
+
 /// Whether a defect leg's `type` is the one refusal the resolver emits (a registered code) or the type it builds for the row's own delivery.
 fn defect_target_known(forms: &BTreeSet<String>, leg: &str, delivery: &str, got: &str) -> bool {
     match got.strip_prefix("refuse:") {
@@ -408,9 +423,11 @@ fn leg_violations(doc: &Value) -> Vec<String> {
     let mut bad = Vec::new();
     for engine in keys(doc, "engines") {
         for (native, r) in rows(doc, &engine) {
-            let Some(d) = r["delivery"].as_str() else {
+            let Some(delivered) = r["delivery"].as_str() else {
                 continue;
             };
+            let d = leg_delivery(r, delivered);
+            let d = d.as_str();
             for (leg, name) in LEGS {
                 let at = format!("engines.{engine}.rows[{native}].{leg}");
                 let want = expected_leg(leg, &forms, d);
@@ -426,8 +443,11 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                             "{at}.type: `{got}` is neither the resolver's registered refusal `{LOAD_UNMAPPED}` nor the type `rivet load` builds for this row's delivery"
                         ));
                     }
-                    let built =
-                        expected_leg(leg, &forms, r["today_delivery"].as_str().unwrap_or(d));
+                    let built = expected_leg(
+                        leg,
+                        &forms,
+                        &leg_delivery(r, r["today_delivery"].as_str().unwrap_or(delivered)),
+                    );
                     match r[leg]["today"].as_str() {
                         Some(today) if today != built => bad.push(format!(
                             "{at}.today: `{today}`, `rivet load` builds `{built}`"
@@ -448,7 +468,7 @@ fn leg_violations(doc: &Value) -> Vec<String> {
                 let Some(td) = r["today_delivery"].as_str() else {
                     continue;
                 };
-                let want = expected_leg(leg, &forms, td);
+                let want = expected_leg(leg, &forms, &leg_delivery(r, td));
                 match r[leg]["today"].as_str() {
                     Some(today) if today == want => {}
                     Some(today) => bad.push(format!(
@@ -513,10 +533,11 @@ const KNOWN_DEFECTS: &[&str] = &[
 ]; // ratchet-pin: end
 
 /// The fields a ledger row may carry.
-const ROW_KEYS: [&str; 18] = [
+const ROW_KEYS: [&str; 19] = [
     "native_type",
     "sample",
     "delivery",
+    "items",
     "render",
     "known_defect",
     "today_render",
@@ -1163,6 +1184,55 @@ fn duck_arrow_is_for_a_decimal256_delivery_only() {
         .collect();
     assert_eq!(bad.len(), 2, "{bad:?}");
     assert!(bad[0].starts_with("engines.mysql:") && bad[1].starts_with("engines.postgres:"));
+}
+
+#[test]
+fn a_json_list_row_derives_its_warehouse_legs_from_its_json_items() {
+    let mut doc = ledger();
+    for native in ["JSON[]", "JSONB[]"] {
+        let r = row_mut(&mut doc, "postgres", native);
+        assert_eq!(r["items"].as_str(), Some("json"), "{native}");
+        assert_eq!(r["delivery"].as_str(), Some("List(Utf8)"), "{native}");
+    }
+    let forms = keys(&doc, "forms");
+    assert_eq!(
+        expected_leg("bigquery", &forms, "List(arrow.json)"),
+        "ARRAY<STRUCT<item JSON>>"
+    );
+    assert_eq!(
+        expected_leg("clickhouse", &forms, "List(arrow.json)"),
+        "Array(Nullable(String))"
+    );
+    assert_eq!(
+        expected_leg("snowflake", &forms, "List(arrow.json)"),
+        "ARRAY"
+    );
+}
+
+#[test]
+fn a_json_list_row_without_its_items_key_is_graded_as_a_list_of_text() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "postgres", "JSON[]").remove("items");
+    let bad = leg_violations(&doc);
+    assert!(
+        bad.iter().any(|b| b.contains("rows[JSON[]].bigquery.type")
+            && b.contains("ARRAY<STRUCT<item JSON>>")
+            && b.contains("ARRAY<STRUCT<item STRING>>")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn an_items_key_is_json_on_a_utf8_list_only() {
+    for (native, items) in [("JSON[]", "text"), ("NUMERIC(18,2)", "json")] {
+        let mut doc = ledger();
+        row_mut(&mut doc, "postgres", native).insert("items".into(), items.into());
+        let bad: Vec<String> = row_violations(&doc)
+            .into_iter()
+            .filter(|b| b.contains("`items:`"))
+            .collect();
+        assert_eq!(bad.len(), 1, "{native} {items}: {bad:?}");
+    }
 }
 
 #[test]

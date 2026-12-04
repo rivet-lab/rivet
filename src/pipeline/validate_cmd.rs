@@ -56,6 +56,7 @@ pub fn run_validate_command(
 
     let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
     let run_set = RunSet::select(&config, export_name)?;
+    refuse_unmeetable_exports(run_set.declared(), target.depth)?;
     let exports: Vec<ExportConfig> = if target.prefix_override.is_some()
         || seeded!("validate-reads-literal-partition-prefix", true, false)
     {
@@ -188,6 +189,23 @@ pub fn run_validate_command(
             crate::error::codes::VALIDATE_UNVERIFIED,
             "rivet validate: {could_not_verify} export(s) could not be verified"
         );
+    }
+    Ok(())
+}
+
+/// Refuses, before any read, a declared export whose `verify: content` the part reconcile of `depth` can never meet.
+fn refuse_unmeetable_exports(declared: &[ExportConfig], depth: ValidateDepth) -> Result<()> {
+    if !depth.runs_part_reconcile() {
+        return Ok(());
+    }
+    for export in declared {
+        crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
+            &export.name,
+            export.verify,
+            export.destination.destination_type,
+            "pass `--depth light` (manifest and _SUCCESS only), or set `verify: size` on the \
+             export; `--export` validates the others.",
+        )?;
     }
     Ok(())
 }
@@ -932,6 +950,38 @@ mod tests {
         assert_eq!(verification["manifest_found"], false);
         assert_eq!(verification["legacy_run"], false);
         assert_eq!(verification["failures"][0]["kind"], "manifest_read_error");
+    }
+
+    /// `rivet validate` refuses an unmeetable `verify: content` where `--depth` reads the parts, and passes `light`.
+    #[test]
+    fn unmeetable_content_verify_is_refused_only_where_the_depth_reads_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("out");
+        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        let cfg = write_cfg(dir.path(), &prefix);
+        let yaml = std::fs::read_to_string(&cfg).unwrap();
+        std::fs::write(
+            &cfg,
+            yaml.replace("    mode: full\n", "    mode: full\n    verify: content\n"),
+        )
+        .unwrap();
+        let run = |depth| {
+            run_validate_command(
+                cfg.to_str().unwrap(),
+                Some("orders"),
+                ValidateOutputFormat::Pretty,
+                ValidateTarget {
+                    depth,
+                    ..Default::default()
+                },
+            )
+        };
+
+        for depth in [ValidateDepth::Sample, ValidateDepth::Full] {
+            let err = run(depth).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
+        run(ValidateDepth::Light).expect("`light` reads no part, so nothing is unmeetable");
     }
 
     #[test]

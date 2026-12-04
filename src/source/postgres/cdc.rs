@@ -219,8 +219,8 @@ fn retry_drop<E>(
 /// The refusal for a missing slot, naming exactly the prior-run evidence the caller checked.
 pub(crate) fn pg_slot_missing_refusal(slot: &str, prior: PriorRun) -> String {
     const CKPT: &str = "the checkpoint file holds a position from a prior run";
-    const SNAP: &str = "a prior run completed this export's snapshot (the state DB's \
-                        `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker)";
+    const SNAP: &str = "this export's snapshot is on record (the state DB's `cdc_snapshot` row \
+                        or the destination's snapshot/_SUCCESS marker)";
     let evidence = match (prior.checkpoint, prior.snapshot) {
         (true, true) => format!("{CKPT} and {SNAP}"),
         (true, false) => CKPT.to_string(),
@@ -5131,7 +5131,7 @@ mod slot_creation_warning_tests {
             super::pg_slot_missing_refusal("rivet_orders", both),
             format!(
                 "pg cdc: slot 'rivet_orders' is missing but the checkpoint file holds a position from \
-             a prior run and a prior run completed this export's snapshot (the state DB's \
+             a prior run and this export's snapshot is on record (the state DB's \
              `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — the slot was \
              dropped or invalidated, and the changes since then are no longer in the log. {}",
                 crate::source::cdc::checkpoint_identity::RECOVER
@@ -5164,12 +5164,12 @@ mod slot_creation_warning_tests {
             (
                 false,
                 true,
-                "pg cdc: slot 's' is missing but a prior run completed this export's snapshot (the state DB's `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — ",
+                "pg cdc: slot 's' is missing but this export's snapshot is on record (the state DB's `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — ",
             ),
             (
                 true,
                 true,
-                "pg cdc: slot 's' is missing but the checkpoint file holds a position from a prior run and a prior run completed",
+                "pg cdc: slot 's' is missing but the checkpoint file holds a position from a prior run and this export's snapshot is on record",
             ),
         ] {
             match slot_action("s", false, prior(c, n)) {
