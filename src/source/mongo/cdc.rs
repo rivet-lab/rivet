@@ -612,16 +612,19 @@ impl MongoCdcCapability {
                  current-state lookup, NULL when the document is gone: that update row \
                  carries a NULL `document` and a delete in the same run supersedes it \
                  (a delete in a later run leaves (_id, NULL) as current state until the \
-                 next run; a collection drop or rename after the update stops the run \
-                 with RIVET_SOURCE_CDC_TRUNCATED)"
+                 next run; a drop or rename of a captured collection after the update \
+                 stops the run with RIVET_SOURCE_CDC_TRUNCATED, but a rename that moves \
+                 another collection onto a captured name with dropTarget is not detected)"
             )
         } else {
             "current-state (UpdateLookup) — update documents are current-state lookups \
              (not point-in-time) and deletes carry _id only; an update whose document \
              is gone carries a NULL `document` and a delete in the same run supersedes \
              it (a delete in a later run leaves (_id, NULL) until the next run; a \
-             collection drop or rename after the update stops the run with \
-             RIVET_SOURCE_CDC_TRUNCATED); upgrade to 6.0+ for DELETE pre-images"
+             drop or rename of a captured collection after the update stops the run \
+             with RIVET_SOURCE_CDC_TRUNCATED, but a rename that moves another \
+             collection onto a captured name with dropTarget is not detected); upgrade \
+             to 6.0+ for DELETE pre-images"
         }
     }
 }

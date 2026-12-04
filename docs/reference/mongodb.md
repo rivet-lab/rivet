@@ -218,8 +218,9 @@ $ rivet doctor -c cdc.yaml
       current-state lookup, NULL when the document is gone: that update row
       carries a NULL `document` and a delete in the same run supersedes it (a
       delete in a later run leaves (_id, NULL) as current state until the next
-      run; a collection drop or rename after the update stops the run with
-      RIVET_SOURCE_CDC_TRUNCATED)
+      run; a drop or rename of a captured collection after the update stops the
+      run with RIVET_SOURCE_CDC_TRUNCATED, but a rename that moves another
+      collection onto a captured name with dropTarget is not detected)
 ```
 
 `doctor` proves the source is a replica set and reports the **capability tier**
@@ -588,8 +589,10 @@ Deliberately **N/A** (not gaps):
   capture, the update's `document` comes back `NULL` (the doc is gone) — this is
   at-least-once-correct when the delete lands in the same run (it is captured and ordered
   after it); a delete in a later run leaves `(_id, NULL)` as current state until the next
-  run, and a collection drop or rename after the update stops the run with
-  `RIVET_SOURCE_CDC_TRUNCATED`. Not a loss in any case; the
+  run, and a drop or rename of a captured collection after the update stops the run with
+  `RIVET_SOURCE_CDC_TRUNCATED`. A rename that moves another collection onto a captured name
+  with `dropTarget: true` is not detected: the run exits 0 and the destination can disagree
+  with the source. The cases that stop are not a loss; the
   capture line in the run log and in `doctor` says the same. rivet does not refuse that
   event: a refusal would stop every run that meets an update followed by a delete in one
   window. Frequent captures keep the post-image fresh.
