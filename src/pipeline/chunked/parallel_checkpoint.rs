@@ -327,7 +327,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.schema_fingerprint = Some(fp);
     }
 
-    let drained = fan.finish(
+    let failures = fan.drain(
         plan,
         summary,
         None,
@@ -338,11 +338,16 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
             }
             other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
         },
-        |errs| super::chunk_failures(&plan.export_name, RUNNER, errs),
     );
     pb_cp.finish(summary.total_rows);
 
     let (pending, tasks) = state.settle_chunk_run(&run_id, planned)?;
+    let drained = crate::pipeline::fan_in::settle_units(
+        plan,
+        summary,
+        super::without_completed_chunks(failures, &tasks),
+        |errs| super::chunk_failures(&plan.export_name, RUNNER, errs),
+    );
     super::incomplete_run_check(
         &plan.export_name,
         RUNNER,

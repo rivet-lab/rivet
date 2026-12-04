@@ -263,6 +263,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     }
 
     let (pending, tasks) = state.settle_chunk_run(&run_id, planned)?;
+    let failures = super::without_completed_chunks(failures, &tasks);
     let met = if failures.is_empty() {
         Ok(())
     } else {

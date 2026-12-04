@@ -483,6 +483,28 @@ pub(super) fn chunk_failures(export: &str, runner: &str, lines: &[String]) -> an
     )
 }
 
+/// `failures` without those of a chunk the settled `tasks` show completed: a failed attempt a re-claim in the same run made good.
+pub(super) fn without_completed_chunks(
+    failures: Vec<(String, anyhow::Error)>,
+    tasks: &[crate::state::ChunkTaskInfo],
+) -> Vec<(String, anyhow::Error)> {
+    let completed: std::collections::HashSet<String> = tasks
+        .iter()
+        .filter(|t| t.status == "completed")
+        .map(|t| format!("chunk {}", t.chunk_index))
+        .collect();
+    failures
+        .into_iter()
+        .filter(|(label, _)| {
+            !seeded!(
+                "reclaimed-chunk-failure-fails-the-run",
+                false,
+                completed.contains(label)
+            )
+        })
+        .collect()
+}
+
 /// The end of a checkpointed run once no chunk is claimable.
 pub(super) fn incomplete_run_check(
     export: &str,
@@ -1566,6 +1588,27 @@ mod incomplete_run_tests {
             rows_written: None,
             file_name: None,
         }
+    }
+
+    /// A failure of a chunk the settled tasks show completed is dropped; one of a chunk still failed, and a state failure of a completed chunk, stay.
+    #[test]
+    fn only_the_failure_of_a_chunk_completed_later_is_dropped() {
+        let failures = vec![
+            ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
+            ("chunk 0 state".to_string(), anyhow::anyhow!("state down")),
+            ("chunk 1".to_string(), anyhow::anyhow!("still failed")),
+            ("chunk 10".to_string(), anyhow::anyhow!("never claimed again")),
+        ];
+        let tasks = [
+            task(0, "completed", None),
+            task(1, "failed", Some("still failed")),
+            task(10, "failed", None),
+        ];
+        let kept: Vec<String> = super::without_completed_chunks(failures, &tasks)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(kept, ["chunk 0 state", "chunk 1", "chunk 10"]);
     }
 
     /// What the sequential runner hands in: its chunk failures raised through the FanIn seam.
