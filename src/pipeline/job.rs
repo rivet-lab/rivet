@@ -2120,6 +2120,32 @@ mod snapshot_leg_tests {
 mod tests {
     use crate::plan::test_support::test_plan;
 
+    /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
+    #[test]
+    fn a_passing_validate_publishes_the_held_success_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.validate = true;
+        plan.destination.path = Some(dir.path().display().to_string());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let mut summary = super::RunSummary::new(&plan);
+        summary.status = "success".into();
+        let done =
+            crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
+        let marker = dir.path().join("_SUCCESS");
+        assert!(!marker.exists(), "no _SUCCESS before the verdict");
+        let gap =
+            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
+        assert_eq!(gap, None);
+        assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
+        assert!(
+            summary
+                .manifest_verification
+                .expect("the manifest pass left its verdict")
+                .success_marker_consistent
+        );
+    }
+
     /// A `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block and a checkpoint of two `_id` types.
     fn mixed_mongo_run(dir: &std::path::Path, cdc_block: &str) -> Result<()> {
         mongo_cdc_run(dir, "app", "", cdc_block, false, false)
