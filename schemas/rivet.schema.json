@@ -1029,12 +1029,12 @@
       "description": "How the primary (and optional fallback) column(s) participate in incremental extraction.",
       "oneOf": [
         {
-          "description": "`WHERE primary > last ORDER BY primary` — optional fallback column is ignored for execution.",
+          "description": "`WHERE primary >= last ORDER BY primary` — optional fallback column is ignored for execution.",
           "type": "string",
           "const": "single_column"
         },
         {
-          "description": "`WHERE COALESCE(primary, fallback) > last` with a synthetic result column for cursor extraction.",
+          "description": "`WHERE COALESCE(primary, fallback) >= last` with a synthetic result column for cursor extraction.",
           "type": "string",
           "const": "coalesce"
         }
