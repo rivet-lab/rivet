@@ -634,6 +634,7 @@ mode_switch:
         - {label: first_incremental, append: A, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/adr/0033-mode-transitions.md MT1"}}
         - {label: delta_incremental, append: B, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: B, dest_complete: true, at: "docs/adr/0033-mode-transitions.md MT2"}}
     - id: cursor_column_changed
+      not_null_column: created_at
       what: "ADR-0033 MT3: a changed cursor column without a reset is refused before any row is exported; restoring the column delivers the delta since the stored cursor"
       steps:
         - {label: first_incremental, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/modes/incremental.md:138"}}

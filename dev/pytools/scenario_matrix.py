@@ -1043,6 +1043,8 @@ def mode_switch_cell(scen: dict, engine: str, url: str, binary: str, label: str,
     source = SOURCES[engine](engine, url)
     try:
         source.create("clean_first_run", table)
+        if scen.get("not_null_column") and engine == "postgres":
+            source.execute([f"ALTER TABLE {table} ALTER COLUMN {scen['not_null_column']} SET NOT NULL"])
         cfg = cell_dir / "rivet.yaml"
         prior_files: list[str] = []
         prior_ids: set[int] = set()
