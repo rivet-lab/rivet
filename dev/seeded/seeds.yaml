@@ -1599,7 +1599,9 @@ seeds:
         cells:
           - "lib:a_run_that_failed_reconcile_is_selected_by_no_load"
       postgres:
-        cells: [pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
+        cells:
+          - run_reconcile_reports_mismatch_when_source_grows_after_snapshot
+          - pg_cdc_first_snapshot_that_failed_reconcile_is_taken_again
       mysql:
         cells: [mysql_cdc_first_snapshot_that_failed_reconcile_is_taken_again]
       mssql:
