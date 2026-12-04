@@ -1974,14 +1974,10 @@ fn mongo_second_run_beside_a_live_resumable_one() {
     second_run_beside(rig, MONGO_SLOW as usize);
 }
 
-/// RESULTS 12 on MongoDB: `--resume` over a complete resumable export names `--force`, and `--resume --force` runs as a plain run does: past the stored `_id`, where nothing is new.
+/// RESULTS 12 on MongoDB: `--resume` over a complete paged snapshot names `--force`, and `--resume --force` runs as a plain run does; `resume: true` makes the export a cursor (ADR-0041 owner decision 7).
 fn mongo_resume_force() {
     let (url, _m, _guard) = mongo_db("oc_resume", ROWS);
-    resume_force_on(
-        Rig::mongo_batch("t")
-            .source_url(&url)
-            .mongo("page_size: 10, resume: true"),
-    );
+    resume_force_on(Rig::mongo_batch("t").source_url(&url).mongo("page_size: 10"));
 }
 
 /// The earlier night's finding: range chunking takes an Oracle `NUMBER(19)` primary key (scale 0) as an integer key, and refuses a value past i64.
