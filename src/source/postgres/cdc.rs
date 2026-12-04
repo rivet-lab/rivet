@@ -677,6 +677,7 @@ impl PgChangeStream {
             )?;
         }
         let relations = super::relation_identity::resolve(&mut client, configured_tables)?;
+        vouch_relations(checkpoint, &relations, slot)?;
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
@@ -932,7 +933,9 @@ impl PgChangeStream {
     /// Save `lsn` as the export's checkpoint, the position rivet confirmed, when it has one.
     fn record_confirmed(&self, lsn: &str) -> Result<()> {
         match &self.checkpoint {
-            Some(ck) => confirmed_first(&Position::new(json!({ "lsn": lsn }))).save(ck),
+            Some(ck) => self
+                .checkpoint_of(&Position::new(json!({ "lsn": lsn })))
+                .save(ck),
             None => Ok(()),
         }
     }
@@ -1193,6 +1196,27 @@ fn past_the_bound(lsn: &str, bound: Option<u64>) -> bool {
     tx_disposition(parse_lsn(lsn).unwrap_or(0), 0, bound) == TxDisposition::PastBound
 }
 
+/// Refuse a checkpoint that records a captured name as another relation than `opened`; record the relations in one that names none.
+fn vouch_relations(
+    checkpoint: Option<&std::path::Path>,
+    opened: &[super::relation_identity::Relation],
+    slot: &str,
+) -> Result<()> {
+    let Some(path) = checkpoint else {
+        return Ok(());
+    };
+    let Some(saved) = Position::load(path)? else {
+        return Ok(());
+    };
+    if let Some(why) = super::relation_identity::recorded_disagreement(&saved, opened, slot) {
+        return Err(crate::source::cdc::checkpoint_identity::truncated(why));
+    }
+    if saved.json().get(super::relation_identity::KEY).is_none() {
+        super::relation_identity::stamp(&saved, opened).save(path)?;
+    }
+    Ok(())
+}
+
 /// Write a bounded run's relations record and its drain barrier past its bound; the barrier's nonce, or `None` when it could not be written.
 fn mark_the_bound(
     client: &mut Client,
@@ -1203,7 +1227,7 @@ fn mark_the_bound(
     if !bounded {
         return None;
     }
-    super::relation_identity::emit(client, relations);
+    super::relation_identity::emit(client, slot, relations);
     let nonce = format!("{}-{}", slot, run_nonce());
     match client.execute(
         "SELECT pg_logical_emit_message(false, $1, $2), txid_current()",
@@ -1224,10 +1248,14 @@ fn mark_the_bound(
 }
 
 impl Drop for PgChangeStream {
-    /// An unbounded run leaves its relations record past everything it read, however it ends.
+    /// An unbounded run leaves its relations record past everything it read, while the catalog still agrees with it.
     fn drop(&mut self) {
-        if self.bound.is_none() {
-            super::relation_identity::emit(&mut self.client, &self.relations);
+        if self.bound.is_some() {
+            return;
+        }
+        let agrees = super::relation_identity::moved(&mut self.client, &self.relations, &self.slot);
+        if matches!(agrees, Ok(None)) {
+            super::relation_identity::emit(&mut self.client, &self.slot, &self.relations);
         }
     }
 }
@@ -1311,7 +1339,7 @@ impl ChangeStream for PgChangeStream {
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
-        confirmed_first(position)
+        super::relation_identity::stamp(&confirmed_first(position), &self.relations)
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {

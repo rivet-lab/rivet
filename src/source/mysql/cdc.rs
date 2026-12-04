@@ -1788,7 +1788,9 @@ pub(crate) fn renamed_tables(
     mode: SqlMode,
 ) -> Option<Vec<Option<(String, String)>>> {
     let tokens = alter_tokens(sql, mode)?;
-    if alter_word(&tokens, 0, "rename") && alter_word(&tokens, 1, "table") {
+    if alter_word(&tokens, 0, "rename")
+        && (alter_word(&tokens, 1, "table") || alter_word(&tokens, 1, "tables"))
+    {
         let (mut out, mut at) = (Vec::new(), 2);
         loop {
             let Some((from, next)) = alter_table_name(&tokens, at, event_db) else {
@@ -4514,13 +4516,18 @@ mod tests {
                 refusal(false, fold, b"ALTER TABLE shop.kinds RENAME COLUMN a TO b"),
                 None
             );
-            assert_eq!(
-                refusal(false, fold, b"RENAME TABLE shop.kinds TO shop.z"),
-                Some(QueryRefusal::TableReplaced(Some((
-                    "shop".to_string(),
-                    "kinds".to_string()
-                ))))
-            );
+            for rename in [
+                &b"RENAME TABLE shop.kinds TO shop.z"[..],
+                b"RENAME TABLES shop.z TO shop.y, shop.kinds TO shop.x",
+            ] {
+                assert_eq!(
+                    refusal(false, fold, rename),
+                    Some(QueryRefusal::TableReplaced(Some((
+                        "shop".to_string(),
+                        "kinds".to_string()
+                    ))))
+                );
+            }
         }
     }
 
