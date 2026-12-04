@@ -50,12 +50,15 @@ import re
 import shutil
 import statistics
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
 from .core import Ledger, SkipCause, port_of, rivet_bin, run
+from .live_owners import SOURCE_ENGINES
 from .regression import (
     HARM_GRADED,
     _TIME_BIN,
@@ -66,12 +69,13 @@ from .regression import (
     _require_prev_binary,
     _tolerance,
 )
+from . import perf_matrix
 from .engines import rows, sql as _sql
 from .upgrade import _declared, _seed
 
 __all__ = ["verify_perf_regression"]
 
-SCEN = "perf_regression"
+SCEN = perf_matrix.SCENARIO
 ROWS = 200_000
 DELTA = 20_000
 CDC_CHANGES = 20_000
@@ -125,7 +129,6 @@ def _pg_counters(url: str) -> dict[str, int] | None:
     return dict(zip(("pg_tup_returned", "pg_tup_fetched", "pg_temp_files"), map(int, vals[-3:])))
 
 
-PLAN_CACHE_HARM = "mssql_logical_reads"
 
 
 def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
@@ -143,9 +146,77 @@ def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
     return {c[1]: int(c[2]) for c in cells if len(c) == 3 and c[2].isdigit()}
 
 
-def harness_read(engine: str, url: str) -> str:
-    """The URL the harness reads this engine's harm counters at, else "" (rivet's own report grades)."""
-    return upstream_url(url) if engine in ("postgres", "mssql") else ""
+def _oracle_reads(url: str, own: str) -> dict[str, int] | None:
+    """Logical reads, disk reads and rows of each cursor whose text names `own`, as the server's V$SQL holds them in CDB$ROOT (LogMiner's queries run there); None when the view did not answer."""
+    from .value_diff import _oracle_cursor
+
+    try:
+        with _oracle_cursor(url) as cur:
+            cur.execute("ALTER SESSION SET CONTAINER = CDB$ROOT")
+            cur.execute("SELECT sql_id, child_number, buffer_gets, disk_reads, rows_processed FROM v$sql "
+                        "WHERE UPPER(sql_text) LIKE :own AND UPPER(sql_text) NOT LIKE '%V$SQL%'",
+                        own=f"%{own.upper()}%")
+            fetched = cur.fetchall()
+    except Exception:
+        return None
+    return {f"{metric}@{sql_id}/{child}": int(v) for sql_id, child, *vals in fetched
+            for metric, v in zip(ORACLE_METRICS, vals)}
+
+
+ORACLE_METRICS = ("oracle_logical_reads", "oracle_disk_reads", "oracle_rows_processed")
+
+
+def _grown(before: dict[str, int], after: dict[str, int]):
+    """Each cached statement's growth between two readings: a statement gone from `after` takes nothing away, and one whose counter went down was compiled again and restarted at zero, so its growth is its total."""
+    return ((k, v - before.get(k, 0) if v >= before.get(k, 0) else v) for k, v in after.items())
+
+
+def _mssql_delta(before: dict[str, int], after: dict[str, int], reported: dict[str, int]) -> dict[str, int]:
+    """Rivet's report with its SQL Server logical reads replaced by the plan cache's growth."""
+    return reported | {"mssql_logical_reads": sum(g for _, g in _grown(before, after))}
+
+
+def _oracle_delta(before: dict[str, int], after: dict[str, int], reported: dict[str, int]) -> dict[str, int]:
+    """The V$SQL growth of every cursor naming the probe table, summed per metric."""
+    out = dict.fromkeys(ORACLE_METRICS, 0)
+    for k, g in _grown(before, after):
+        out[k.split("@", 1)[0]] += g
+    return out
+
+
+@dataclass(frozen=True)
+class Counter:
+    """How the harness reads one engine's own count of rivet's reads: where, what, and how two readings become a harm."""
+
+    url: Callable[[str], str]
+    read: Callable[[str, str], dict[str, int] | None]
+    delta: Callable[[dict[str, int], dict[str, int], dict[str, int]], dict[str, int]]
+    metrics: tuple[str, ...]
+    cached: frozenset[str] = frozenset()
+
+
+COUNTERS: dict[str, Counter] = {
+    "postgres": Counter(lambda url: upstream_url(url), lambda url, own: _pg_counters(url),
+                        lambda before, after, reported: {k: after[k] - before[k] for k in after},
+                        HARM_GRADED["postgres"]),
+    "mssql": Counter(lambda url: upstream_url(url), _mssql_reads, _mssql_delta,
+                     ("mssql_logical_reads",), frozenset({"mssql_logical_reads"})),
+    "oracle": Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), _oracle_reads, _oracle_delta,
+                      HARM_GRADED["oracle"], frozenset(ORACLE_METRICS)),
+}
+
+
+class Probe(NamedTuple):
+    """The engine whose counter the harness reads and the URL it reads it at."""
+
+    engine: str
+    url: str
+
+
+def harness_read(engine: str, url: str) -> Probe | None:
+    """The probe that reads this engine's harm counters, None when rivet's own report grades (an engine with no `COUNTERS` entry)."""
+    counter = COUNTERS.get(engine)
+    return Probe(engine, counter.url(url)) if counter else None
 
 
 def upstream_url(url: str) -> str:
@@ -157,32 +228,25 @@ def upstream_url(url: str) -> str:
     return re.sub(rf":{port_of(url)}(?=/|$)", f":{PG_TOXI_UPSTREAM.rsplit(':', 1)[1]}", url, count=1)
 
 
-def source_counters(probe: str, own: str) -> dict[str, int] | None:
-    """The source's own harm counters behind `probe`: PostgreSQL's database totals, SQL Server's reads per statement naming `own`."""
-    if probe.startswith("mssql"):
-        return _mssql_reads(probe, own)
-    return _pg_counters(probe) if probe else None
+def source_counters(probe: Probe | None, own: str) -> dict[str, int] | None:
+    """The source's own harm counters behind `probe`, scoped by `own` where the counter is; None when it did not answer or there is no probe."""
+    return COUNTERS[probe.engine].read(probe.url, own) if probe and probe.url else None
 
 
-def measured_harm(probe: str, before: dict[str, int] | None, after: dict[str, int] | None,
+def measured_harm(probe: Probe | None, before: dict[str, int] | None, after: dict[str, int] | None,
                   reported: dict[str, int]) -> dict[str, int] | None:
-    """The run's harm from two `source_counters` readings; rivet's own report only without a probe, and None when a reading did not answer.
-
-    A SQL Server plan evicted between the readings takes nothing away: only statements
-    still cached count, each by its own growth. One whose counter went down was compiled
-    again in between and restarted at zero, so its growth is its total.
-    """
-    if not probe:
+    """The run's harm from two `source_counters` readings; rivet's own report only without a probe, and None when a reading did not answer or saw nothing."""
+    if probe is None:
         return reported
-    if before is None or after is None:
+    if before is None or not after:
         return None
-    if probe.startswith("mssql"):
-        grown = (v - before.get(k, 0) if v >= before.get(k, 0) else v for k, v in after.items())
-        return reported | {PLAN_CACHE_HARM: sum(grown)}
-    return {k: after[k] - before[k] for k in after}
+    return COUNTERS[probe.engine].delta(before, after, reported)
 
 
-def _timed(binary: Path, cwd: Path, env: dict[str, str], *args: str, probe: str = "",
+CACHED_HARM = frozenset().union(*(c.cached for c in COUNTERS.values()))
+
+
+def _timed(binary: Path, cwd: Path, env: dict[str, str], *args: str, probe: Probe | None = None,
            own: str = "") -> Sample:
     """`binary args…` under `/usr/bin/time` in `cwd`: wall, CPU, peak RSS and the run's harm.
 
@@ -195,7 +259,7 @@ def _timed(binary: Path, cwd: Path, env: dict[str, str], *args: str, probe: str 
     p = run([str(_TIME_BIN), flag, str(binary), *args], timeout=None, env=env, cwd=cwd)
     harm = measured_harm(probe, before, source_counters(probe, own), _last_run_harm(cwd))
     why = (f"exit {p.returncode}" if p.returncode else
-           "" if harm is not None else f"harm not measured: no counters from {probe.rsplit('@', 1)[-1]}")
+           "" if harm is not None else f"harm not measured: no counters from {probe.url.rsplit('@', 1)[-1] or probe.engine}")
     return Sample(not why, _parse_wall(p.stderr)[1], _cpu(p.stderr), _parse_rss(p.stderr), harm or {}, why=why)
 
 
@@ -216,7 +280,7 @@ def _best(samples: list[Sample]) -> Sample | None:
     if not all(s.ok for s in samples):
         return next(s for s in samples if not s.ok)
     keys = set.intersection(*(set(s.harm) for s in samples)) if samples else set()
-    harm = {k: (statistics.median_low if k == PLAN_CACHE_HARM else min)(s.harm[k] for s in samples) for k in keys}
+    harm = {k: (statistics.median_low if k in CACHED_HARM else min)(s.harm[k] for s in samples) for k in keys}
     return Sample(True, min(s.wall for s in samples), min(s.cpu for s in samples),
                   min(s.rss for s in samples), harm, statistics.median(s.wall for s in samples))
 
@@ -242,6 +306,12 @@ def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
     return worse
 
 
+def unmeasured(engine: str, prev: Sample, cur: Sample) -> list[str]:
+    """The metrics of the engine's harness counter that a side did not carry: a counter that read nothing is no measurement, never a pass."""
+    return [f"{m} not measured on {side}" for m in (COUNTERS[engine].metrics if engine in COUNTERS else ())
+            for side, s in (("prev", prev), ("this", cur)) if m not in s.harm]
+
+
 def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample | None,
            wall: bool = True) -> None:
     """Record one path's verdict; `wall=False` grades CPU, RSS and harm but only shows the wall."""
@@ -251,7 +321,7 @@ def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample
         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: a run failed ({', '.join(why)})",
                    ", ".join(why))
         return
-    worse = [w for w in perf_verdict(engine, prev, cur) if wall or not w.startswith("wall")]
+    worse = [w for w in perf_verdict(engine, prev, cur) if wall or not w.startswith("wall")] + unmeasured(engine, prev, cur)
     harm = " ".join(f"{m} {cur.harm[m]}/{prev.harm[m]}" for m in HARM_GRADED.get(engine, ())
                     if m in cur.harm and m in prev.harm)
     shown = (f"wall {cur.wall:.2f}/{prev.wall:.2f}s cpu {cur.cpu:.2f}/{prev.cpu:.2f}s "
@@ -323,12 +393,26 @@ def _grow_sql(engine: str, table: str, lo: int, hi: int) -> str:
             "FROM sys.all_objects a CROSS JOIN sys.all_objects b) q;")
 
 
-def _batch(led: Ledger, prev: Path, root: Path) -> None:
-    for engine in ("postgres", "mysql", "mssql"):
-        url = os.environ.get(f"RIVET_ORACLE_{engine.upper()}_URL", "")
-        if not url:
-            led.skipped(engine, "-", SCEN, "batch", f"perf[{engine}]: no RIVET_ORACLE_{engine.upper()}_URL", "no url", cause=SkipCause.ENV)
+def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell]] | None = None):
+    """The (engine, url) cells of `stage` to measure; every other cell is recorded: a gap or an unset URL as an env skip, a declared N/A as N/A."""
+    matrix = perf_matrix.PERF_MATRIX if matrix is None else matrix
+    scen, store = perf_matrix.key(stage)
+    for engine in SOURCE_ENGINES:
+        if engine not in matrix.get(stage, {}):
             continue
+        cell = matrix[stage][engine]
+        if isinstance(cell, perf_matrix.NotApplicable):
+            led.not_applicable(engine, "-", scen, store, cell.reason)
+        elif isinstance(cell, perf_matrix.Gap):
+            led.skipped(engine, "-", scen, store, f"perf[{engine}/{stage}]: {cell.text()}", cell.reason, cause=SkipCause.ENV)
+        elif url := os.environ.get(var := perf_matrix.url_var(stage, engine), ""):
+            yield engine, url
+        else:
+            led.skipped(engine, "-", scen, store, f"perf[{engine}/{stage}]: no {var}", "no url", cause=SkipCause.ENV)
+
+
+def _batch(led: Ledger, prev: Path, root: Path) -> None:
+    for engine, url in _cells(led, "batch"):
         for path, mode in (("full", "full"), ("keyset", "chunked"), ("incremental", "incremental"),
                            ("resume", "chunked")):
             table = f"perf_{engine[:2]}_{path}_{os.getpid()}"
@@ -390,7 +474,7 @@ def _multi_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sam
         samples = []
         for i in range(REPS + 1):
             _fresh(d)
-            s = _timed(binary, d, env, "run", "-c", "c.yaml", "--parallel-exports", probe=url)
+            s = _timed(binary, d, env, "run", "-c", "c.yaml", "--parallel-exports", probe=harness_read("postgres", url))
             if i:
                 samples.append(s)
         for t in tables:
@@ -522,6 +606,14 @@ def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
             _mongosh(murl, f"db.{coll}.drop();")
 
 
+PERF_PROBE = {"oracle": "ORC_PERF_PROBE"}
+
+
+def _own(engine: str) -> str:
+    """The name of the table a CDC cell's source reads are counted by."""
+    return PERF_PROBE.get(engine, "orc_cdc_probe")
+
+
 def _cdc_changes(engine: str, url: str, lo: int) -> None:
     """CDC_CHANGES changes from id `lo`: one big transaction of inserts, then updates and deletes."""
     from .cdc import _mongosh, _mysql, _psql, _sqlcmd, _wait_mssql_captured
@@ -620,19 +712,20 @@ def _snapshot_side(binary: Path, engine: str, url: str) -> Sample | None:
     """A first run with `initial: snapshot` over CDC_CHANGES pre-existing changes: the
     minimum of REPS timed runs, each on a fresh stream, after a warm-up. None when a run
     failed or the snapshot came back short of the source's own count."""
-    from .cdc import cdc_probe
+    from .upgrade import cdc_stream
 
     samples = []
     for i in range(REPS + 1):
-        with cdc_probe(engine, url, edit_block=lambda b: b.replace(
-                "until_current: true", "until_current: true, initial: snapshot")) as probe:
+        stream, changes = cdc_stream(engine, url, own=_own(engine), edit_block=lambda b: b.replace(
+            "until_current: true", "until_current: true, initial: snapshot"))
+        with stream as probe:
             if probe is None or "initial: snapshot" not in probe[2]:
                 return None
             eng, work, _ = probe
-            _cdc_changes(engine, url, 1)
-            want = rows(engine, url, "orc_cdc_probe")
+            changes(engine, url, 1)
+            want = rows(engine, url, getattr(eng, "table", _own(engine)))
             s = _timed(binary, work, {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}, "run", "-c", "c.yaml",
-                       probe=harness_read(engine, url), own="orc_cdc_probe")
+                       probe=harness_read(engine, url), own=_own(engine))
             got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
             if not s.ok or not want or not got or got[0][0] != want:
                 return None
@@ -646,7 +739,7 @@ def _conns_side(binary: Path, engine: str, url: str) -> int | None:
     counted run through a proxy. None when a run failed or captured nothing."""
     import urllib.parse
 
-    from .cdc import cdc_probe
+    from .upgrade import cdc_stream
 
     u = urllib.parse.urlsplit(url)
     proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0))
@@ -655,13 +748,14 @@ def _conns_side(binary: Path, engine: str, url: str) -> int | None:
                                              + f"127.0.0.1:{proxy.port}"))
     env = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
     try:
-        with cdc_probe(engine, url, config_url=via) as probe:
+        stream, changes = cdc_stream(engine, url, config_url=via, own=_own(engine))
+        with stream as probe:
             if probe is None:
                 return None
             eng, work, _ = probe
             if run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=work, timeout=None).returncode:
                 return None
-            _cdc_changes(engine, url, 1)
+            changes(engine, url, 1)
             before = proxy.accepted
             if run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=work, timeout=None).returncode:
                 return None
@@ -674,12 +768,7 @@ def _conns_side(binary: Path, engine: str, url: str) -> int | None:
 
 def _conns(led: Ledger, prev: Path) -> None:
     """Source connections per steady-state CDC run, per engine: ceiling, and never above prev."""
-    for engine in ("postgres", "mysql", "mssql", "mongo"):
-        url = os.environ.get(f"RIVET_CDC_{engine.upper()}_URL", "")
-        if not url:
-            led.skipped(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: no "
-                        f"RIVET_CDC_{engine.upper()}_URL", "no url", cause=SkipCause.ENV)
-            continue
+    for engine, url in _cells(led, "cdc-conns"):
         p, c = _conns_side(prev, engine, url), _conns_side(rivet_bin(), engine, url)
         if p is None or c is None:
             led.failed(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: a run failed or "
@@ -732,12 +821,7 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
 
 def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
     """Source connections per batch run, per engine and mode: ceiling, and never above prev."""
-    for engine in ("postgres", "mysql", "mssql"):
-        url = os.environ.get(f"RIVET_ORACLE_{engine.upper()}_URL", "")
-        if not url:
-            led.skipped(engine, "-", SCEN, "batch-conns", f"perf[{engine}/batch-conns]: no "
-                        f"RIVET_ORACLE_{engine.upper()}_URL", "no url", cause=SkipCause.ENV)
-            continue
+    for engine, url in _cells(led, "batch-conns"):
         for mode, ceiling in BATCH_CONN_CEILING.items():
             label = f"batch-conns-{mode}"
             p = _batch_conns_side(prev, prev, root, engine, url, mode, "prev")
@@ -761,24 +845,25 @@ def _cdc_side(binary: Path, engine: str, url: str, path: str = "cdc") -> Sample 
     `cdc-spill` caps the transaction buffer so the big transaction spills to disk;
     `cdc-resume` crashes each drain after its flush and times the run that resumes it.
     """
-    from .cdc import cdc_probe
+    from .upgrade import cdc_stream
 
     env = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
     if path == "cdc-spill":
         env |= {"RIVET_CDC_MAX_TX_ROWS": str(CDC_CHANGES // 20), "RIVET_CDC_SPILL_DIR": "1"}
-    with cdc_probe(engine, url) as probe:
+    stream, changes = cdc_stream(engine, url, own=_own(engine))
+    with stream as probe:
         if probe is None:
             return None
         eng, work, _ = probe
         run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=work, timeout=None)
         samples = []
         for i in range(REPS + 1):
-            _cdc_changes(engine, url, 1 + i * CDC_CHANGES)
+            changes(engine, url, 1 + i * CDC_CHANGES)
             if path == "cdc-resume":
                 run([str(binary), "run", "-c", "c.yaml"], cwd=work, timeout=None,
                     env={**env, "RIVET_TEST_PANIC_AT": "cdc_after_flush_before_ack"})
             s = _timed(binary, work, env, "run", "-c", "c.yaml",
-                       probe=harness_read(engine, url), own="orc_cdc_probe")
+                       probe=harness_read(engine, url), own=_own(engine))
             if i:
                 samples.append(s)
         # A fast drain that captured nothing is not a measurement: every inserted id must have
@@ -824,7 +909,7 @@ def _cdc20_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sam
             _sql("postgres", url, "".join(
                 f"INSERT INTO {t} SELECT g, md5(g::text) FROM generate_series({lo}, {lo + CDC_PER_TABLE - 1}) g;"
                 for t in tables))
-            s = _timed(binary, d, env, "run", "-c", "c.yaml", "--export", cdc["name"], probe=url)
+            s = _timed(binary, d, env, "run", "-c", "c.yaml", "--export", cdc["name"], probe=harness_read("postgres", url))
             if i:
                 samples.append(s)
         want = (REPS + 1) * CDC_PER_TABLE
@@ -851,20 +936,15 @@ def _cdc20(led: Ledger, prev: Path, root: Path) -> None:
 
 
 def _cdc(led: Ledger, prev: Path) -> None:
-    for engine in ("postgres", "mysql", "mssql", "mongo"):
-        url = os.environ.get(f"RIVET_CDC_{engine.upper()}_URL", "")
-        if not url:
-            led.skipped(engine, "-", SCEN, "cdc", f"perf[{engine}/cdc]: no RIVET_CDC_{engine.upper()}_URL", "no url", cause=SkipCause.ENV)
-            continue
-        # MongoDB has no transaction buffer, so there is nothing for it to spill.
-        for path in ("cdc", "cdc-resume") if engine == "mongo" else ("cdc", "cdc-spill", "cdc-resume"):
-            _grade(led, engine, path, _cdc_side(prev, engine, url, path),
-                   _cdc_side(rivet_bin(), engine, url, path))
-        # MongoDB's first run waits on the server in ~8 s steps (measured on BOTH
-        # binaries: 2.2 / 10.7 / 18.3 s wall at 0.06 s CPU), so its wall grades the wait,
-        # not rivet; CPU and RSS still grade it.
-        _grade(led, engine, "cdc-snapshot", _snapshot_side(prev, engine, url),
-               _snapshot_side(rivet_bin(), engine, url), wall=engine != "mongo")
+    """The CDC drain stages: one loop per stage over the matrix's engines."""
+    for stage in perf_matrix.GROUPS["cdc"]:
+        for engine, url in _cells(led, stage):
+            if stage == "cdc-snapshot":
+                _grade(led, engine, stage, _snapshot_side(prev, engine, url),
+                       _snapshot_side(rivet_bin(), engine, url), wall=engine != "mongo")
+            else:
+                _grade(led, engine, stage, _cdc_side(prev, engine, url, stage),
+                       _cdc_side(rivet_bin(), engine, url, stage))
 
 
 def _aa(led: Ledger, prev: Path, root: Path) -> None:
@@ -994,6 +1074,8 @@ def verify_perf_regression(led: Ledger) -> None:
         return
     led.phase("Perf regression vs prev — batch paths and CDC drains: wall, CPU, RSS, source harm")
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-perf-"))
+    for engine, stage, what in perf_matrix.problems():
+        led.failed(engine, "-", SCEN, stage, f"perf[{engine}/{stage}]: {what}", what)
     sections = {
         "aa": lambda: _aa(led, prev, root), "batch": lambda: _batch(led, prev, root),
         "off happy path": lambda: _off_happy_path(led, prev, root), "cdc": lambda: _cdc(led, prev),

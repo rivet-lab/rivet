@@ -1761,6 +1761,7 @@ HARM_GRADED = {
               "mysql_created_tmp_disk_tables"),
     "mssql": ("mssql_logical_reads", "mssql_worktables_created", "mssql_workfiles_created"),
     "mongo": ("mongo_docs_scanned", "mongo_keys_scanned"),
+    "oracle": ("oracle_logical_reads", "oracle_rows_processed"),
 }
 
 
@@ -1834,18 +1835,13 @@ def verify_harm_regression(led: Ledger) -> None:
     slack = int(os.environ.get("RIVET_HARM_SLACK") or "200")
     led.phase("Source harm regression vs prev — rows scanned / temp spills per engine")
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-harm-"))
-    for engine in ("postgres", "mysql", "mssql", "mongo"):
-        uvar = f"RIVET_ORACLE_{engine.upper()}_URL"
-        url = os.environ.get(uvar, "")
-        if not url:
-            led.skipped(engine, "-", scen, "local", f"harm[{engine}]: no {uvar}", "no url", cause=SkipCause.ENV)
-            continue
+    from .perf import _cells, harness_read, measured_harm, source_counters
+
+    for engine, url in _cells(led, "harm"):
         if not _harm_seed(engine, url):
             led.failed(engine, "-", scen, "local",
                        f"harm[{engine}]: could not seed the harm_probe fixture", "seed")
             continue
-        from .perf import harness_read, measured_harm, source_counters
-
         table, probe = "harm_probe", harness_read(engine, url)
         mins: dict[str, dict[str, int]] = {}
         for label, binary in (("prev", prev), ("cur", rivet_bin())):
