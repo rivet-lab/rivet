@@ -1688,7 +1688,7 @@ fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
     );
     let stderr = String::from_utf8_lossy(&res.stderr);
     let expected = format!(
-        "pg cdc: slot '{slot}' is missing but a prior run completed this export's snapshot (the \
+        "pg cdc: slot '{slot}' is missing but this export's snapshot is on record (the \
          state DB's `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — the slot \
          was dropped or invalidated, and the changes since then are no longer in the log. \
          {REBASELINE_REMEDY}"
@@ -1764,7 +1764,7 @@ fn pg_missing_slot_refusal_remedy_recovers_the_row_written_while_the_slot_was_go
         .unwrap();
     let said = rig.run_expect_fail();
     assert!(
-        said.contains("is missing but a prior run completed this export's snapshot")
+        said.contains("is missing but this export's snapshot is on record")
             && said.contains(REBASELINE_REMEDY),
         "the refusal names the re-baseline remedy:\n{said}"
     );
@@ -1808,7 +1808,7 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
     }
     let said = rig.run_expect_fail();
     assert!(
-        said.contains("is missing but a prior run completed this export's snapshot")
+        said.contains("is missing but this export's snapshot is on record")
             && said.contains(REBASELINE_REMEDY),
         "the refusal names the re-baseline remedy:\n{said}"
     );
@@ -9238,5 +9238,55 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
         streamed.as_ref().unwrap().get("insert:3"),
         batched.as_ref().unwrap().get(":3"),
         "a timestamp declared text reads differently on the stream and on batch"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let (t, _guards, mut c) = pg_trio("cdc_vfirst");
+    let slot = unique_name("rivet_vfirst_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
+        Rig::pg_cdc(&t[0], &slot),
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
+    let (t, _guards, mut c) = pg_trio("cdc_vadd");
+    let slot = unique_name("rivet_vadd_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
+        Rig::pg_cdc(&t[0], &slot),
+        [&t[0], &t[1], &t[2]],
+        "id",
+        &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let (t, _guards, mut c) = mysql_trio("cdc_vfirst");
+    crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
+    let (t, _guards, mut c) = mysql_trio("cdc_vadd");
+    crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
+        Rig::mysql_cdc(&t[0]),
+        [&t[0], &t[1], &t[2]],
+        "id",
+        &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );
 }

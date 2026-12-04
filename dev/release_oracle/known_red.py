@@ -32,7 +32,7 @@ class KnownRed:
 
 _EXPIRES = "2026-12-15"
 GATE, ISLAND, OFFLINE, NIGHTLY = "gate", "island", "offline", "nightly"
-_ISLAND_TIER = re.compile(r"\] full: ")
+_ISLAND_KEY = re.compile(r"\] full: |^(?:ab-diff[\[:]|field replay|flat-rss\[|harm\[|perf(?:\[| A/A)|release regression|scale\[)")
 _OFFLINE_TIER = re.compile(r"\[offline\]: ")
 _NIGHTLY_KEY = re.compile(r"^nightly\[")
 _GATE_CLASS = re.compile(r"^(?P<matrix>[a-z_]+)\[(?P<kind>[a-z_]+)\](?: (?P<tier>[a-z]+))?: (?P<cause>[A-Z_]+) over ")
@@ -123,10 +123,10 @@ def nightly_classes(entries: tuple[KnownRed, ...] | None = None) -> dict[str, Kn
 
 
 def lane_of(key: str) -> str:
-    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for the full tier, the offline CLI test for the offline tier, else the per-run gate."""
+    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for the full tier and the measured stages, the offline CLI test for the offline tier, else the per-run gate."""
     if _NIGHTLY_KEY.match(key):
         return NIGHTLY
-    if _ISLAND_TIER.search(key):
+    if _ISLAND_KEY.search(key):
         return ISLAND
     return OFFLINE if _OFFLINE_TIER.search(key) else GATE
 
@@ -221,6 +221,9 @@ def self_test() -> int:
         msg = failure_message("mysql", "CHECK_RUN_SPLIT", rs, scenario, tier)
         assert nightly_key(scenario, "mysql", "CHECK_RUN_SPLIT") in nightly_classes((KnownRed(msg, "2026-11-19: x", _EXPIRES),)), f"a producer line is cut to its class: {msg}"
     assert all(nightly_classes((k,)) for k in KNOWN_RED if " over " in k.match), "every per-cell-set entry of the ledger is cut to a class"
+    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y",
+                 "harm[mysql] regression: x", "field replay: x", "release regression: x", "scale[mysql]: x", "flat-rss[mysql/cdc]: x"):
+        assert lane_of(owed) == ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
     held = KnownRed("m::open_defect_x — boom", "2026-11-16: why", "2026-11-22")
     assert cells((held,)) == {"m::open_defect_x": held} == nightly_classes((held,)), "a live-cell entry is held under its cell"
     framed = "audit suspects FAILED · m::t — [2026-11-16T00:13:32Z WARN rivet::config::source] inline `url:` plaintext password (see log)"

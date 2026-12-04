@@ -17,9 +17,11 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Callable
+from urllib.parse import unquote, urlsplit
 
 from . import gcp, scenarios, stand_health
 from .core import (
+    sqlcmd,
     Ledger, SkipCause,
     docker,
     docker_exec,
@@ -56,6 +58,14 @@ def _grade_chain(led: Ledger, engine: str, url: str, table: str, bucket: str, pf
         led.passed("bigquery", engine, "chain", "-",
                    f"chain[{engine}]: source = manifest = GCS footers = metrics = file_log = "
                    f"load_run = BigQuery = {c['source']} rows, run {c['run_ids'][0]}, no undeclared parts")
+
+
+def _seed_seventh_digit(name: str, url: str) -> bool:
+    """Give row 1 of this cell's own SQL Server matrix a non-zero 7th fractional digit; False when it did not land."""
+    sql = ("UPDATE rivet_type_matrix SET created_at = DATEADD(nanosecond, 700, created_at), "
+           "created_at_tz = DATEADD(nanosecond, 700, created_at_tz) WHERE id = 1; IF @@ROWCOUNT <> 1 THROW 50000, 'no row 1', 1;")
+    return docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-P", unquote(urlsplit(url).password or ""),
+                       "-d", "rivet", "-b", "-Q", sql).ok
 
 
 def _grade_against_source(led: Ledger, engine: str, url: str, dset: str, table: str) -> None:
@@ -522,7 +532,7 @@ def _bq_one_engine(
     except stand_health.BringUpError as e:
         led.failed("bigquery", engine, "golden", "-", f"BigQuery[{engine}]: bring-up failed: {e}", f"bring-up: {e}")
         return None
-    if seed(engine, _TAG, url):
+    if seed(engine, _TAG, url) or (engine == "mssql" and not _seed_seventh_digit(engine_container(engine, _TAG), url)):
         led.skipped("bigquery", engine, "golden", "-",
                     f"BigQuery[{engine}]: seed errors", "seed", cause=SkipCause.ENV)
         if not keep:

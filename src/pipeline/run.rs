@@ -3046,9 +3046,9 @@ pub(crate) mod run_tail_tests {
         let exempt: &[(&str, &str, &str)] = &[
             (
                 "job.rs",
-                "run_export_job_inner",
-                "a PER-EXPORT job, not a run tail: it calls itself only to dispatch a \
-                 CDC initial-snapshot child. The orchestrator that drives it (run / \
+                "run_snapshot_legs",
+                "a PER-EXPORT job's legs, not a run tail: it runs a CDC export's \
+                 initial-snapshot children. The orchestrator that drives it (run / \
                  run_waves / run_pool) owns the run's self-check, and emitting one \
                  here too would report every export twice.",
             ),
