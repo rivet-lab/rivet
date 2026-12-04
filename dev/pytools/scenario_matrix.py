@@ -19,6 +19,8 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 LEDGER = ROOT / "docs" / "scenario-behaviour-matrix.yaml"
 ERRORS = ROOT / "docs" / "reference" / "errors.md"
 NA, UNDEF = "NA", "UNDEFINED"
@@ -207,6 +209,8 @@ def expand_shapes(ledger: dict, engines=None, situations=None, targets=None, com
 
 def expected_shaped(ledger: dict, shape: dict, cmd: dict, sit: dict, engine: str, target: str) -> tuple[str, str | None]:
     """Return (outcome name, NA reason or None) for one run-shape cell, from the shape's own rows first."""
+    if engine == "mongo" and "mongo" in shape:
+        shape = {**shape, **{k: v for k, v in shape["mongo"].items() if k != "config" and k != "source"}}
     if engine in shape.get("na", {}):
         return NA, shape["na"][engine]
     if cmd["id"] in shape.get("command_na", {}):
@@ -274,10 +278,14 @@ def rivet_config(engine: str, table: str, out_dir: Path, target: str, dest: str 
     else:
         exp["table"] = table
     column = SOURCES.get(engine, Source).column
-    exp.update({k: column(v) if k in COLUMN_KEYS else v for k, v in opts.items() if k != "query"})
+    exp.update({k: column(v) if k in COLUMN_KEYS else v for k, v in opts.items() if k not in ("query", "source")})
     if "partition_by" in exp and exp["destination"]["type"] == "local":
         exp["destination"]["path"] = str(out_dir / "{partition}")
-    cfg = {"source": {"type": engine, "url_env": URL_ENV}, "exports": [exp]}
+    source = {"type": engine, "url_env": URL_ENV}
+    if engine == "mssql":
+        source["tls"] = {"accept_invalid_certs": True}
+    source.update(opts.get("source", {}))
+    cfg = {"source": source, "exports": [exp]}
     return yaml.safe_dump(cfg, sort_keys=False)
 
 
@@ -391,6 +399,52 @@ class OracleSource(Source):
         self.con.close()
 
 
+class MSSQLSource(Source):
+    """SQL Server read by DuckDB's mssql scanner; DDL runs through the rig's sqlcmd client."""
+
+    add_column_sql = "ALTER TABLE {t} ADD extra_col INT NULL"
+    drop_sql = "DROP TABLE IF EXISTS {t}"
+    column = staticmethod(str)
+
+    def __init__(self, engine: str, url: str):
+        """Attach the SQL Server database to a DuckDB session."""
+        import duckdb
+        u = urlsplit(url)
+        self.engine, self.url, self.con = engine, url, duckdb.connect()
+        dsn = (f"Server={u.hostname},{u.port};Database={u.path[1:]};User Id={unquote(u.username)};"
+               f"Password={unquote(u.password)};TrustServerCertificate=true")
+        self.con.execute("INSTALL mssql FROM community; LOAD mssql;")
+        self.con.execute(f"ATTACH {sql_literal(dsn)} AS ms (TYPE mssql, READ_ONLY)")
+
+    def create(self, sit: str, table: str) -> None:
+        """Create the cell's source table with an int primary key, or none for a missing table."""
+        if sit in NO_SOURCE:
+            return
+        src = SOURCE_TABLE.get(sit, "users")
+        where = " WHERE 1 = 0" if sit == "empty_source" else ""
+        cols = "CAST(id AS INT) AS id, " + ", ".join(c.strip() for c in PROJ.split(",")[1:]) if src == "users" else "*"
+        self.execute([f"SELECT {cols} INTO {table} FROM {src}{where}",
+                      f"ALTER TABLE {table} ALTER COLUMN id INT NOT NULL",
+                      f"ALTER TABLE {table} ADD CONSTRAINT pk_{table} PRIMARY KEY (id)"])
+
+    def execute(self, statements: list[str]) -> None:
+        """Run statements on the SQL Server through the rig's sqlcmd client; a non-zero exit raises."""
+        from dev.release_oracle.engines import sql
+        for s in statements:
+            p = sql("mssql", self.url, s)
+            if not p.ok:
+                raise RuntimeError(f"sqlserver statement failed: {(p.stderr + p.stdout).strip()[:300]}")
+
+    def relation(self, table: str) -> str:
+        """Copy the table's current rows into DuckDB through the scanner and return that table."""
+        self.con.execute(f"CREATE OR REPLACE TABLE source_rows AS SELECT * FROM mssql_scan('ms', {sql_literal(f'SELECT * FROM dbo.{table}')})")
+        return "source_rows"
+
+    def close(self) -> None:
+        """Close the DuckDB session."""
+        self.con.close()
+
+
 class MongoSource(Source):
     """MongoDB read by pymongo; the delivered JSON documents are unpacked into the same columns."""
 
@@ -465,7 +519,7 @@ class MongoSource(Source):
         self.con.close()
 
 
-SOURCES = {"postgres": Source, "mysql": Source, "oracle": OracleSource, "mongo": MongoSource}
+SOURCES = {"postgres": Source, "mysql": Source, "mssql": MSSQLSource, "oracle": OracleSource, "mongo": MongoSource}
 
 
 def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
@@ -884,7 +938,9 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
         return rec
     cell_dir, out_dir, _ = cell_setup(cell, workdir)
     table = "missing_" + scratch_table(cell["id"]) if sit == "missing_table" else scratch_table(cell["id"])
-    if shape_def:
+    if shape_def and engine == "mongo" and "mongo" in shape_def:
+        opts = {**shape_def["mongo"]["config"], "source": shape_def["mongo"].get("source", {})}
+    elif shape_def:
         opts = dict(shape_def["config"])
     else:
         opts = dict(SITUATION_OPTS.get(sit, MODE_OPTS.get(sit, {})))
@@ -943,6 +999,96 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     return rec
 
 
+MODE_LABELS = {"A": 1000000, "B": 2000000}
+MODE_PREDICATE = {"all": "true", "none": "false", "A": "id >= 1000000 AND id < 2000000", "B": "id >= 2000000"}
+MODE_ENGINES = ["postgres", "mysql", "mssql", "oracle", "mongo"]
+
+
+def delivered_rows(source: Source, files: list[str]) -> tuple[int, set[int]]:
+    """Return the row count and the distinct ids of the given parquet files."""
+    if not files:
+        return 0, set()
+    lst = "[" + ", ".join(sql_literal(f) for f in files) + "]"
+    rows = [r[0] for r in source.con.execute(f"SELECT id FROM {source.delivered(lst)}").fetchall()]
+    return len(rows), set(rows)
+
+
+def source_ids(source: Source, table: str, where: str) -> set[int]:
+    """Return the distinct source ids matching a predicate."""
+    return {r[0] for r in source.con.execute(f"SELECT id FROM {source.relation(table)} WHERE {where}").fetchall()}
+
+
+def grade_mode_step(source: Source, table: str, expect: dict, s: dict, new: list[str], files: list[str],
+                    prior_ids: set[int]) -> dict:
+    """Grade one run against the source: exit code, the ids it delivered, and what the destination still lacks."""
+    rows, got = delivered_rows(source, new)
+    want = source_ids(source, table, MODE_PREDICATE[expect["delivers"]])
+    dest_missing = source_ids(source, table, "true") - delivered_rows(source, files)[1]
+    res = {"delivered_rows": rows, "delivered_distinct": len(got), "redelivered": len(got & prior_ids),
+           "missing": len(want - got), "extra": len(got - want), "dest_missing_after": len(dest_missing)}
+    exit_ok = s["exit"] == expect["exit"] and expect.get("code") in (None, s["rivet_code"])
+    rows_ok = res["missing"] == 0 and res["extra"] == 0 and (not expect.get("dest_complete") or not dest_missing)
+    res["status"] = PASS if exit_ok and rows_ok else FAIL
+    return res
+
+
+def mode_switch_cell(scen: dict, engine: str, url: str, binary: str, label: str, workdir: Path) -> dict:
+    """Run one delta scenario's steps in order on one destination; each step is graded against the source."""
+    cid = f"mode_switch|{scen['id']}|{engine}|{label}"
+    cell_dir, out_dir, _ = cell_setup({"id": cid}, workdir)
+    table = scratch_table(f"mode_switch|{scen['id']}|{engine}")
+    env = dict(os.environ)
+    env[URL_ENV] = url
+    rec = {"id": cid, "engine": engine, "scenario": scen["id"], "binary": label, "steps": [], "status": FAIL}
+    source = SOURCES[engine](engine, url)
+    try:
+        source.create("clean_first_run", table)
+        cfg = cell_dir / "rivet.yaml"
+        prior_files: list[str] = []
+        prior_ids: set[int] = set()
+        for st in scen["steps"]:
+            if st.get("append"):
+                source.append(table, MODE_LABELS[st["append"]])
+            cfg.write_text(rivet_config(engine, table, out_dir, "local", None, dict(st["config"])))
+            s = step(rec, binary, ["run", "--config", str(cfg)], env)
+            files = sorted(str(p) for p in out_dir.rglob("*.parquet"))
+            new = [f for f in files if f not in prior_files]
+            rec["steps"][-1].update({"label": st["label"], "expect": st["expect"],
+                                     **grade_mode_step(source, table, st["expect"], s, new, files, prior_ids)})
+            prior_files = files
+            prior_ids |= delivered_rows(source, files)[1]
+        rec["status"] = PASS if rec["steps"] and all(x.get("status") == PASS for x in rec["steps"]) else FAIL
+    finally:
+        try:
+            source.drop(table)
+        finally:
+            source.close()
+    return rec
+
+
+def run_mode_switch(ledger: dict, args: argparse.Namespace) -> int:
+    """Run every delta scenario for the selected engines and append one record per engine and scenario."""
+    ms = ledger["mode_switch"]
+    recs = []
+    for engine in args.engine or MODE_ENGINES:
+        for scen in ms["scenarios"]:
+            base = {"id": f"mode_switch|{scen['id']}|{engine}|{args.binary_label}", "engine": engine,
+                    "scenario": scen["id"], "binary": args.binary_label}
+            url = os.environ.get(f"RIVET_SCENARIO_URL_{engine.upper()}")
+            if engine in ms["na"]:
+                rec = {**base, "status": NA, "reason": ms["na"][engine]}
+            elif not url:
+                rec = {**base, "status": NOT_RUN, "reason": f"env RIVET_SCENARIO_URL_{engine.upper()} unset"}
+            else:
+                rec = mode_switch_cell(scen, engine, url, args.binary, args.binary_label, args.workdir)
+            recs.append(rec)
+            args.results.parent.mkdir(parents=True, exist_ok=True)
+            with args.results.open("a") as fh:
+                fh.write(json.dumps(rec) + "\n")
+            print(rec["id"], rec["status"], flush=True)
+    return 1 if any(r["status"] == FAIL for r in recs) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments, check the ledger, expand cells, and run or dry-run them."""
     ap = argparse.ArgumentParser(description=__doc__)
@@ -959,6 +1105,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check-only", action="store_true")
     ap.add_argument("--rerun", action="store_true", help="run the selected cells even when a result is stored")
+    ap.add_argument("--mode-switch", action="store_true", help="run the mode_switch delta scenarios of the ledger")
+    ap.add_argument("--binary-label", default="binary")
     args = ap.parse_args(argv)
     ledger = load_ledger(args.ledger)
     errs = check_ledger(ledger)
@@ -966,6 +1114,11 @@ def main(argv: list[str] | None = None) -> int:
         print("LEDGER", e)
     if args.check_only:
         return 1 if errs else 0
+    if args.mode_switch:
+        if not args.binary:
+            print("error: --binary or RIVET_SCENARIO_BINARY is required", file=sys.stderr)
+            return 2
+        return run_mode_switch(ledger, args)
     cells = (expand_shapes(ledger, args.engine, args.situation, args.target, args.command, args.shape) if args.shape
              else expand(ledger, args.engine, args.situation, args.target, args.command))
     print(json.dumps(summarize(ledger, cells), indent=2))

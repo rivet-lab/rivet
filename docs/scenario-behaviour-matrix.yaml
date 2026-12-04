@@ -560,12 +560,15 @@ run_shapes:
     overrides: *chunked
   - id: keyset
     config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true}
-    na: {mongo: *na_mongo}
     command_outcomes: {reconcile: keyset_reconcile_doc_conflict, repair_execute: keyset_reconcile_doc_conflict}
     overrides: *chunked
+    mongo:
+      config: {mode: full}
+      source: {mongo: {page_size: 20000}}
+      overrides: *nonchunk
+      undocumented_situations: *undoc
   - id: keyset_incremental
     config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true, keyset_incremental: true}
-    na: {mongo: *na_mongo}
     command_outcomes: {reconcile: keyset_reconcile_doc_conflict, repair_execute: keyset_reconcile_doc_conflict}
     overrides:
       run: {rerun_nothing_new: ok, crash_mid_run_resume: ok_resumed, new_rows_since_last_run: ok}
@@ -573,10 +576,23 @@ run_shapes:
       apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
       run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
       validate_full: {crash_mid_run_resume: verify_run_not_successful}
+    mongo:
+      config: {mode: full}
+      source: {mongo: {page_size: 20000, resume: true}}
+      overrides:
+        run: {rerun_nothing_new: ok, crash_mid_run_resume: ok_resumed, new_rows_since_last_run: ok}
+        apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
+        apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
+        run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
+        validate_full: {crash_mid_run_resume: verify_run_not_successful}
+      undocumented_situations: *undoc
   - id: parallel
     config: {mode: chunked, chunk_column: id, chunk_size: 20000, chunk_checkpoint: true, parallel: 4}
-    na: {mongo: *na_mongo}
     overrides: *chunked
+    mongo:
+      config: {mode: full, parallel: 4}
+      overrides: *nonchunk
+      undocumented_situations: *undoc
   - id: time_window
     config: {mode: time_window, time_column: created_at}
     na: {mongo: *na_mongo}
@@ -600,3 +616,26 @@ run_shapes:
     not_run: "CDC needs the docker cdc profile stack (logical WAL, binlog, supplemental logging), which the driver does not start"
     command_na: {reconcile: *na_rc, repair_execute: *na_rp}
     undocumented_situations: *undoc
+
+mode_switch:
+  na:
+    mongo: *na_mongo
+  scenarios:
+    - id: full_to_incremental
+      what: "ADR-0033 MT1 then MT2: after mode full, the first incremental run is a full pass; the next run delivers only the delta"
+      steps:
+        - {label: full_run, config: {mode: full}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/modes/incremental.md:138"}}
+        - {label: first_incremental, append: A, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/adr/0033-mode-transitions.md MT1"}}
+        - {label: delta_incremental, append: B, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: B, dest_complete: true, at: "docs/adr/0033-mode-transitions.md MT2"}}
+    - id: chunked_to_incremental
+      what: "ADR-0033 MT1 then MT2: after range chunked, the first incremental run is a full pass; the next run delivers only the delta"
+      steps:
+        - {label: chunked_run, config: {mode: chunked, chunk_column: id, chunk_size: 20000, chunk_checkpoint: true}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/modes/incremental.md:138"}}
+        - {label: first_incremental, append: A, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/adr/0033-mode-transitions.md MT1"}}
+        - {label: delta_incremental, append: B, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: B, dest_complete: true, at: "docs/adr/0033-mode-transitions.md MT2"}}
+    - id: cursor_column_changed
+      what: "ADR-0033 MT3: a changed cursor column without a reset is refused before any row is exported; restoring the column delivers the delta since the stored cursor"
+      steps:
+        - {label: first_incremental, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: all, dest_complete: true, at: "docs/modes/incremental.md:138"}}
+        - {label: cursor_changed, append: A, config: {mode: incremental, cursor_column: created_at}, expect: {exit: 5, code: RIVET_STATE_CURSOR_OWNER_MISMATCH, delivers: none, at: "docs/reference/errors.md:76"}}
+        - {label: cursor_restored, config: {mode: incremental, cursor_column: id}, expect: {exit: 0, delivers: A, dest_complete: true, at: "docs/reference/errors.md:76 (restore the previous cursor column)"}}
