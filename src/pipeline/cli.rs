@@ -445,7 +445,8 @@ pub fn accept_state(
     })?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
-    let plan = crate::plan::build_plan(&config, export, config_dir, false, false, false, params)?;
+    let plan = crate::plan::build_plan(&config, export, config_dir, false, false, false, params)
+        .map_err(super::planning::missing_relation_of(export))?;
     let state = StateStore::open(config_path)?;
     let _held = super::chunked::claim_export_progress(
         &state,

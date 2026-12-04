@@ -109,7 +109,8 @@ pub(crate) fn probe_and_synthesize(
     if n < 2 {
         return Ok(None);
     }
-    let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
+    let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)
+        .map_err(super::planning::missing_relation_of(giant))?;
     let mut src = crate::source::create_source(&plan.source)?;
     if giant.chunk_by_key.is_none() && giant.chunk_column.is_some() {
         let probe =

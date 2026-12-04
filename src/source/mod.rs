@@ -314,6 +314,11 @@ pub trait Source: Send {
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
 
+    /// Whether `err` is this engine saying the relation it was asked for does not exist.
+    fn names_a_missing_relation(&self, err: &anyhow::Error) -> bool {
+        names_a_missing_relation(err)
+    }
+
     /// [`Source::query_scalar`] cancelled after `statement_timeout_s` seconds (0 = no limit) with the engine's typed statement-timeout error.
     fn query_scalar_within(
         &mut self,

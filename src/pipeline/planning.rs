@@ -54,14 +54,7 @@ pub(crate) fn plan_batch_export(
         flags.resume,
         params,
     )
-    .map_err(|e| {
-        crate::source::code_a_missing_relation(
-            e,
-            &export.name,
-            export.table.as_deref(),
-            export.query.as_deref(),
-        )
-    })?;
+    .map_err(missing_relation_of(export))?;
     refuse_mssql_datetime_text_in_a_cdc_baseline(
         probe.as_mut().map(|p| &mut **p as &mut dyn Source),
         config,
@@ -1508,5 +1501,19 @@ mod tests {
             verdict_of_orders(&full, dir).is_ok(),
             "a full export reads no cursor"
         );
+    }
+}
+
+/// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
+pub(crate) fn missing_relation_of(
+    export: &crate::config::ExportConfig,
+) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    move |e| {
+        crate::source::code_a_missing_relation(
+            e,
+            &export.name,
+            export.table.as_deref(),
+            export.query.as_deref(),
+        )
     }
 }
