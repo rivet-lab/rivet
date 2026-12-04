@@ -533,19 +533,8 @@ impl PgChangeStream {
                 capturable: r.get::<_, bool>(3),
             })
             .collect();
-        let matches: Vec<_> = match search_path_schema(client, cfg)? {
-            Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
-            None => matches,
-        };
-        let mut resolved: Option<(String, String)> = None;
-        if !matches.is_empty() {
-            let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-            if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
-                log::warn!("pg cdc: {note}");
-            }
-            resolved = Some((elected.schema, elected.table));
-        }
-        Ok(resolved)
+        let on_path = search_path_schema(client, cfg)?;
+        elect(cfg, matches, on_path.as_deref(), say_note)
     }
 
     /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
@@ -848,10 +837,7 @@ impl PgChangeStream {
                 self.exhausted = true;
                 break;
             } else if let Some(why) = self.stop_line(&data) {
-                if !yielded_any {
-                    return Err(crate::source::cdc::checkpoint_identity::truncated(why));
-                }
-                self.pending_truncate_refusal = Some(why);
+                self.pending_truncate_refusal = Some(raise_unless_yielded(why, yielded_any)?);
                 self.exhausted = true;
                 break;
             } else if is_standalone_message(&data) {
@@ -1303,6 +1289,36 @@ pub(crate) fn is_barrier_line(line: &str, nonce: &str) -> bool {
 /// Whether a WAL position lies past a bounded drain's open-time ceiling; an unbounded drain has none.
 fn past_the_bound(lsn: &str, bound: Option<u64>) -> bool {
     tx_disposition(parse_lsn(lsn).unwrap_or(0), 0, bound) == TxDisposition::PastBound
+}
+
+/// The relation routing elects for `cfg` among the catalog's `matches`, narrowed to the schema the search_path sends a bare name to.
+fn elect(
+    cfg: &str,
+    matches: Vec<crate::source::cdc::identity::CatalogMatch>,
+    on_path: Option<&str>,
+    say_note: bool,
+) -> Result<Option<(String, String)>> {
+    let matches: Vec<_> = match on_path {
+        Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
+        None => matches,
+    };
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+    if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
+        log::warn!("pg cdc: {note}");
+    }
+    Ok(Some((elected.schema, elected.table)))
+}
+
+/// A stop met before the batch yielded anything is raised now; after it, `why` is kept for the next fill so the yielded transactions are delivered first.
+fn raise_unless_yielded(why: String, yielded_any: bool) -> Result<String> {
+    if yielded_any {
+        Ok(why)
+    } else {
+        Err(crate::source::cdc::checkpoint_identity::truncated(why))
+    }
 }
 
 /// Refuse a checkpoint that records a captured name as another relation than `opened`; record the relations in one that names none.
@@ -4505,6 +4521,124 @@ mod tests {
         assert!(
             sent(queries)[0]
                 .starts_with("SELECT n.nspname::text, c.relname::text, c.relkind::text"),
+        );
+    }
+
+    fn catalog_match(schema: &str) -> crate::source::cdc::identity::CatalogMatch {
+        crate::source::cdc::identity::CatalogMatch {
+            schema: schema.into(),
+            table: "t".into(),
+            capturable: true,
+            kind: "r".into(),
+        }
+    }
+
+    /// The election keeps the schema the search_path names, and answers nothing when no relation is left.
+    #[test]
+    fn the_election_keeps_the_search_path_schema_and_answers_none_without_a_match() {
+        let both = || vec![catalog_match("public"), catalog_match("app")];
+        assert_eq!(
+            elect("t", both(), Some("app"), false).unwrap(),
+            Some(("app".to_string(), "t".to_string()))
+        );
+        assert_eq!(
+            elect("t", vec![catalog_match("public")], None, false).unwrap(),
+            Some(("public".to_string(), "t".to_string()))
+        );
+        assert_eq!(elect("t", both(), Some("other"), false).unwrap(), None);
+        assert_eq!(elect("t", Vec::new(), None, false).unwrap(), None);
+    }
+
+    /// A stop before anything was yielded is raised by code; after a yield it is kept for the next fill.
+    #[test]
+    fn a_stop_is_raised_unless_the_batch_yielded() {
+        assert_eq!(raise_unless_yielded("why".into(), true).unwrap(), "why");
+        let err = raise_unless_yielded("why".into(), false).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_CDC_TRUNCATED")
+        );
+    }
+
+    /// A TRUNCATE of a captured table and this slot's record of another relation are stops; any other line is not.
+    #[test]
+    fn a_truncate_or_a_contradicting_record_is_a_stop_line() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        let (url, _queries) = recording_server();
+        let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        stream.configured_tables = vec!["public.t".into()];
+        stream.relations = vec![a_relation()];
+        stream.bound = Some(1);
+        let truncate = stream
+            .stop_line("table public.t: TRUNCATE: (no-flags)")
+            .unwrap();
+        assert!(truncate.contains("TRUNCATE"), "{truncate}");
+        let mut other = a_relation();
+        other.oid = 11;
+        let content = format!(
+            "{{\"slot\":\"s\",\"relations\":[{}]}}",
+            serde_json::to_string(&other).unwrap()
+        );
+        let record = format!(
+            "message: transactional: 0 prefix: {}, sz: {} content:{content}",
+            super::super::relation_identity::PREFIX,
+            content.len()
+        );
+        let replaced = stream.stop_line(&record).unwrap();
+        assert!(replaced.contains("relation 11"), "{replaced}");
+        assert_eq!(
+            stream.stop_line("table public.t: INSERT: id[integer]:1"),
+            None
+        );
+    }
+
+    /// The confirmed position is saved with the relations the run opened.
+    #[test]
+    fn the_confirmed_checkpoint_records_the_relations() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.ckpt");
+        let (url, _queries) = recording_server();
+        let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        stream.relations = vec![a_relation()];
+        stream.bound = Some(1);
+        stream.checkpoint = Some(path.clone());
+        stream.record_confirmed("0/5").unwrap();
+        let saved = Position::load(&path).unwrap().unwrap();
+        assert_eq!(saved.json()["lsn"], "0/5");
+        assert_eq!(saved.json()["relations"]["t"]["oid"], 10);
+    }
+
+    /// A catalog that refuses a dotted name is refused as an unresolved table, by the election and by the routing check; any other refusal is not.
+    #[test]
+    fn a_dotted_name_the_catalog_refuses_is_an_unresolved_table() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let code = |sqlstate: &'static str, routing: bool| {
+            let (url, _queries) = answering_server(Answer::Error(sqlstate));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let err = if routing {
+                PgChangeStream::check_configured_tables_are_routable(
+                    &mut client,
+                    &["a.b.c".to_string()],
+                    false,
+                )
+                .unwrap_err()
+            } else {
+                PgChangeStream::elected_relation(&mut client, "a.b.c", false).unwrap_err()
+            };
+            crate::error::code_of(&err).map(|c| c.id)
+        };
+        assert_eq!(
+            code("0A000", false),
+            Some("RIVET_SOURCE_CDC_TABLE_UNRESOLVED")
+        );
+        assert_eq!(
+            code("0A000", true),
+            Some("RIVET_SOURCE_CDC_TABLE_UNRESOLVED")
+        );
+        assert_ne!(
+            code("42P01", false),
+            Some("RIVET_SOURCE_CDC_TABLE_UNRESOLVED")
         );
     }
 
