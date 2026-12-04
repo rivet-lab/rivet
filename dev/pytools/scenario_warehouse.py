@@ -16,12 +16,19 @@ import yaml
 from dev.pytools import scenario_matrix as sm
 from dev.release_oracle import gcp
 from dev.release_oracle.duck import Oracle
-from dev.release_oracle.value_diff import _oracle_against_dest, _rows_against_source, source_attach
+from dev.release_oracle.value_diff import (
+    _oracle_against_dest,
+    _rows_against_source,
+    mongo_document_columns,
+    source_attach,
+    tuple_mismatches,
+)
 
 PREFIX = "scnwh"
 URLS = {
     "postgres": "postgres://rivet:rivet@127.0.0.1:5432/rivet",
     "mysql": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
+    "mssql": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
     "oracle": "oracle://rivet:rivet@localhost:1521/FREEPDB1",
     "mongo": "mongodb://127.0.0.1:27017/rivet?directConnection=true",
 }
@@ -62,13 +69,27 @@ def ch_drop(table: str) -> None:
     ch_request(f"DROP TABLE IF EXISTS {CH_DB}.{table}")
 
 
+def mongo_against_dest(ora, source: str, dest: str) -> tuple[int, list[str]]:
+    """(warehouse rows, differences) of a MongoDB source against its `_id` + `document` load."""
+    rows = ora.db.sql(f"SELECT count(*) FROM {dest}").fetchone()[0]
+    mism, missing = tuple_mismatches(ora, source, mongo_document_columns(ora, source, dest))
+    diffs = [f"{mism} row(s) differ"] if mism else []
+    return rows, diffs + ([f"source columns absent at warehouse: {missing}"] if missing else [])
+
+
 def grade_clickhouse(engine: str, url: str, table: str, work: Path) -> tuple[int, list[str]]:
     """Source against the ClickHouse table, both read by DuckDB in one session."""
     pq = work / "ch_read.parquet"
     ch_parquet(table, pq)
+    if engine == "oracle":
+        with Oracle() as ora:
+            ora.db.sql(f"CREATE TABLE ch_dst AS SELECT * FROM read_parquet('{pq}')")
+            return _oracle_against_dest(ora, url, table, "ch_dst")
     attach, prefix = source_attach(engine, url)
     with Oracle(**attach) as ora:
         ora.db.sql(f"CREATE TABLE ch_dst AS SELECT * FROM read_parquet('{pq}')")
+        if engine == "mongo":
+            return mongo_against_dest(ora, f"{prefix}.{table}", "ch_dst")
         return _rows_against_source(ora, engine, prefix, table, "ch_dst")
 
 
@@ -186,6 +207,8 @@ def grade_bigquery(engine: str, url: str, dataset: str, table: str) -> tuple[int
             return _oracle_against_dest(ora, url, table, bq_relation(ora, dataset, table))
     attach, prefix = source_attach(engine, url)
     with Oracle(bigquery=True, bq_dataset=dataset, **attach) as ora:
+        if engine == "mongo":
+            return mongo_against_dest(ora, f"{prefix}.{table}", bq_relation(ora, dataset, table))
         return _rows_against_source(ora, engine, prefix, table, bq_relation(ora, dataset, table))
 
 

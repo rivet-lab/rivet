@@ -391,6 +391,28 @@ class OracleSource(Source):
         self.con.close()
 
 
+class MssqlSource(Source):
+    """The second client for a SQL Server source: DuckDB's mssql extension, with T-SQL run on the server."""
+
+    add_column_sql = "ALTER TABLE {t} ADD extra_col integer DEFAULT 7"
+
+    def __init__(self, engine: str, url: str):
+        """Attach the SQL Server database to a writable DuckDB session."""
+        import duckdb
+        self.engine, self.con = engine, duckdb.connect()
+        self.con.execute("INSTALL mssql FROM community; LOAD mssql;")
+        self.con.execute(f"ATTACH {sql_literal('mssql://' + url.split('://', 1)[1])} AS src (TYPE mssql)")
+
+    def create(self, sit: str, table: str) -> None:
+        """Copy the stand's users table without its identity id, then add the primary key."""
+        self.execute([f"SELECT CAST(id AS BIGINT) AS id, name, email, age, balance, is_active, bio, created_at, updated_at INTO {table} FROM users", f"ALTER TABLE {table} ALTER COLUMN id BIGINT NOT NULL", f"ALTER TABLE {table} ADD CONSTRAINT pk_{table} PRIMARY KEY (id)"])
+
+    def execute(self, statements: list[str]) -> None:
+        """Run T-SQL statements on the SQL Server source."""
+        for s in statements:
+            self.con.execute(f"SELECT mssql_exec('src', {sql_literal(s)})").fetchall()
+
+
 class MongoSource(Source):
     """MongoDB read by pymongo; the delivered JSON documents are unpacked into the same columns."""
 
@@ -465,7 +487,7 @@ class MongoSource(Source):
         self.con.close()
 
 
-SOURCES = {"postgres": Source, "mysql": Source, "oracle": OracleSource, "mongo": MongoSource}
+SOURCES = {"postgres": Source, "mysql": Source, "mssql": MssqlSource, "oracle": OracleSource, "mongo": MongoSource}
 
 
 def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
