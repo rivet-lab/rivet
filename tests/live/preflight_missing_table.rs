@@ -47,3 +47,73 @@ fn oracle_check_rejects_missing_table() {
     require_alive(LiveService::Oracle);
     check_rejects_missing_table(Rig::oracle_batch("probe"));
 }
+
+/// A keyset (`chunk_by_key`) or auto-keyed chunked export over a table the engine does not hold: `check` and `run` both refuse as `RIVET_SOURCE_TABLE_NOT_FOUND`.
+fn keyed_export_on_a_missing_table(base: Rig, key_line: Option<&str>) {
+    let absent = unique_name("kmt_absent");
+    let mut rig = base.export_named(&absent).mode("chunked");
+    if let Some(line) = key_line {
+        rig = rig.export_line(line);
+    }
+    let rig = rig.with_format("csv");
+    let said = rig.run_after(&["check"], &[], Pairing::SameRefusal);
+    let want = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+    assert_refused(&said.preflight, want);
+    assert_refused(&said.run, want);
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn pg_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Postgres);
+    keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn mysql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mysql);
+    keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn mssql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mssql);
+    keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn oracle_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Oracle);
+    keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn pg_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Postgres);
+    keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn mysql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mysql);
+    keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn mssql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mssql);
+    keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn oracle_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Oracle);
+    keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), None);
+}

@@ -484,6 +484,7 @@ fn introspect_table(
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
     let mut introspection = src.introspect_for_chunking(tbl)?;
+    confirm_relation_exists(src, source_type, tbl, &introspection)?;
     confirm_one_chunk_estimate(src, source_type, tbl, export, &mut introspection)?;
     let composite = export
         .chunk_by_key
@@ -509,6 +510,23 @@ fn introspect_table(
         )?;
     }
     Ok(introspection)
+}
+
+/// Asks the engine to read one row of `tbl` when its catalog probe found nothing, so a relation that is absent ends as the engine's own missing-relation error rather than as an unusable key.
+fn confirm_relation_exists(
+    src: &mut dyn crate::source::Source,
+    source_type: crate::config::SourceType,
+    tbl: &str,
+    introspection: &crate::source::TableIntrospection,
+) -> Result<()> {
+    if introspection.single_int_pk.is_some()
+        || !introspection.keyset_keys.is_empty()
+        || !introspection.int_columns.is_empty()
+    {
+        return Ok(());
+    }
+    src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1))?;
+    Ok(())
 }
 
 /// The shape knobs that pin `mode: chunked` to range windows whatever the table's size.
