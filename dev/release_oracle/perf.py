@@ -257,7 +257,7 @@ def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample
     shown = (f"wall {cur.wall:.2f}/{prev.wall:.2f}s cpu {cur.cpu:.2f}/{prev.cpu:.2f}s "
              f"rss {cur.rss // MIB}/{prev.rss // MIB}MB{' ' + harm if harm else ''}")
     if worse:
-        led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: {'; '.join(worse)}", shown)
+        led.failed_findings(engine, "-", SCEN, path, f"perf[{engine}/{path}]", worse, shown)
     else:
         led.passed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: this/prev {shown}", shown)
 
@@ -469,7 +469,7 @@ def _load(led: Ledger, prev: Path, root: Path) -> None:
             worse.append(f"wall {cs.wall:.2f}s > {ps.wall:.2f}s×{wt}+5")
         shown = f"wall {cs.wall:.2f}/{ps.wall:.2f}s cpu {cs.cpu:.2f}/{ps.cpu:.2f}s rss {cs.rss // MIB}/{ps.rss // MIB}MB"
         if worse:
-            led.failed("bigquery", "-", SCEN, step, f"perf[bigquery/{step}]: {'; '.join(worse)}", shown)
+            led.failed_findings("bigquery", "-", SCEN, step, f"perf[bigquery/{step}]", worse, shown)
         else:
             led.passed("bigquery", "-", SCEN, step, f"perf[bigquery/{step}]: this/prev {shown}", shown)
 
@@ -688,7 +688,7 @@ def _conns(led: Ledger, prev: Path) -> None:
         worse = conns_verdict(engine, p, c)
         shown = f"connections this/prev {c}/{p}, ceiling {CONN_CEILING[engine]}"
         if worse:
-            led.failed(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: {'; '.join(worse)}", shown)
+            led.failed_findings(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]", worse, shown)
         else:
             led.passed(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: {shown}", shown)
 
@@ -750,7 +750,7 @@ def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
                                  f"{c} connections > {p} for the previous release" if c > p else "") if w]
             shown = f"connections this/prev {c}/{p}, ceiling {ceiling}"
             if worse:
-                led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {'; '.join(worse)}", shown)
+                led.failed_findings(engine, "-", SCEN, label, f"perf[{engine}/{label}]", worse, shown)
             else:
                 led.passed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {shown}", shown)
 
@@ -982,7 +982,7 @@ def _ch_load(led: Ledger, prev: Path, root: Path) -> None:
             worse.append(f"wall {cs.wall:.2f}s > {ps.wall:.2f}s×{wt}+5")
         shown = f"wall {cs.wall:.2f}/{ps.wall:.2f}s cpu {cs.cpu:.2f}/{ps.cpu:.2f}s rss {cs.rss // MIB}/{ps.rss // MIB}MB"
         if worse:
-            led.failed("clickhouse", "-", SCEN, step, f"perf[clickhouse/{step}]: {'; '.join(worse)}", shown)
+            led.failed_findings("clickhouse", "-", SCEN, step, f"perf[clickhouse/{step}]", worse, shown)
         else:
             led.passed("clickhouse", "-", SCEN, step, f"perf[clickhouse/{step}]: this/prev {shown}", shown)
 
