@@ -1765,91 +1765,86 @@ fn domain_map(
 /// The first object id a user creates: every catalog type below it is built in, in `pg_catalog` or in `information_schema`.
 const FIRST_USER_OID: u32 = 16384;
 
-/// The lowest array type object id the session open reads from `pg_catalog`: every one when a user type takes the name of a built-in one, else the user-defined ones only.
-fn array_scan_floor(builtin_names_taken: bool) -> u32 {
-    if builtin_names_taken {
-        0
-    } else {
-        FIRST_USER_OID
-    }
+/// One row of the session open's single `pg_type` read: what the open decides about one type, with whether a user type bears a built-in name repeated on every row.
+struct OpenTypeRow {
+    taken: bool,
+    domain: Option<(String, String)>,
+    array: Option<(u32, String, String)>,
+    listed: bool,
+    schema_array: bool,
 }
 
-/// Whether a user-defined type bears the name of a built-in `pg_catalog` type, so a built-in array label may print schema-qualified.
-fn builtin_names_taken(client: &mut Client) -> Result<bool> {
-    Ok(seeded!(
-        "pg-cdc-builtin-name-taken-not-read-at-open",
-        false,
-        client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_type u JOIN pg_type b ON b.typname = u.typname \
-                                 WHERE u.oid >= $1 AND b.oid < $1 AND b.typnamespace = 'pg_catalog'::regnamespace)",
-                &[&FIRST_USER_OID],
-            )?
-            .get(0)
-    ))
+/// The domains, the arrays the open decides and whether a user type bears a built-in name, as `domain_map` takes them, from the rows of the open's single read.
+fn open_types(rows: impl IntoIterator<Item = OpenTypeRow>) -> (Domains, bool) {
+    let mut taken = false;
+    let mut domains = Vec::new();
+    let mut listed = Vec::new();
+    let mut schema = Vec::new();
+    for row in rows {
+        taken = row.taken;
+        domains.extend(row.domain);
+        if let Some(array) = row.array {
+            if row.listed {
+                listed.push(array.clone());
+            }
+            if row.schema_array {
+                schema.push(array);
+            }
+        }
+    }
+    let listed: Vec<(u32, String, String)> =
+        seeded!("pg-cdc-array-map-decided-at-read-time", Vec::new(), listed);
+    let schema: Vec<(u32, String, String)> = seeded!(
+        "pg-cdc-built-in-schema-arrays-not-read-at-open",
+        Vec::new(),
+        schema
+    );
+    (domain_map(domains, listed.into_iter().chain(schema)), taken)
 }
+
+/// The session open's one `pg_type` scan: every domain, every user-defined array type and the arrays of the other built-in schemas, plus every `pg_catalog` array when a user type bears a built-in name.
+const OPEN_TYPES_SQL: &str = "\
+    WITH t AS MATERIALIZED ( \
+        SELECT oid, typname, typnamespace, typtype, typcategory, typelem, typbasetype FROM pg_type), \
+    k AS (SELECT $2::bool AND EXISTS ( \
+            SELECT 1 FROM t u JOIN t b ON b.typname = u.typname \
+             WHERE u.oid >= $1::oid AND b.oid < $1::oid AND b.typnamespace = 'pg_catalog'::regnamespace) AS taken) \
+    SELECT k.taken, r.label, r.base, r.oid, r.elem_typtype, r.listed, r.schema_array \
+      FROM k LEFT JOIN LATERAL ( \
+        SELECT format_type(a.oid, NULL) AS label, \
+               CASE WHEN a.typtype = 'd' THEN format_type(a.typbasetype, NULL) END AS base, \
+               a.oid, e.typtype::text AS elem_typtype, \
+               (a.typcategory = 'A' AND a.typelem <> 0 \
+                AND a.oid >= CASE WHEN $3::bool OR k.taken THEN 0::oid ELSE $1::oid END) AS listed, \
+               (a.typtype <> 'd' AND a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $1::oid \
+                AND a.typnamespace <> 'pg_catalog'::regnamespace) AS schema_array \
+          FROM t a LEFT JOIN t e ON e.oid = a.typelem \
+         WHERE a.typtype = 'd' \
+            OR (a.typcategory = 'A' AND a.typelem <> 0 \
+                AND (a.oid >= CASE WHEN $3::bool OR k.taken THEN 0::oid ELSE $1::oid END \
+                     OR a.typnamespace <> 'pg_catalog'::regnamespace))) r ON true";
 
 /// The catalog's domains and the array types the open decides, as `domain_map` takes them, and whether that is every array type.
 fn load_domains(client: &mut Client) -> Result<(Domains, bool)> {
-    let rows = client.query(
-        "SELECT format_type(a.oid, NULL), \
-                CASE WHEN a.typtype = 'd' THEN format_type(a.typbasetype, NULL) END, \
-                CASE WHEN a.typtype <> 'd' THEN a.oid END, \
-                (SELECT e.typtype::text FROM pg_type e WHERE e.oid = a.typelem) \
-           FROM pg_type a \
-          WHERE a.typtype = 'd' \
-             OR (a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $1 \
-                 AND a.typnamespace <> 'pg_catalog'::regnamespace)",
-        &[&FIRST_USER_OID],
-    )?;
-    let domains: Vec<(String, String)> = rows
-        .iter()
-        .filter_map(|r| Some((r.get(0), r.get::<_, Option<String>>(1)?)))
-        .collect();
-    let schema_arrays: Vec<(u32, String, String)> = seeded!(
-        "pg-cdc-built-in-schema-arrays-not-read-at-open",
-        Vec::new(),
-        rows.iter()
-            .filter_map(|r| Some((
-                r.get::<_, Option<u32>>(2)?,
-                r.get(0),
-                r.get::<_, Option<String>>(3)?
-            )))
-            .collect()
-    );
-    let taken = builtin_names_taken(client)?;
-    let floor = array_scan_floor(taken);
-    let arrays: Vec<(u32, String, String)> = seeded!(
-        "pg-cdc-session-reads-whole-type-catalog",
-        client
-            .query(
-                "SELECT a.oid, format_type(a.oid, NULL), e.typtype::text \
-                   FROM pg_type a JOIN pg_type e ON e.oid = a.typelem \
-                  WHERE a.typcategory = 'A' AND a.typelem <> 0",
-                &[],
-            )?
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect(),
-        seeded!(
-            "pg-cdc-array-map-decided-at-read-time",
-            Vec::new(),
-            client
-                .query(
-                    "SELECT a.oid, format_type(a.oid, NULL), e.typtype::text \
-                       FROM pg_type a JOIN pg_type e ON e.oid = a.typelem \
-                      WHERE a.typcategory = 'A' AND a.typelem <> 0 AND a.oid >= $1",
-                    &[&floor],
-                )?
-                .iter()
-                .map(|r| (r.get(0), r.get(1), r.get(2)))
-                .collect()
-        )
-    );
-    Ok((
-        domain_map(domains, arrays.into_iter().chain(schema_arrays)),
-        taken,
-    ))
+    let name_read = seeded!("pg-cdc-builtin-name-taken-not-read-at-open", false, true);
+    let whole = seeded!("pg-cdc-session-reads-whole-type-catalog", true, false);
+    for _ in 0..seeded!("pg-cdc-open-reads-type-catalog-per-decision", 2, 0) {
+        client.query(OPEN_TYPES_SQL, &[&FIRST_USER_OID, &name_read, &whole])?;
+    }
+    let rows = client.query(OPEN_TYPES_SQL, &[&FIRST_USER_OID, &name_read, &whole])?;
+    Ok(open_types(rows.iter().map(|r| {
+        let label: Option<String> = r.get(1);
+        let base: Option<String> = r.get(2);
+        let oid: Option<u32> = r.get(3);
+        let elem: Option<String> = r.get(4);
+        OpenTypeRow {
+            taken: r.get(0),
+            domain: label.clone().zip(base),
+            array: oid.zip(label).zip(elem).map(|((o, l), e)| (o, l, e)),
+            listed: r.get::<_, Option<bool>>(5).unwrap_or(false),
+            schema_array: r.get::<_, Option<bool>>(6).unwrap_or(false),
+        }
+    })))
 }
 
 /// Whether a printed array label can name a built-in `pg_catalog` type: unqualified, or qualified by `pg_catalog`; a label of another schema is decided at the session open and never asked.
@@ -2780,7 +2775,8 @@ mod tests {
 
     const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
     const SLOT: &str = "rivet_cdc_test";
-    const SESSION_OPEN_TUPLE_CEILING: i64 = 2_000;
+    const SESSION_OPEN_TUPLE_CEILING: i64 = 1_000;
+    const TAKEN_SESSION_OPEN_TUPLE_CEILING: i64 = 1_500;
     const LABEL_LOOKUP_TRANSACTION_CEILING: i64 = 60;
 
     #[test]
@@ -3099,11 +3095,65 @@ mod tests {
         }
     }
 
-    /// The session open reads every array type when a user type takes a built-in name, and only the user-defined ones otherwise.
+    fn open_row(taken: bool) -> OpenTypeRow {
+        OpenTypeRow {
+            taken,
+            domain: None,
+            array: None,
+            listed: false,
+            schema_array: false,
+        }
+    }
+
+    /// The open's rows become one map: a domain at its base, a listed or a built-in-schema server-text array at `text`, a mapped array and an unlisted row not at all, and `taken` as the rows carry it.
     #[test]
-    fn the_open_reads_every_array_type_only_when_a_user_type_takes_a_built_in_name() {
-        assert_eq!(array_scan_floor(true), 0);
-        assert_eq!(array_scan_floor(false), FIRST_USER_OID);
+    fn the_open_rows_decide_the_domain_map_and_the_taken_flag() {
+        use postgres::types::Type;
+        let domain = OpenTypeRow {
+            domain: Some(("money_d".to_string(), "numeric".to_string())),
+            ..open_row(true)
+        };
+        let listed = OpenTypeRow {
+            array: Some((900_001, "pair[]".to_string(), "c".to_string())),
+            listed: true,
+            ..open_row(true)
+        };
+        let schema = OpenTypeRow {
+            array: Some((
+                900_002,
+                "information_schema.ids[]".to_string(),
+                "d".to_string(),
+            )),
+            schema_array: true,
+            ..open_row(true)
+        };
+        let mapped = OpenTypeRow {
+            array: Some((
+                Type::INT4_ARRAY.oid(),
+                "integer[]".to_string(),
+                "b".to_string(),
+            )),
+            listed: true,
+            ..open_row(true)
+        };
+        let unlisted = OpenTypeRow {
+            array: Some((900_003, "other[]".to_string(), "c".to_string())),
+            ..open_row(true)
+        };
+        let (map, taken) = open_types([domain, listed, schema, mapped, unlisted]);
+        let mut got: Vec<_> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("information_schema.ids[]", "text"),
+                ("money_d", "numeric"),
+                ("pair[]", "text"),
+            ]
+        );
+        assert!(taken);
+        assert!(!open_types([open_row(false)]).1);
+        assert!(open_types([open_row(false)]).0.is_empty());
     }
 
     /// A line whose array type label is in the domain map decodes as text and keeps the server's literal whole.
@@ -4142,12 +4192,10 @@ mod tests {
         assert_eq!(slot_plugin_on(&mut c, &slot).unwrap(), None);
     }
 
-    /// Live: a session whose captured table holds no array reads no array catalog; the pg_type tuples one open reads stay under the cost of the array scan alone, counted once every other backend of the database has exited and flushed its statistics.
-    #[test]
-    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog() {
+    /// One scratch database with `setup_sql` applied: the pg_type tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics.
+    fn session_open_pg_type_tuples(tag: &str, setup_sql: &str) -> i64 {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_scan_{}", std::process::id());
+        let db = format!("rivet_pgd_scan_{tag}_{}", std::process::id());
         let slot = format!("{db}_slot");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
@@ -4158,7 +4206,9 @@ mod tests {
         let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
         let mut setup = Client::connect(&conn, NoTls).unwrap();
         setup
-            .batch_execute("CREATE TABLE public.t (id INT PRIMARY KEY, v TEXT)")
+            .batch_execute(&format!(
+                "CREATE TABLE public.t (id INT PRIMARY KEY, v TEXT); {setup_sql}"
+            ))
             .unwrap();
         drop(setup);
         let mut monitor = Client::connect(&conn, NoTls).unwrap();
@@ -4218,11 +4268,30 @@ mod tests {
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
-        let delta = after - before;
+        after - before
+    }
+
+    /// Live: a session whose captured table holds no array reads no array catalog; the pg_type tuples one open reads stay under the cost of the array scan alone.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog() {
+        let delta = session_open_pg_type_tuples("plain", "");
         eprintln!("session open read {delta} pg_type tuples");
         assert!(
             delta < SESSION_OPEN_TUPLE_CEILING,
             "one session open read {delta} pg_type tuples, over {SESSION_OPEN_TUPLE_CEILING}: it read the type catalog wholesale"
+        );
+    }
+
+    /// Live: a session that must read every array type, because a user type takes a built-in name, still reads the type catalog once, not once per decision.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_session_that_reads_every_array_type_reads_the_type_catalog_once() {
+        let delta = session_open_pg_type_tuples("taken", "CREATE DOMAIN public.inet AS text;");
+        eprintln!("session open with a built-in name taken read {delta} pg_type tuples");
+        assert!(
+            delta < TAKEN_SESSION_OPEN_TUPLE_CEILING,
+            "one session open read {delta} pg_type tuples, over {TAKEN_SESSION_OPEN_TUPLE_CEILING}: it read the type catalog more than once"
         );
     }
 
