@@ -131,7 +131,7 @@ Each step is one PR, with the defect RED on `main` first.
 
 ## Owner decisions (2026-12-04)
 
-Decisions 1 to 6 were taken as recommended. Decision 7 was taken later the same day.
+Decisions 1 to 6 were taken as recommended. Decisions 7 and 8 were taken later the same day.
 
 | # | Question | Decision |
 |---|---|---|
@@ -142,6 +142,7 @@ Decisions 1 to 6 were taken as recommended. Decision 7 was taken later the same 
 | 5 | A run killed after its first part: `validate --depth full` exits 0 as `legacy_run`. | **Refuse** when the state records the run (`Partial`): the parts are not a dataset. A prefix the state knows nothing about stays `legacy_run`, exit 0. The refusal names the run and the command that finishes it (R4), for example `the run '<run_id>' stopped after 1 part; run \`rivet run -c <cfg> --export <name>\` again (with --resume when the export keeps a checkpoint)`. `validate` itself never re-runs: it writes nothing. Behaviour change for `validate`, with a `changelog.d` fragment. |
 | 6 | `Foreign` for a manifest of another export or window: no code exists (found while coding D4 step 1). | **Add `RIVET_DEST_PREFIX_FOREIGN_EXPORT`** (refusal, exit 5) in step 2, when a caller first emits it, with its `errors.md` row and a refusal cell. |
 | 7 | MongoDB `full` with `resume: true` and `page_size`: the plan (`continued_key`, `src/plan/build.rs:396`) and the load treat it as a delta; this ADR and #1347 called it a snapshot. | **Class C (cursor): a delta.** A clean rerun reads past the stored `_id` and delivers only the new documents, as `tests/live/live_mongo.rs:364` already pins; re-reading the whole collection is what `resume: true` exists to avoid. `ModeClass::of` derives it from the plan, so every reader agrees, and a manifest of such a run must not claim to hold the whole collection. |
+| 8 | A plain run of a class C export (no `--resume`): does it check the prefix before the cursor advances? (#1359, #1362) | **Yes, by the last run's parts only.** One HEAD per part the current `manifest.json` names (a `stat` on local, nothing on stdout), never a listing of the prefix, so the cost does not grow with the export's history. A missing part is `CompleteGone`: refuse `DEST_COMMITTED_PART_GONE` with the part and its range, and print the re-extraction remedy. The PR states the added reads per destination kind. |
 
 ---
 
