@@ -142,11 +142,21 @@ impl FanIn {
 pub(crate) fn settle_units(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    mut errors: Vec<(String, anyhow::Error)>,
+    errors: Vec<(String, anyhow::Error)>,
     on_err: impl FnOnce(&[String]) -> anyhow::Error,
 ) -> Result<()> {
     if errors.is_empty() {
         mark_validated(plan, summary);
+    }
+    unit_result(errors, on_err)
+}
+
+/// `Ok` without a failure, else every failure in label order through [`unit_failures`].
+pub(crate) fn unit_result(
+    mut errors: Vec<(String, anyhow::Error)>,
+    on_err: impl FnOnce(&[String]) -> anyhow::Error,
+) -> Result<()> {
+    if errors.is_empty() {
         return Ok(());
     }
     errors.sort_by(|a, b| a.0.cmp(&b.0));

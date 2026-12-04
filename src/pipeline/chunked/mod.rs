@@ -483,6 +483,29 @@ pub(super) fn chunk_failures(export: &str, runner: &str, lines: &[String]) -> an
     )
 }
 
+/// Unit failures by label, as a runner collects them.
+type UnitFailures = Vec<(String, anyhow::Error)>;
+
+/// Settle chunk run `run_id`: its pending count, its tasks, and `failures` without those a re-claim in the run made good.
+pub(super) fn settle_after_reclaims(
+    state: &StateStore,
+    run_id: &str,
+    planned: usize,
+    failures: UnitFailures,
+) -> Result<(i64, Vec<crate::state::ChunkTaskInfo>, UnitFailures)> {
+    let (pending, tasks) = state.settle_chunk_run(run_id, planned)?;
+    let failures = without_completed_chunks(failures, &tasks);
+    Ok((pending, tasks, failures))
+}
+
+/// The part kind of a chunked runner's unit.
+pub(super) fn chunk_part_kind(_: usize, unit: super::commit::UnitId) -> super::commit::PartKind {
+    match unit {
+        super::commit::UnitId::Chunk(chunk_index) => super::commit::PartKind::Chunk { chunk_index },
+        other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
+    }
+}
+
 /// `failures` without those of a chunk the settled `tasks` show completed: a failed attempt a re-claim in the same run made good.
 pub(super) fn without_completed_chunks(
     failures: Vec<(String, anyhow::Error)>,
@@ -1597,7 +1620,10 @@ mod incomplete_run_tests {
             ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
             ("chunk 0 state".to_string(), anyhow::anyhow!("state down")),
             ("chunk 1".to_string(), anyhow::anyhow!("still failed")),
-            ("chunk 10".to_string(), anyhow::anyhow!("never claimed again")),
+            (
+                "chunk 10".to_string(),
+                anyhow::anyhow!("never claimed again"),
+            ),
         ];
         let tasks = [
             task(0, "completed", None),
