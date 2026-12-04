@@ -16,7 +16,7 @@ import yaml
 from dev.pytools import scenario_matrix as sm
 from dev.release_oracle import gcp
 from dev.release_oracle.duck import Oracle
-from dev.release_oracle.value_diff import _rows_against_source, compare_to_bigquery, source_attach
+from dev.release_oracle.value_diff import _oracle_against_dest, _rows_against_source, source_attach
 
 PREFIX = "scnwh"
 URLS = {
@@ -172,12 +172,29 @@ def run_cell(engine: str, warehouse: str, cell: str, binary: str, root: Path, pr
     return rec
 
 
+def bq_relation(ora, dataset: str, table: str) -> str:
+    """The BigQuery table or view read through the query path (the storage API refuses views, and the catalog lists both as tables)."""
+    project = os.environ["BQ_ORACLE_PROJECT"]
+    sql = f"SELECT * FROM `{project}.{dataset}.{table}`".replace("'", "''")
+    return f"(SELECT * FROM bigquery_query('bq', '{sql}'))"
+
+
+def grade_bigquery(engine: str, url: str, dataset: str, table: str) -> tuple[int, list[str]]:
+    """(warehouse rows, differences) of the source table against its BigQuery load, read by DuckDB on both sides."""
+    if engine == "oracle":
+        with Oracle(bigquery=True, bq_dataset=dataset) as ora:
+            return _oracle_against_dest(ora, url, table, bq_relation(ora, dataset, table))
+    attach, prefix = source_attach(engine, url)
+    with Oracle(bigquery=True, bq_dataset=dataset, **attach) as ora:
+        return _rows_against_source(ora, engine, prefix, table, bq_relation(ora, dataset, table))
+
+
 def grade(engine: str, warehouse: str, table: str, url: str, work: Path, dataset: str) -> dict:
     """One grade of the warehouse table against the source row by row."""
     if warehouse == "clickhouse":
         rows, diffs = grade_clickhouse(engine, url, table, work)
     else:
-        rows, diffs = compare_to_bigquery(engine, url, dataset, table)
+        rows, diffs = grade_bigquery(engine, url, dataset, table)
     return {"rows": rows, "diffs": diffs}
 
 
