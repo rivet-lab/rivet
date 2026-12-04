@@ -189,16 +189,16 @@ impl PrefixVerdict {
 }
 
 impl Refusal {
-    /// The error code each refusal carries; `ForeignExport` has none until its first caller adds `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (ADR-0041 owner decision 6).
-    pub fn code(self) -> Option<Code> {
+    /// The error code each refusal carries.
+    pub fn code(self) -> Code {
         use crate::error::codes;
         match self {
-            Refusal::NoCheckpoint => Some(codes::CLI_OPTION_UNSUPPORTED),
-            Refusal::AlreadyComplete => Some(codes::DEST_ALREADY_COMPLETE),
-            Refusal::PartsGone | Refusal::DeliveryLost => Some(codes::DEST_COMMITTED_PART_GONE),
-            Refusal::ForeignMode => Some(codes::DEST_PREFIX_MODE_MISMATCH),
-            Refusal::ForeignExport => None,
-            Refusal::Unreadable => Some(codes::DEST_PREFIX_UNLISTABLE),
+            Refusal::NoCheckpoint => codes::CLI_OPTION_UNSUPPORTED,
+            Refusal::AlreadyComplete => codes::DEST_ALREADY_COMPLETE,
+            Refusal::PartsGone | Refusal::DeliveryLost => codes::DEST_COMMITTED_PART_GONE,
+            Refusal::ForeignMode => codes::DEST_PREFIX_MODE_MISMATCH,
+            Refusal::ForeignExport => codes::DEST_PREFIX_FOREIGN_EXPORT,
+            Refusal::Unreadable => codes::DEST_PREFIX_UNLISTABLE,
         }
     }
 }
@@ -792,34 +792,16 @@ mod tests {
         }
     }
 
-    /// Every refusal carries an existing code, except ForeignExport until its code lands (owner decision 6).
+    /// Every refusal carries its code.
     #[test]
-    fn each_refusal_carries_its_existing_code() {
-        let id = |r: Refusal| r.code().map(|c| c.id);
-        assert_eq!(
-            id(Refusal::NoCheckpoint),
-            Some("RIVET_CLI_OPTION_UNSUPPORTED")
-        );
-        assert_eq!(
-            id(Refusal::AlreadyComplete),
-            Some("RIVET_DEST_ALREADY_COMPLETE")
-        );
-        assert_eq!(
-            id(Refusal::PartsGone),
-            Some("RIVET_DEST_COMMITTED_PART_GONE")
-        );
-        assert_eq!(
-            id(Refusal::DeliveryLost),
-            Some("RIVET_DEST_COMMITTED_PART_GONE")
-        );
-        assert_eq!(
-            id(Refusal::ForeignMode),
-            Some("RIVET_DEST_PREFIX_MODE_MISMATCH")
-        );
-        assert_eq!(id(Refusal::ForeignExport), None);
-        assert_eq!(
-            id(Refusal::Unreadable),
-            Some("RIVET_DEST_PREFIX_UNLISTABLE")
-        );
+    fn each_refusal_carries_its_code() {
+        let id = |r: Refusal| r.code().id;
+        assert_eq!(id(Refusal::NoCheckpoint), "RIVET_CLI_OPTION_UNSUPPORTED");
+        assert_eq!(id(Refusal::AlreadyComplete), "RIVET_DEST_ALREADY_COMPLETE");
+        assert_eq!(id(Refusal::PartsGone), "RIVET_DEST_COMMITTED_PART_GONE");
+        assert_eq!(id(Refusal::DeliveryLost), "RIVET_DEST_COMMITTED_PART_GONE");
+        assert_eq!(id(Refusal::ForeignMode), "RIVET_DEST_PREFIX_MODE_MISMATCH");
+        assert_eq!(id(Refusal::ForeignExport), "RIVET_DEST_PREFIX_FOREIGN_EXPORT");
+        assert_eq!(id(Refusal::Unreadable), "RIVET_DEST_PREFIX_UNLISTABLE");
     }
 }

@@ -5271,3 +5271,264 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
 }
+
+// ADR-0041 step 2: `--resume` over a finished prefix follows the prefix verdict
+
+const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
+const FOREIGN_EXPORT: Refused = Refused::by_code("RIVET_DEST_PREFIX_FOREIGN_EXPORT", 5);
+
+/// The source ids read by the engine's client and every id DuckDB reads under `out`, both sorted with multiplicity.
+fn source_and_delivered(engine: SqlEngine, table: &str, out: &std::path::Path) -> (Vec<i64>, Vec<i64>) {
+    let source: Vec<i64> = engine.id_v_pairs(table).into_iter().map(|(id, _)| id).collect();
+    let mut delivered = duckdb_dir_parquet_ids(out);
+    delivered.sort_unstable();
+    (source, delivered)
+}
+
+/// An incremental rig and a `keyset_incremental` rig over `table`.
+fn cursor_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
+    let keyset = ["chunk_by_key: id", "chunk_size: 10", "chunk_checkpoint: true", "keyset_incremental: true"];
+    [
+        engine.rig(table).mode("incremental").export_line("cursor_column: id"),
+        keyset.iter().fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+    ]
+}
+
+/// A range-chunked and a keyset rig over `table`, both checkpointed, and a `mode: full` rig.
+fn finished_rigs(engine: SqlEngine, table: &str) -> [Rig; 3] {
+    let keyset = ["chunk_by_key: id", "chunk_size: 10", "chunk_checkpoint: true"];
+    [
+        range_checkpoint_rig(engine, table),
+        keyset.iter().fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+        engine.rig(table),
+    ]
+}
+
+/// The first part the prefix's current `manifest.json` names.
+fn a_declared_part(out: &std::path::Path) -> String {
+    let m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).expect("a manifest")).unwrap();
+    m["parts"][0]["path"].as_str().expect("fixture: a declared part").to_string()
+}
+
+/// Class C x Complete is Delta: `apply --resume` and `run --resume` over a finished cursor export deliver the rows appended since (#1342 A).
+fn resume_cursor_delivers_the_delta(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_vdelta", ROWS);
+        let rig = cursor_rigs(engine, &table).into_iter().nth(i).unwrap();
+        rig.run_ok();
+        let mut high = ROWS;
+        for entry in ["apply", "run"] {
+            insert_ids(engine, &table, high + 1..=high + 5);
+            high += 5;
+            let out = match entry {
+                "apply" => rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+                _ => rig.run_args(&["--resume"]),
+            };
+            assert!(out.status.success(), "{entry} --resume: {}", text(&out));
+            let (source, delivered) = source_and_delivered(engine, &table, &rig.out_dir());
+            assert_eq!(delivered, source, "rig {i}, {entry} --resume: the destination holds the source");
+        }
+    }
+}
+
+/// Class S and P x CompleteGone: a finished export whose manifest lost a part is refused under `apply --resume` and `run --resume`, naming the part, and the printed remedy delivers the source (#1342 B).
+fn resume_refuses_a_gone_part(mut rig: Rig) {
+    rig.run_ok();
+    let intact = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(intact.status.success(), "an intact finished export is skipped: {}", text(&intact));
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the part");
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert_refused(&applied, PART_GONE);
+    assert!(text(&applied).contains(&part), "the refusal names '{part}': {}", text(&applied));
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new("Run `rivet state reset -c <config> --export", Then::DeliversTheSource, move |r| {
+                let reset = r.cli(&["state", "reset", "--export", &export]);
+                assert!(reset.status.success(), "{}", text(&reset));
+            })
+            .rerun_as(&["run"]),
+            Remedy::wrong("resets the export's state and keeps `--resume`", Then::Refuses(PART_GONE), move |r| {
+                r.cli(&["state", "reset", "--export", &kept]);
+            }),
+        ],
+    );
+}
+
+/// Class C x CompleteGone: a part the last run delivered and the current manifest names is gone, so `--resume` is refused naming the run's cursor range (#1359, #1364; owner decision 2).
+fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vlast", ROWS);
+    let rig = engine.rig(&table).mode("incremental").export_line("cursor_column: id");
+    rig.run_ok();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    for argv in [&["--resume"][..], &["--resume", "--force"][..]] {
+        let out = rig.run_args(argv);
+        assert_refused(&out, PART_GONE);
+        let said = text(&out);
+        assert!(said.contains(&part) && said.contains("cursor"), "{argv:?}: names the part and its range: {said}");
+    }
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert_refused(&applied, PART_GONE);
+}
+
+/// Foreign export: `--resume` over a prefix holding another export's manifest is refused by its own code (owner decision 6).
+fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
+    owner.run_ok();
+    let intruder = intruder.dest_path(owner.out_dir());
+    let out = intruder.run_args(&["--resume"]);
+    assert_refused(&out, FOREIGN_EXPORT);
+    let applied = intruder.apply_env(&intruder.config_path(), &["--resume"], &[]);
+    assert_refused(&applied, FOREIGN_EXPORT);
+}
+
+fn resume_gone_part_sql(engine: SqlEngine) {
+    for i in 0..3 {
+        let (table, _guard) = range_table(engine, "oc_vgone", ROWS);
+        resume_refuses_a_gone_part(finished_rigs(engine, &table).into_iter().nth(i).unwrap());
+    }
+}
+
+fn resume_foreign_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vforeign", ROWS);
+    resume_refuses_a_foreign_export(engine.rig(&table), engine.rig(&table).export_named("oc_vforeign_other"));
+}
+
+fn resume_gone_part_mongo() {
+    for options in [None, Some("page_size: 10")] {
+        let (url, _m, _guard) = mongo_db("oc_vgone", ROWS);
+        let rig = Rig::mongo_batch("t").source_url(&url);
+        resume_refuses_a_gone_part(match options {
+            Some(o) => rig.mongo(o),
+            None => rig,
+        });
+    }
+}
+
+fn resume_foreign_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_vforeign", ROWS);
+    resume_refuses_a_foreign_export(
+        Rig::mongo_batch("t").source_url(&url),
+        Rig::mongo_batch("t").source_url(&url).export_named("oc_vforeign_other"),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_postgres() {
+    resume_cursor_delivers_the_delta(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_mysql() {
+    resume_cursor_delivers_the_delta(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_mssql() {
+    resume_cursor_delivers_the_delta(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_oracle() {
+    resume_cursor_delivers_the_delta(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_postgres() {
+    resume_gone_part_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_mysql() {
+    resume_gone_part_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_mssql() {
+    resume_gone_part_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_oracle() {
+    resume_gone_part_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_the_last_runs_gone_part_is_refused_postgres() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_the_last_runs_gone_part_is_refused_mysql() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_the_last_runs_gone_part_is_refused_mssql() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_the_last_runs_gone_part_is_refused_oracle() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_another_exports_prefix_is_refused_postgres() {
+    resume_foreign_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_another_exports_prefix_is_refused_mysql() {
+    resume_foreign_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_another_exports_prefix_is_refused_mssql() {
+    resume_foreign_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_another_exports_prefix_is_refused_oracle() {
+    resume_foreign_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_mongo() {
+    resume_gone_part_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_another_exports_prefix_is_refused_mongo() {
+    resume_foreign_mongo();
+}

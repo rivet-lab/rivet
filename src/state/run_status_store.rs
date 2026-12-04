@@ -94,6 +94,16 @@ impl StateStore {
             .next())
     }
 
+    /// The newest journaled run of `export_name` and its status, or `None` when the ledger holds none.
+    pub fn newest_run(&self, export_name: &str) -> Result<Option<(String, String)>> {
+        self.query_opt(
+            "SELECT run_id, status FROM run_status WHERE export_name = ?1 \
+             ORDER BY started_at DESC LIMIT 1",
+            &[export_name.into()],
+            |r| (r.text(0), r.text(1)),
+        )
+    }
+
     /// Whether a run of `export` finished `success` at the destination `uri`.
     pub fn has_recorded_success(&self, export: &str, uri: &str) -> Result<bool> {
         let recorded = self.query(

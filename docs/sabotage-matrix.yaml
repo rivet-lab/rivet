@@ -1227,12 +1227,12 @@ scenarios:
     oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_dest_committed_part_gone
-    what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed is gone from the destination when the run resumes"
-    postgres: { gap: "asserted by its code offline (resume_m8: a_committed_part_gone_without_a_chunk_index_is_refused_by_code; keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code); the walk needs a resume cell with a committed part deleted between attempts: refuse twice, `rivet state reset` / `reset-chunks`, a fresh prefix, and one wrong remedy" }
-    mysql:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    mssql:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    mongo:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    oracle:   { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
+    what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
+    postgres: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_postgres }
+    mysql:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mysql }
+    mssql:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mssql }
+    mongo:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mongo }
+    oracle:   { test: resume_over_a_finished_export_with_a_gone_part_is_refused_oracle }
 
   - id: refusal_dest_control_artifact_invalid
     what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap"
@@ -1284,6 +1284,14 @@ scenarios:
   - id: refusal_dest_prefix_mode_mismatch
     what: "RIVET_DEST_PREFIX_MODE_MISMATCH: an export whose destination prefix already holds a manifest of the other mode (a batch export over a CDC prefix, or the reverse); the export runs only from its own prefix"
     postgres: { gap: "asserted by its code offline (manifest: cross_shape_overwrite_is_refused_same_shape_allowed); the walk needs a run cell: refuse twice, point the export at its own prefix, and one wrong remedy" }
+    mysql:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
+    mssql:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
+    mongo:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
+    oracle:   { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
+
+  - id: refusal_dest_prefix_foreign_export
+    what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"
+    postgres: { gap: "refused by code under run --resume and apply --resume in resume_over_another_exports_prefix_is_refused_postgres (no remedy walked); the walk needs: refuse twice, point the export at its own prefix, and one wrong remedy" }
     mysql:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
     mssql:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
     mongo:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
