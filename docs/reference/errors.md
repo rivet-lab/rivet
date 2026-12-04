@@ -119,6 +119,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_TLS_CA_INVALID` | usage | 1 | point `load.ca_file` at a PEM bundle holding the server's CA certificate |
 | `RIVET_LOAD_EMPTY_RUN_UNSUPPORTED` | refusal | 5 | TRUNCATE the warehouse table by hand, or keep its previous rows knowingly; nothing was written |
 | `RIVET_LOAD_RUN_NOT_LOADABLE` | refusal | 5 | re-run the export so a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load |
+| `RIVET_LOAD_RUN_PARTS_GONE` | refusal | 5 | a whole-table export needs only a new run; for an incremental run, export its rows again (`rivet state reset -c <config> -e <export>`, then `rivet run`) and delete the manifest the message names, so no load selects that run again; nothing was written |
 | `RIVET_LOAD_STAGING_OBJECT_UNSAFE` | refusal | 5 | investigate the staging bucket: remove the object the message names, then re-run the export and the load |
 | `RIVET_LOAD_SOURCES_SHARED` | refusal | 5 | give each export and each source its own destination prefix and its own target table |
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |

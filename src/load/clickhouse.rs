@@ -514,7 +514,7 @@ impl TargetLoader for ClickhouseLoader {
         let read = PartRead::of(specs, &[]);
         self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
         Ok(super::Staged {
-            rows: self.row_count(&swap_name)?,
+            rows: Some(self.row_count(&swap_name)?),
             object: Some(swap_name),
         })
     }
@@ -523,13 +523,16 @@ impl TargetLoader for ClickhouseLoader {
         &self,
         table: &str,
         _specs: &[TargetColumnSpec],
+        _uris: &[String],
         staged: super::Staged,
-    ) -> Result<()> {
-        let swap = self.quoted(
-            &staged
-                .object
-                .unwrap_or_else(|| format!("{table}__rivet_swap")),
-        );
+    ) -> Result<u64> {
+        let (Some(swap), Some(rows)) = (staged.object, staged.rows) else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "a ClickHouse whole-table load reached publish with nothing staged for `{table}`"
+            );
+        };
+        let swap = self.quoted(&swap);
         crate::test_hook::maybe_panic_at("clickhouse_full_before_swap_in");
         for (sql, repeat, hook) in swap_in(self.object_kind(table)?, &swap, &self.quoted(table)) {
             self.post(&[], bytes::Bytes::from(sql), repeat)?;
@@ -537,7 +540,7 @@ impl TargetLoader for ClickhouseLoader {
                 crate::test_hook::maybe_panic_at(point);
             }
         }
-        Ok(())
+        Ok(rows)
     }
 
     fn discard(&self, staged: super::Staged) {

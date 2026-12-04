@@ -272,6 +272,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_LOAD_TLS_CA_INVALID", Inj::Stand),
     ("RIVET_LOAD_EMPTY_RUN_UNSUPPORTED", Inj::Stand),
     ("RIVET_LOAD_RUN_NOT_LOADABLE", Inj::Stand),
+    ("RIVET_LOAD_RUN_PARTS_GONE", Inj::Stand),
     ("RIVET_LOAD_STAGING_OBJECT_UNSAFE", Inj::Stand),
     ("RIVET_LOAD_SOURCES_SHARED", Inj::Stand),
     ("RIVET_LOAD_COLUMN_RESPELLED", Inj::Stand),

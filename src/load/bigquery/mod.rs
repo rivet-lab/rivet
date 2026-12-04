@@ -288,6 +288,102 @@ impl BigQueryLoader {
         }
     }
 
+    /// Load `uris` into `<table>__staging` in as many jobs as the partition budget needs, and count what BigQuery holds there.
+    fn stage_beside(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+        batches: &[Vec<String>],
+        existing: Option<&TableShape>,
+    ) -> Result<crate::load::Staged> {
+        let staging = format!("{table}__staging");
+        let staging_fqtn = self.fqtn(&staging);
+        let schema = build_file_schema(specs, &self.renames);
+        let cluster = table_clustering(&self.clustering, existing);
+        eprintln!(
+            "  {}: {} files in {} load jobs (≤ {} partitions each) via `{staging_fqtn}`",
+            self.fqtn(table),
+            uris.len(),
+            batches.len(),
+            crate::load::partition_budget::MAX_PARTITIONS_PER_JOB
+        );
+        self.run_sql(
+            &format!("DROP TABLE IF EXISTS `{staging_fqtn}`;"),
+            "load",
+            table,
+        )?;
+        let fresh = creation_options(true, self.partition.as_ref());
+        if let Some((first, rest)) = batches.split_first() {
+            let sql = build_load_data_sql(
+                &staging_fqtn,
+                true,
+                &schema,
+                self.partition_expr(),
+                cluster,
+                fresh.as_deref(),
+                first,
+            );
+            self.run_sql(&sql, "load", table)?;
+            for batch in rest {
+                let sql =
+                    build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch);
+                self.run_sql(&sql, "load", table)?;
+            }
+        }
+        if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
+            self.run_sql(&rename, "load", table)?;
+        }
+        Ok(crate::load::Staged {
+            rows: Some(self.count_rows(&staging)?),
+            object: Some(staging),
+        })
+    }
+
+    /// Overwrite `table` with one `LOAD DATA` job, keeping the table and its metadata, then settle its partition options.
+    fn load_directly(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+    ) -> Result<()> {
+        let target = self.fqtn(table);
+        let existing = self.existing_shape(table)?;
+        let options = creation_options(existing.is_none(), self.partition.as_ref());
+        let sql = build_load_data_sql(
+            &target,
+            true,
+            &build_file_schema(specs, &self.renames),
+            self.partition_expr(),
+            table_clustering(&self.clustering, existing.as_ref()),
+            options.as_deref(),
+            uris,
+        );
+        self.run_sql(&sql, "load", table)?;
+        if let Some(alter) = options_drift(&target, existing.as_ref(), self.partition.as_ref()) {
+            self.run_sql(&alter, "load", table)?;
+            eprintln!("  note: `{target}` partition options changed: {alter}");
+        }
+        Ok(())
+    }
+
+    /// Leave `table` empty: `TRUNCATE` when it exists, else `CREATE` with the load's shape.
+    fn empty_target(&self, table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
+        let target = self.fqtn(table);
+        let existing = self.existing_shape(table)?;
+        let options = creation_options(existing.is_none(), self.partition.as_ref());
+        eprintln!("{}", empty_run_note(&target, existing.is_some()));
+        let sql = build_empty_table_sql(
+            &target,
+            existing.is_some(),
+            &build_schema(specs),
+            self.partition_expr(),
+            table_clustering(&self.clustering, existing.as_ref()),
+            options.as_deref(),
+        );
+        self.run_sql(&sql, "load", table)
+    }
+
     /// Refuse a clustering list BigQuery would reject or that is not a plain identifier.
     fn check_cluster_by(&self) -> Result<()> {
         check_cluster_columns(self.cluster_by())
@@ -381,82 +477,47 @@ impl TargetLoader for BigQueryLoader {
     ) -> Result<crate::load::Staged> {
         self.check_cluster_by()?;
         let existing = self.existing_shape(table)?;
-        let cluster = table_clustering(&self.clustering, existing.as_ref());
-        check_cluster_columns(cluster)?;
+        check_cluster_columns(table_clustering(&self.clustering, existing.as_ref()))?;
         if uris.is_empty() {
             return Ok(crate::load::Staged {
-                rows: 0,
+                rows: Some(0),
                 object: None,
             });
         }
-        let staging = format!("{table}__staging");
-        let staging_fqtn = self.fqtn(&staging);
-        let schema = build_file_schema(specs, &self.renames);
         let batches = self.batches(uris, self.partition.as_ref())?;
-        eprintln!(
-            "  {}: {} files in {} load jobs (≤ {} partitions each) via `{staging_fqtn}`",
-            self.fqtn(table),
-            uris.len(),
-            batches.len(),
-            crate::load::partition_budget::MAX_PARTITIONS_PER_JOB
-        );
-        self.run_sql(
-            &format!("DROP TABLE IF EXISTS `{staging_fqtn}`;"),
-            "load",
-            table,
-        )?;
-        let fresh = creation_options(true, self.partition.as_ref());
-        if let Some((first, rest)) = batches.split_first() {
-            let sql = build_load_data_sql(
-                &staging_fqtn,
-                true,
-                &schema,
-                self.partition_expr(),
-                cluster,
-                fresh.as_deref(),
-                first,
-            );
-            self.run_sql(&sql, "load", table)?;
-            for batch in rest {
-                let sql =
-                    build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch);
-                self.run_sql(&sql, "load", table)?;
-            }
+        if loads_directly(&self.renames, &batches) {
+            return Ok(crate::load::Staged {
+                rows: None,
+                object: None,
+            });
         }
-        if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
-            self.run_sql(&rename, "load", table)?;
-        }
-        Ok(crate::load::Staged {
-            rows: self.count_rows(&staging)?,
-            object: Some(staging),
-        })
+        self.stage_beside(table, specs, uris, &batches, existing.as_ref())
     }
 
     fn publish(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
+        uris: &[String],
         staged: crate::load::Staged,
-    ) -> Result<()> {
-        let target = self.fqtn(table);
-        let Some(staging) = staged.object else {
-            let existing = self.existing_shape(table)?;
-            let options = creation_options(existing.is_none(), self.partition.as_ref());
-            eprintln!("{}", empty_run_note(&target, existing.is_some()));
-            let sql = build_empty_table_sql(
-                &target,
-                existing.is_some(),
-                &build_schema(specs),
-                self.partition_expr(),
-                table_clustering(&self.clustering, existing.as_ref()),
-                options.as_deref(),
-            );
-            return self.run_sql(&sql, "load", table).map(|_| ());
-        };
-        let staging_fqtn = self.fqtn(&staging);
-        self.run_sql(&build_clone_sql(&target, &staging_fqtn), "load", table)?;
-        self.run_sql(&format!("DROP TABLE `{staging_fqtn}`;"), "load", table)?;
-        Ok(())
+    ) -> Result<u64> {
+        match (staged.object, staged.rows) {
+            (Some(staging), Some(rows)) => {
+                let staging_fqtn = self.fqtn(&staging);
+                self.run_sql(
+                    &build_clone_sql(&self.fqtn(table), &staging_fqtn),
+                    "load",
+                    table,
+                )?;
+                self.run_sql(&format!("DROP TABLE `{staging_fqtn}`;"), "load", table)?;
+                Ok(rows)
+            }
+            _ if uris.is_empty() => self.empty_target(table, specs).map(|()| 0),
+            _ => {
+                self.load_directly(table, specs, uris)?;
+                self.count_rows(table)
+            }
+        }
     }
 
     fn discard(&self, staged: crate::load::Staged) {

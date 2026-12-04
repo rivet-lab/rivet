@@ -5603,8 +5603,7 @@ impl PartsGoneSource {
     }
 }
 
-/// A whole-table load whose newest run lost one of its parts is refused before it writes:
-/// the old table is still served, and the refusal names the gone part.
+/// A whole-table load whose newest run lost one part is refused before it writes, naming the part.
 fn a_full_load_whose_run_lost_one_part_keeps_the_old_table(src: PartsGoneSource) {
     require_alive(LiveService::ClickHouse);
     require_alive(LiveService::FakeGcs);
@@ -5613,7 +5612,7 @@ fn a_full_load_whose_run_lost_one_part_keeps_the_old_table(src: PartsGoneSource)
     let (tbl, _t) = src.seeded("rivet_ch_partgone", 6);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chpartgone");
-    let rig = batch_into_clickhouse_at(
+    let mut rig = batch_into_clickhouse_at(
         src.rig(&tbl)
             .mode("chunked")
             .export_line("chunk_column: id")
@@ -5639,7 +5638,8 @@ fn a_full_load_whose_run_lost_one_part_keeps_the_old_table(src: PartsGoneSource)
     );
     delete_staged(&second[1]);
 
-    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
+    let envs = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
+    let out = rig.load_args_env(&[], &envs);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
@@ -5647,13 +5647,28 @@ fn a_full_load_whose_run_lost_one_part_keeps_the_old_table(src: PartsGoneSource)
     );
     assert_eq!(loaded(), served, "the old table is still served:\n{err}");
     assert!(
-        err.contains("RIVET_LOAD_RUN_NOT_LOADABLE") && err.contains(&second[1]),
+        err.contains(&second[1]),
         "the refusal names the gone part:\n{err}"
     );
+    let want = Refused::by_code("RIVET_LOAD_RUN_PARTS_GONE", 5);
+    rig.refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        want,
+        vec![
+            Remedy::wrong("loads again without a new run", Then::Refuses(want), |_| {}),
+            Remedy::new(
+                "A whole-table export needs only a new run",
+                Then::DeliversTheSource,
+                |r| r.run_ok(),
+            )
+            .in_place(),
+        ],
+    );
+    assert_eq!(loaded(), src.rows(&tbl), "the new run replaced the table");
 }
 
-/// An incremental run whose parts are gone stays refused after its rows are exported again,
-/// until the manifest the refusal names is deleted; the load then serves the source.
+/// An incremental run whose parts are gone is refused until the manifest the refusal names is deleted.
 fn an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints(src: PartsGoneSource) {
     require_alive(LiveService::ClickHouse);
     require_alive(LiveService::FakeGcs);
@@ -5686,7 +5701,7 @@ fn an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints(src
     let refused = rig.load_args_env(&[], &envs);
     let err = String::from_utf8_lossy(&refused.stderr).to_string();
     assert!(
-        !refused.status.success() && err.contains("RIVET_LOAD_RUN_NOT_LOADABLE"),
+        !refused.status.success() && err.contains("RIVET_LOAD_RUN_PARTS_GONE"),
         "a run with no part left is refused:\n{err}"
     );
     assert_eq!(held().len(), 5, "nothing was written:\n{err}");

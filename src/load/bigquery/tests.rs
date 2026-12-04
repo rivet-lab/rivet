@@ -1251,6 +1251,23 @@ fn a_renamed_column_loads_under_its_file_name_then_renames_and_appends_by_name()
 }
 
 #[test]
+fn only_one_job_with_nothing_to_rename_loads_straight_into_the_target() {
+    let one = vec![vec!["gs://b/p0.parquet".to_string()]];
+    let two = vec![one[0].clone(), vec!["gs://b/p1.parquet".to_string()]];
+    let renames = vec![("\u{441}omment".to_string(), "comment".to_string())];
+    assert!(loads_directly(&[], &one));
+    assert!(loads_directly(&[], &[]));
+    assert!(
+        !loads_directly(&[], &two),
+        "several jobs cannot OVERWRITE one table"
+    );
+    assert!(
+        !loads_directly(&renames, &one),
+        "a rename needs the staging table"
+    );
+}
+
+#[test]
 fn an_empty_full_load_truncates_an_existing_table_and_creates_a_missing_one() {
     assert_eq!(
         build_empty_table_sql("p.d.t", true, "  `id` INT64", Some("DATE(ts)"), &[], None),

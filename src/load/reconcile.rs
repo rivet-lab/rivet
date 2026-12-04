@@ -74,12 +74,11 @@ pub fn select_load_uris(
     let gone = runs_with_missing_parts(new, &all_parquet);
     if !gone.is_empty() {
         crate::rivet_bail!(
-            crate::error::codes::LOAD_RUN_NOT_LOADABLE,
-            "{} — refusing to load before anything is written: a run is loaded whole or not at \
-             all. A whole-table export needs only a new run. The rows of an incremental or CDC run \
-             were never loaded: export them again (incremental: `rivet state reset` for the \
-             export, then `rivet run`; CDC: re-baseline the stream from a new checkpoint), then \
-             delete the manifest named above so no load selects that run again.",
+            crate::error::codes::LOAD_RUN_PARTS_GONE,
+            "{} — a run is loaded whole or not at all, so nothing was written. A whole-table \
+             export needs only a new run. For an incremental run, export its rows again \
+             (`rivet state reset` for the export, then `rivet run`) and delete the manifest named \
+             above, so no load selects that run again.",
             gone.iter()
                 .map(|g| g.describe(crate::load::scheme_of(gcs_prefix), bucket))
                 .collect::<Vec<_>>()
@@ -983,8 +982,11 @@ mod tests {
         let gone = [keyed(manifest("r1", 10, None))];
         let e = select_load_uris(&store, "gs://my-bucket/base", &gone).unwrap_err();
         assert_eq!(
-            crate::error::error_code(&e),
-            Some("RIVET_LOAD_RUN_NOT_LOADABLE")
+            (
+                crate::error::error_code(&e),
+                crate::error::classify_exit(&e)
+            ),
+            (Some("RIVET_LOAD_RUN_PARTS_GONE"), 5)
         );
         let big = vec![b' '; MANIFEST_MAX_BYTES as usize + 1];
         let (store, _g) = fs_store(&[("base/manifest-r1.json", big)]);

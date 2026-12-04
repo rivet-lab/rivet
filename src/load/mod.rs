@@ -108,9 +108,9 @@ impl ObjectKind {
 /// What a whole-table load landed beside its target before the target is replaced.
 #[derive(Debug)]
 pub struct Staged {
-    /// Rows the warehouse itself counts in the staged object.
-    pub rows: u64,
-    /// The staged object; `None` when publishing empties the target.
+    /// Rows the warehouse counts in the staged object; `None` when only the write itself can count them.
+    pub rows: Option<u64>,
+    /// The staged object; `None` when publishing writes the target from the Parquet itself.
     pub object: Option<String>,
 }
 
@@ -122,8 +122,14 @@ pub trait TargetLoader {
     /// Land the Parquet at `uris` beside `table` in the native column types of `specs`, leaving `table` untouched, and count what the warehouse holds there.
     fn stage(&self, table: &str, specs: &[TargetColumnSpec], uris: &[String]) -> Result<Staged>;
 
-    /// Replace `table` with what [`TargetLoader::stage`] landed.
-    fn publish(&self, table: &str, specs: &[TargetColumnSpec], staged: Staged) -> Result<()>;
+    /// Replace `table` with what [`TargetLoader::stage`] prepared for `uris`, and return the rows `table` now holds.
+    fn publish(
+        &self,
+        table: &str,
+        specs: &[TargetColumnSpec],
+        uris: &[String],
+        staged: Staged,
+    ) -> Result<u64>;
 
     /// Drop what [`TargetLoader::stage`] landed, leaving `table` as it was.
     fn discard(&self, staged: Staged);
@@ -951,13 +957,16 @@ pub(crate) fn replace_whole_table(
     uris: &[String],
     expected_rows: Option<u64>,
 ) -> Result<u64> {
+    let fqtn = loader.fqtn(table);
     let staged = loader.stage(table, specs, uris)?;
-    let rows = staged.rows;
-    if let Err(e) = check_loaded_rows(&loader.fqtn(table), rows, expected_rows) {
+    if let Some(rows) = staged.rows
+        && let Err(e) = check_loaded_rows(&fqtn, rows, expected_rows)
+    {
         loader.discard(staged);
         return Err(e);
     }
-    loader.publish(table, specs, staged)?;
+    let rows = loader.publish(table, specs, uris, staged)?;
+    check_loaded_rows(&fqtn, rows, expected_rows)?;
     Ok(rows)
 }
 
@@ -1747,17 +1756,23 @@ pub(crate) mod tests {
         }
         fn stage(&self, table: &str, _: &[TargetColumnSpec], _: &[String]) -> Result<Staged> {
             Ok(Staged {
-                rows: self.rows,
+                rows: Some(self.rows),
                 object: Some(format!("{table}__staged")),
             })
         }
-        fn publish(&self, table: &str, _: &[TargetColumnSpec], _: Staged) -> Result<()> {
+        fn publish(
+            &self,
+            table: &str,
+            _: &[TargetColumnSpec],
+            _: &[String],
+            _: Staged,
+        ) -> Result<u64> {
             self.wrote(format!("materialize {table}"));
             self.kinds
                 .borrow_mut()
                 .insert(table.into(), ObjectKind::Table);
             self.materialized.borrow_mut().push(table.into());
-            Ok(())
+            Ok(self.rows)
         }
         fn discard(&self, staged: Staged) {
             self.calls
@@ -2335,8 +2350,14 @@ pub(crate) mod tests {
             fn stage(&self, t: &str, s: &[TargetColumnSpec], u: &[String]) -> Result<Staged> {
                 self.0.stage(t, s, u)
             }
-            fn publish(&self, t: &str, s: &[TargetColumnSpec], staged: Staged) -> Result<()> {
-                self.0.publish(t, s, staged)
+            fn publish(
+                &self,
+                t: &str,
+                s: &[TargetColumnSpec],
+                u: &[String],
+                staged: Staged,
+            ) -> Result<u64> {
+                self.0.publish(t, s, u, staged)
             }
             fn discard(&self, staged: Staged) {
                 self.0.discard(staged)
@@ -2392,8 +2413,14 @@ pub(crate) mod tests {
             fn stage(&self, t: &str, s: &[TargetColumnSpec], u: &[String]) -> Result<Staged> {
                 self.0.stage(t, s, u)
             }
-            fn publish(&self, t: &str, s: &[TargetColumnSpec], staged: Staged) -> Result<()> {
-                self.0.publish(t, s, staged)
+            fn publish(
+                &self,
+                t: &str,
+                s: &[TargetColumnSpec],
+                u: &[String],
+                staged: Staged,
+            ) -> Result<u64> {
+                self.0.publish(t, s, u, staged)
             }
             fn discard(&self, staged: Staged) {
                 self.0.discard(staged)

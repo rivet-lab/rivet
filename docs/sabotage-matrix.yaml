@@ -586,6 +586,14 @@ scenarios:
     mongo:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
     oracle:   { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
 
+  - id: refusal_load_run_parts_gone
+    what: "RIVET_LOAD_RUN_PARTS_GONE: a run the load selected declares a committed part the prefix no longer holds"
+    postgres: { test: a_full_load_whose_run_lost_one_part_keeps_the_old_table_postgres }
+    mysql:    { test: a_full_load_whose_run_lost_one_part_keeps_the_old_table_mysql }
+    mssql:    { test: a_full_load_whose_run_lost_one_part_keeps_the_old_table_mssql }
+    mongo:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
+    oracle:   { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
+
   - id: refusal_load_sources_shared
     what: "RIVET_LOAD_SOURCES_SHARED: a prefix or target table shared by two exports or two sources"
     postgres: { gap: "asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code); the walk needs a load cell over two exports on one prefix: refuse twice, a prefix each, and one wrong remedy" }
