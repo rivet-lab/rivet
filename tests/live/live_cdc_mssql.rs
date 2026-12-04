@@ -3174,7 +3174,7 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
-fn mssql_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint() {
+fn mssql_cdc_first_snapshot_whose_manifest_write_failed_keeps_its_checkpoint() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_cdc_ms_mfirst");
     let ci = format!("dbo_{table}");
@@ -3188,7 +3188,7 @@ fn mssql_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint() {
         ci: ci.clone(),
     };
     let mut changes = 0;
-    crate::live_operator_contract::failed_marker_first_snapshot_keeps_its_anchor(
+    crate::live_operator_contract::failed_manifest_first_snapshot_keeps_its_anchor(
         Rig::mssql_cdc(&table, &ci),
         "id",
         &mut |op| {
@@ -3196,7 +3196,6 @@ fn mssql_cdc_first_snapshot_whose_marker_write_failed_keeps_its_checkpoint() {
             changes += 1;
             wait_for_capture(&ci, changes);
         },
-        "success_marker_write",
         &[],
     );
 }

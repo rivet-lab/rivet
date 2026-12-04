@@ -353,7 +353,6 @@ fn write_manifest_inner(
     if write_canonical {
         dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
     }
-    crate::test_hook::maybe_fail_at("run_manifest_write")?;
     dest.write(
         manifest_tmp.path(),
         &run_unique_manifest_name(&manifest.run_id),
@@ -363,7 +362,6 @@ fn write_manifest_inner(
         let marker_body = success_marker_body(&bytes);
         let success_tmp = tempfile::NamedTempFile::new()?;
         std::fs::write(success_tmp.path(), marker_body.as_bytes())?;
-        crate::test_hook::maybe_fail_at("success_marker_write")?;
         dest.write(success_tmp.path(), SUCCESS_FILENAME)?;
     }
 

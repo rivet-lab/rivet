@@ -347,12 +347,11 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     );
 }
 
-/// A first run whose manifest or `_SUCCESS` write fails after its snapshot parts are durable keeps its anchor: a row deleted before the retry reaches the destination as a delete.
-pub(crate) fn failed_marker_first_snapshot_keeps_its_anchor(
+/// A first run whose manifest write fails after its snapshot parts are durable keeps its anchor: a row deleted before the retry reaches the destination as a delete.
+pub(crate) fn failed_manifest_first_snapshot_keeps_its_anchor(
     rig: Rig,
     key: &str,
     exec: &mut dyn FnMut(Churn),
-    point: &str,
     args: &[&str],
 ) {
     exec(Churn::Insert(1));
@@ -365,13 +364,16 @@ pub(crate) fn failed_marker_first_snapshot_keeps_its_anchor(
             Leftover::FileLog,
             Leftover::ObservedSchema,
         ],
-        "a first run whose marker write failed keeps its parts, their manifest and the anchor it created",
+        "a first run whose manifest write failed keeps its parts, their manifest and the anchor it created",
     );
     let out = rig.out_dir();
-    let failed = rig.run_args_env(args, &[("RIVET_TEST_ERROR_AT", point)]);
+    let blocker = out.join("snapshot").join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where the manifest goes");
+    let failed = rig.run_args(args);
+    std::fs::remove_dir(&blocker).expect("remove the blocker");
     assert!(
         !failed.status.success(),
-        "fixture: the injected {point} failure fails the run\n{}",
+        "fixture: a manifest that cannot be written fails the run\n{}",
         text(&failed)
     );
     assert!(
