@@ -299,6 +299,7 @@ fn plan_and_admit(
         params,
     )
     .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
@@ -328,6 +329,23 @@ fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) ->
         return Ok(());
     }
     state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+}
+
+/// The recorded-unit refusal `run` meets, read from the state beside the config.
+fn refuse_recorded_unit(
+    state: Option<&StateStore>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+) -> Result<()> {
+    let Some(state) = state else {
+        return Ok(());
+    };
+    let overrides = super::load_spec::declared_overrides(config, export)?;
+    super::load_spec::refuse_recorded_microseconds(
+        config, export, state, config_dir, params, &overrides,
+    )
 }
 
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
@@ -375,6 +393,10 @@ pub(crate) fn plan_run(
         if !seeded!("doctor-green-where-the-run-refuses", true, false)
             && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(config, export)
         {
+            planned.push((export.name.clone(), Err(e)));
+            continue;
+        }
+        if let Err(e) = refuse_recorded_unit(state.as_ref(), config, export, config_dir, params) {
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
@@ -485,6 +507,16 @@ mod tests {
              \x20   destination: {{ type: local, path: ./out }}\n"
         ))
         .expect("the fixture config loads")
+    }
+
+    /// A recorded microsecond column makes the planning guard read the source; without a state there is nothing to read.
+    #[test]
+    fn planning_meets_the_recorded_unit_guard_through_the_state() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let guard =
+            |state| refuse_recorded_unit(state, &config, &config.exports[0], Path::new("."), None);
+        guard(Some(&state)).expect_err("the source is read");
+        guard(None).unwrap();
     }
 
     /// The batch plan refuses an unmeetable `verify: content` under `--validate` alone and `--reconcile` alone.

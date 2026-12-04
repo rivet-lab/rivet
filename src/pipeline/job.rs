@@ -604,6 +604,22 @@ fn resolve_final_result(
     gates.into_iter().collect()
 }
 
+/// Run `--validate`, then publish the `_SUCCESS` held for a passing verdict; `Some(why)` when it could not be written.
+fn validate_then_publish_marker(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    held: Option<String>,
+    kind: &str,
+) -> Option<String> {
+    if !plan.validate {
+        return None;
+    }
+    finalize_validate_manifest(plan, summary, kind);
+    let body = held?;
+    validate_run_gate(summary).ok()?;
+    super::finalize::publish_success_marker(plan, summary, &body, kind)
+}
+
 /// Exit gate for `run --validate`.
 fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
     use crate::error::codes::{VALIDATE_FAILED, VALIDATE_UNVERIFIED};
@@ -1375,7 +1391,12 @@ fn execute_resolved_plan(
     }
 
     let finalized = finalize_manifest(plan, tail.family, state, &summary, tail.kind);
-    let manifest_gap = finalized.gap;
+    if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
+        super::finalize::retire_running_marker(plan, &ledger_run_id);
+    }
+    let marker_gap =
+        validate_then_publish_marker(plan, &mut summary, finalized.held_marker, tail.kind);
+    let manifest_gap = finalized.gap.or(marker_gap);
     let early_gap: &Option<String> = seeded!("journal-manifest-gap", &None, &manifest_gap);
     if let Some(why) = early_gap {
         fail_for_manifest_gap(&mut summary, why);
@@ -1401,12 +1422,6 @@ fn execute_resolved_plan(
     let late_gap: &Option<String> = seeded!("journal-manifest-gap", &manifest_gap, &None);
     if let Some(why) = late_gap {
         fail_for_manifest_gap(&mut summary, why);
-    }
-    if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
-        super::finalize::retire_running_marker(plan, &ledger_run_id);
-    }
-    if plan.validate {
-        finalize_validate_manifest(plan, &mut summary, tail.kind);
     }
     let cursor_gate = settle_incremental_cursor(state, plan, &summary, &manifest_gap, tail.kind);
     let outcome = RunOutcome {
@@ -1455,6 +1470,20 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
+        super::load_spec::refuse_recorded_microseconds(
+            config,
+            export,
+            state,
+            config_dir,
+            opts.params,
+            &overrides,
+        )
+    }) {
+        let summary = synthetic_failed_summary(&export.name, &e);
+        crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+        return (Err(e), summary);
+    }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
     if result.is_ok() {
@@ -1490,6 +1519,9 @@ fn cdc_outcome_with_legs(
         .find_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)));
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
+            if seeded!("failed-baseline-stream-runs-anyway", true, false) {
+                let _ = stream();
+            }
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = "cdc".into();
             failed.run_id = run_id;
@@ -1522,6 +1554,46 @@ fn record_snapshot_done(
             table,
             e
         );
+    }
+}
+
+/// Run a CDC export's pending snapshot legs, recording each that succeeded; a serial run stops at the first failure.
+fn run_snapshot_legs(
+    config_path: &str,
+    config: &Config,
+    export_name: &str,
+    pending: &[ExportConfig],
+    state: &StateStore,
+    config_dir: &Path,
+    opts: &RunOptions<'_>,
+) -> Vec<(Result<()>, RunSummary)> {
+    if snapshot_legs_fan_out(opts.parallel_snapshots, pending.len()) {
+        let _flags = super::run::RenderFlags::set(super::run::multi_export_mode(), Some(true));
+        let (harm, _) = super::run::RunHarmBracket::open(&config.source);
+        let legs: Vec<&ExportConfig> = pending.iter().collect();
+        let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
+            let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
+            if outcome.0.is_ok() {
+                record_snapshot_done(own, export_name, synth, &outcome.1);
+            }
+            outcome
+        });
+        harm.close_and_warn(super::run::HarmWindow::Parallel { exports: workers });
+        outcomes
+    } else {
+        let mut done = Vec::with_capacity(pending.len());
+        for synth in pending {
+            let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
+            if outcome.0.is_ok() {
+                record_snapshot_done(state, export_name, synth, &outcome.1);
+            }
+            let stop = outcome.0.is_err();
+            done.push(outcome);
+            if stop {
+                break;
+            }
+        }
+        done
     }
 }
 
@@ -1617,35 +1689,22 @@ fn run_export_job_inner(
             return stop_around_baseline(config, export, state, first_run, e);
         }
         let meta = if pending.is_empty() { meta } else { None };
-        let outcomes = if snapshot_legs_fan_out(opts.parallel_snapshots, pending.len()) {
-            let _flags = super::run::RenderFlags::set(super::run::multi_export_mode(), Some(true));
-            let (harm, _) = super::run::RunHarmBracket::open(&config.source);
-            let legs: Vec<&ExportConfig> = pending.iter().collect();
-            let (outcomes, workers) =
-                super::run::run_export_pool(config_path, &legs, |synth, own| {
-                    let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-                    if outcome.0.is_ok() {
-                        record_snapshot_done(own, &export.name, synth, &outcome.1);
-                    }
-                    outcome
-                });
-            harm.close_and_warn(super::run::HarmWindow::Parallel { exports: workers });
-            outcomes
-        } else {
-            let mut done = Vec::with_capacity(pending.len());
-            for synth in &pending {
-                let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
-                if outcome.0.is_ok() {
-                    record_snapshot_done(state, &export.name, synth, &outcome.1);
-                }
-                let stop = outcome.0.is_err();
-                done.push(outcome);
-                if stop {
-                    break;
-                }
-            }
-            done
-        };
+        let outcomes = run_snapshot_legs(
+            config_path,
+            config,
+            &export.name,
+            &pending,
+            state,
+            config_dir,
+            opts,
+        );
+        let first_run = first_run.filter(|_| {
+            seeded!(
+                "validate-failed-baseline-releases-its-anchor",
+                true,
+                outcomes.iter().all(|(_, leg)| leg.validated != Some(false))
+            )
+        });
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
@@ -2076,6 +2135,32 @@ mod snapshot_leg_tests {
 mod tests {
     use crate::plan::test_support::test_plan;
 
+    /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
+    #[test]
+    fn a_passing_validate_publishes_the_held_success_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.validate = true;
+        plan.destination.path = Some(dir.path().display().to_string());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let mut summary = super::RunSummary::new(&plan);
+        summary.status = "success".into();
+        let done =
+            crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
+        let marker = dir.path().join("_SUCCESS");
+        assert!(!marker.exists(), "no _SUCCESS before the verdict");
+        let gap =
+            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
+        assert_eq!(gap, None);
+        assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
+        assert!(
+            summary
+                .manifest_verification
+                .expect("the manifest pass left its verdict")
+                .success_marker_consistent
+        );
+    }
+
     /// A `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block and a checkpoint of two `_id` types.
     fn mixed_mongo_run(dir: &std::path::Path, cdc_block: &str) -> Result<()> {
         mongo_cdc_run(dir, "app", "", cdc_block, false, false)
@@ -2159,6 +2244,32 @@ mod tests {
             Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
             "{err}"
         );
+    }
+
+    /// The recorded-unit guard fails the run before it opens a ledger or a metrics row.
+    #[test]
+    fn a_recorded_unit_stops_the_run_before_anything_is_recorded() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job(&config_path, &config, export, &state, dir.path(), &opts);
+        result.expect_err("the source is read and the run stops");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("orders", "failed")
+        );
+        assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.
