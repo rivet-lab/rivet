@@ -601,13 +601,30 @@ impl MongoCdcCapability {
     /// One-line fidelity declaration for the log / `doctor`.
     pub(crate) fn tier(&self) -> &'static str {
         if self.major >= 6 {
-            "full-image-capable (6.0+) — DELETE pre-images ride when \
-             changeStreamPreAndPostImages is enabled; an UPDATE's document is a \
-             current-state lookup, so a document deleted after the change has none \
-             and rivet refuses that event rather than writing NULL"
+            seeded!(
+                "mongo-cdc-tier-claims-a-refusal",
+                "full-image-capable (6.0+) — DELETE pre-images ride when \
+                 changeStreamPreAndPostImages is enabled; an UPDATE's document is a \
+                 current-state lookup, so a document deleted after the change has none \
+                 and rivet refuses that event rather than writing NULL",
+                "full-image-capable (6.0+) — DELETE pre-images ride when \
+                 changeStreamPreAndPostImages is enabled; an UPDATE's document is a \
+                 current-state lookup, NULL when the document is gone: that update row \
+                 carries a NULL `document` and a delete in the same run supersedes it \
+                 (a delete in a later run leaves (_id, NULL) as current state until the \
+                 next run; a drop or rename of a captured collection after the update \
+                 stops the run with RIVET_SOURCE_CDC_TRUNCATED, but a rename that moves \
+                 another collection onto a captured name with dropTarget is not detected)"
+            )
         } else {
-            "current-state (UpdateLookup) — update post-images are current-state \
-             (not point-in-time) and deletes carry _id only; upgrade to 6.0+ for pre/post-images"
+            "current-state (UpdateLookup) — update documents are current-state lookups \
+             (not point-in-time) and deletes carry _id only; an update whose document \
+             is gone carries a NULL `document` and a delete in the same run supersedes \
+             it (a delete in a later run leaves (_id, NULL) until the next run; a \
+             drop or rename of a captured collection after the update stops the run \
+             with RIVET_SOURCE_CDC_TRUNCATED, but a rename that moves another \
+             collection onto a captured name with dropTarget is not detected); upgrade \
+             to 6.0+ for DELETE pre-images"
         }
     }
 }
@@ -1528,5 +1545,88 @@ mod error_code_tests {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         super::pin_checkpoint_at_current(url, None, &ckpt).unwrap_err();
         assert!(!ckpt.exists());
+    }
+}
+
+#[cfg(test)]
+mod vanished_document_tests {
+    use super::*;
+
+    /// One driver change event of `op` on `shop.orders` with `_id` 7 and the given post-image.
+    fn change(
+        op: &str,
+        full_document: Option<mongodb::bson::Document>,
+    ) -> ChangeStreamEvent<Document> {
+        use mongodb::bson::{Bson, doc};
+        let mut raw = doc! {
+            "_id": { "_data": "8200000001000000012B" },
+            "operationType": op,
+            "ns": { "db": "shop", "coll": "orders" },
+            "documentKey": { "_id": 7_i32 },
+        };
+        raw.insert(
+            "fullDocument",
+            full_document.map_or(Bson::Null, Bson::Document),
+        );
+        mongodb::bson::from_document(raw).expect("a well-formed change event")
+    }
+
+    fn document_cell(ev: &ChangeEvent) -> RivetValue {
+        let image = ev.before.as_ref().or(ev.after.as_ref()).expect("one image");
+        image[1].clone()
+    }
+
+    /// An update whose document is gone, a delete without a pre-image and an insert keep the cell they have always had.
+    #[test]
+    fn the_document_cell_of_an_event_is_the_post_image_or_null() {
+        use mongodb::bson::doc;
+        let to = |cse| to_change_event(cse, false, "shop", (1, 0)).unwrap();
+        let gone = to(change("update", None));
+        assert_eq!(gone.op, ChangeOp::Update);
+        assert_eq!(document_cell(&gone), RivetValue::Null);
+        let replaced = to(change("replace", None));
+        assert_eq!(document_cell(&replaced), RivetValue::Null);
+        let delete = to(change("delete", None));
+        assert_eq!(delete.op, ChangeOp::Delete);
+        assert_eq!(document_cell(&delete), RivetValue::Null);
+        for op in ["insert", "update", "replace"] {
+            let ev = to(change(op, Some(doc! { "_id": 7_i32, "v": "x" })));
+            let RivetValue::Bytes(b) = document_cell(&ev) else {
+                panic!("{op} with a post-image carries it");
+            };
+            assert!(String::from_utf8(b).unwrap().contains("\"v\""), "{op}");
+        }
+    }
+
+    /// The tier text says what the code does with an update whose document is gone, and no longer says it refuses.
+    #[test]
+    fn the_tier_text_names_the_null_update_row_it_writes() {
+        for major in [4, 5, 6, 8] {
+            let tier = MongoCdcCapability {
+                server_version: format!("{major}.0.0"),
+                major,
+                is_replica_set: true,
+            }
+            .tier();
+            assert!(
+                !tier.contains("refuses"),
+                "{major}.x: the update row is written, not refused: {tier}"
+            );
+            assert!(
+                tier.contains("NULL `document`")
+                    && tier.contains("a delete in the same run supersedes it")
+                    && tier.contains("RIVET_SOURCE_CDC_TRUNCATED"),
+                "{major}.x: {tier}"
+            );
+            if major < 6 {
+                assert!(
+                    !tier.contains("post-image")
+                        && tier.contains("upgrade to 6.0+ for DELETE pre-images"),
+                    "{major}.x: below 6.0 no post-image is promised: {tier}"
+                );
+            } else {
+                assert!(tier.contains("DELETE pre-images"), "{major}.x: {tier}");
+            }
+        }
     }
 }

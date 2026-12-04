@@ -482,7 +482,7 @@ Rivet has three verification mechanisms at different cost/precision tradeoffs:
 | Mechanism | What it checks | Cost | When to use |
 |---|---|---|---|
 | `rivet run --reconcile` | `COUNT(*)` source vs exported rows for the whole export | 1 extra query | Snapshot / incremental exports; cheap sanity check after every run |
-| `rivet reconcile` | Per-chunk `COUNT(*)` source vs stored chunk row counts | 1 query per chunk | Chunked exports with `chunk_checkpoint: true`; catches partial writes in individual chunks |
+| `rivet reconcile` | Per-chunk `COUNT(*)` source vs the per-chunk row counts recorded in the state DB (parts are not read) | 1 query per chunk | Chunked exports with `chunk_checkpoint: true`; catches a chunk whose recorded count differs from the source; does not see a removed or altered part (use `rivet validate --depth full`) |
 | `rivet check --type-report` | Column type fidelity + warehouse compatibility | 1 LIMIT-0 probe | Before first export of a new table; after source schema changes |
 
 **Rule of thumb:**

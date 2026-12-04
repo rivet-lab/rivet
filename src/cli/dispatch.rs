@@ -1574,29 +1574,42 @@ mod subcommand_error_tests {
         );
     }
 
-    /// A text-mode `check` closes with the next-run hint only when it ends clean.
+    /// A text-mode `check` closes with the next-run hint only when it ends clean, and offers `--validate` only when no export would refuse it.
     #[test]
     fn only_a_clean_check_prints_the_next_run_hint() {
         const CLEAN: &str = "rivet_check_hint_child_clean";
         const UNCLEAN: &str = "rivet_check_hint_child_type_report";
-        let child = std::env::args().find(|a| a == CLEAN || a == UNCLEAN);
+        const UNMEETABLE: &str = "rivet_check_hint_child_unmeetable";
+        let child = std::env::args().find(|a| [CLEAN, UNCLEAN, UNMEETABLE].contains(&a.as_str()));
         if let Some(mode) = child {
             let dir = tempfile::tempdir().unwrap();
             let cfg = dir.path().join("rivet.yaml");
+            let verify = if mode == UNMEETABLE {
+                "content"
+            } else {
+                "size"
+            };
             std::fs::write(
                 &cfg,
-                "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
-                 \x20 tls: { mode: disable }\n\
+                format!(
+                    "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
+                 \x20 tls: {{ mode: disable }}\n\
                  exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n\
-                 \x20   cdc: { checkpoint: ./o.ckpt }\n\
-                 \x20   destination: { type: local, path: ./out }\n",
+                 \x20   cdc: {{ checkpoint: ./o.ckpt }}\n\
+                 \x20   destination: {{ type: local, path: ./out }}\n\
+                 \x20   verify: {verify}\n"
+                ),
             )
             .unwrap();
             let path = cfg.to_str().unwrap().to_string();
             super::dispatch_check(path, None, vec![], mode == UNCLEAN, false, false, None).unwrap();
             return;
         }
-        for (mode, hinted) in [(CLEAN, true), (UNCLEAN, false)] {
+        for (mode, hinted, offered) in [
+            (CLEAN, true, true),
+            (UNMEETABLE, true, false),
+            (UNCLEAN, false, false),
+        ] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -1616,6 +1629,11 @@ mod subcommand_error_tests {
             assert_eq!(
                 said.contains("Looks good. Next: rivet run"),
                 hinted,
+                "{mode}: {said}"
+            );
+            assert_eq!(
+                said.contains(" --validate   # export"),
+                offered,
                 "{mode}: {said}"
             );
         }

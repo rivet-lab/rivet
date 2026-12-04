@@ -143,12 +143,21 @@ def read_bigquery(project: str, dataset: str, table: str, col: str, key: str = "
     kinds = gcp.bq_rows(project, f"SELECT column_name, data_type FROM `{project}.{dataset}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{table}'")
     kind = next((r["data_type"] for r in kinds if r["column_name"].lower() == col.lower()), "")
     base = kind.split("<")[0].split("(")[0]
-    rows = gcp.bq_rows(project, f"SELECT `{key}` AS id, `{col}` IS NULL AS n, TO_JSON_STRING(`{col}`) AS v FROM `{project}.{dataset}.{table}`")
+    rows = gcp.bq_rows(project, f"SELECT `{key}` AS id, `{col}` IS NULL AS n, {_bq_cell(kind, col)} AS v FROM `{project}.{dataset}.{table}`")
     return kind, {int(r["id"]): None if r["n"] == "true" else _bq_value(kind, base, r["v"]) for r in rows}
+
+
+def _bq_cell(kind: str, col: str) -> str:
+    """The expression that reads one cell as JSON text; the items of a JSON list are text, so a JSON null stays apart from a SQL NULL."""
+    if kind == "ARRAY<STRUCT<item JSON>>":
+        return f"TO_JSON_STRING(ARRAY(SELECT AS STRUCT IF(e.item IS NULL, NULL, TO_JSON_STRING(e.item)) AS item FROM UNNEST(`{col}`) AS e WITH OFFSET o ORDER BY o))"
+    return f"TO_JSON_STRING(`{col}`)"
 
 
 def _bq_value(kind: str, base: str, text: str):
     """One BigQuery cell as a Python value; a Parquet LIST (`ARRAY<STRUCT<item T>>`) comes back as the list of its items."""
+    if kind == "ARRAY<STRUCT<item JSON>>":
+        return [e["item"] for e in json.loads(text)]
     if base == "ARRAY" and (m := re.match(r"ARRAY<STRUCT<item (\w+)", kind)):
         return [None if (x := e["item"]) is None else _json_of(m[1], json.dumps(x)) for e in json.loads(text)]
     return _json_of(base, text)
@@ -660,7 +669,7 @@ class Matrix:
 
     def type_result(self, col: Column, kinds: set[str]) -> Result:
         """The column type BigQuery holds against the ledger's: every load of the column must build it."""
-        want = tmd.accepted_type(self.engine, col)
+        want = col.bq_type
         ok = kinds == {want}
         return Result(tm.cell_name(self.engine, col, "<column type>", "bigquery"), DELIVERED, "" if ok else nsn.WRONG,
                       f"BigQuery column type {'|'.join(sorted(kinds))}, ledger {want}")
@@ -668,7 +677,7 @@ class Matrix:
     def row(self, c: Chunk, col: Column, lit: str, i: int, target: str, want: te.Verdict, got: te.Verdict, klass: str, read_back: str) -> dict:
         """One line of the verdict table: source type, column type at the target, expected, read back, status."""
         kinds = self.kinds.get((c.table, col.name, target), set())
-        return {"engine": self.engine, "native": col.label, "lit": lit, "id": i, "target": target, "ledger_type": tmd.accepted_type(self.engine, col) if target == "bigquery" else "",
+        return {"engine": self.engine, "native": col.label, "lit": lit, "id": i, "target": target, "ledger_type": col.bq_type if target == "bigquery" else "",
                 "column_type": "|".join(sorted(kinds)), "expected": want.spelled(), "observed": tm.spell(got), "read_back": read_back, "klass": klass,
                 "status": "FAIL" if klass else "PASS"}
 
@@ -1009,7 +1018,7 @@ def self_test_verdicts() -> None:
     for engine in ("postgres", "mysql", "mssql", "oracle"):
         assert tmd.chunks(engine) and all(c.declared for c in tmd.chunks(engine)[0].cols), engine
     assert [{c.declared for c in k.cols} for k in tmd.chunks("postgres")] == [{"json"}, {"keyset"}, {"keyset"}] and tmd.chunks("mongo") == []
-    assert tmd.accepted_type("postgres", tmd.chunks("postgres")[0].cols[0]) == "JSON" and tmd.accepted_type("postgres", Column("c", "JSONB[]", "", "", None, (), (), te.Edge("NULL"), "ARRAY<STRUCT<item STRING>>")) == "ARRAY<STRUCT<item JSON>>"
+    assert _bq_value("ARRAY<STRUCT<item JSON>>", "ARRAY", '[{"item":"null"},{"item":null},{"item":"{\\"a\\":1}"}]') == ["null", None, '{"a":1}'] and _bq_cell("JSON", "c") == "TO_JSON_STRING(`c`)" and "e.item IS NULL" in _bq_cell("ARRAY<STRUCT<item JSON>>", "c")
     wire = [c for c in tmd.chunks("postgres")[0].cols if c.whole]
     assert len(wire) == len(tmd.NEVER_JSON) and all(c.whole.code == tmd.WIRE_CODE and c.declared == "json" for c in wire), "a json override over a never-JSON type is a whole-column refusal"
     col = Column("c001", "NUMBER(5)", "Int64", "int", None, ("1",), (te.Edge("1"),), te.Edge("NULL"), "INT64")
