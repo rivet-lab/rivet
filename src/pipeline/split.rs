@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
 use crate::error::Result;
-use crate::manifest::SplitWindow;
 use crate::pipeline::pool::{PoolItem, PredictedFrom};
 use crate::pipeline::summary::RunSummary;
 use crate::state::StateStore;
@@ -242,6 +241,19 @@ pub(crate) fn completed_units_tile(
     windows
         .windows(2)
         .all(|w| w[0].hi.is_some() && w[0].hi == w[1].lo)
+}
+
+/// The Success unit names under the split prefix — the per-unit resume skip set.
+pub(crate) fn completed_units_in_prefix(
+    dest_config: &crate::config::DestinationConfig,
+    family: &str,
+) -> std::collections::BTreeSet<String> {
+    let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
+    crate::manifest::census::ManifestCensus::new(&keyed)
+        .completed(family)
+        .into_iter()
+        .map(|run| run.manifest.export_name.clone())
+        .collect()
 }
 
 /// Reconstruct the split into the EXACT partition a PRIOR run used, from the windows its units persisted in the shared prefix.
@@ -481,7 +493,6 @@ pub(crate) fn realize(
                  so).",
                 broken / 60.0,
             );
-            note_split_apply(state, giant, &config.source.state_key(), resume)?;
             Ok(Some(Realized {
                 family: base.family(),
                 dest: base.destination,
@@ -491,166 +502,29 @@ pub(crate) fn realize(
     }
 }
 
-/// Move `giant`'s resume anchor to now, unless this split apply is itself a `--resume`.
-fn note_split_apply(state: &StateStore, giant: &str, source: &str, resume: bool) -> Result<()> {
-    if seeded!("resume-reads-delivered-units-again", true, resume) {
-        return Ok(());
-    }
-    state.record_split_apply(giant, source, &chrono::Utc::now().to_rfc3339())
-}
-
-/// Drop `unit`'s unfinished runs unless they were all opened over the window it runs now.
-fn forget_moved_unit_checkpoint(
-    state: &StateStore,
-    source: &str,
-    unit: &ExportConfig,
-) -> Result<()> {
-    let Some(synth) = &unit.split else {
-        return Ok(());
-    };
-    let window = crate::plan::split_window_shape(&synth.into());
-    if state.unfinished_runs_opened_with(&unit.name, source, &window)? {
-        return Ok(());
-    }
-    forget_stale_unit_checkpoints(state, source, std::slice::from_ref(unit), true)
-}
-
-/// The realized split's prefix, opened with today's placeholders.
-fn prefix_dest(realized: &Realized) -> Result<Box<dyn crate::destination::Destination>> {
-    let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&realized.family);
-    let expanded = crate::destination::placeholder::expand_destination(realized.dest.clone(), &ctx);
-    crate::destination::create_destination(&expanded)
-}
-
-/// The instant a unit's copy must have finished after: the family's resume anchor, `None` once the prefix was sealed after it.
-fn copies_current_since(
-    realized: &Realized,
-    unit: &str,
-    source: &str,
-    state: &StateStore,
-) -> Result<Option<String>> {
-    let giant = super::pool::split_unit_name(unit).map_or(unit, |(giant, _)| giant);
-    let Some(start) = state.split_resume_anchor(giant, source)? else {
-        return Ok(None);
-    };
-    let sealed = super::finalize::sealed_at(prefix_dest(realized)?.as_ref());
-    let covered = sealed.is_some_and(|at| crate::manifest::census::finished_after(&at, &start));
-    Ok((!covered).then_some(start))
-}
-
-/// `None` without a Success copy; else whether the newest one stands for `unit` (current, run ended, same window), gone parts refusing.
-fn unit_delivered(
-    unit: &ExportConfig,
-    realized: &Realized,
-    keyed: &[(String, crate::manifest::RunManifest)],
-    since: Option<&str>,
-    state: &crate::state::StateStore,
-) -> Result<Option<bool>> {
-    use crate::manifest::census::{ManifestCensus, finished_after};
-    let census = ManifestCensus::new(keyed);
-    let Some(newest) = census
-        .completed(&realized.family)
-        .into_iter()
-        .filter(|r| r.manifest.export_name == unit.name)
-        .reduce(|a, b| {
-            if finished_after(&b.manifest.finished_at, &a.manifest.finished_at) {
-                b
-            } else {
-                a
-            }
-        })
-    else {
-        return Ok(None);
-    };
-    let moved = unit
-        .split
-        .as_ref()
-        .zip(newest.manifest.split_window.as_ref())
-        .is_some_and(|(s, w)| SplitWindow::from(s) != *w);
-    let current = since.is_none_or(|start| finished_after(&newest.manifest.finished_at, start));
-    if !seeded!(
-        "resume-skips-a-unit-the-later-run-never-began",
-        true,
-        current
-    ) || !seeded!(
-        "resume-reports-success-undelivered",
-        true,
-        super::finalize::last_run_settled(state, &unit.name)?
-    ) || seeded!("resume-reports-success-undelivered", false, moved)
-    {
-        return Ok(Some(false));
-    }
-    if census.superseded(newest) {
-        return Ok(Some(true));
-    }
-    let dest = prefix_dest(realized)?;
-    let gone = seeded!(
-        "resume-reports-success-undelivered",
-        Vec::<String>::new(),
-        super::finalize::missing_parts(newest.manifest, dest.as_ref())?
-    );
-    if let Some(first) = gone.first() {
-        crate::rivet_bail!(
-            crate::error::codes::DEST_COMMITTED_PART_GONE,
-            "apply --pool --split: --resume refused: {count} part(s) the manifest copy of unit \
-             '{unit}' names are gone or changed size, the first '{first}'. Run \
-             `rivet apply <config> --pool <N> --split` without --resume, or use a different \
-             destination prefix.",
-            count = gone.len(),
-            unit = unit.name
-        );
-    }
-    Ok(Some(true))
-}
-
-/// Drop what `apply --pool --resume` already delivered: finished split units and complete exports.
+/// Drop the split units whose Success manifest copy is already in the shared prefix.
 pub(crate) fn skip_completed(
-    config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
-) -> Result<()> {
-    let keyed = realized
-        .map(|r| list_split_prefix(&r.dest, &r.family).unwrap_or_default())
+) {
+    let completed_units = realized
+        .map(|r| completed_units_in_prefix(&r.dest, &r.family))
         .unwrap_or_default();
-    let source = config.source.state_key();
-    let since = match (realized, effective.iter().find(|e| e.split.is_some())) {
-        (Some(r), Some(unit)) => copies_current_since(r, &unit.name, &source, state)?,
-        _ => None,
-    };
-    let mut left = Vec::with_capacity(effective.len());
-    for e in effective.drain(..) {
-        let run = match (&e.split, realized) {
-            (Some(_), Some(r)) => {
-                let delivered = unit_delivered(&e, r, &keyed, since.as_deref(), state)?;
-                match delivered {
-                    Some(true) => log::info!(
-                        "apply --pool --split: skipping unit '{}' — already complete (its \
-                         manifest copy is present)",
-                        e.name
-                    ),
-                    Some(false) => {
-                        let _lease = crate::pipeline::chunked::claim_export_progress(
-                            state,
-                            &e.name,
-                            &source,
-                            "drop the unit's stale chunk checkpoint",
-                        )?;
-                        forget_moved_unit_checkpoint(state, &source, &e)?;
-                    }
-                    None => {}
-                }
-                delivered != Some(true)
+    effective.retain(|e| match &e.split {
+        Some(_) => {
+            let done = completed_units.contains(&e.name);
+            if done {
+                log::info!(
+                    "apply --pool --split: skipping unit '{}' — already complete (its \
+                     manifest copy is present)",
+                    e.name
+                );
             }
-            (Some(_), None) => true,
-            (None, _) => crate::pipeline::finalize::needs_run(&e, true, "apply --pool", state),
-        };
-        if run {
-            left.push(e);
+            !done
         }
-    }
-    *effective = left;
-    Ok(())
+        None => crate::pipeline::finalize::needs_run(e, true, "apply --pool", state),
+    });
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
@@ -876,199 +750,6 @@ mod tests {
         );
     }
 
-    /// A local prefix holding `orders#0`'s Success copy `r0`, finished at `finished_at` over `..=10`.
-    fn prefix_with_unit_zero(finished_at: &str) -> (tempfile::TempDir, Realized, Vec<u8>) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut m = unit_manifest("r0", "orders#0", crate::manifest::ManifestStatus::Success);
-        m.finished_at = finished_at.into();
-        m.split_window = units_over("10")[0].split.as_ref().map(Into::into);
-        let bytes = serde_json::to_vec(&m).unwrap();
-        std::fs::write(dir.path().join("manifest-r0.json"), &bytes).unwrap();
-        let realized = Realized {
-            dest: crate::config::DestinationConfig {
-                destination_type: crate::config::DestinationType::Local,
-                path: Some(dir.path().to_string_lossy().into_owned()),
-                ..Default::default()
-            },
-            family: "orders".into(),
-            seeds: HashMap::new(),
-        };
-        (dir, realized, bytes)
-    }
-
-    /// The two units of `orders` split at `boundary`.
-    fn units_over(boundary: &str) -> Vec<ExportConfig> {
-        let mut giant = sample_export("orders");
-        giant.mode = ExportMode::Chunked;
-        giant.chunk_by_key = Some("id".into());
-        synthesize(&giant, "id", &[boundary.into()])
-    }
-
-    /// A config naming the source the skip tests read.
-    fn config_without_exports() -> crate::config::Config {
-        serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
-        )
-        .unwrap()
-    }
-
-    /// The names `skip_completed` leaves to run of `units`, over `realized` and `state`.
-    fn left_to_run(
-        realized: &Realized,
-        units: Vec<ExportConfig>,
-        state: &StateStore,
-    ) -> Vec<String> {
-        let config = config_without_exports();
-        let mut effective = units;
-        skip_completed(&config, Some(realized), &mut effective, state).unwrap();
-        effective.into_iter().map(|e| e.name).collect()
-    }
-
-    #[test]
-    fn a_unit_whose_copy_predates_the_familys_newest_run_runs_again() {
-        let (dir, realized, manifest) = prefix_with_unit_zero("2026-08-21T00:00:10Z");
-        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
-        state
-            .begin_run("r0", "orders#0", "file:///out", "2026-08-21T00:00:00Z")
-            .unwrap();
-        state
-            .finish_run("r0", "success", "2026-08-21T00:00:10Z")
-            .unwrap();
-        let ran = || left_to_run(&realized, units_over("10"), &state);
-        assert_eq!(
-            ran(),
-            ["orders#1"],
-            "a copy finished after every start is current"
-        );
-
-        state
-            .begin_run("r1", "orders#1", "file:///out", "2026-08-21T00:00:20Z")
-            .unwrap();
-        assert_eq!(ran(), ["orders#0", "orders#1"], "a later family run began");
-
-        let sealed = |finished_at: &str| {
-            let mut m: crate::manifest::RunManifest = serde_json::from_slice(&manifest).unwrap();
-            m.finished_at = finished_at.into();
-            let bytes = serde_json::to_vec(&m).unwrap();
-            std::fs::write(dir.path().join("manifest.json"), &bytes).unwrap();
-            let marker = crate::manifest::success_marker_body(&bytes);
-            std::fs::write(dir.path().join("_SUCCESS"), marker).unwrap();
-        };
-        sealed("2026-08-21T00:00:15Z");
-        assert_eq!(ran(), ["orders#0", "orders#1"], "sealed before that start");
-        sealed("2026-08-21T00:00:25Z");
-        assert_eq!(ran(), ["orders#1"], "a run sealed after that start");
-        std::fs::write(dir.path().join("_SUCCESS"), "other").unwrap();
-        assert_eq!(
-            ran(),
-            ["orders#0", "orders#1"],
-            "a marker of another manifest"
-        );
-    }
-
-    #[test]
-    fn another_exports_or_sources_newer_run_leaves_a_units_copy_current() {
-        let (dir, realized, _) = prefix_with_unit_zero("2026-08-21T00:00:10Z");
-        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
-        let later = "2026-08-21T00:00:20Z";
-        state
-            .begin_run("r1", "orders_eu", "file:///out", later)
-            .unwrap();
-        state
-            .begin_run("r2", "orders_eu#1", "file:///out", later)
-            .unwrap();
-        state
-            .begin_run_under_lease("r3", "orders", "pg/other", "file:///out", later)
-            .unwrap();
-        assert_eq!(
-            left_to_run(&realized, units_over("10"), &state),
-            ["orders#1"]
-        );
-    }
-
-    #[test]
-    fn a_split_apply_keeps_every_unit_it_delivered_however_late_a_sibling_began() {
-        let (dir, realized, _) = prefix_with_unit_zero("2126-08-21T00:00:10Z");
-        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
-        let source = config_without_exports().source.state_key();
-        let ran = || left_to_run(&realized, units_over("10"), &state);
-        let applied = |giant: &str, source: &str, at: &str| {
-            state.record_split_apply(giant, source, at).unwrap()
-        };
-        let began = |run: &str, export: &str, at: &str| {
-            state.begin_run(run, export, "file:///out", at).unwrap()
-        };
-        let ended = |run: &str, status: &str, at: &str| state.finish_run(run, status, at).unwrap();
-        began("r0", "orders#0", "2126-08-21T00:00:06Z");
-        ended("r0", "success", "2126-08-21T00:00:10Z");
-        began("r1", "orders#1", "2126-08-21T00:00:20Z");
-        ended("r1", "failed", "2126-08-21T00:00:21Z");
-        note_split_apply(&state, "orders", &source, true).unwrap();
-        assert_eq!(ran(), ["orders#0", "orders#1"], "a resume records no apply");
-
-        note_split_apply(&state, "orders", &source, false).unwrap();
-        assert_eq!(ran(), ["orders#1"], "a sibling began after #0 finished");
-
-        began("r2", "orders#1", "2126-08-21T00:00:30Z");
-        ended("r2", "failed", "2126-08-21T00:00:31Z");
-        applied("orders_eu", &source, "2126-08-21T00:00:40Z");
-        applied("orders", "pg/other", "2126-08-21T00:00:40Z");
-        assert_eq!(ran(), ["orders#1"], "no later unit run or other apply");
-
-        began("r3", "orders", "2126-08-21T00:00:15Z");
-        assert_eq!(ran(), ["orders#0", "orders#1"], "a later whole-export run");
-
-        applied("orders", &source, "2126-08-21T00:00:50Z");
-        assert_eq!(
-            ran(),
-            ["orders#0", "orders#1"],
-            "an apply that began no unit"
-        );
-        let (_kept, fresh, _) = prefix_with_unit_zero("2126-08-21T00:01:00Z");
-        assert_eq!(
-            left_to_run(&fresh, units_over("10"), &state),
-            ["orders#1"],
-            "a copy finished after that apply is current"
-        );
-    }
-
-    #[test]
-    fn a_units_unfinished_run_is_dropped_only_when_its_window_moved() {
-        let (_dir, realized, _) = prefix_with_unit_zero("2026-08-21T00:00:10Z");
-        let config: crate::config::Config = serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
-        )
-        .unwrap();
-        let source_key = config.source.state_key();
-        let window_of = |boundary: &str| {
-            crate::manifest::SplitWindow::from(units_over(boundary)[0].split.as_ref().unwrap())
-        };
-        for (opened_over, kept) in [(Some("10"), true), (Some("99"), false), (None, false)] {
-            let db = tempfile::tempdir().unwrap();
-            let state = StateStore::open_at_path(&db.path().join("state.db")).unwrap();
-            let mut key = crate::state::ProgressKey::chunked("orders#0", &source_key);
-            if let Some(boundary) = opened_over {
-                key.shape = crate::plan::split_window_shape(&window_of(boundary));
-            }
-            state
-                .open_chunk_run(&key, "r1", "h", 3, &[(1, 10)])
-                .unwrap();
-            state
-                .begin_run("r1", "orders#0", "file:///out", "2026-08-21T00:00:20Z")
-                .unwrap();
-            let left = left_to_run(&realized, units_over("10"), &state);
-            assert_eq!(left, ["orders#0", "orders#1"]);
-            assert_eq!(
-                state
-                    .find_in_progress_chunk_run("orders#0")
-                    .unwrap()
-                    .is_some(),
-                kept,
-                "opened over {opened_over:?}"
-            );
-        }
-    }
-
     #[test]
     fn skip_completed_drops_only_units_whose_success_copy_is_in_the_prefix() {
         let dir = tempfile::tempdir().unwrap();
@@ -1092,84 +773,13 @@ mod tests {
             family: "orders".into(),
             seeds: HashMap::new(),
         };
-        let config: crate::config::Config = serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
-        )
-        .unwrap();
         skip_completed(
-            &config,
             Some(&realized),
             &mut effective,
             &crate::state::StateStore::open_in_memory().unwrap(),
-        )
-        .unwrap();
+        );
         let left: Vec<_> = effective.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(left, ["orders#1"]);
-    }
-
-    #[test]
-    fn a_unit_whose_newest_copy_covered_another_window_runs_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = crate::config::DestinationConfig {
-            destination_type: crate::config::DestinationType::Local,
-            path: Some(dir.path().to_string_lossy().into_owned()),
-            ..Default::default()
-        };
-        let mut giant = sample_export("orders");
-        giant.mode = ExportMode::Chunked;
-        giant.chunk_by_key = Some("id".into());
-        let realized = Realized {
-            dest,
-            family: "orders".into(),
-            seeds: HashMap::new(),
-        };
-        let config: crate::config::Config = serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
-        )
-        .unwrap();
-        let mut m = unit_manifest("r0", "orders#0", crate::manifest::ManifestStatus::Success);
-        m.split_window = Some(crate::manifest::SplitWindow {
-            key_column: "id".into(),
-            lo: None,
-            hi: Some("20".into()),
-        });
-        std::fs::write(
-            dir.path().join("manifest-r0.json"),
-            serde_json::to_vec(&m).unwrap(),
-        )
-        .unwrap();
-        let live = crate::state::StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
-        let held =
-            crate::pipeline::chunked::try_run_lease(&live, "orders#0", &config.source.state_key())
-                .unwrap();
-        let refused = skip_completed(
-            &config,
-            Some(&realized),
-            &mut synthesize(&giant, "id", &["10".into()]),
-            &crate::state::StateStore::open_at_path(&dir.path().join("state.db")).unwrap(),
-        )
-        .unwrap_err();
-        assert!(held.is_some(), "fixture: the lease is held");
-        assert!(
-            format!("{refused:#}").contains("cannot drop the unit's stale chunk checkpoint"),
-            "{refused:#}"
-        );
-        drop(held);
-        for (boundary, expected) in [
-            ("20", vec!["orders#1"]),
-            ("10", vec!["orders#0", "orders#1"]),
-        ] {
-            let mut effective = synthesize(&giant, "id", &[boundary.into()]);
-            skip_completed(
-                &config,
-                Some(&realized),
-                &mut effective,
-                &crate::state::StateStore::open_in_memory().unwrap(),
-            )
-            .unwrap();
-            let left: Vec<_> = effective.iter().map(|e| e.name.as_str()).collect();
-            assert_eq!(left, expected, "boundary {boundary}");
-        }
     }
 
     /// A `{date}`/`{run_id}` prefix breaks split's stable-identity model (the resume + the stamp expand `for_today` at their own moments), so the split entry refuses it.
@@ -1408,35 +1018,31 @@ mod tests {
         );
     }
 
-    /// A foreign family's copy under the same unit name does not finish this family's unit.
+    /// The resume skip set holds the successes of this family only.
     #[test]
     fn the_completed_units_of_a_prefix_are_this_familys() {
         let dir = tempfile::tempdir().unwrap();
         let dest = local_dest(dir.path());
-        let window = (None, Some("10"));
-        let done = "2026-08-21T00:01:00Z";
-        write_family_unit(dir.path(), "x0", "other", "orders#0", window, done);
-        let mut giant = sample_export("orders");
-        giant.mode = ExportMode::Chunked;
-        giant.chunk_by_key = Some("id".into());
-        let realized = Realized {
-            dest,
-            family: "orders".into(),
-            seeds: HashMap::new(),
-        };
-        let config: crate::config::Config = serde_yaml_ng::from_str(
-            "source:\n  type: postgres\n  url: postgresql://u@h/db\nexports: []\n",
-        )
-        .unwrap();
-        let state = crate::state::StateStore::open_in_memory().unwrap();
-        let left = || {
-            let mut effective = synthesize(&giant, "id", &["10".into()]);
-            skip_completed(&config, Some(&realized), &mut effective, &state).unwrap();
-            effective.into_iter().map(|e| e.name).collect::<Vec<_>>()
-        };
-        assert_eq!(left(), ["orders#0", "orders#1"]);
-        write_family_unit(dir.path(), "a0", "orders", "orders#0", window, done);
-        assert_eq!(left(), ["orders#1"]);
+        write_family_unit(
+            dir.path(),
+            "a0",
+            "orders",
+            "orders#0",
+            (None, Some("m")),
+            "2026-08-21T00:01:00Z",
+        );
+        write_family_unit(
+            dir.path(),
+            "x0",
+            "other",
+            "other#0",
+            (None, Some("q")),
+            "2026-08-21T00:09:00Z",
+        );
+        let done: Vec<String> = completed_units_in_prefix(&dest, "orders")
+            .into_iter()
+            .collect();
+        assert_eq!(done, vec!["orders#0".to_string()]);
     }
 
     #[test]

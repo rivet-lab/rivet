@@ -149,7 +149,7 @@ Key properties:
 
 ## Reconcile semantics
 
-`rivet reconcile` compares per-chunk row counts between source and destination for the latest chunked run:
+`rivet reconcile` compares the source's per-chunk `COUNT(*)` with the per-chunk row counts rivet recorded in the state DB for the latest chunked run. It does not read the parts; `rivet validate --depth full` does:
 
 | Per-partition outcome | Meaning |
 |---|---|
@@ -161,6 +161,7 @@ Scope and limits:
 
 - **Chunked mode only in v1.** `time_window` and `incremental` exports surface a clear "not supported" error.
 - **`COUNT(*)` based.** No hash-based partition verification yet.
+- **Parts are not read.** A removed, renamed or altered part is invisible to reconcile while the state still records the chunk's count.
 - **Verified boundary advances only on a fully clean report** — zero mismatches and zero unknowns ([ADR-0008 § PG5](adr/0008-export-progression.md)).
 - **Exit code gates on mismatch.** `rivet reconcile` exits **non-zero** when any partition is a `mismatch`, so `rivet reconcile && <next step>` does not proceed on disagreeing data (mirrors `rivet validate`). `unknown` partitions (an incomplete chunk, or a non-integer keyset key with no source re-count) are surfaced as a **warning** but do **not** fail the command — "could not verify" is not "verified wrong", and a keyset export is structurally all-`unknown`. The mismatch detail is always in the printed report regardless of exit code.
 
@@ -203,6 +204,7 @@ Full per-backend table and rationale: **[ADR-0004 — Destination Write Contract
 
 Rivet does **not** currently guarantee:
 
+- **Re-delivery of a removed part by incremental exports.** An `incremental` or `keyset_incremental` run reads only rows past the stored cursor and does not read the destination. After a part from an earlier run is removed, the next run exits 0 and does not write it again, so its rows stay missing. Detect it with `rivet validate --depth full`; the recovery is a state reset and a full pass (hand-verified on 0.33.0: 20000 rows missing, exit 0).
 - **Exactly-once delivery to the destination.** Crashes between destination write and cursor advancement can produce duplicate files. Plan downstream dedup or idempotent ingestion — the manifest's per-part `content_fingerprint` (an xxh3 over the part's bytes) is the supported dedup key: with `meta_columns.exported_at` off, identical rows produce byte-identical parts (and the same fingerprint) across rivet releases, so a duplicate is safely droppable by fingerprint. `_rivet_exported_at` is a technical column holding the time of the write, and `rivet init` turns it on: with it on, two extractions of the same rows differ in that column by design, and so in part bytes and fingerprint, and are identical in every other column — dedup those on the key. See [recipes/idempotent-warehouse-load.md](recipes/idempotent-warehouse-load.md).
 - **Continuous / near-real-time replication.** Rivet *does* capture CDC to files (`mode: cdc` — inserts/updates/deletes via a Postgres logical replication slot / MySQL binlog / SQL Server CDC change tables / MongoDB change streams, into typed Parquet/CSV — or the JSON-blob document image for MongoDB — resuming from the last committed log position each run), but it is not a continuously-running stream — changes are captured per invocation, not delivered live. For always-on near-real-time replication use Debezium or Estuary.
 - **Completeness of incremental cursors that can tie.** Incremental resume uses a strict `WHERE cursor > last_value`. If two rows share the high-watermark value and the second becomes visible only *after* the run that advanced the watermark past it — e.g. a low-resolution `updated_at` (second granularity) or rows committed at the same timestamp after the read snapshot — the next run skips them and they are never exported. (Keyset pagination is unaffected: its key is planner-enforced unique + NOT NULL.) Use a **strictly per-row-distinct, monotonic** cursor (a sequence/identity id, or a timestamp with sub-value uniqueness); when the cursor can tie, re-snapshot the affected window with `full`/`chunked` mode.

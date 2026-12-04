@@ -40,6 +40,9 @@ pub(crate) fn plan_batch_export(
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
 ) -> Result<PlannedExport> {
+    if flags.validate || flags.reconcile {
+        refuse_unvalidatable_export(export)?;
+    }
     let mut probe = probe;
     let plan = crate::plan::build::build_plan_on(
         probe.as_deref_mut().map(|s| s as &mut dyn Source),
@@ -78,6 +81,16 @@ pub(crate) fn plan_batch_export(
         return Err(err);
     }
     Ok(PlannedExport { plan, diags })
+}
+
+/// The refusal `run --validate` / `--reconcile` raises for an export its destination can never validate.
+pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
+    crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
+        &export.name,
+        export.verify,
+        export.destination.destination_type,
+        "run without `--validate` / `--reconcile`, or set `verify: size` on the export.",
+    )
 }
 
 /// Refuses a CDC baseline leg that declares `text` over a SQL Server date-time: the leg delivers the server's own text, the change stream renders the same cell in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
@@ -286,6 +299,7 @@ fn plan_and_admit(
         params,
     )
     .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
@@ -315,6 +329,23 @@ fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) ->
         return Ok(());
     }
     state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+}
+
+/// The recorded-unit refusal `run` meets, read from the state beside the config.
+fn refuse_recorded_unit(
+    state: Option<&StateStore>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+) -> Result<()> {
+    let Some(state) = state else {
+        return Ok(());
+    };
+    let overrides = super::load_spec::declared_overrides(config, export)?;
+    super::load_spec::refuse_recorded_microseconds(
+        config, export, state, config_dir, params, &overrides,
+    )
 }
 
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
@@ -362,6 +393,10 @@ pub(crate) fn plan_run(
         if !seeded!("doctor-green-where-the-run-refuses", true, false)
             && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(config, export)
         {
+            planned.push((export.name.clone(), Err(e)));
+            continue;
+        }
+        if let Err(e) = refuse_recorded_unit(state.as_ref(), config, export, config_dir, params) {
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
@@ -472,6 +507,35 @@ mod tests {
              \x20   destination: {{ type: local, path: ./out }}\n"
         ))
         .expect("the fixture config loads")
+    }
+
+    /// A recorded microsecond column makes the planning guard read the source; without a state there is nothing to read.
+    #[test]
+    fn planning_meets_the_recorded_unit_guard_through_the_state() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let guard =
+            |state| refuse_recorded_unit(state, &config, &config.exports[0], Path::new("."), None);
+        guard(Some(&state)).expect_err("the source is read");
+        guard(None).unwrap();
+    }
+
+    /// The batch plan refuses an unmeetable `verify: content` under `--validate` alone and `--reconcile` alone.
+    #[test]
+    fn either_validation_flag_makes_the_batch_plan_refuse_an_unmeetable_content_verify() {
+        let mut config = one_export_config("postgres", "");
+        config.exports[0].verify = crate::config::VerifyMode::Content;
+        for (validate, reconcile) in [(true, false), (false, true)] {
+            let flags = PlanFlags {
+                validate,
+                reconcile,
+                ..PlanFlags::default()
+            };
+            let export = &config.exports[0];
+            let err = plan_batch_export(None, &config, export, Path::new("."), flags, None)
+                .err()
+                .expect("a validated export `content` cannot pass");
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
     }
 
     /// The catalog admission refuses a Lossy column under `--strict` and admits it otherwise.

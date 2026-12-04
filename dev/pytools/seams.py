@@ -41,7 +41,7 @@ ENGINES = {
 }
 OPTIONAL = {"source": {"clickhouse", "duckdb"}, "store": {"stdout"}}
 
-STATE_TABLES = r"(?:cdc_snapshot|chunk_run|chunk_task|export_harm|export_load_spec(?:_run)?|export_metrics|export_progression|export_schema|export_shape|export_state|file_manifest|keyset_range|load_run|load_spec_version|loaded_source_run|rivet_schema_version|run_aggregate|run_journal|run_shape|run_status|schema_version|split_apply|state_lease|strategy_snapshot)\b"
+STATE_TABLES = r"(?:cdc_snapshot|chunk_run|chunk_task|export_harm|export_load_spec(?:_run)?|export_metrics|export_progression|export_schema|export_shape|export_state|file_manifest|keyset_range|load_run|load_spec_version|loaded_source_run|rivet_schema_version|run_aggregate|run_journal|run_shape|run_status|schema_version|state_lease|strategy_snapshot)\b"
 STATE_NOUNS = r"(?:chunk|cursor|progress|progression|state|resume|journal|run|lease|spec|snapshot|shape|schema|manifest|metrics|harm|aggregate|status|checkpoint|keyset|committed|verified|export_names)"
 
 

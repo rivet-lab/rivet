@@ -30,13 +30,6 @@ impl RunShape {
             .collect()
     }
 
-    /// Whether `stored` records every field of this shape with the same digest.
-    fn recorded_in(&self, stored: &RunShape) -> bool {
-        self.0
-            .iter()
-            .all(|(name, digest)| stored.0.get(name) == Some(digest))
-    }
-
     /// The names of the recorded fields.
     #[cfg(test)]
     pub(crate) fn names(&self) -> std::collections::BTreeSet<String> {
@@ -79,34 +72,6 @@ impl StateStore {
                 |r| r.text(0),
             )?
             .and_then(|json| RunShape::from_json(&json)))
-    }
-
-    /// Whether `export` has unfinished runs under `source` and every one of them was opened with the fields of `shape`.
-    pub(crate) fn unfinished_runs_opened_with(
-        &self,
-        export: &str,
-        source: &str,
-        shape: &RunShape,
-    ) -> Result<bool> {
-        let runs: Vec<String> = [
-            self.in_progress_chunk_run(export, Some(source))?
-                .map(|(run, _)| run),
-            self.in_progress_chunk_run(export, None)?
-                .map(|(run, _)| run),
-            self.get_resume_run_id(export, source)?,
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for run in &runs {
-            if !self
-                .stored_run_shape(run)?
-                .is_some_and(|stored| shape.recorded_in(&stored))
-            {
-                return Ok(false);
-            }
-        }
-        Ok(!runs.is_empty())
     }
 
     /// Forget the shape of `run_id`, as its run is abandoned.

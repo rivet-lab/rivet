@@ -1,6 +1,23 @@
 
 seeds:
 
+  - name: validate-source-readback-ignores-columns
+    class: "`rivet validate --depth source` compares the delivered row count with the source's but not each column's non-NULL count, so a value the source holds that the files lack (a cell written NULL) is graded clean, exit 0"
+    history: "issue #914: `validate` graded an override against rivet's own fingerprints, never an independent read of the destination values; RED on main 2026-11-30 (the delivered files held NULL where the source held a value and validate exited 0)"
+    scope: source
+    switch: validate-source-readback-ignores-columns
+    engines:
+      postgres:
+        cells: [validate_source_finds_a_value_the_files_lack_postgres, "lib:a_nulled_value_is_named_with_both_counts"]
+      mysql:
+        cells: [validate_source_finds_a_value_the_files_lack_mysql, "lib:a_nulled_value_is_named_with_both_counts"]
+      mssql:
+        cells: [validate_source_finds_a_value_the_files_lack_mssql, "lib:a_nulled_value_is_named_with_both_counts"]
+      oracle:
+        cells: [validate_source_finds_a_value_the_files_lack_oracle, "lib:a_nulled_value_is_named_with_both_counts"]
+      mongo:
+        na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"
@@ -1505,6 +1522,106 @@ seeds:
         cells: [run_validate_fails_the_run_over_a_failed_validation_mongo]
       oracle:
         cells: [run_validate_fails_the_run_over_a_failed_validation_oracle]
+
+  - name: success-marker-precedes-validate-verdict
+    class: "`run --validate` writes `_SUCCESS` before its verdict, so a CDC snapshot that failed it is skipped by every later run"
+    history: "see #1337 - a table added to a CDC stream fails `--validate` on its snapshot and loses its parts: the next plain run exits 0 and never takes it again; a failed first snapshot leaves every later run refused; PG, MySQL, MSSQL, MongoDB, Oracle"
+    scope: source
+    switch: success-marker-precedes-validate-verdict
+    engines:
+      lib:
+        cells:
+          - "lib:a_validate_run_holds_its_success_marker_until_published"
+      postgres:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_postgres
+          - pg_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again
+      mysql:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_mysql
+          - mysql_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again
+      mssql:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_mssql
+          - mssql_cdc_first_snapshot_that_failed_validate_is_taken_again
+      mongo:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_mongo
+          - mongo_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again
+      oracle:
+        cells:
+          - run_validate_fails_the_run_over_a_failed_validation_oracle
+          - oracle_cdc_first_snapshot_that_failed_validate_is_taken_again
+          - oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again
+
+  - name: validate-failed-baseline-releases-its-anchor
+    class: "a first CDC run whose baseline wrote its parts and failed `--validate` releases the anchor, so a row deleted before the retry stays in the destination with no delete"
+    history: "see #1337 - found on the fix: `--validate` fails the first snapshot, the slot or checkpoint is released, the retry anchors anew and the failed run's parts keep the deleted row"
+    scope: source
+    switch: validate-failed-baseline-releases-its-anchor
+    engines:
+      postgres:
+        cells: [pg_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      mysql:
+        cells: [mysql_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_that_failed_validate_is_taken_again]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
+
+  - name: failed-baseline-stream-runs-anyway
+    class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
+    history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"
+    scope: source
+    switch: failed-baseline-stream-runs-anyway
+    engines:
+      postgres:
+        cells: [pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again]
+      mysql:
+        cells: [mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again]
+      mssql:
+        na: "SQL Server CDC refuses `tables:` (capture instances are per table), so a stream has no other table whose pending change a run after the failed baseline would flush"
+      mongo:
+        cells: [mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again]
+      oracle:
+        cells: [oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again]
+
+  - name: failed-validation-advances-cursor
+    class: "a run that does not pass `--validate` has already advanced the incremental cursor, so no later run reads its window again"
+    history: "see #1337 - 20 rows delivered, 5 added, the second run loses its part and fails `--validate`: exit 3, cursor already past the 5 rows, the third run delivers nothing and exits 0; PG, MySQL, MSSQL, Oracle incremental and keyset_incremental, MongoDB resume"
+    scope: source
+    switch: failed-validation-advances-cursor
+    engines:
+      lib:
+        cells: ["lib:a_failed_run_holds_the_incremental_cursor_even_when_its_manifest_landed"]
+      postgres:
+        cells:
+          - run_validate_failure_holds_the_incremental_cursor_postgres
+          - run_validate_failure_holds_the_keyset_cursor_postgres
+          - run_validate_failure_holds_the_parallel_keyset_cursor_postgres
+          - run_validate_unverified_holds_the_incremental_cursor_postgres
+      mysql:
+        cells:
+          - run_validate_failure_holds_the_incremental_cursor_mysql
+          - run_validate_failure_holds_the_keyset_cursor_mysql
+          - run_validate_failure_holds_the_parallel_keyset_cursor_mysql
+      mssql:
+        cells:
+          - run_validate_failure_holds_the_incremental_cursor_mssql
+          - run_validate_failure_holds_the_keyset_cursor_mssql
+          - run_validate_failure_holds_the_parallel_keyset_cursor_mssql
+      mongo:
+        cells: [run_validate_failure_holds_the_resume_cursor_mongo]
+      oracle:
+        cells:
+          - run_validate_failure_holds_the_incremental_cursor_oracle
+          - run_validate_failure_holds_the_keyset_cursor_oracle
+          - run_validate_failure_holds_the_parallel_keyset_cursor_oracle
 
   - name: failed-run-remarks-the-prefix-before-a-write
     class: a run that fails before its first write still rewrites `manifest.json` to failed and deletes `_SUCCESS` over a complete export
@@ -6487,6 +6604,23 @@ seeds:
         switch: mongo-sharded-cdc-requests-pre-images-below-6-0
         cells: [a_sharded_mongo_run_delivers_every_write_committed_before_it_started, "lib:the_pre_image_request_follows_the_server_version"]
 
+  - name: mongo-cdc-tier-claims-a-refusal
+    class: "the MongoDB CDC capability line printed at every run and by `doctor` says rivet refuses an update whose document was deleted before the lookup, while the run writes that update row with a NULL document and lets the delete that follows supersede it"
+    history: "2026-12-02 - read-only verifier on origin/main bb9ab115: `tier()` promised a refusal that the code dropped after a blanket refusal wedged an insert-then-delete window (a91bca86); the live cell for an update then delete in one window is run_ok"
+    scope: source
+    engines:
+      postgres:
+        na: "a PostgreSQL capture line states no outcome for a row whose post-image cannot be read"
+      mysql:
+        na: "a MySQL capture line states no outcome for a row whose post-image cannot be read"
+      mssql:
+        na: "a SQL Server capture line states no outcome for a row whose post-image cannot be read"
+      oracle:
+        na: "an Oracle capture line states no outcome for a row whose post-image cannot be read"
+      mongo:
+        switch: mongo-cdc-tier-claims-a-refusal
+        cells: ["lib:the_tier_text_names_the_null_update_row_it_writes"]
+
   - name: state-url-query-password-unmasked
     class: "a PostgreSQL state URL is named with only its `user:password@` part masked, so a password written as a query pair (`?password=`, `?sslpassword=`, any case) is printed by `rivet doctor` and by `rivet state copy --to`"
     history: "hunt-2 F3, 2026-11-08: RED on main 10bcf9bf (doctor `[OK]  State (postgres postgresql://u@h:5433/postgres?password=Qp7ZkStateSecretX9&options=...)`; the `state copy` done note held the same URL twice)"
@@ -8035,7 +8169,7 @@ seeds:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
-    history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement and the gate grades no split by it (a column check reports exact that a run refuses by a value is a split, known-red or fixed)"
+    history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement; owner decision 2026-11-22: a value refusal belongs to run (ADR-0038 CP11, ADR-0040 I3) and the gate grades no split by it, whatever check reports for the column"
     scope: source
     switch: check-values-unread-unsaid
     engines:
@@ -8300,6 +8434,23 @@ seeds:
         na: "a MongoDB export has no PostgreSQL text projection"
       oracle:
         na: "an Oracle temporal column is not read through a server text projection"
+
+  - name: json-override-unvalidated
+    class: "a `columns: {c: json}` override over a text, blob or geometry value that is valid UTF-8 but not JSON is delivered unvalidated with exit 0 into an `arrow.json` column no JSON reader opens, and `validate --depth full` passes it"
+    history: "found 2026-11-27 by the no_silent_null[mysql] smoke cell (WRONG_VALUE + INTEGRITY_BLIND: GEOMETRYCOLLECTION, VARCHAR 'abc' and BLOB under json); RED on main 2026-11-27 (PostgreSQL, MySQL, SQL Server and Oracle deliver `abc`, trailing text and single-quoted text, exit 0)"
+    scope: source
+    switch: json-override-unvalidated
+    engines:
+      postgres:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_postgres, "lib:a_json_override_over_text_that_is_not_json_is_refused_on_every_engine", "lib:a_declared_json_column_holding_text_that_is_not_json_is_refused_by_code"]
+      mysql:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_mysql, the_remedy_of_the_json_refusal_delivers_the_text_mysql]
+      mssql:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_mssql]
+      mongo:
+        na: "a MongoDB export holds no text column a json declaration could retype: the override table reads only json to text, so a text to json declaration is refused as RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (a_json_override_on_a_mongo_export_refuses_a_pair_it_does_not_read_and_delivers_json_mongo)"
+      oracle:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_oracle]
   - name: clickhouse-uuid-lands-as-bytes
     class: "a ClickHouse load lands a uuid column as `FixedString(16)` raw bytes where ClickHouse has a native `UUID`"
     history: "owner decision 2026-11-22 (types topic): the ledger carried clickhouse defect rows for PG UUID, PG UUID[] and MSSQL UNIQUEIDENTIFIER (ADR-0038 CP1); RED on main 2026-11-22 (the cells below)"
@@ -8479,9 +8630,41 @@ seeds:
       mongo:
         na: "MongoDB has no Oracle session formats; the pin is Oracle's"
 
+  - name: unmeetable-content-verify-runs
+    class: "a validation its destination can never pass is run anyway, and fails only after the data was extracted and written"
+    history: "see #1340 - `verify: content` on a local or S3 destination: `run --validate` extracted every row and exited 3 on every run, and with the cursor held each run re-read a growing window"
+    scope: source
+    switch: unmeetable-content-verify-runs
+    engines:
+      lib:
+        cells:
+          - "lib:content_verify_is_refused_on_local_and_s3_only"
+          - "lib:a_validated_run_refuses_an_unmeetable_pending_baseline"
+      postgres:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_postgres
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres
+          - an_unmeetable_content_verify_is_refused_before_the_run_s3
+      mysql:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_mysql
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql
+      mssql:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_mssql
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql
+      mongo:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_mongo
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo
+      oracle:
+        cells:
+          - an_unmeetable_content_verify_is_refused_before_the_run_oracle
+          - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle
+
   - name: resume-reports-success-undelivered
     class: --resume exits 0 over a finished prefix while rows are not delivered
-    history: "apply --resume skipped a finished cursor export, a prefix whose later run was killed and a prefix that lost a committed part, and --split --resume skipped units on their manifest copy alone; see #1342"
+    history: "apply --resume skipped a finished cursor export, a prefix whose later run was killed and a prefix that lost a committed part; see #1342"
     scope: source
     switch: resume-reports-success-undelivered
     engines:
@@ -8490,25 +8673,21 @@ seeds:
           - resume_delivers_the_rows_a_cursor_export_had_not_postgres
           - resume_reruns_the_export_a_killed_run_left_unfinished_postgres
           - resume_over_a_gone_part_is_refused_and_walked_out_postgres
-          - stand_pool_split_resume_over_a_finished_prefix_postgres
       mysql:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_mysql
           - resume_reruns_the_export_a_killed_run_left_unfinished_mysql
           - resume_over_a_gone_part_is_refused_and_walked_out_mysql
-          - stand_pool_split_resume_over_a_finished_prefix_mysql
       mssql:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_mssql
           - resume_reruns_the_export_a_killed_run_left_unfinished_mssql
           - resume_over_a_gone_part_is_refused_and_walked_out_mssql
-          - stand_pool_split_resume_over_a_finished_prefix_mssql
       oracle:
         cells:
           - resume_delivers_the_rows_a_cursor_export_had_not_oracle
           - resume_reruns_the_export_a_killed_run_left_unfinished_oracle
           - resume_over_a_gone_part_is_refused_and_walked_out_oracle
-          - stand_pool_split_resume_over_a_finished_prefix_oracle
       mongo:
         cells:
           - resume_reruns_the_export_a_killed_run_left_unfinished_mongo
@@ -8516,50 +8695,3 @@ seeds:
       lib:
         cells:
           - "lib:a_finished_marker_is_trusted_only_for_a_snapshot_with_an_ended_run_and_whole_parts"
-          - "lib:a_unit_whose_newest_copy_covered_another_window_runs_again"
-  - name: resume-skips-a-unit-the-later-run-never-began
-    class: --resume exits 0 over a finished prefix while rows are not delivered
-    history: "apply --pool --split --resume judged each unit on its own newest run, so a unit the dead later run never began was skipped on the earlier run's manifest copy; see #1342"
-    scope: source
-    switch: resume-skips-a-unit-the-later-run-never-began
-    engines:
-      postgres:
-        cells:
-          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_postgres
-      mysql:
-        cells:
-          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mysql
-      mssql:
-        cells:
-          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_mssql
-      mongo:
-        na: "a MongoDB export has no chunked mode, so `--split` never splits it (mongo_source_is_not_range_split_capable)"
-      oracle:
-        cells:
-          - stand_pool_split_resume_runs_a_unit_the_dead_run_never_began_oracle
-      lib:
-        cells:
-          - "lib:a_unit_whose_copy_predates_the_familys_newest_run_runs_again"
-  - name: resume-reads-delivered-units-again
-    class: --resume reads from the source again a unit the apply it resumes already delivered
-    history: "apply --pool --split --resume compared each unit's copy with the newest unit start of the failed apply, so a unit that finished before a sibling started was read again; verifier probe on #1347, 2026-12-04"
-    scope: source
-    switch: resume-reads-delivered-units-again
-    engines:
-      postgres:
-        cells:
-          - stand_pool_split_resume_begins_only_the_failed_units_postgres
-      mysql:
-        cells:
-          - stand_pool_split_resume_begins_only_the_failed_units_mysql
-      mssql:
-        cells:
-          - stand_pool_split_resume_begins_only_the_failed_units_mssql
-      mongo:
-        na: "a MongoDB export has no chunked mode, so `--split` never splits it (mongo_source_is_not_range_split_capable)"
-      oracle:
-        cells:
-          - stand_pool_split_resume_begins_only_the_failed_units_oracle
-      lib:
-        cells:
-          - "lib:a_split_apply_keeps_every_unit_it_delivered_however_late_a_sibling_began"

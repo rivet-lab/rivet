@@ -132,6 +132,15 @@ impl VerifyMode {
     pub fn requires_content(self) -> bool {
         matches!(self, VerifyMode::Content)
     }
+
+    /// Whether no validation can meet this mode on `destination`, whose listing carries no part MD5.
+    pub fn unmeetable_on(self, destination: super::DestinationType) -> bool {
+        self.requires_content()
+            && matches!(
+                destination,
+                super::DestinationType::Local | super::DestinationType::S3
+            )
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
@@ -355,13 +364,7 @@ pub struct ExportConfig {
     #[serde(default)]
     pub skip_empty: bool,
     pub destination: DestinationConfig,
-    /// Integrity depth required of `--validate` for this export's parts.
-    /// `size` (default) accepts size-only verification; `content` requires every
-    /// part's content MD5 to be checked against the store's listing (no
-    /// download) and **fails** validation for any part that could only be
-    /// size-verified — a part too large for a single PUT (on GCS / Azure, raise
-    /// `destination.oneshot_budget_mb` above the part size), or a backend that
-    /// exposes no trusted checksum (S3, local FS).
+    /// Integrity depth `--validate` requires: `size` (default), or `content` (every part's MD5 as the store lists it; validation is refused on `local` and `s3`).
     #[serde(default)]
     pub verify: VerifyMode,
     #[serde(default)]

@@ -1309,6 +1309,11 @@ pub mod codes {
         "RIVET_LOAD_COLUMN_RESPELLED",
         "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
     );
+    /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+    pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
+        "RIVET_LOAD_COLUMN_UNIT_CHANGED",
+        "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+    );
     /// The warehouse object at the target name is not what this load writes.
     pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
         "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
@@ -1419,7 +1424,7 @@ pub mod codes {
     pub const VALIDATE_UNVERIFIED: Code = environment(
         "RIVET_VALIDATE_UNVERIFIED",
         Retry::ByCause,
-        "restore read access to the destination and run `rivet validate`; if the export completed, its parts are already written",
+        "fix the cause the message names (read access to the destination, a destination rivet can read back, or rows in the source), then run `rivet validate`; if the export completed, its parts are already written",
     );
     pub const INTERNAL_VALUE_CONVERTER: Code = internal(
         "RIVET_INTERNAL_VALUE_CONVERTER",
@@ -1543,6 +1548,11 @@ pub mod codes {
         "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL",
         "point `settle.column` at a date or timestamp column, or omit it to settle on the cursor",
     );
+    /// A validation asked of an export whose `verify: content` its destination can never meet.
+    pub const CONFIG_VERIFY_CONTENT_UNAVAILABLE: Code = usage(
+        "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE",
+        "set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`)",
+    );
     /// A `--pool --split` export whose destination holds a run-varying placeholder, so a split resume could not find its prior partition.
     pub const CONFIG_SPLIT_PREFIX_UNSTABLE: Code = usage(
         "RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE",
@@ -1615,7 +1625,7 @@ pub mod codes {
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
-        "`rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; for a split unit, `rivet apply <config> --pool <N> --split`; or export into a fresh prefix",
+        "`rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; or export into a fresh prefix",
     );
     /// A manifest at the prefix that does not parse, or is far larger than one rivet writes.
     pub const DEST_CONTROL_ARTIFACT_INVALID: Code = refusal(
@@ -2037,6 +2047,7 @@ pub mod codes {
         LOAD_STAGING_OBJECT_UNSAFE,
         LOAD_SOURCES_SHARED,
         LOAD_COLUMN_RESPELLED,
+        LOAD_COLUMN_UNIT_CHANGED,
         LOAD_TARGET_OBJECT_CONFLICT,
         LOAD_COMPACT_BASE_MISSING,
         LOAD_CHANGELOG_PARTITION_CHANGED,
@@ -2082,6 +2093,7 @@ pub mod codes {
         PLAN_CURSOR_NULLABLE,
         PLAN_CURSOR_TYPE_UNSUPPORTED,
         CONFIG_SETTLE_COLUMN_NOT_TEMPORAL,
+        CONFIG_VERIFY_CONTENT_UNAVAILABLE,
         CONFIG_SPLIT_PREFIX_UNSTABLE,
         CONFIG_EXPORT_NAME_RESERVED,
         CONFIG_BATCH_MEMORY_EXCEEDED,

@@ -398,27 +398,45 @@ that dies resumes only the unfinished ranges.
 > that pass it counts at most `chunk_size + 1` rows of the table: a table that
 > holds more than one chunk is range-chunked, whatever the catalog said.
 >
-> - **Under 10 M rows by that estimate**, the ranges are exact row percentiles:
->   one `COUNT(*)` and `N − 1` ordered offset reads, so every worker gets the
->   same number of rows however the key is spread.
-> - **At 10 M rows or more, or with no estimate** (a `query:` export, a table
->   never analyzed, MySQL's `TABLE_ROWS` of 0 on a fresh table), rivet reads the
->   key's `MIN` and `MAX`, splits that span into even steps of the key's own
->   **value** (integer, float, uuid, date, timestamp, or text), and snaps each
->   cut to the next existing key by an index seek, whatever the table size. An
->   integer key is cut into 16 ranges per worker (at most 256), run at most `N`
->   at a time, so a dense stretch of keys spreads over several ranges; any other
->   key is cut into `N`. The ranges follow the key's value, not its row count: a
->   **skewed** key (most rows packed in one corner of its span, or a few far
->   outliers) still gets uneven ranges, and a key whose dense stretch is
->   narrower than one range keeps it in one range. A table mixing random and
->   time-ordered uuids can put about half its rows in one range. Every row is
->   still read once. For such a key above 10 M rows, run it sequentially or pick
->   a range `chunk_column`.
+> - **A key with an integer axis** (an integer, or a uuid on PostgreSQL, MySQL and
+>   Oracle), at any table size: rivet reads the key's `MIN` and `MAX`, cuts that
+>   span into 16 ranges per worker (at most 256, run at most `N` at a time) by an
+>   index seek to the next existing key, then probes the density of up to 32
+>   ranges. When the probed densities differ by more than 8x it recuts where the
+>   density changes, for up to eight rounds, until the heaviest range holds at
+>   most twice the mean (a skewed integer key, a UUIDv7 key, a uuid with a dense
+>   block and a gap). The run log names the path (`seek+recut`, rounds and
+>   ranges); a recut that cannot balance warns with the estimated heaviest range
+>   and keeps the best cuts it found. No full-table `COUNT` or `OFFSET` scan runs (bounded probes do run).
+> - **Any other key** (float, date, timestamp, text, a SQL Server
+>   `uniqueidentifier`, whose order differs from the byte order of its text) is
+>   not recut. **Under 10 M rows by the catalog estimate** the ranges are exact
+>   row percentiles: one `COUNT(*)` and `N − 1` ordered offset reads, so every
+>   worker gets the same number of rows however the key is spread. **At 10 M
+>   rows or more, or with no estimate** (a `query:` export, a table never
+>   analyzed, MySQL's `TABLE_ROWS` of 0 on a fresh table), rivet splits the span
+>   into `N` even steps of the key's own **value** and snaps each cut to the next
+>   existing key by an index seek. Those ranges follow the key's value, not its
+>   row count: a **skewed** key (most rows packed in one corner of its span, or
+>   a few far outliers) still gets uneven ranges. Every row is still read once.
+>   For such a key above 10 M rows, run it sequentially or pick a range
+>   `chunk_column`.
 >
 > If the server refuses a cut (a key type whose split point it cannot read
 > back), the keys above the last good cut stay in one range with a warning;
-> the data is complete, with fewer workers.
+> the data is complete, with fewer workers. The same holds for a key whose
+> sampled cut points fall before year 1 (a PostgreSQL or Oracle BC date or
+> timestamp): no engine reads such a cut back from its text, so the range is read
+> in one worker with the warning `parallel keyset cannot cut a key range at a
+> date before year 1`. A `TEXT` or `VARCHAR2` key whose values look like BC dates
+> also reads in one worker. Sequential keyset and incremental seeks over a BC key
+> are issued in the form the engine parses (`0002-04-26 BC` on PostgreSQL, a
+> bound timestamp on Oracle) and deliver every row once. Still failing as before:
+> `chunk_by_days` over a BC date; an Oracle composite keyset over a BC date
+> (`ORA-01841`); a parallel `keyset_incremental` over a BC key (the same config
+> without `parallel` runs); and a PostgreSQL BC cursor stored by the previous
+> binary, which needs `rivet state reset --config <file> --export <name>` and an
+> emptied destination prefix (see the changelog entry for the BC key fix).
 >
 > **Canary first.** Parallel keyset is new in 0.23.0. Run it on a canary table
 > and diff row counts against a sequential (`parallel: 1`) pass before rolling

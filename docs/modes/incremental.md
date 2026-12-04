@@ -58,7 +58,7 @@ rivet state reset --config orders.yaml --export orders_incremental
 1. First run: no cursor exists, so all rows matching the query are exported
 2. Rivet records the maximum value of `cursor_column` as the cursor
 3. Subsequent runs: Rivet wraps your query in a subquery, adds `WHERE updated_at > <last cursor>`, and orders by the cursor column (the cursor is an inlined literal on Postgres/SQL Server — Postgres uses the escaped `E'…'` form — and a bind parameter on MySQL)
-4. Only new/updated rows are exported; cursor advances after successful write
+4. Only new/updated rows are exported; the cursor advances after a successful write. A run that does not pass `--validate` leaves the cursor where it was, so the next run exports the same window again
 
 ```
 Run 1 (no cursor):  SELECT * FROM (SELECT ... FROM orders) AS _rivet ORDER BY "updated_at"

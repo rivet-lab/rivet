@@ -24,6 +24,46 @@ scenarios:
     mongo:    { test: run_validate_fails_the_run_over_a_failed_validation_mongo }
     oracle:   { test: run_validate_fails_the_run_over_a_failed_validation_oracle }
 
+  - id: unmeetable_content_verify
+    what: "`verify: content` on a destination with no part MD5 is refused by code before extraction on `run --validate` / `--reconcile` and before verification on `rivet validate`; `check` warns; a plain run is unchanged"
+    postgres: { test: an_unmeetable_content_verify_is_refused_before_the_run_postgres }
+    mysql:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mysql }
+    mssql:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mssql }
+    mongo:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mongo }
+    oracle:   { test: an_unmeetable_content_verify_is_refused_before_the_run_oracle }
+
+  - id: unmeetable_content_verify_baseline
+    what: "the same for a CDC stream whose first snapshot is pending: refused before the stream anchors, and delivers once `verify: size` is set"
+    postgres: { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres }
+    mysql:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql }
+    mssql:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql }
+    mongo:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo }
+    oracle:   { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle }
+
+  - id: run_validate_holds_the_incremental_cursor
+    what: "a run that does not pass `--validate` leaves the incremental cursor (MongoDB: the resume position) where it was, so the next run delivers its window"
+    postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres }
+    mysql:    { test: run_validate_failure_holds_the_incremental_cursor_mysql }
+    mssql:    { test: run_validate_failure_holds_the_incremental_cursor_mssql }
+    mongo:    { test: run_validate_failure_holds_the_resume_cursor_mongo }
+    oracle:   { test: run_validate_failure_holds_the_incremental_cursor_oracle }
+
+  - id: run_validate_holds_the_keyset_cursor
+    what: "the same for sequential keyset_incremental"
+    postgres: { test: run_validate_failure_holds_the_keyset_cursor_postgres }
+    mysql:    { test: run_validate_failure_holds_the_keyset_cursor_mysql }
+    mssql:    { test: run_validate_failure_holds_the_keyset_cursor_mssql }
+    mongo:    { na: "a MongoDB export has no keyset_incremental; its resume position is the run_validate_holds_the_incremental_cursor row" }
+    oracle:   { test: run_validate_failure_holds_the_keyset_cursor_oracle }
+
+  - id: run_validate_holds_the_parallel_keyset_cursor
+    what: "the same for parallel keyset_incremental"
+    postgres: { test: run_validate_failure_holds_the_parallel_keyset_cursor_postgres }
+    mysql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mysql }
+    mssql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mssql }
+    mongo:    { na: "a MongoDB export has no keyset_incremental; its resume position is the run_validate_holds_the_incremental_cursor row" }
+    oracle:   { test: run_validate_failure_holds_the_parallel_keyset_cursor_oracle }
+
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
     postgres: { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres }

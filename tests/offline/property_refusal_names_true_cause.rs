@@ -275,6 +275,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_LOAD_STAGING_OBJECT_UNSAFE", Inj::Stand),
     ("RIVET_LOAD_SOURCES_SHARED", Inj::Stand),
     ("RIVET_LOAD_COLUMN_RESPELLED", Inj::Stand),
+    ("RIVET_LOAD_COLUMN_UNIT_CHANGED", Inj::Stand),
     ("RIVET_LOAD_TARGET_OBJECT_CONFLICT", Inj::Stand),
     ("RIVET_LOAD_COMPACT_BASE_MISSING", Inj::Stand),
     ("RIVET_LOAD_CHANGELOG_PARTITION_CHANGED", Inj::Stand),
@@ -321,6 +322,10 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", Inj::Stand),
     ("RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL", Inj::Stand),
     ("RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE", Inj::Stand),
+    (
+        "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE",
+        Inj::Offline(verify_content_unmeetable),
+    ),
     ("RIVET_CONFIG_EXPORT_NAME_RESERVED", Inj::Stand),
     ("RIVET_CONFIG_BATCH_MEMORY_EXCEEDED", Inj::Stand),
     ("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", Inj::Stand),
@@ -730,6 +735,18 @@ fn file_missing(e: SourceType) -> Probe {
 fn export_unknown(e: SourceType) -> Probe {
     let mut p = on(e, "", &export("a", QUERY), &["'zzz'", "Known exports: a"]);
     p.argv = cmd(&["run", "-c", "CFG", "--export", "zzz"]);
+    p
+}
+
+fn verify_content_unmeetable(e: SourceType) -> Probe {
+    let x = format!("{QUERY}    verify: content\n");
+    let mut p = on(
+        e,
+        "",
+        &export("a", &x),
+        &["`verify: content`", "`local`", "`--depth light`"],
+    );
+    p.argv = cmd(&["validate", "-c", "CFG"]);
     p
 }
 

@@ -48,8 +48,8 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
         ),
         (
             "split.rs",
-            "#167 --split resume: list_split_prefix and unit_delivered READ sibling units' \
-             manifest copies and list their parts to decide per-unit skip — a reader, no parts written",
+            "#167 --split resume: completed_units_in_prefix READS sibling units' \
+             manifest copies to decide per-unit skip — a reader, no parts written",
         ),
     ];
 

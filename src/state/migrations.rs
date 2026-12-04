@@ -477,16 +477,6 @@ const MIGRATIONS: &[(i64, &str)] = &[
              recorded_at TEXT NOT NULL
          );",
     ),
-    (
-        40,
-        "DROP TABLE IF EXISTS split_apply;
-         CREATE TABLE split_apply (
-             family TEXT NOT NULL,
-             source TEXT NOT NULL,
-             started_at TEXT NOT NULL,
-             PRIMARY KEY (family, source)
-         );",
-    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -928,16 +918,6 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
              run_id TEXT PRIMARY KEY,
              shape_json TEXT NOT NULL,
              recorded_at TEXT NOT NULL
-         );",
-    ),
-    (
-        40,
-        "DROP TABLE IF EXISTS split_apply;
-         CREATE TABLE split_apply (
-             family TEXT NOT NULL,
-             source TEXT NOT NULL,
-             started_at TEXT NOT NULL,
-             PRIMARY KEY (family, source)
          );",
     ),
 ];
@@ -2519,26 +2499,6 @@ mod tests {
         }
         assert!(pg.len() >= 20, "{pg:?}");
         assert_eq!(pg_backup_schema(32), "rivet_state_backup_v32");
-    }
-
-    /// A `split_apply` row left by a rolled-back newer state would anchor a resume too early.
-    #[test]
-    fn the_v40_migration_drops_a_split_anchor_left_by_a_rollback() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = stage_sqlite(&dir.path().join(".rivet_state.db"), 39);
-        conn.execute_batch(
-            "CREATE TABLE split_apply (family TEXT NOT NULL, source TEXT NOT NULL,
-                 started_at TEXT NOT NULL, PRIMARY KEY (family, source));
-             INSERT INTO split_apply VALUES ('orders', 's', '2026-08-21T00:00:00Z');",
-        )
-        .unwrap();
-
-        migrate(&conn).unwrap();
-
-        let rows: i64 = conn
-            .query_row("SELECT COUNT(*) FROM split_apply", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(rows, 0);
     }
 
     /// The copy is the state as the previous release left it.

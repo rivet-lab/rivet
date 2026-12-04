@@ -100,9 +100,9 @@ first run (no anchor yet) rivet performs, in order: ① create the resume anchor
 `_SUCCESS`), ③ drain the change stream. Because the anchor predates the
 snapshot read, a change landing mid-snapshot appears in **both** the snapshot
 and the stream — an overlap the PK + `__op` dedupe absorbs, never a gap.
-Subsequent runs skip the snapshot because the state DB records it as done (`cdc_snapshot` — the authoritative signal; the `snapshot/_SUCCESS` marker remains a legacy co-signal, so re-snapshotting requires clearing BOTH) and go straight to draining;
+Subsequent runs skip the snapshot because the state DB records it as done (`cdc_snapshot` — the authoritative signal; the `snapshot/_SUCCESS` marker remains a legacy co-signal, so re-snapshotting requires clearing BOTH; a snapshot whose run did not pass `--validate` is recorded in neither, so the next run takes it again) and go straight to draining;
 a run that crashes mid-snapshot re-snapshots on retry (the anchor stays put, so
-nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot, deletes the checkpoint file and forgets the captured-tables record, so the next run starts the stream clean; a slot or checkpoint that existed before the run is never touched. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
+nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot, deletes the checkpoint file and forgets the captured-tables record, so the next run starts the stream clean; a slot or checkpoint that existed before the run is never touched. A first run whose baseline wrote its parts and did not pass `--validate` keeps the anchor, so the next run takes the table again and captures every change made since, a delete included. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
 (a dropped PostgreSQL slot) is a loud error, never a silent re-anchor — see
 "A vanished slot" below. Load order downstream: the snapshot prefix as the base table,
 then MERGE the CDC parts. MySQL / SQL Server require `cdc.checkpoint:` with
@@ -263,7 +263,12 @@ config shape — see [mongodb.md](mongodb.md)):
   never hand-list tables. Over two or more tables on MySQL/PostgreSQL the stream
   gets `backfill: auto` and one batch recipe per table (the baseline read), and
   its `load:` may carry `tables: { <table>: { pk, partition, cluster_by, … } }`
-  so each captured table has its own warehouse shape.
+  so each captured table has its own warehouse shape. A single table that can be
+  paged by a key (an integer chunk column or a keysettable primary key; not a table
+  named `snapshot`; a name usable unquoted; on MySQL, or on PostgreSQL with the table
+  in `public`) takes the same shape: one batch recipe and one CDC export with
+  `backfill: auto`, no `initial: snapshot`. A single table that cannot be paged, or
+  on another engine or a non-`public` PostgreSQL schema, keeps `initial: snapshot`.
 - `rivet run -c <config>` drains the whole set; add `--parallel-export-processes`
   to run SQL Server's per-table exports concurrently.
 - `rivet validate -c <config>` descends into every table's prefix **and** its
@@ -558,8 +563,20 @@ Notes:
   prevents WAL recycling and **fills the disk** — the number-one PostgreSQL CDC
   foot-gun. Drop unused slots with
   `SELECT pg_drop_replication_slot('rivet_slot');`.
-- `wal2json` / `pgoutput` are alternatives to `test_decoding`; `test_decoding` is
-  always built in and needs no extension.
+- rivet reads `test_decoding` only; it is always built in and needs no extension. A
+  `cdc.slot` that already exists with another output plugin (`pgoutput`, `wal2json`)
+  is refused when the stream opens, before any read, with
+  `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the slot and its plugin. Drop the
+  slot (`SELECT pg_drop_replication_slot('<slot>')`) and re-baseline the stream, or
+  point `cdc.slot` at a new name. The only slot rivet creates is a `test_decoding` one.
+- **`cdc.publication`** (PostgreSQL only; default: the slot name) names the
+  publication of a `pgoutput` stream. It is validated when the config loads and the
+  stream does not read it yet, because the stream reads `test_decoding`. A name of 0
+  or over 63 bytes (or one holding a NUL) is refused with
+  `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
+  source is refused with the same code; two exports that resolve to one publication
+  (an explicit name, or a name equal to another export's default, its slot) are refused
+  with `RIVET_CONFIG_CDC_RESOURCE_CONFLICT`, like a shared slot.
 - **`bit` / `bit varying` columns and arrays of types without an Arrow mapping are delivered as the
   server's text, as batch delivers them.** `test_decoding` prints a bit string as the literal
   `B'110'`; rivet unwraps it to `110`, the text batch writes. An array of a type batch delivers as
@@ -695,6 +712,36 @@ Notes:
   data-loss error (see *Failure modes*).
 - **Loading** an Oracle stream with `rivet load` is not supported in the preview: a
   `mode: cdc` Oracle export under a `load:` block is refused when the config is read.
+
+#### Oracle — column grants (`source.columns_from: grants`)
+
+Oracle has no column-level `SELECT` privilege: a table is readable whole or not at all.
+Under `source.columns_from: grants` rivet asks the server, column by column
+(`SELECT "<column>" FROM <table> WHERE 1 = 0` as the capture account; a denial
+`ORA-01031`, `ORA-00942`, `ORA-00904` or `ORA-41900` means unreadable), and delivers
+only the readable columns, in table order. Invisible columns (`hidden_column = 'YES'`)
+are not listed. So for a table the account may `SELECT` the readable set is every
+visible column, and a table it may not `SELECT` is refused. A batch read selects the
+readable list (the server enforces it). The LogMiner stream is asked for the readable
+columns only, so a hidden column's value is never fetched by rivet's own query. That is
+data minimisation, not access control: the capture account's LogMiner views and the redo
+carry every column. `rivet check` prints this boundary and a change-stream run logs it
+at start.
+
+```yaml
+source:
+  type: oracle
+  url_env: DATABASE_URL
+  columns_from: grants
+```
+
+| What | Behaviour |
+|---|---|
+| Readable set | Read once before the anchor, per configured table, and shared by the baseline legs, the stream and every batch read |
+| Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) must be readable; otherwise `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1), nothing read or written |
+| No readable column, or no such table | `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1): grant `SELECT` on the whole table to the account |
+| Captured table outside the grants the run resolved, or a readable column gone from the catalog when the stream opens | `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing read or written; a re-run reads the grants as they are |
+| Without `columns_from` | The account reads and delivers every column |
 
 ---
 

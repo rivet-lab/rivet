@@ -69,15 +69,6 @@ continuation adopts the config as it is then, with a warning, and every later ed
 v39 migration only adds the table; the copy it leaves behind restores v38, and the table is left
 in place by a rollback (the previous release ignores it).
 
-## The split apply a resume continues (v40)
-
-`apply --pool <N> --split` without `--resume` records its start in `split_apply`, one row per split
-export and source, before its units start, by the client's clock (the one that stamps manifests).
-`--split --resume` reads a unit again unless the unit's copy finished after that start, and a
-`--resume` apply leaves the row as it is. A state with no row for an export compares with the newest
-run of the export or of its units. The v40 migration drops and creates the table, so a row that
-survived a rollback is never read; the copy it leaves behind restores v39.
-
 ## An upgrade beside a live run of the older release
 
 A migration changes the schema under every process that has the state open, and the older release
@@ -176,8 +167,8 @@ END $$;
 COMMIT;
 ```
 
-A table the newer release created and the copy does not hold (`split_apply` since v40, `run_shape` since v39, none
-between v32 and v38) is left in place; the previous release ignores it. Drop it before upgrading again.
+A table the newer release created and the copy does not hold (`run_shape` since v39, none between v32 and v38) is left in
+place; the previous release ignores it. Drop it before upgrading again.
 
 ### What it costs
 

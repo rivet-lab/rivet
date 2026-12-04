@@ -332,7 +332,11 @@ pub(crate) fn build_plan_on(
         catalog_query,
         destination_written,
         is_split_unit: export.split.is_some(),
-        split_window: export.split.as_ref().map(Into::into),
+        split_window: export.split.as_ref().map(|s| crate::manifest::SplitWindow {
+            key_column: s.key_column.clone(),
+            lo: s.lo.clone(),
+            hi: s.hi.clone(),
+        }),
         strategy,
         format: export.format,
         compression,
