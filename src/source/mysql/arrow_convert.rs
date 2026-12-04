@@ -1685,7 +1685,7 @@ mod roast_mysql_bit_decode_tests {
         MysqlCellSource, TimeUnit, build_array, mysql_native_type_name, mysql_type_to_rivet,
     };
     use crate::types::TimeUnit as RivetTimeUnit;
-    use std::io::{Read, Write};
+    use std::io::Read;
 
     /// A MySQL date or time stamp column is `compatible` and every other mapping keeps the fidelity `from_source` derives.
     #[test]
@@ -1780,7 +1780,6 @@ mod roast_mysql_bit_decode_tests {
 
     /// How long any socket in the fake harness waits.
     const FAKE_IO_TIMEOUT: Duration = Duration::from_secs(1);
-    use std::net::TcpStream;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1793,85 +1792,10 @@ mod roast_mysql_bit_decode_tests {
     use super::{
         mysql_schema_and_arrow_types, nulled_dates, rows_to_record_batch_typed, zero_date_warning,
     };
+    use crate::source::mysql::fake_server::{
+        column_definition, handshake_greeting, lenc_bytes, read_packet, write_packet,
+    };
     use crate::types::ColumnOverrides;
-
-    /// Frame a payload as a MySQL protocol packet: 3-byte LE length + seq id.
-    fn write_packet(stream: &mut TcpStream, seq: u8, payload: &[u8]) {
-        let len = payload.len();
-        let header = [len as u8, (len >> 8) as u8, (len >> 16) as u8, seq];
-        stream
-            .write_all(&header)
-            .expect("fake MySQL server: write packet header");
-        stream
-            .write_all(payload)
-            .expect("fake MySQL server: write packet payload");
-    }
-
-    /// Read one client packet (header + payload); contents are ignored.
-    fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
-        let mut header = [0u8; 4];
-        stream
-            .read_exact(&mut header)
-            .expect("fake MySQL server: read packet header");
-        let len = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
-        let mut payload = vec![0u8; len];
-        stream
-            .read_exact(&mut payload)
-            .expect("fake MySQL server: read packet payload");
-        payload
-    }
-
-    /// Length-encoded string (all our strings are < 251 bytes).
-    fn lenc_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-        debug_assert!(bytes.len() < 251);
-        out.push(bytes.len() as u8);
-        out.extend_from_slice(bytes);
-    }
-
-    /// HandshakeV10 greeting advertising PROTOCOL_41 | SECURE_CONNECTION | PLUGIN_AUTH with `mysql_native_password`.
-    fn handshake_greeting() -> Vec<u8> {
-        let mut p = Vec::new();
-        p.push(0x0a);
-        p.extend_from_slice(b"8.0.99\0");
-        p.extend_from_slice(&1u32.to_le_bytes());
-        p.extend_from_slice(b"abcdefgh");
-        p.push(0x00);
-        p.extend_from_slice(&0x8201u16.to_le_bytes());
-        p.push(0x21);
-        p.extend_from_slice(&0x0002u16.to_le_bytes());
-        p.extend_from_slice(&0x0008u16.to_le_bytes());
-        p.push(21);
-        p.extend_from_slice(&[0u8; 10]);
-        p.extend_from_slice(b"ijklmnopqrst\0");
-        p.extend_from_slice(b"mysql_native_password\0");
-        p
-    }
-
-    /// ColumnDefinition41 for a `BIT(16)` column named `b`.
-    fn column_definition(
-        name: &str,
-        character_set: u16,
-        column_length: u32,
-        column_type: u8,
-        flags: u16,
-        decimals: u8,
-    ) -> Vec<u8> {
-        let mut p = Vec::new();
-        lenc_bytes(&mut p, b"def");
-        lenc_bytes(&mut p, b"");
-        lenc_bytes(&mut p, b"t");
-        lenc_bytes(&mut p, b"t");
-        lenc_bytes(&mut p, name.as_bytes());
-        lenc_bytes(&mut p, name.as_bytes());
-        p.push(0x0c);
-        p.extend_from_slice(&character_set.to_le_bytes());
-        p.extend_from_slice(&column_length.to_le_bytes());
-        p.push(column_type);
-        p.extend_from_slice(&flags.to_le_bytes());
-        p.push(decimals);
-        p.extend_from_slice(&[0, 0]);
-        p
-    }
 
     fn bit16_column_definition() -> Vec<u8> {
         column_definition("b", 63, 16, 0x10, 0x0020, 0)
