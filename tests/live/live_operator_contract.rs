@@ -398,11 +398,13 @@ pub(crate) fn failed_manifest_first_snapshot_keeps_its_anchor(
 fn folded_keys(out: &std::path::Path, key: &str) -> Vec<String> {
     use arrow::array::{Array, StringArray};
     let utf8 = |b: &arrow::record_batch::RecordBatch, name: &str| {
-        b.column_by_name(name).map(|c| {
-            arrow::compute::cast(c, &arrow::datatypes::DataType::Utf8).expect("text")
-        })
+        b.column_by_name(name)
+            .map(|c| arrow::compute::cast(c, &arrow::datatypes::DataType::Utf8).expect("text"))
     };
-    let (mut live, mut gone) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    let (mut live, mut gone) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
     let dirs: std::collections::BTreeSet<_> = parts_below(out)
         .iter()
         .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
@@ -411,7 +413,9 @@ fn folded_keys(out: &std::path::Path, key: &str) -> Vec<String> {
         let keys = utf8(&b, key).expect("the key column");
         let keys = keys.as_any().downcast_ref::<StringArray>().expect("Utf8");
         let ops = utf8(&b, "__op");
-        let ops = ops.as_ref().map(|o| o.as_any().downcast_ref::<StringArray>().expect("Utf8"));
+        let ops = ops
+            .as_ref()
+            .map(|o| o.as_any().downcast_ref::<StringArray>().expect("Utf8"));
         for i in 0..keys.len() {
             let k = keys.value(i).to_string();
             match ops.is_some_and(|o| o.value(i) == "delete") {
