@@ -438,6 +438,69 @@ impl PgChangeStream {
             .collect()
     }
 
+    /// The relation routing elects for the configured name `cfg`, as the catalog spells it; `None` when no relation answers to it.
+    pub(crate) fn elected_relation(
+        client: &mut Client,
+        cfg: &str,
+        say_note: bool,
+    ) -> Result<Option<(String, String)>> {
+        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
+            .query(
+                "SELECT n.nspname::text, c.relname::text, c.relkind::text, \
+                        (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
+                          AS capturable \
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r','p','m','v','f') \
+                   AND n.nspname NOT IN ('pg_catalog','information_schema') \
+                   AND n.nspname NOT LIKE 'pg_temp%' \
+                   AND n.nspname NOT LIKE 'pg_toast%' \
+                   AND (c.oid = to_regclass($1) \
+                        OR (position('.' in $1) = 0 AND c.relname = $1) \
+                        OR (position('.' in $1) > 0 \
+                            AND n.nspname = split_part($1, '.', 1) \
+                            AND c.relname = substr($1, position('.' in $1) + 1)))",
+                &[&cfg],
+            )
+            .map_err(|e| {
+                if seeded!("pg-dotted-relname-catalog-error-uncoded", false, true)
+                    && e.code() == Some(&postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
+                {
+                    crate::error::coded(
+                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                        format!(
+                            "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
+                        ),
+                    )
+                } else {
+                    anyhow::Error::new(e)
+                        .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
+                }
+            })?
+            .iter()
+            .map(|r| crate::source::cdc::identity::CatalogMatch {
+                schema: r.get(0),
+                table: r.get(1),
+                kind: r.get::<_, String>(2),
+                capturable: r.get::<_, bool>(3),
+            })
+            .collect();
+        let matches: Vec<_> = match search_path_schema(client, cfg)? {
+            Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
+            None => matches,
+        };
+        let mut resolved: Option<(String, String)> = None;
+        if !matches.is_empty() {
+            let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+            if let Some(note) = &elected.note
+                && say_note
+            {
+                log::warn!("pg cdc: {note}");
+            }
+            resolved = Some((elected.schema, elected.table));
+        }
+        Ok(resolved)
+    }
+
     /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
     pub(crate) fn check_configured_tables_are_routable(
         client: &mut Client,
@@ -446,60 +509,7 @@ impl PgChangeStream {
     ) -> Result<()> {
         use anyhow::Context as _;
         for cfg in configured {
-            let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
-                .query(
-                    "SELECT n.nspname::text, c.relname::text, c.relkind::text, \
-                            (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
-                              AS capturable \
-                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE c.relkind IN ('r','p','m','v','f') \
-                       AND n.nspname NOT IN ('pg_catalog','information_schema') \
-                       AND n.nspname NOT LIKE 'pg_temp%' \
-                       AND n.nspname NOT LIKE 'pg_toast%' \
-                       AND (c.oid = to_regclass($1) \
-                            OR (position('.' in $1) = 0 AND c.relname = $1) \
-                            OR (position('.' in $1) > 0 \
-                                AND n.nspname = split_part($1, '.', 1) \
-                                AND c.relname = substr($1, position('.' in $1) + 1)))",
-                    &[&cfg.as_str()],
-                )
-                .map_err(|e| {
-                    if seeded!("pg-dotted-relname-catalog-error-uncoded", false, true)
-                        && e.code() == Some(&postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
-                    {
-                        crate::error::coded(
-                            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                            format!(
-                                "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
-                            ),
-                        )
-                    } else {
-                        anyhow::Error::new(e)
-                            .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
-                    }
-                })?
-                .iter()
-                .map(|r| crate::source::cdc::identity::CatalogMatch {
-                    schema: r.get(0),
-                    table: r.get(1),
-                    kind: r.get::<_, String>(2),
-                    capturable: r.get::<_, bool>(3),
-                })
-                .collect();
-            let matches: Vec<_> = match search_path_schema(client, cfg)? {
-                Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
-                None => matches,
-            };
-            let mut resolved: Option<(String, String)> = None;
-            if !matches.is_empty() {
-                let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-                if let Some(note) = &elected.note
-                    && say_note
-                {
-                    log::warn!("pg cdc: {note}");
-                }
-                resolved = Some((elected.schema, elected.table));
-            }
+            let resolved = Self::elected_relation(client, cfg, say_note)?;
             let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
@@ -681,31 +691,7 @@ impl PgChangeStream {
         } else {
             None
         };
-        if bound.is_some() {
-            super::relation_identity::emit(&mut client, &relations);
-        }
-        let barrier_nonce = mode
-            .is_bounded()
-            .then(|| {
-                let nonce = format!("{}-{}", slot, run_nonce());
-                match client.execute(
-                    "SELECT pg_logical_emit_message(false, $1, $2), txid_current()",
-                    &[&BARRIER_PREFIX, &nonce],
-                ) {
-                    Ok(_) => Some(nonce),
-                    Err(e) => {
-                        log::warn!(
-                            "pg cdc: could not emit the drain barrier ({e}); falling back to \
-                         the pg_current_wal_lsn() ceiling, which stops at the first commit \
-                         past an open-time snapshot rather than at an exact marker. The \
-                         run still terminates and loses nothing — the boundary is just \
-                         approximate."
-                        );
-                        None
-                    }
-                }
-            })
-            .flatten();
+        let barrier_nonce = mark_the_bound(&mut client, slot, mode.is_bounded(), &relations);
         Ok(Self {
             client,
             domains,
@@ -743,7 +729,9 @@ impl PgChangeStream {
             )
         })?;
         self.refuse_grants_moved()?;
-        if let Some(why) = super::relation_identity::moved(&mut self.client, &self.relations)? {
+        if let Some(why) =
+            super::relation_identity::moved(&mut self.client, &self.relations, &self.slot)?
+        {
             return Err(crate::source::cdc::checkpoint_identity::truncated(why));
         }
         let n_rows = rows.len();
@@ -803,7 +791,7 @@ impl PgChangeStream {
                 tx.clear();
                 self.exhausted = true;
                 break;
-            } else if let Some(why) = self.stop_line(&lsn, &data) {
+            } else if let Some(why) = self.stop_line(&data) {
                 if !yielded_any {
                     return Err(crate::source::cdc::checkpoint_identity::truncated(why));
                 }
@@ -845,14 +833,12 @@ impl PgChangeStream {
     }
 
     /// The stop a line carries: a TRUNCATE of a captured table, or a record of a captured name as another relation.
-    fn stop_line(&self, lsn: &str, data: &str) -> Option<String> {
+    fn stop_line(&self, data: &str) -> Option<String> {
         truncate_targets(data)
             .into_iter()
             .find(|(sc, tb)| routes(&self.configured_tables, &self.bare_schema, sc, tb))
             .map(|(schema, table)| truncate_refusal_message(&schema, &table))
-            .or_else(|| {
-                super::relation_identity::contradicted(data, &self.relations, &self.slot, lsn)
-            })
+            .or_else(|| super::relation_identity::contradicted(data, &self.relations, &self.slot))
     }
 
     /// One wire row as a change, cut to the columns the run may deliver.
@@ -1207,6 +1193,45 @@ fn past_the_bound(lsn: &str, bound: Option<u64>) -> bool {
     tx_disposition(parse_lsn(lsn).unwrap_or(0), 0, bound) == TxDisposition::PastBound
 }
 
+/// Write a bounded run's relations record and its drain barrier past its bound; the barrier's nonce, or `None` when it could not be written.
+fn mark_the_bound(
+    client: &mut Client,
+    slot: &str,
+    bounded: bool,
+    relations: &[super::relation_identity::Relation],
+) -> Option<String> {
+    if !bounded {
+        return None;
+    }
+    super::relation_identity::emit(client, relations);
+    let nonce = format!("{}-{}", slot, run_nonce());
+    match client.execute(
+        "SELECT pg_logical_emit_message(false, $1, $2), txid_current()",
+        &[&BARRIER_PREFIX, &nonce],
+    ) {
+        Ok(_) => Some(nonce),
+        Err(e) => {
+            log::warn!(
+                "pg cdc: could not emit the drain barrier ({e}); falling back to \
+                 the pg_current_wal_lsn() ceiling, which stops at the first commit \
+                 past an open-time snapshot rather than at an exact marker. The \
+                 run still terminates and loses nothing — the boundary is just \
+                 approximate."
+            );
+            None
+        }
+    }
+}
+
+impl Drop for PgChangeStream {
+    /// An unbounded run leaves its relations record past everything it read, however it ends.
+    fn drop(&mut self) {
+        if self.bound.is_none() {
+            super::relation_identity::emit(&mut self.client, &self.relations);
+        }
+    }
+}
+
 /// Whether a `test_decoding` line is a logical message emitted outside any transaction.
 pub(crate) fn is_standalone_message(line: &str) -> bool {
     line.starts_with("message: transactional: 0 ")
@@ -1316,9 +1341,6 @@ impl ChangeStream for PgChangeStream {
             }
             self.release_empty_frontier();
             if self.exhausted {
-                if self.bound.is_none() {
-                    super::relation_identity::emit(&mut self.client, &self.relations);
-                }
                 return None;
             }
         }
@@ -3585,6 +3607,7 @@ mod tests {
             barrier_nonce: None,
             checkpoint: None,
             readable: None,
+            relations: Vec::new(),
         }
     }
 

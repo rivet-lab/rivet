@@ -164,6 +164,28 @@ fn dropped_capture_message(op: &OperationType, db: &str, coll: Option<&str>) -> 
     )
 }
 
+/// The stop a skipped DDL event carries when it removes or replaces a captured collection.
+fn ddl_refusal(
+    cse: &ChangeStreamEvent<Document>,
+    db_name: &str,
+    configured: &[String],
+) -> Option<String> {
+    let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
+    let to = cse
+        .to
+        .as_ref()
+        .and_then(|n| n.coll.as_deref().map(|c| (n.db.as_str(), c)));
+    match (
+        ddl_removes_a_capture(&cse.operation_type, coll, db_name, to, configured)?,
+        to,
+    ) {
+        (CaptureLoss::ReplacedBy { from }, Some((to_db, to_coll))) => {
+            Some(replaced_capture_message(db_name, from, to_db, to_coll))
+        }
+        _ => Some(dropped_capture_message(&cse.operation_type, db_name, coll)),
+    }
+}
+
 /// Refuse a captured collection whose documents another collection's rename replaced.
 fn replaced_capture_message(db: &str, from: &str, to_db: &str, to_coll: &str) -> String {
     format!(
@@ -968,28 +990,7 @@ impl ChangeStream for MongoChangeStream {
                     }));
                 }
                 OpClass::Skip => {
-                    let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
-                    let to = cse
-                        .to
-                        .as_ref()
-                        .and_then(|n| n.coll.as_deref().map(|c| (n.db.as_str(), c)));
-                    let loss = ddl_removes_a_capture(
-                        &cse.operation_type,
-                        coll,
-                        db_name,
-                        to,
-                        configured_tables,
-                    );
-                    let why = match (loss, to) {
-                        (None, _) => None,
-                        (Some(CaptureLoss::ReplacedBy { from }), Some((to_db, to_coll))) => {
-                            Some(replaced_capture_message(db_name, from, to_db, to_coll))
-                        }
-                        (Some(_), _) => {
-                            Some(dropped_capture_message(&cse.operation_type, db_name, coll))
-                        }
-                    };
-                    if let Some(why) = why {
+                    if let Some(why) = ddl_refusal(&cse, db_name, configured_tables) {
                         return Some(Err(crate::source::cdc::checkpoint_identity::truncated(why)));
                     }
                     continue;

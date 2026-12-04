@@ -2258,7 +2258,6 @@ pub(crate) fn purged_binlog_message(file: &str, server_said: &str) -> String {
     )
 }
 
-/// Refuse a DROP of a captured table: its rows leave the source without events, and a table re-created under the name is another table's history.
 /// A captured table renamed away, or another table renamed onto its name, without row events (#1356).
 pub(crate) fn table_replaced_refusal_message(target: Option<&(String, String)>) -> String {
     let what = match target {
@@ -2274,6 +2273,7 @@ pub(crate) fn table_replaced_refusal_message(target: Option<&(String, String)>) 
     )
 }
 
+/// Refuse a DROP of a captured table: its rows leave the source without events, and a table re-created under the name is another table's history.
 pub(crate) fn drop_refusal_message(target: Option<&(String, String)>) -> String {
     let what = match target {
         Some((schema, table)) if !schema.is_empty() => format!("`{schema}.{table}`"),
