@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from dev.pytools import scenario_matrix as sm
+from dev.release_oracle import gcp
 from dev.release_oracle.duck import Oracle
 from dev.release_oracle.value_diff import _rows_against_source, compare_to_bigquery, source_attach
 
@@ -29,6 +30,7 @@ CH_DB = PREFIX
 MINIO = {"type": "s3", "bucket": "scnwh-test", "region": "us-east-1", "endpoint": "http://127.0.0.1:9000",
          "access_key_env": "MINIO_ACCESS_KEY", "secret_key_env": "MINIO_SECRET_KEY"}
 SIZE = 1000
+APPEND_OFFSET = 1_000_000
 CHUNK = 250
 CELLS = {
     "full": {"mode": "full"},
@@ -75,8 +77,7 @@ def load_block(warehouse: str, dataset: str, project: str | None) -> dict:
     if warehouse == "clickhouse":
         return {"target": "clickhouse", "url": CH_URL, "database": CH_DB, "user": "rivet",
                 "password_env": "CLICKHOUSE_PASSWORD", "pk": "auto", "cleanup_source": True}
-    return {"target": "bigquery", "project": project, "dataset": dataset, "location": "US",
-            "pk": "auto", "cleanup_source": True}
+    return {"target": "bigquery", "project": project, "dataset": dataset, "pk": "auto", "cleanup_source": True}
 
 
 def write_config(engine: str, table: str, cell: str, warehouse: str, work: Path, dataset: str,
@@ -123,6 +124,8 @@ def run_cell(engine: str, warehouse: str, cell: str, binary: str, root: Path, pr
     work.mkdir(parents=True, exist_ok=True)
     rec: dict = {"engine": engine, "warehouse": warehouse, "cell": cell, "steps": [], "status": "NOT_RUN"}
     src = sm.SOURCES.get(engine, sm.Source)(engine, url)
+    if warehouse == "bigquery":
+        gcp.bq_ensure_dataset(project, dataset)
     try:
         src.drop(table)
         src.create("clean_first_run", table)
@@ -136,7 +139,7 @@ def run_cell(engine: str, warehouse: str, cell: str, binary: str, root: Path, pr
         grades = []
         for name, argv in steps:
             if argv is None:
-                src.append(table, SIZE)
+                src.append(table, APPEND_OFFSET)
                 continue
             p = rivet(binary, *argv, env=env)
             rec["steps"].append({"step": name, "exit": p.returncode, "tail": (p.stdout + p.stderr)[-400:]})
@@ -163,6 +166,9 @@ def run_cell(engine: str, warehouse: str, cell: str, binary: str, root: Path, pr
         if warehouse == "clickhouse":
             ch_drop(table)
             ch_drop(table + "__changes")
+        elif warehouse == "bigquery":
+            gcp.bq_delete_dataset(project, dataset)
+            gcp.gcs_delete_prefix(bucket, f"{PREFIX}/{table}/")
     return rec
 
 
@@ -185,7 +191,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", type=Path, default=Path(os.environ.get("SCNWH_ROOT", "scnwh-work")))
     ap.add_argument("--project")
     ap.add_argument("--bucket")
+    ap.add_argument("--url", action="append", default=[], help="engine=URL override of the source URL")
     args = ap.parse_args(argv)
+    for pair in args.url:
+        eng, _, url = pair.partition("=")
+        URLS[eng] = url
     cells = args.cell or list(CELLS)
     out = []
     for eng in args.engine:
