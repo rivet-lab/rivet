@@ -252,7 +252,7 @@ scenarios:
     oracle:   { test: validate_sees_a_part_replaced_by_its_sibling_oracle }
 
   - id: corrupt_part_removed
-    what: "a part deleted: `validate` fails naming a RIVET_VERIFY finding, the next run delivers"
+    what: "a part deleted: `validate` fails naming a RIVET_VERIFY finding; the next full or non-resume chunked run delivers it again, incremental and keyset_incremental do not (docs/semantics.md, Known non-guarantees)"
     postgres: { test: validate_sees_a_removed_part_postgres }
     mysql:    { test: validate_sees_a_removed_part_mysql }
     mssql:    { test: validate_sees_a_removed_part_mssql }
