@@ -1,6 +1,6 @@
 # ADR-0041: One Verdict for What a Destination Prefix Holds, and One `--resume` Table
 
-- **Status:** Proposed. Open decisions 1 to 5 decided by the owner on 2026-12-04 as recommended (see that section). Design only: no code changes with this ADR.
+- **Status:** Proposed. Owner decisions 1 to 6 taken on 2026-12-04 as recommended (see that section). Design only: no code changes with this ADR.
 - **Date:** 2026-12-04
 - **Context:** Several commands answer "what is already at this destination prefix, and what may `--resume` do about it?", each from its own evidence. They disagree, and where the evidence is thin the answer is exit 0 over rows that were never delivered (#1342, #1359). The code below was read at `aacbf36` (`main`); nothing here was run by the author of this ADR unless a line says so.
 
@@ -98,8 +98,8 @@ Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is
 | `Partial` | Run (nothing to continue from) | Continue | Refuse (R1) | Continue the interrupted run | Continue from the checkpoint | Continue |
 | `Complete` | Skip | Refuse `DEST_ALREADY_COMPLETE` unless `--force` | Refuse (R1) | Delta | Delta | Skip |
 | `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Refuse `DEST_COMMITTED_PART_GONE` for a part the current `manifest.json` names; parts of earlier runs are not checked (owner decision 2) | n/a (CDC parts are consumer-owned, as earlier runs' parts in owner decision 2) | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
-| `Lost` | Refuse `VERIFY_DELIVERY_ABSENT` | same | Refuse (R1) | same | same | same |
-| `Foreign` | Refuse (existing manifest-owner code) | same | same | same | same | same |
+| `Lost` | Refuse `DEST_COMMITTED_PART_GONE` (the delivery is gone; `validate` reports it as `RIVET_VERIFY_DELIVERY_ABSENT`) | same | Refuse (R1) | same | same | same |
+| `Foreign` | Refuse: `DEST_PREFIX_MODE_MISMATCH` for a manifest of the other mode, `DEST_PREFIX_FOREIGN_EXPORT` for one of another export or window (owner decision 6) | same | same | same | same | same |
 | `Unreadable` | Refuse `DEST_PREFIX_UNLISTABLE` | same | same | same | same | same |
 | `NotInspectable` | Run | Run | Refuse (R1) | Run | Run | Run |
 
@@ -131,7 +131,7 @@ Each step is one PR, with the defect RED on `main` first.
 
 ## Owner decisions (2026-12-04)
 
-All five were decided as recommended.
+All six were decided as recommended.
 
 | # | Question | Decision |
 |---|---|---|
@@ -140,13 +140,14 @@ All five were decided as recommended.
 | 3 | `Unreadable` prefix: today chunked goes on with state only (logged "not fatal"). | **Refuse** (`DEST_PREFIX_UNLISTABLE`), as split does. A resume that cannot see the destination is how a resume silently gaps. Behaviour change: a flaky listing now fails the run instead of resuming on state. |
 | 4 | Order against open PR #1347, which fixes the same seams instance by instance; its own shape (removed-part guard only, or build id plus state v40, or nothing) is still your choice there. | If #1347 goes ahead as the removed-part guard: **land the seam first and rebase #1347 onto it** (its tests become table cells). If #1347 lands first, the seam replaces its three call sites. The first avoids two rewrites of `needs_run`; the second ships the fix sooner. I recommend the first. |
 | 5 | A run killed after its first part: `validate --depth full` exits 0 as `legacy_run`. | **Refuse** when the state records the run (`Partial`): the parts are not a dataset. A prefix the state knows nothing about stays `legacy_run`, exit 0. The refusal names the run and the command that finishes it (R4), for example `the run '<run_id>' stopped after 1 part; run \`rivet run -c <cfg> --export <name>\` again (with --resume when the export keeps a checkpoint)`. `validate` itself never re-runs: it writes nothing. Behaviour change for `validate`, with a `changelog.d` fragment. |
+| 6 | `Foreign` for a manifest of another export or window: no code exists (found while coding D4 step 1). | **Add `RIVET_DEST_PREFIX_FOREIGN_EXPORT`** (refusal, exit 5) in step 2, when a caller first emits it, with its `errors.md` row and a refusal cell. |
 
 ---
 
 ## Compatibility and rollback
 
 - **State and config:** no schema change, no new key. A state database or config of the previous release runs unchanged; an older binary reads what a newer one wrote, because nothing persisted is added by this ADR. (#1347's schema v40 `split_apply` is its own change and is independent of the seam.)
-- **Exit codes:** every refusal uses an existing code (`DEST_ALREADY_COMPLETE`, `DEST_COMMITTED_PART_GONE`, `DEST_PREFIX_UNLISTABLE`, `CLI_OPTION_UNSUPPORTED`). New situations that now refuse (owner decisions 1, 2, 3 and 5) were exit 0 or "not fatal" before; each needs a `changelog.d` fragment with its remedy.
+- **Exit codes:** every refusal uses an existing code (`DEST_ALREADY_COMPLETE`, `DEST_COMMITTED_PART_GONE`, `DEST_PREFIX_UNLISTABLE`, `DEST_PREFIX_MODE_MISMATCH`, `CLI_OPTION_UNSUPPORTED`), except one new refusal code, `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (exit 5, owner decision 6). A `Lost` delivery under `--resume` carries `DEST_COMMITTED_PART_GONE`: `RIVET_VERIFY_DELIVERY_ABSENT` is a `validate` verdict, not an error code of `run`. New situations that now refuse (owner decisions 1, 2, 3 and 5) were exit 0 or "not fatal" before; each needs a `changelog.d` fragment with its remedy.
 - **Rollback:** revert the PR; no data written by the seam needs undoing.
 - **Out of scope:** re-extracting a removed range (#1364 item 2), `rivet load` and `compact` restarts, any CDC checkpoint format.
 
