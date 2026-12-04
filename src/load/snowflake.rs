@@ -213,13 +213,12 @@ impl TargetLoader for SnowflakeLoader {
         format!("{}.{}.{}", self.database, self.schema, table)
     }
 
-    fn materialize(
+    fn stage(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
-        expected_rows: Option<u64>,
-    ) -> Result<u64> {
+    ) -> Result<super::Staged> {
         if uris.is_empty() {
             return Err(super::refused(
                 crate::error::codes::LOAD_EMPTY_RUN_UNSUPPORTED,
@@ -233,18 +232,44 @@ impl TargetLoader for SnowflakeLoader {
         let staging = staging_table(table);
         let sql = super::before_write(self.build_materialize_sql(table, &staging, specs, uris))?;
         let landed = self.run_sql(&sql).and_then(|result| {
-            let rows = extract_count(&result)
-                .context("COPY ran but the row count could not be read from the answer")?;
-            super::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
-            if seeded!("snowflake-full-load-empties-before-copy", false, true) {
-                self.run_sql(&self.build_clone_in_sql(table, &staging))?;
-            }
-            Ok(rows)
+            extract_count(&result)
+                .context("COPY ran but the row count could not be read from the answer")
         });
-        if landed.is_err() {
+        match landed {
+            Ok(rows) => Ok(super::Staged {
+                rows,
+                object: Some(staging),
+            }),
+            Err(e) => {
+                self.drop_staging(&staging);
+                Err(e)
+            }
+        }
+    }
+
+    fn publish(
+        &self,
+        table: &str,
+        _specs: &[TargetColumnSpec],
+        staged: super::Staged,
+    ) -> Result<()> {
+        let Some(staging) = staged.object else {
+            return Ok(());
+        };
+        if !seeded!("snowflake-full-load-empties-before-copy", false, true) {
+            return Ok(());
+        }
+        let published = self.run_sql(&self.build_clone_in_sql(table, &staging));
+        if published.is_err() {
             self.drop_staging(&staging);
         }
-        landed
+        published.map(|_| ())
+    }
+
+    fn discard(&self, staged: super::Staged) {
+        if let Some(staging) = staged.object {
+            self.drop_staging(&staging);
+        }
     }
 
     fn append_changelog(
@@ -950,7 +975,7 @@ mod tests {
             (Vec::new(), "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED", 5),
             (many, "RIVET_LOAD_FILE_LIMIT_EXCEEDED", 1),
         ] {
-            let e = l.materialize("t", &specs, &uris, None).unwrap_err();
+            let e = crate::load::replace_whole_table(&l, "t", &specs, &uris, None).unwrap_err();
             assert!(stand.sent().is_empty(), "{code}: {:?}", stand.sent());
             assert!(e.is::<crate::load::Refused>(), "{code}: {e:#}");
             assert_eq!(
@@ -1404,7 +1429,7 @@ mod tests {
             let mut l = stand.loader();
             l.gcs_url = "gcs://bkt/exports/orders/".into();
             l.storage_integration = "RIVET_GCS".into();
-            let got = l.materialize("orders", &specs, &uris, expected);
+            let got = crate::load::replace_whole_table(&l, "orders", &specs, &uris, expected);
             let sent = stand.sent();
             let case = format!("{copy_exit}/{clone_exit}/{expected:?}: {sent:#?}");
             let staging = staging_in(&sent[0], "DB.SC.orders__rivet_load_");

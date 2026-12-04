@@ -71,14 +71,19 @@ pub fn select_load_uris(
         .into_iter()
         .filter(|k| k.ends_with(".parquet"))
         .collect();
-    let missing = runs_with_missing_parts(new, &all_parquet);
-    if !missing.is_empty() {
+    let gone = runs_with_missing_parts(new, &all_parquet);
+    if !gone.is_empty() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_RUN_NOT_LOADABLE,
-            "run(s) {} declare parts that are no longer under {gcs_prefix} — refusing to load \
-             rather than guess which files are theirs (the prefix may hold other runs' parts \
-             or crash leftovers). Re-run the export, then load.",
-            missing.join(", ")
+            "{} — refusing to load before anything is written: a run is loaded whole or not at \
+             all. A whole-table export needs only a new run. The rows of an incremental or CDC run \
+             were never loaded: export them again (incremental: `rivet state reset` for the \
+             export, then `rivet run`; CDC: re-baseline the stream from a new checkpoint), then \
+             delete the manifest named above so no load selects that run again.",
+            gone.iter()
+                .map(|g| g.describe(crate::load::scheme_of(gcs_prefix), bucket))
+                .collect::<Vec<_>>()
+                .join("; ")
         );
     }
     Ok(select_load_keys(new, &all_parquet)
@@ -87,15 +92,48 @@ pub fn select_load_uris(
         .collect())
 }
 
-/// The runs whose manifest declares parts of which none is present.
-fn runs_with_missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<String> {
+/// A selected run whose manifest declares committed parts the prefix no longer holds.
+#[derive(Debug, PartialEq, Eq)]
+struct GoneParts {
+    run_id: String,
+    manifest: String,
+    parts: Vec<String>,
+}
+
+impl GoneParts {
+    /// One clause naming the run, its manifest and its gone parts as full URIs.
+    fn describe(&self, scheme: &str, bucket: &str) -> String {
+        let uri = |k: &str| format!("{scheme}://{bucket}/{k}");
+        format!(
+            "run {} (manifest {}) declares parts that are no longer under the prefix: {}",
+            self.run_id,
+            uri(&self.manifest),
+            self.parts
+                .iter()
+                .map(|p| uri(p))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+/// The runs whose manifest declares a committed part that is not present.
+fn runs_with_missing_parts(
+    new: &[(String, RunManifest)],
+    all_parquet: &[String],
+) -> Vec<GoneParts> {
     let present: std::collections::HashSet<&str> = all_parquet.iter().map(String::as_str).collect();
     new.iter()
-        .filter(|(key, m)| {
-            m.committed_part_count() > 0
-                && !resolve_parts(key, m).any(|p| present.contains(p.as_str()))
+        .filter_map(|(key, m)| {
+            let parts: Vec<String> = resolve_parts(key, m)
+                .filter(|p| !present.contains(p.as_str()))
+                .collect();
+            (!parts.is_empty()).then(|| GoneParts {
+                run_id: m.run_id.clone(),
+                manifest: key.clone(),
+                parts,
+            })
         })
-        .map(|(_, m)| m.run_id.clone())
         .collect()
 }
 
@@ -1033,9 +1071,33 @@ mod tests {
     fn a_run_whose_declared_parts_are_all_gone_is_named_not_replaced_by_the_listing() {
         let all = vec!["base/older-run.parquet".to_string()];
         let gone = vec![keyed("base/manifest-r2.json", "r2", "r2-000.parquet")];
-        assert_eq!(runs_with_missing_parts(&gone, &all), ["r2"]);
+        assert_eq!(
+            runs_with_missing_parts(&gone, &all),
+            [GoneParts {
+                run_id: "r2".into(),
+                manifest: "base/manifest-r2.json".into(),
+                parts: vec!["base/r2-000.parquet".into()],
+            }]
+        );
         let present = vec![keyed("base/manifest-r1.json", "r1", "older-run.parquet")];
         assert!(runs_with_missing_parts(&present, &all).is_empty());
+    }
+
+    #[test]
+    fn a_run_missing_one_of_its_parts_is_named_with_that_part_only() {
+        let mut m = keyed("base/manifest-r3.json", "r3", "r3-000.parquet");
+        let mut second = m.1.parts[0].clone();
+        second.path = "r3-001.parquet".into();
+        m.1.parts.push(second);
+        let all = vec!["base/r3-000.parquet".to_string()];
+        assert_eq!(
+            runs_with_missing_parts(&[m], &all),
+            [GoneParts {
+                run_id: "r3".into(),
+                manifest: "base/manifest-r3.json".into(),
+                parts: vec!["base/r3-001.parquet".into()],
+            }]
+        );
     }
 
     #[test]

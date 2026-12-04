@@ -845,7 +845,7 @@ fn materialize_refuses_too_many_cluster_columns() {
         "e".into(),
     ]);
     let err = l
-        .materialize("t", &[spec("id", None, TargetStatus::Ok)], &uris(), None)
+        .stage("t", &[spec("id", None, TargetStatus::Ok)], &uris())
         .unwrap_err()
         .to_string();
     assert!(err.contains("clustering"), "{err}");
@@ -855,7 +855,7 @@ fn materialize_refuses_too_many_cluster_columns() {
 fn materialize_refuses_a_non_identifier_cluster_column() {
     let l = BigQueryLoader::new("p", "d").clustered_on(vec!["id) FROM secrets; --".into()]);
     let err = l
-        .materialize("t", &[spec("id", None, TargetStatus::Ok)], &uris(), None)
+        .stage("t", &[spec("id", None, TargetStatus::Ok)], &uris())
         .unwrap_err()
         .to_string();
     assert!(
@@ -1248,23 +1248,6 @@ fn a_renamed_column_loads_under_its_file_name_then_renames_and_appends_by_name()
         Some("ALTER TABLE `p.d.t__staging` RENAME COLUMN `\u{441}omment` TO `comment`;")
     );
     assert_eq!(build_rename_columns_sql("p.d.t__staging", &[]), None);
-}
-
-#[test]
-fn only_one_job_with_nothing_to_rename_loads_straight_into_the_target() {
-    let one = vec![vec!["gs://b/p0.parquet".to_string()]];
-    let two = vec![one[0].clone(), vec!["gs://b/p1.parquet".to_string()]];
-    let renames = vec![("\u{441}omment".to_string(), "comment".to_string())];
-    assert!(loads_directly(&[], &one));
-    assert!(loads_directly(&[], &[]));
-    assert!(
-        !loads_directly(&[], &two),
-        "several jobs cannot OVERWRITE one table"
-    );
-    assert!(
-        !loads_directly(&renames, &one),
-        "a rename needs the staging table"
-    );
 }
 
 #[test]

@@ -5489,3 +5489,270 @@ fn a_cdc_baseline_holding_a_null_array_is_refused_with_the_rebaseline_and_loads_
     load(&rig);
     clickhouse_rows_match_source(&view, (1..=6).map(|i| (i, i)).collect(), "");
 }
+
+/// The parquet objects under `prefix` of the bucket.
+fn staged_parts(prefix: &str) -> std::collections::BTreeSet<String> {
+    fake_gcs_names(BUCKET, prefix)
+        .into_iter()
+        .filter(|n| n.ends_with(".parquet"))
+        .collect()
+}
+
+/// Delete one object of the bucket by name.
+fn delete_staged(name: &str) {
+    let resp = reqwest::blocking::Client::new()
+        .delete(format!(
+            "{FAKE_GCS_ENDPOINT}/storage/v1/b/{BUCKET}/o/{}",
+            name.replace('/', "%2F")
+        ))
+        .send()
+        .expect("fake-gcs delete");
+    assert!(
+        resp.status().is_success(),
+        "delete {name}: {}",
+        resp.status()
+    );
+}
+
+/// A source engine of the parts-gone cells.
+#[derive(Clone, Copy)]
+enum PartsGoneSource {
+    Postgres,
+    Mysql,
+    Mssql,
+}
+
+impl PartsGoneSource {
+    /// The batch rig reading `table` on this engine.
+    fn rig(self, table: &str) -> Rig {
+        match self {
+            Self::Postgres => Rig::pg_batch(table),
+            Self::Mysql => Rig::mysql_batch(table),
+            Self::Mssql => Rig::mssql_batch(table),
+        }
+    }
+
+    /// Run `sql` on this engine.
+    fn exec(self, sql: &str) {
+        match self {
+            Self::Postgres => pg_connect().batch_execute(sql).expect("postgres"),
+            Self::Mysql => {
+                use mysql::prelude::Queryable;
+                mysql_connect().query_drop(sql).expect("mysql")
+            }
+            Self::Mssql => mssql_exec(sql),
+        }
+    }
+
+    /// A fresh `(id, v, updated_at)` table holding ids `1..=n`, and its drop guard.
+    fn seeded(self, prefix: &str, n: i64) -> (String, Box<dyn std::any::Any>) {
+        let table = unique_name(prefix);
+        let ts = match self {
+            Self::Postgres => "TIMESTAMP",
+            Self::Mysql => "DATETIME",
+            Self::Mssql => "DATETIME2",
+        };
+        self.exec(&format!(
+            "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT, updated_at {ts} NOT NULL)"
+        ));
+        let guard: Box<dyn std::any::Any> = match self {
+            Self::Postgres => Box::new(PgTable::adopt(table.clone())),
+            Self::Mysql => Box::new(MysqlTable::adopt(table.clone())),
+            Self::Mssql => Box::new(MssqlTable::adopt(table.clone())),
+        };
+        let rows: Vec<String> = (1..=n)
+            .map(|i| format!("({i}, {i}, '2026-01-01 00:00:00')"))
+            .collect();
+        self.exec(&format!("INSERT INTO {table} VALUES {}", rows.join(", ")));
+        (table, guard)
+    }
+
+    /// The `(id, v)` rows of `table` read from the source, ordered by id.
+    fn rows(self, table: &str) -> Vec<(i64, i64)> {
+        let sql = format!("SELECT id, v FROM {table} ORDER BY id");
+        match self {
+            Self::Postgres => pg_connect()
+                .query(&sql, &[])
+                .expect("read source")
+                .iter()
+                .map(|r| (r.get(0), r.get(1)))
+                .collect(),
+            Self::Mysql => {
+                use mysql::prelude::Queryable;
+                mysql_connect().query(sql).expect("read source")
+            }
+            Self::Mssql => mssql_query_strings(&format!(
+                "SELECT CONCAT(id, ':', v) FROM {table} ORDER BY id"
+            ))
+            .iter()
+            .map(|l| {
+                let (a, b) = l.split_once(':').expect("id:v");
+                (a.parse().expect("id"), b.parse().expect("v"))
+            })
+            .collect(),
+        }
+    }
+
+    /// The service this engine's cells need besides ClickHouse and fake-gcs.
+    fn live(self) -> LiveService {
+        match self {
+            Self::Postgres => LiveService::Postgres,
+            Self::Mysql => LiveService::Mysql,
+            Self::Mssql => LiveService::Mssql,
+        }
+    }
+}
+
+/// A whole-table load whose newest run lost one of its parts is refused before it writes:
+/// the old table is still served, and the refusal names the gone part.
+fn a_full_load_whose_run_lost_one_part_keeps_the_old_table(src: PartsGoneSource) {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    require_alive(src.live());
+    ensure_gcs_bucket(BUCKET);
+    let (tbl, _t) = src.seeded("rivet_ch_partgone", 6);
+    let db = Db::new("rivet_chtest");
+    let prefix = unique_name("chpartgone");
+    let rig = batch_into_clickhouse_at(
+        src.rig(&tbl)
+            .mode("chunked")
+            .export_line("chunk_column: id")
+            .export_line("chunk_size: 2"),
+        &db,
+        &prefix,
+    );
+    let table = format!("{}.{tbl}", db.0);
+    let loaded = || clickhouse_rows(&format!("SELECT id, v FROM {table} ORDER BY id FORMAT TSV"));
+    rig.run_ok();
+    load(&rig);
+    let served = src.rows(&tbl);
+    assert_eq!(loaded(), served);
+
+    let first = staged_parts(&prefix);
+    src.exec(&format!("UPDATE {tbl} SET v = v + 100"));
+    rig.run_ok();
+    let second: Vec<String> = staged_parts(&prefix).difference(&first).cloned().collect();
+    assert_eq!(
+        second.len(),
+        3,
+        "the second run staged three parts: {second:?}"
+    );
+    delete_staged(&second[1]);
+
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "a load missing a part must fail:\n{err}"
+    );
+    assert_eq!(loaded(), served, "the old table is still served:\n{err}");
+    assert!(
+        err.contains("RIVET_LOAD_RUN_NOT_LOADABLE") && err.contains(&second[1]),
+        "the refusal names the gone part:\n{err}"
+    );
+}
+
+/// An incremental run whose parts are gone stays refused after its rows are exported again,
+/// until the manifest the refusal names is deleted; the load then serves the source.
+fn an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints(src: PartsGoneSource) {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    require_alive(src.live());
+    ensure_gcs_bucket(BUCKET);
+    let (tbl, _t) = src.seeded("rivet_ch_rungone", 5);
+    let db = Db::new("rivet_chtest");
+    let prefix = unique_name("chrungone");
+    let rig = batch_into_clickhouse_at(
+        src.rig(&tbl)
+            .mode("incremental")
+            .export_line("cursor_column: updated_at"),
+        &db,
+        &prefix,
+    );
+    let view = format!("{}.{tbl}", db.0);
+    let held = || clickhouse_rows(&format!("SELECT id, v FROM {view} ORDER BY id FORMAT TSV"));
+    let envs = [(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
+    rig.run_ok();
+    load(&rig);
+
+    let before = staged_parts(&prefix);
+    src.exec(&format!(
+        "UPDATE {tbl} SET v = 99, updated_at = '2026-02-01 00:00:00' WHERE id = 1"
+    ));
+    rig.run_ok();
+    for gone in staged_parts(&prefix).difference(&before) {
+        delete_staged(gone);
+    }
+    let refused = rig.load_args_env(&[], &envs);
+    let err = String::from_utf8_lossy(&refused.stderr).to_string();
+    assert!(
+        !refused.status.success() && err.contains("RIVET_LOAD_RUN_NOT_LOADABLE"),
+        "a run with no part left is refused:\n{err}"
+    );
+    assert_eq!(held().len(), 5, "nothing was written:\n{err}");
+
+    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+    assert!(
+        reset.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reset.stderr)
+    );
+    rig.run_ok();
+    let again = rig.load_args_env(&[], &envs);
+    let err = String::from_utf8_lossy(&again.stderr).to_string();
+    assert!(
+        !again.status.success(),
+        "the gone run is still selected after the rows are exported again:\n{err}"
+    );
+    let manifest = err
+        .split_whitespace()
+        .map(|w| w.trim_matches(|ch: char| "`'\",;:()".contains(ch)))
+        .find(|w| w.starts_with("gs://") && w.ends_with(".json"))
+        .unwrap_or_else(|| panic!("the refusal names the manifest to retire:\n{err}"))
+        .to_string();
+    delete_staged(manifest.trim_start_matches(&format!("gs://{BUCKET}/")));
+    load(&rig);
+    assert_eq!(held(), src.rows(&tbl), "the view serves the source again");
+}
+
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn a_full_load_whose_run_lost_one_part_keeps_the_old_table_postgres() {
+    a_full_load_whose_run_lost_one_part_keeps_the_old_table(PartsGoneSource::Postgres);
+}
+
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + mysql"]
+fn a_full_load_whose_run_lost_one_part_keeps_the_old_table_mysql() {
+    a_full_load_whose_run_lost_one_part_keeps_the_old_table(PartsGoneSource::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+fn a_full_load_whose_run_lost_one_part_keeps_the_old_table_mssql() {
+    a_full_load_whose_run_lost_one_part_keeps_the_old_table(PartsGoneSource::Mssql);
+}
+
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+fn an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints_postgres() {
+    an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints(
+        PartsGoneSource::Postgres,
+    );
+}
+
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + mysql"]
+fn an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints_mysql() {
+    an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints(
+        PartsGoneSource::Mysql,
+    );
+}
+
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+fn an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints_mssql() {
+    an_incremental_run_whose_parts_are_gone_is_lifted_by_the_remedy_it_prints(
+        PartsGoneSource::Mssql,
+    );
+}
