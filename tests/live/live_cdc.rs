@@ -9290,3 +9290,41 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );
 }
+
+/// A rename that puts another table under a captured table's name between runs must not end clean over rows the source no longer holds (#1356 class).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergence() {
+    let cdc_db = CdcDb::new("cdc_rnto");
+    let tbl = unique_name("rivet_cdc_rn").to_lowercase();
+    let other = unique_name("rivet_cdc_rno").to_lowercase();
+    let slot = unique_name("rivet_rnto_slot").to_lowercase();
+    let _slot = Slot::new(slot.clone());
+    let mut c = cdc_db.connect();
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); \
+         CREATE TABLE {other} (id BIGINT PRIMARY KEY, v INT)"
+    ))
+    .unwrap();
+    c.execute(
+        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
+        &[&slot],
+    )
+    .unwrap();
+    let rig = Rig::pg_cdc(&format!("public.{tbl}"), &slot).source_url(cdc_db.url());
+    c.batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (1,10),(2,20); INSERT INTO {other} VALUES (3,30)"
+    ))
+    .unwrap();
+    rig.run_ok();
+    c.batch_execute(&format!(
+        "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
+         INSERT INTO {tbl} VALUES (4,40)"
+    ))
+    .unwrap();
+    let out = rig.run_args(&[]);
+    assert!(
+        !out.status.success(),
+        "the run after the rename exited 0; the source `{tbl}` now holds ids 3 and 4"
+    );
+}
