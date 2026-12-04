@@ -205,8 +205,9 @@ def diff_rows(
     padded: frozenset = frozenset(),
     bits: frozenset = frozenset(),
     numerics: frozenset = frozenset(),
+    nanos: frozenset = frozenset(),
 ) -> list[str]:
-    """Every column whose values differ between source and destination, keyed by `key`, with one example each; `padded` names CHAR(n) columns (trailing blanks insignificant), `bits` names BIT(n) columns (bytes read as an unsigned integer), `numerics` names PostgreSQL numeric columns (both sides compared as exact decimals or the spelled specials)."""
+    """Every column whose values differ between source and destination, keyed by `key`, with one example each; `padded` names CHAR(n) columns (trailing blanks insignificant), `bits` names BIT(n) columns (bytes read as an unsigned integer), `numerics` names PostgreSQL numeric columns (both sides compared as exact decimals or the spelled specials), `nanos` names columns the destination holds as INT64 nanoseconds since the epoch."""
     src = {canon(r[key]): r for r in source}
     dst = {canon(r[key]): r for r in dest}
     out: list[str] = []
@@ -229,11 +230,20 @@ def diff_rows(
                 a = int.from_bytes(a, "big")
             if col in numerics:
                 a, b = numeric_value(a), numeric_value(b)
-            a, b = canon(a), canon(b)
+            a, b = canon(a), nanos_instant(b) if col in nanos else canon(b)
             if a != b:
                 out.append(f"`{col}` differs at {key}={k}: source {src[k].get(col)!r} vs warehouse {dst[k].get(col)!r}")
                 break
     return out
+
+
+def nanos_instant(v: object) -> object:
+    """The canonical instant of an INT64 nanosecond count; any other value but NULL equals no source instant."""
+    if v is None:
+        return None
+    if type(v) is not int:
+        return ("not int64 nanoseconds", repr(v))
+    return ("ts", _secs(decimal.Decimal(v).scaleb(-9)))
 
 
 def fetch(ora, sql: str) -> list[dict]:
@@ -369,6 +379,15 @@ def overlay_source_text(ora, engine: str, prefix: str, table: str, rows: list[di
             raise OracleReadLost(f"id={row['id']} is in the typed read of the source and not in its text read")
         for c in columns:
             row[c] = held[c]
+
+
+def mssql_nanosecond_columns(ora, table: str) -> frozenset:
+    """The datetime2(7) and datetimeoffset(7) columns of a SQL Server table attached as `ms`, from its own catalog."""
+    inner = (
+        "SELECT c.name FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id "
+        f"WHERE c.object_id = OBJECT_ID('dbo.{table}') AND t.name IN ('datetime2', 'datetimeoffset') AND c.scale > 6"
+    ).replace("'", "''")
+    return frozenset(r[0] for r in ora.db.sql(f"SELECT * FROM mssql_scan('ms', '{inner}')").fetchall())
 
 
 def mysql_bit_columns(ora, database: str, table: str) -> frozenset:
@@ -712,7 +731,8 @@ def compare_to_bigquery(
             return _oracle_against_dest(ora, url, table, f"bq.{dataset}.{warehouse_table or table}")
     attach, prefix = source_attach(engine, url)
     with Oracle(bigquery=True, bq_dataset=dataset, **attach) as ora:
-        return _rows_against_source(ora, engine, prefix, table, f"bq.{dataset}.{warehouse_table or table}")
+        nanos = mssql_nanosecond_columns(ora, table) if engine == "mssql" else frozenset()
+        return _rows_against_source(ora, engine, prefix, table, f"bq.{dataset}.{warehouse_table or table}", nanos=nanos)
 
 
 def compare_rows_to_parquet(
@@ -730,7 +750,8 @@ def compare_rows_to_parquet(
 
 
 def _rows_against_source(
-    ora, engine: str, prefix: str, table: str, dest: str, declared_null: frozenset = frozenset(), lost: dict | None = None
+    ora, engine: str, prefix: str, table: str, dest: str, declared_null: frozenset = frozenset(), lost: dict | None = None,
+    nanos: frozenset = frozenset(),
 ) -> tuple[int, list[str]]:
     """`diff_rows` of the source table against `dest` in one session; unreadable text is a finding, a typed source NULL over a held value is `OracleReadLost`."""
     bad = invalid_text_columns(ora, dest)
@@ -747,7 +768,7 @@ def _rows_against_source(
     dst = fetch(ora, f"SELECT * FROM {dest} ORDER BY id")
     padded = pg_padded_columns(ora, table) if engine == "postgres" else frozenset()
     bits = mysql_bit_columns(ora, prefix.split(".", 1)[1], table) if engine == "mysql" else frozenset()
-    return len(dst), diff_rows(src, dst, padded=padded, bits=bits, numerics=numerics)
+    return len(dst), diff_rows(src, dst, padded=padded, bits=bits, numerics=numerics, nanos=nanos)
 
 
 def _self_test() -> None:
@@ -775,6 +796,13 @@ def _self_test() -> None:
     assert canon([1, 2]) == canon([{"item": 1}, {"item": 2}])
     assert not diff_rows([{"id": 1, "c": "a"}], [{"id": 1, "c": "a  "}], padded=frozenset({"c"}))
     assert diff_rows([{"id": 1, "c": "a"}], [{"id": 1, "c": "a  "}]), "varchar blanks count"
+    stamp, nine = [{"id": 1, "t": t}], frozenset({"t"})
+    ns = (t - dt.datetime(1970, 1, 1)) // dt.timedelta(microseconds=1) * 1000
+    assert not diff_rows(stamp, [{"id": 1, "t": ns}], nanos=nine), "INT64 nanoseconds are the source instant"
+    assert diff_rows(stamp, [{"id": 1, "t": ns // 1000}], nanos=nine), "INT64 microseconds are not nanoseconds"
+    assert diff_rows(stamp, [{"id": 1, "t": ns + 100}], nanos=nine), "the 100 ns tick counts"
+    assert diff_rows(stamp, [{"id": 1, "t": t}], nanos=nine), "a TIMESTAMP where INT64 is due is a difference"
+    assert diff_rows(stamp, [{"id": 1, "t": ns}]), "an integer is an instant only in a declared column"
     nums = frozenset({"v"})
     for spec in NUMERIC_SPECIALS:
         assert not diff_rows([{"id": 1, "v": spec}], [{"id": 1, "v": spec}], numerics=nums)
