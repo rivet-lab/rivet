@@ -480,13 +480,12 @@ impl TargetLoader for ClickhouseLoader {
         format!("{}.{}", self.database, table)
     }
 
-    fn materialize(
+    fn stage(
         &self,
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
-        _expected_rows: Option<u64>,
-    ) -> Result<u64> {
+    ) -> Result<super::Staged> {
         if let Some(c) = unsafe_column(&self.cluster_by) {
             return Err(super::refused(
                 crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
@@ -501,8 +500,8 @@ impl TargetLoader for ClickhouseLoader {
             uris,
             self.role(PartRole::CdcBaseline),
         ))?;
-        let target = self.quoted(table);
-        let swap = self.quoted(&format!("{table}__rivet_swap"));
+        let swap_name = format!("{table}__rivet_swap");
+        let swap = self.quoted(&swap_name);
         self.query(&create_table_sql(
             "CREATE OR REPLACE TABLE",
             &swap,
@@ -513,15 +512,46 @@ impl TargetLoader for ClickhouseLoader {
         ))?;
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
         let read = PartRead::of(specs, &[]);
-        let rows = self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
+        self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
+        Ok(super::Staged {
+            rows: Some(self.row_count(&swap_name)?),
+            object: Some(swap_name),
+        })
+    }
+
+    fn publish(
+        &self,
+        table: &str,
+        _specs: &[TargetColumnSpec],
+        _uris: &[String],
+        staged: super::Staged,
+    ) -> Result<u64> {
+        let (Some(swap), Some(rows)) = (staged.object, staged.rows) else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "a ClickHouse whole-table load reached publish with nothing staged for `{table}`"
+            );
+        };
+        let swap = self.quoted(&swap);
         crate::test_hook::maybe_panic_at("clickhouse_full_before_swap_in");
-        for (sql, repeat, hook) in swap_in(self.object_kind(table)?, &swap, &target) {
+        for (sql, repeat, hook) in swap_in(self.object_kind(table)?, &swap, &self.quoted(table)) {
             self.post(&[], bytes::Bytes::from(sql), repeat)?;
             if let Some(point) = hook {
                 crate::test_hook::maybe_panic_at(point);
             }
         }
         Ok(rows)
+    }
+
+    fn discard(&self, staged: super::Staged) {
+        if let Some(swap) = staged.object {
+            let sql = format!("DROP TABLE IF EXISTS {}", self.quoted(&swap));
+            if let Err(e) = self.post(&[], bytes::Bytes::from(sql), Repeat::Safe) {
+                eprintln!(
+                    "  note: could not drop the staged table `{swap}` ({e:#}); drop it by hand"
+                );
+            }
+        }
     }
 
     fn append_changelog(
@@ -2846,7 +2876,7 @@ J10BsZgn5wxFlM4=
             crate::config::DestinationConfig::default(),
         )
         .cluster_by(vec!["a b".into()]);
-        let e = loader.materialize("t", &[], &[], None).unwrap_err();
+        let e = loader.stage("t", &[], &[]).unwrap_err();
         assert!(e.is::<crate::load::Refused>(), "{e:#}");
         assert_eq!(
             crate::error::error_code(&e),

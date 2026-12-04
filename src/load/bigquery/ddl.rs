@@ -229,11 +229,6 @@ pub(super) fn build_rename_columns_sql(fqtn: &str, renames: &[Rename]) -> Option
     (!clauses.is_empty()).then(|| format!("ALTER TABLE `{fqtn}` {};", clauses.join(", ")))
 }
 
-/// Whether a load goes straight into its target: nothing to rename and at most one job.
-pub(super) fn loads_directly(renames: &[Rename], batches: &[Vec<String>]) -> bool {
-    renames.is_empty() && batches.len() <= 1
-}
-
 /// The free statement that leaves `fqtn` empty: `TRUNCATE` when it exists, else `CREATE` with the load's shape.
 pub(super) fn build_empty_table_sql(
     fqtn: &str,
