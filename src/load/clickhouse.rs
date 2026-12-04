@@ -519,7 +519,7 @@ impl TargetLoader for ClickhouseLoader {
         let read = PartRead::of(specs, &[]);
         self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
         Ok(super::Staged {
-            rows: Some(self.row_count(&swap_name)?),
+            rows: self.row_count(&swap_name)?,
             object: Some(swap_name),
         })
     }
@@ -531,7 +531,7 @@ impl TargetLoader for ClickhouseLoader {
         _uris: &[String],
         staged: super::Staged,
     ) -> Result<u64> {
-        let (Some(swap), Some(rows)) = (staged.object, staged.rows) else {
+        let Some(swap) = staged.object else {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_LOAD_INVARIANT,
                 "a ClickHouse whole-table load reached publish with nothing staged for `{table}`"
@@ -545,7 +545,7 @@ impl TargetLoader for ClickhouseLoader {
                 crate::test_hook::maybe_panic_at(point);
             }
         }
-        Ok(rows)
+        Ok(staged.rows)
     }
 
     fn discard(&self, staged: super::Staged) {

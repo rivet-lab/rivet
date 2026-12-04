@@ -335,7 +335,7 @@ impl BigQueryLoader {
             self.run_sql(&rename, "load", table)?;
         }
         Ok(crate::load::Staged {
-            rows: Some(self.count_rows(&staging)?),
+            rows: self.count_rows(&staging)?,
             object: Some(staging),
         })
     }
@@ -453,7 +453,7 @@ impl TargetLoader for BigQueryLoader {
         check_cluster_columns(table_clustering(&self.clustering, existing.as_ref()))?;
         if uris.is_empty() {
             return Ok(crate::load::Staged {
-                rows: Some(0),
+                rows: 0,
                 object: None,
             });
         }
@@ -478,7 +478,7 @@ impl TargetLoader for BigQueryLoader {
             table,
         )?;
         self.run_sql(&format!("DROP TABLE `{staging_fqtn}`;"), "load", table)?;
-        Ok(staged.rows.unwrap_or_default())
+        Ok(staged.rows)
     }
 
     fn discard(&self, staged: crate::load::Staged) {
