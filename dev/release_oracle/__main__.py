@@ -1545,8 +1545,27 @@ def _self_test() -> int:
     from .perf import unmeasured
     carried = Sample(True, 0.2, 0.02, 50 * 1024 * 1024, {"oracle_logical_reads": 1, "oracle_rows_processed": 1})
     assert unmeasured("oracle", carried, carried) == [] and len(unmeasured("oracle", carried, Sample(True, 0.2, 0.02, 0, {}))) == 2
-    assert unmeasured("mongo", carried, Sample(True, 0.2, 0.02, 0, {})) == [], "an engine graded by rivet's report has no harness counter to miss"
-    assert measured_harm(None, None, None, {"mongo_docs_scanned": 3}) == {"mongo_docs_scanned": 3}
+    assert len(unmeasured("mongo", Sample(True, 0.2, 0.02, 0, {"mongo_docs_scanned": 1, "mongo_keys_scanned": 1}), Sample(True, 0.2, 0.02, 0, {}))) == 2
+    assert measured_harm(None, None, None, {"clickhouse_rows": 3}) == {"clickhouse_rows": 3}, "an engine with no counter keeps rivet's report"
+    mongo_p = Probe("mongo", "mongodb://h")
+    assert measured_harm(mongo_p, {"mongo_docs_scanned": 5, "mongo_keys_scanned": 1}, {"mongo_docs_scanned": 9, "mongo_keys_scanned": 1},
+                         {"mongo_docs_scanned": 99}) == {"mongo_docs_scanned": 4, "mongo_keys_scanned": 0}, "the server's counters, never rivet's report"
+    from types import SimpleNamespace
+
+    from . import cdc as _cdc_mod
+    from .perf import _mongo_counters, _mysql_counters
+    real_mysql, real_mongosh = _cdc_mod._mysql, _cdc_mod._mongosh
+    try:
+        _cdc_mod._mysql = lambda url, sql: SimpleNamespace(ok=True, stdout="Created_tmp_disk_tables\t0\nHandler_read_rnd_next\t77\nInnodb_rows_read\t1234\n")
+        assert _mysql_counters("u") == {"mysql_innodb_rows_read": 1234, "mysql_handler_read_rnd_next": 77, "mysql_created_tmp_disk_tables": 0}
+        _cdc_mod._mysql = lambda url, sql: SimpleNamespace(ok=True, stdout="Innodb_rows_read\t5\n")
+        assert _mysql_counters("u") is None, "a status that lacks a counter is not a measurement"
+        _cdc_mod._mongosh = lambda url, script: SimpleNamespace(ok=True, stdout="connecting\n~812~34\n")
+        assert _mongo_counters("u") == {"mongo_docs_scanned": 812, "mongo_keys_scanned": 34}
+        _cdc_mod._mongosh = lambda url, script: SimpleNamespace(ok=True, stdout="~NaN~3\n")
+        assert _mongo_counters("u") is None
+    finally:
+        _cdc_mod._mysql, _cdc_mod._mongosh = real_mysql, real_mongosh
     # A probe the harness reads itself that answered nothing is not a measurement, and never
     # rivet's own report: the @50ms cells graded the self-report through the proxy container.
     assert measured_harm(pg_p, None, {"pg_tup_returned": 9}, {"pg_tup_returned": 9}) is None
@@ -1561,7 +1580,7 @@ def _self_test() -> int:
     from .failure import PG_TOXI_URL
     assert harness_read("postgres", PG_TOXI_URL) == Probe("postgres", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
     plain = "postgresql://rivet:rivet@127.0.0.1:5432/rivet"
-    assert harness_read("postgres", plain) == Probe("postgres", plain) and harness_read("mysql", PG_TOXI_URL) is None
+    assert harness_read("postgres", plain) == Probe("postgres", plain) and harness_read("mysql", plain) == Probe("mysql", plain) and harness_read("clickhouse", plain) is None
     # cdc-conns: the ceiling holds even when the previous release was worse, and one
     # connection more than the previous release is a regression under the ceiling too.
     from .perf import conns_verdict
@@ -1599,10 +1618,11 @@ def _self_test() -> int:
     # A path graded without its wall still fails on CPU, and passes a slower wall alone.
     from .perf import _grade
     slow_wall = Ledger(colour=False)
-    _grade(slow_wall, "mongo", "p", base, Sample(True, 9.0, 0.02, 50 * 1024 * 1024, {}), wall=False)
+    scans = {"mongo_docs_scanned": 5, "mongo_keys_scanned": 5}
+    _grade(slow_wall, "mongo", "p", Sample(True, 1.0, 0.02, 50 * 1024 * 1024, scans), Sample(True, 9.0, 0.02, 50 * 1024 * 1024, scans), wall=False)
     assert not slow_wall.red, "wall=False must not grade the wall"
     hot_cpu = Ledger(colour=False)
-    _grade(hot_cpu, "mongo", "p", base, Sample(True, 1.0, 5.0, 50 * 1024 * 1024, {}), wall=False)
+    _grade(hot_cpu, "mongo", "p", Sample(True, 1.0, 0.02, 50 * 1024 * 1024, scans), Sample(True, 1.0, 5.0, 50 * 1024 * 1024, scans), wall=False)
     assert hot_cpu.red, "wall=False must still grade CPU"
     # "Declared" is one rule: a failed run's manifest delivers nothing, an uncommitted part neither.
     import json as _json

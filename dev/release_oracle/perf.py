@@ -131,6 +131,31 @@ def _pg_counters(url: str) -> dict[str, int] | None:
 
 
 
+def _mysql_counters(url: str) -> dict[str, int] | None:
+    """The MySQL server's own `SHOW GLOBAL STATUS` harm counters, read by the harness; None when it did not answer."""
+    from .cdc import _mysql
+
+    names = {"Innodb_rows_read": "mysql_innodb_rows_read", "Handler_read_rnd_next": "mysql_handler_read_rnd_next",
+             "Created_tmp_disk_tables": "mysql_created_tmp_disk_tables"}
+    quoted = ", ".join(f"'{n}'" for n in names)
+    p = _mysql(url, f"SHOW GLOBAL STATUS WHERE Variable_name IN ({quoted});")
+    got = {names[k]: int(v) for k, v in (line.split() for line in (p.stdout or "").splitlines() if len(line.split()) == 2)
+           if k in names and v.isdigit()}
+    return got if p.ok and len(got) == len(names) else None
+
+
+def _mongo_counters(url: str) -> dict[str, int] | None:
+    """The MongoDB server's own `serverStatus` scan counters, read by the harness; None when it did not answer."""
+    from .cdc import _mongosh
+
+    p = _mongosh(url, "const q = db.serverStatus().metrics.queryExecutor; "
+                      "print('~' + Number(q.scannedObjects) + '~' + Number(q.scanned));")
+    cells = [line.split("~") for line in (p.stdout or "").splitlines() if line.startswith("~")]
+    if not p.ok or not cells or len(cells[-1]) != 3 or not all(c.isdigit() for c in cells[-1][1:]):
+        return None
+    return {"mongo_docs_scanned": int(cells[-1][1]), "mongo_keys_scanned": int(cells[-1][2])}
+
+
 def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
     """Logical reads of each cached statement whose text names `own`, keyed by plan and offset; None when the DMV did not answer."""
     from .cdc import _sqlcmd
@@ -199,6 +224,10 @@ COUNTERS: dict[str, Counter] = {
     "postgres": Counter(lambda url: upstream_url(url), lambda url, own: _pg_counters(url),
                         lambda before, after, reported: {k: after[k] - before[k] for k in after},
                         HARM_GRADED["postgres"]),
+    "mysql": Counter(lambda url: url, lambda url, own: _mysql_counters(url),
+                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mysql"]),
+    "mongo": Counter(lambda url: url, lambda url, own: _mongo_counters(url),
+                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mongo"]),
     "mssql": Counter(lambda url: upstream_url(url), _mssql_reads, _mssql_delta,
                      ("mssql_logical_reads",), frozenset({"mssql_logical_reads"})),
     "oracle": Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), _oracle_reads, _oracle_delta,
