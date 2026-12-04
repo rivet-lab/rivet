@@ -9402,3 +9402,21 @@ fn pg_cdc_a_rename_between_uncaptured_tables_reads_on() {
     rig.run_ok();
     rig.run_ok();
 }
+
+/// The previous release reads a stream this tree wrote its relations record into, and this tree adopts a stream the previous release ran (#1356 format change).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + RIVET_PREV_RELEASE_BIN"]
+fn pg_cdc_the_relations_record_rolls_back_and_forward_across_the_previous_release() {
+    let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rnup");
+    let Some(old) = rig.as_previous_release() else {
+        return;
+    };
+    old.run_ok();
+    let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
+    c(&format!("INSERT INTO {tbl} VALUES (4,40)"));
+    rig.run_ok();
+    c(&format!("INSERT INTO {tbl} VALUES (5,50)"));
+    old.run_ok();
+    c(&format!("UPDATE {tbl} SET v = 41 WHERE id = 4"));
+    rig.run_ok();
+}

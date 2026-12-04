@@ -1949,3 +1949,28 @@ fn oracle_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
     follow_rebaseline_remedy(&mut r, false);
     ora_exec(&format!("DROP TABLE {old} PURGE"));
 }
+
+/// The previous release resumes a checkpoint holding `objects`, and this tree adopts one without it (#1356 format change).
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites + RIVET_PREV_RELEASE_BIN"]
+fn oracle_cdc_the_objects_checkpoint_rolls_back_and_forward_across_the_previous_release() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_rnup", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let name = t.name().to_string();
+    let ckpt = d.path().join("c.ckpt");
+    let r = rig(&t, &ckpt, &d.path().join("out"));
+    let Some(old) = r.as_previous_release() else {
+        return;
+    };
+    ora_exec(&format!("INSERT INTO {name} VALUES (1, 10)"));
+    old.run_ok();
+    ora_exec(&format!("INSERT INTO {name} VALUES (2, 20)"));
+    r.run_ok();
+    let written = std::fs::read_to_string(&ckpt).unwrap();
+    assert!(written.contains("\"objects\""), "{written}");
+    ora_exec(&format!("INSERT INTO {name} VALUES (3, 30)"));
+    old.run_ok();
+    ora_exec(&format!("UPDATE {name} SET v = 31 WHERE id = 3"));
+    r.run_ok();
+}
