@@ -142,7 +142,7 @@ pub(crate) fn slot_plugin_on<C: CatalogRows>(
     slot: &str,
 ) -> Result<Option<SlotPlugin>> {
     let rows = client.text_rows(
-        "SELECT plugin::text FROM pg_replication_slots WHERE slot_name = $1",
+        "SELECT plugin::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
         slot,
     )?;
     Ok(slot_plugin_from_rows(&rows))
@@ -414,11 +414,11 @@ impl PgChangeStream {
     /// Each captured table's old image, from its replica identity and primary key; a catalog error answers nothing.
     pub(crate) fn old_images_on(client: &mut Client, tables: &[String]) -> Vec<(String, OldImage)> {
         let Ok(rows) = client.query(
-            "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relreplident::text, \
+            "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relreplident::pg_catalog.text, \
                     (SELECT i.indimmediate FROM pg_index i \
                       WHERE i.indrelid = c.oid AND i.indisprimary), \
                     EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisreplident) \
-               FROM unnest($1::text[]) AS t(name) \
+               FROM unnest($1::pg_catalog.text[]) AS t(name) \
                JOIN pg_class c ON c.oid = to_regclass(t.name) \
                JOIN pg_namespace n ON n.oid = c.relnamespace \
               WHERE c.relkind IN ('r', 'p')",
@@ -446,7 +446,7 @@ impl PgChangeStream {
         for cfg in configured {
             let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
                 .query(
-                    "SELECT n.nspname::text, c.relname::text, c.relkind::text, \
+                    "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
                             (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
                               AS capturable \
                      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -504,12 +504,12 @@ impl PgChangeStream {
             };
             let Some(row) = client
                 .query_opt(
-                    "SELECT c.relkind::text, c.relpersistence::text, \
-                            n.nspname::text, c.relname::text, \
+                    "SELECT c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, \
+                            n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
                             coalesce(array_agg(n2.nspname || '.' || c2.relname) \
                                      FILTER (WHERE c2.oid IS NOT NULL), '{}'), \
                             CASE WHEN c.relkind = 'p' THEN ( \
-                                SELECT coalesce(array_agg(pt.relid::regclass::text), '{}') \
+                                SELECT coalesce(array_agg(pt.relid::pg_catalog.regclass::pg_catalog.text), '{}') \
                                 FROM pg_partition_tree(c.oid) pt WHERE pt.isleaf) \
                             ELSE '{}' END \
                      FROM pg_class c \
@@ -517,7 +517,7 @@ impl PgChangeStream {
                      LEFT JOIN pg_inherits i ON i.inhparent = c.oid \
                      LEFT JOIN pg_class c2 ON c2.oid = i.inhrelid \
                      LEFT JOIN pg_namespace n2 ON n2.oid = c2.relnamespace \
-                     WHERE (($2::text IS NULL AND c.oid = to_regclass($1)) \
+                     WHERE (($2::pg_catalog.text IS NULL AND c.oid = to_regclass($1)) \
                         OR (n.nspname = $2 AND c.relname = $3)) \
                      GROUP BY c.relkind, c.relpersistence, n.nspname, c.relname, c.oid",
                     &[&cfg.as_str(), &rs, &rt],
@@ -667,7 +667,7 @@ impl PgChangeStream {
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
-                .query_one("SELECT pg_current_wal_lsn()::text", &[])
+                .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
                 .context(
                     "bounded (until_current) CDC pins its ceiling with pg_current_wal_lsn(), \
                      which is unavailable during recovery — on a standby, stream continuously \
@@ -731,7 +731,7 @@ impl PgChangeStream {
         }
         let rows = read_pinned_text(&mut self.client, |c| {
             c.query(
-                "SELECT lsn::text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
+                "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
                 &[&self.slot, &self.batch_limit],
             )
         })?;
@@ -943,7 +943,7 @@ impl PgChangeStream {
             );
         }
         self.client.execute(
-            &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_lsn)"),
+            &format!("SELECT pg_replication_slot_advance($1, '{lsn}'::pg_catalog.pg_lsn)"),
             &[&self.slot],
         )?;
         self.exhausted = false;
@@ -985,7 +985,7 @@ fn refuse_a_slot_another_reader_advanced(
     };
     let confirmed: Option<String> = client
         .query_one(
-            "SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
+            "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
             &[&slot],
         )?
         .get(0);
@@ -1375,7 +1375,7 @@ fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> 
     }
     Ok(client
         .query_opt(
-            "SELECT n.nspname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+            "SELECT n.nspname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','m') AND c.relpersistence = 'p'",
             &[&cfg],
         )
@@ -1391,7 +1391,7 @@ pub(crate) fn search_path_relation<C: CatalogRows>(
     use anyhow::Context as _;
     let rows = client
         .text_rows(
-            "SELECT n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+            "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE c.oid = to_regclass($1) AND c.relkind IN ('r','p') AND c.relpersistence = 'p'",
             cfg,
         )
@@ -1806,32 +1806,37 @@ fn open_types(rows: impl IntoIterator<Item = OpenTypeRow>) -> (Domains, bool) {
 const OPEN_TYPES_SQL: &str = "\
     WITH t AS MATERIALIZED ( \
         SELECT oid, typname, typnamespace, typtype, typcategory, typelem, typbasetype FROM pg_type), \
-    k AS (SELECT $2::bool AND EXISTS ( \
+    k AS (SELECT $2::pg_catalog.bool AND EXISTS ( \
             SELECT 1 FROM t u JOIN t b ON b.typname = u.typname \
-             WHERE u.oid >= $1::oid AND b.oid < $1::oid AND b.typnamespace = 'pg_catalog'::regnamespace) AS taken) \
+             WHERE u.oid >= $1::pg_catalog.oid AND b.oid < $1::pg_catalog.oid AND b.typnamespace = 'pg_catalog'::pg_catalog.regnamespace) AS taken) \
     SELECT k.taken, r.label, r.base, r.oid, r.elem_typtype, r.listed, r.schema_array \
       FROM k LEFT JOIN LATERAL ( \
         SELECT format_type(a.oid, NULL) AS label, \
                CASE WHEN a.typtype = 'd' THEN format_type(a.typbasetype, NULL) END AS base, \
-               a.oid, e.typtype::text AS elem_typtype, \
+               a.oid, e.typtype::pg_catalog.text AS elem_typtype, \
                (a.typcategory = 'A' AND a.typelem <> 0 \
-                AND a.oid >= CASE WHEN $3::bool OR k.taken THEN 0::oid ELSE $1::oid END) AS listed, \
-               (a.typtype <> 'd' AND a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $1::oid \
-                AND a.typnamespace <> 'pg_catalog'::regnamespace) AS schema_array \
+                AND a.oid >= CASE WHEN $3::pg_catalog.bool OR k.taken THEN 0::pg_catalog.oid ELSE $1::pg_catalog.oid END) AS listed, \
+               (a.typtype <> 'd' AND a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $1::pg_catalog.oid \
+                AND a.typnamespace <> 'pg_catalog'::pg_catalog.regnamespace) AS schema_array \
           FROM t a LEFT JOIN t e ON e.oid = a.typelem \
          WHERE a.typtype = 'd' \
             OR (a.typcategory = 'A' AND a.typelem <> 0 \
-                AND (a.oid >= CASE WHEN $3::bool OR k.taken THEN 0::oid ELSE $1::oid END \
-                     OR a.typnamespace <> 'pg_catalog'::regnamespace))) r ON true";
+                AND (a.oid >= CASE WHEN $3::pg_catalog.bool OR k.taken THEN 0::pg_catalog.oid ELSE $1::pg_catalog.oid END \
+                     OR a.typnamespace <> 'pg_catalog'::pg_catalog.regnamespace))) r ON true";
 
 /// The catalog's domains and the array types the open decides, as `domain_map` takes them, and whether that is every array type.
 fn load_domains(client: &mut Client) -> Result<(Domains, bool)> {
     let name_read = seeded!("pg-cdc-builtin-name-taken-not-read-at-open", false, true);
     let whole = seeded!("pg-cdc-session-reads-whole-type-catalog", true, false);
+    let sql = seeded!(
+        "pg-cdc-open-casts-unqualified",
+        std::borrow::Cow::Owned(OPEN_TYPES_SQL.replace("::pg_catalog.", "::")),
+        std::borrow::Cow::Borrowed(OPEN_TYPES_SQL)
+    );
     for _ in 0..seeded!("pg-cdc-open-reads-type-catalog-per-decision", 2, 0) {
-        client.query(OPEN_TYPES_SQL, &[&FIRST_USER_OID, &name_read, &whole])?;
+        client.query(&*sql, &[&FIRST_USER_OID, &name_read, &whole])?;
     }
-    let rows = client.query(OPEN_TYPES_SQL, &[&FIRST_USER_OID, &name_read, &whole])?;
+    let rows = client.query(&*sql, &[&FIRST_USER_OID, &name_read, &whole])?;
     Ok(open_types(rows.iter().map(|r| {
         let label: Option<String> = r.get(1);
         let base: Option<String> = r.get(2);
@@ -1883,9 +1888,9 @@ fn load_arrays(client: &mut Client, labels: &[String]) -> Result<Vec<(u32, Strin
     let mut tx = client.transaction()?;
     tx.batch_execute("SET LOCAL search_path = pg_catalog")?;
     let rows = tx.query(
-        "SELECT a.oid, format_type(a.oid, NULL), e.typtype::text \
+        "SELECT a.oid, format_type(a.oid, NULL), e.typtype::pg_catalog.text \
            FROM pg_type a JOIN pg_type e ON e.oid = a.typelem \
-          WHERE a.oid IN (SELECT to_regtype(l)::oid FROM unnest($1::text[]) l) \
+          WHERE a.oid IN (SELECT to_regtype(l)::pg_catalog.oid FROM unnest($1::pg_catalog.text[]) l) \
             AND a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $2",
         &[&asked, &ceiling],
     )?;
@@ -3651,7 +3656,7 @@ mod tests {
             sent(queries),
             [
                 BEGIN_PINNED_TEXT,
-                "SELECT lsn::text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)"
+                "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)"
             ]
         );
     }
@@ -4387,6 +4392,131 @@ mod tests {
                 "{tag}: row {row} carries the server's text of the array: {got:?}"
             );
         }
+    }
+
+    /// Every cast in a catalog statement of the CDC path names `pg_catalog`, so a user type of the same name first on the search path cannot take it.
+    #[test]
+    fn a_catalog_statement_casts_only_to_pg_catalog_types() {
+        const BUILT_IN: &[&str] = &[
+            "text",
+            "oid",
+            "bool",
+            "regclass",
+            "regnamespace",
+            "regtype",
+            "pg_lsn",
+            "int2",
+            "int4",
+            "bigint",
+        ];
+        let mut bare = Vec::new();
+        for (file, text) in [
+            ("cdc.rs", include_str!("cdc.rs")),
+            ("publication.rs", include_str!("publication.rs")),
+            ("column_grants.rs", include_str!("column_grants.rs")),
+        ] {
+            let production = text.split("#[cfg(test)]").next().unwrap();
+            for (n, line) in production.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for ty in BUILT_IN {
+                    let cast = format!("::{ty}");
+                    for (at, _) in line.match_indices(&cast) {
+                        let next = line[at + cast.len()..].chars().next();
+                        if !next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                            bare.push(format!("{file}:{}: {}", n + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bare.is_empty(), "casts not naming pg_catalog: {bare:#?}");
+    }
+
+    /// Live: a user type named like a built-in the catalog statements cast to, first on the search path, leaves the open and the read as they are.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_user_type_named_like_a_cast_target_leaves_the_open_and_the_read_unchanged() {
+        for (tag, ddl) in [
+            ("oid", "CREATE DOMAIN public.oid AS text"),
+            ("bool", "CREATE TYPE public.bool AS ENUM ('a')"),
+            ("text", "CREATE TYPE public.text AS ENUM ('a')"),
+            (
+                "regnamespace",
+                "CREATE TYPE public.regnamespace AS ENUM ('a')",
+            ),
+        ] {
+            a_shadowed_cast_target_leaves_the_open_and_the_read_unchanged(tag, ddl);
+        }
+    }
+
+    /// One scratch database whose search path puts `public` first with `ddl` shadowing a cast target: the stream opens and delivers an inet[] row as the server's text.
+    fn a_shadowed_cast_target_leaves_the_open_and_the_read_unchanged(tag: &str, ddl: &str) {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let db = format!("rivet_pgd_cast_{tag}_{}", std::process::id());
+        let slot = format!("{db}_slot");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db}"))
+            .unwrap();
+        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+        let mut setup = Client::connect(&conn, NoTls).unwrap();
+        setup
+            .batch_execute("CREATE TABLE public.pgd_cast (id INT PRIMARY KEY, ip inet[], v text)")
+            .unwrap();
+        setup
+            .batch_execute(&format!(
+                "{ddl}; ALTER DATABASE {db} SET search_path = public, pg_catalog"
+            ))
+            .unwrap();
+        drop(setup);
+        let opened = PgChangeStream::open(
+            &conn,
+            &slot,
+            PriorRun::default(),
+            None,
+            crate::source::cdc::PeekBound::Sized(10_000),
+            DrainMode::Continuous,
+            &["public.pgd_cast".to_string()],
+            None,
+            None,
+            None,
+        );
+        let mut c = Client::connect(&conn, NoTls).unwrap();
+        let mut got = Vec::new();
+        let outcome = match opened {
+            Ok(mut stream) => {
+                c.batch_execute("INSERT INTO public.pgd_cast VALUES (1, '{10.0.0.1}', 'x')")
+                    .unwrap();
+                while let Some(ev) = stream.next_change() {
+                    match ev {
+                        Ok(ev) => got.push((ev.image_names.clone(), ev.after.clone())),
+                        Err(e) => panic!("{tag}: the read is refused: {e:#}"),
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => Err(format!("{e:#}")),
+        };
+        drop(c);
+        admin
+            .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+            .ok();
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        assert_eq!(outcome, Ok(()), "{tag}: the open is refused");
+        assert_eq!(got.len(), 1, "{tag}: the insert is delivered: {got:?}");
+        let (names, after) = &got[0];
+        let at = names.as_ref().unwrap().iter().position(|n| n == "ip");
+        assert_eq!(
+            at.and_then(|i| after.as_ref().and_then(|a| a.get(i))),
+            Some(&RivetValue::Bytes(b"{10.0.0.1}".to_vec())),
+            "{tag}: the array cell is the server's text: {got:?}"
+        );
     }
 
     /// One scratch database, one stream over `configured`, every array cell compared with the whole-catalog map's decoding.

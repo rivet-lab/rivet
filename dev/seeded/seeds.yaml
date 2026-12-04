@@ -6790,6 +6790,23 @@ seeds:
       oracle:
         na: "the Oracle reader reads all_tab_cols for the one owner and table it mines, never the whole catalog"
 
+  - name: pg-cdc-open-casts-unqualified
+    class: "a PostgreSQL CDC catalog statement casts to a built-in type by its bare name, so a user type or domain of that name (oid, bool, text, regnamespace) first on the search path takes the cast and the session open or the read fails with a type error the wal_level hint wraps"
+    history: "found 2026-12-05 by rivet-verifier on #1379 head ca3c892d: with search_path public, pg_catalog and a public.oid domain the one-statement open failed with operator does not exist: pg_catalog.oid >= oid, where main and v0.33.0 opened"
+    scope: source
+    switch: pg-cdc-open-casts-unqualified
+    engines:
+      postgres:
+        cells: ["lib:live_a_user_type_named_like_a_cast_target_leaves_the_open_and_the_read_unchanged"]
+      mysql:
+        na: "MySQL has no user types and no search path a cast name resolves through"
+      mssql:
+        na: "SQL Server resolves a type name by schema and owns no search path a user type takes first"
+      mongo:
+        na: "a MongoDB change stream issues no SQL cast"
+      oracle:
+        na: "Oracle resolves a type name by schema and owns no search path a user type takes first"
+
   - name: pg-cdc-array-map-decided-at-read-time
     class: "the PostgreSQL CDC reader decides which array types deliver as the server's text when it reads a row, not when the session opens, so a type renamed, moved to another schema or dropped between the open and the read, or a search_path with one name in two schemas, is delivered as a list where the open-time map delivers the server's text"
     history: "found 2026-11-25 by rivet-verifier on #1214 head a719fc94: after ALTER TYPE comp RENAME the stream delivered A[B((1,x))] where main delivered B({\"(1,x)\"}); same for RENAME SCHEMA, SET SCHEMA, a table row type rename and an enum and a composite of one name under a search_path"
