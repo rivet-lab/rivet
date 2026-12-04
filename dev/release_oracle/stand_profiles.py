@@ -15,16 +15,16 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from urllib.parse import urlparse
 
 from ..pytools import registry
 from ..pytools.shell import tcp_open
 from . import stand_health
-from .core import ROOT, Proc, run
+from .core import DEVBOX, HALVES, HOSTED, ROOT, Proc, run
 
-__all__ = ["bring_up", "preflight", "refusal", "unusable"]
+__all__ = ["bring_up", "preflight", "profiles_for", "refusal", "unusable"]
 
 UP_WAIT_SECS = 240
 UP_ATTEMPTS = 2
@@ -261,9 +261,15 @@ def check_self_test() -> None:
     assert text.startswith("STAND-PROFILE-DOWN: replica: ") and "dev/mssql-ag/setup.sh" in text and "docker compose" in text, text
 
 
-def preflight(replica: bool) -> str:
-    """The refusal text for a stand that is not ready to start the gate ("" = start): profiles brought up, then the replica and store checks."""
-    return refusal({**bring_up(), **unusable(replica)})
+def profiles_for(halves: Collection[str]) -> dict[str, dict]:
+    """The gate profiles a run whose stages sit in `halves` starts: those with no `half` in the registry, and those whose `half` is one of `halves`."""
+    return {n: p for n, p in registry.gate_profiles().items() if p.get("half") in (None, *halves)}
+
+
+def preflight(replica: bool, halves: Collection[str]) -> str:
+    """The refusal text for a stand that is not ready to start the gate ("" = start): the profiles of `halves` brought up, then the replica and store checks."""
+    profiles = profiles_for(halves)
+    return refusal({**bring_up(profiles), **unusable(replica)}, profiles)
 
 
 def self_test() -> None:
@@ -342,6 +348,9 @@ def self_test() -> None:
     assert registry.gate_profiles()["governor"]["seed_sql"] == "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
     assert profile_flag("pg18-batch", registry.gate_profiles()["pg18-batch"]) == \
         ["-p", "stand", "-f", "dev/stand/docker-compose.yaml", "--profile", "batch"], "pg18-batch is the `stand` project's service, not the gate's"
+    assert {p["half"] for p in registry.gate_profiles().values() if "half" in p} <= set(HALVES), "a gate profile names a half the gate does not have"
+    assert "pg18-batch" not in profiles_for({HOSTED}) and "pg18-batch" in profiles_for({HOSTED, DEVBOX}) and "pg18-batch" in profiles_for({DEVBOX}), \
+        "a profile the registry places in the devbox half is not started by a hosted run"
     calls.clear()
     state.update(a=True, b=True, c=True)
     gone = {"c": ["sc: source gone: /deleted/worktree/dev/x.xml"]}

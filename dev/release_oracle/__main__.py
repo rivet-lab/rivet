@@ -1258,8 +1258,12 @@ def _self_test() -> int:
         "only slice 0 of the hosted half may log no rig oracle verdict"
     assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE)" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    assert "stand_profiles.preflight(replica=replica)" in inspect.getsource(main), \
-        "the gate must run the stand preflight (profiles, replica topologies, stores) before any cell"
+    assert "stand_profiles.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
+        "the gate must run the stand preflight (profiles of the run's halves, replica topologies, stores) before any cell"
+    started = {mode: set(stand_profiles.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
+               {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
+    assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
+        f"a profile the registry places in the devbox half is started only where that half runs: {started}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
         "the gate must record the stand's images at the start, after every bring-up and at the end"
     _stand_down_self_test()
@@ -2031,6 +2035,11 @@ def stage_names(argv: Sequence[str] = ()) -> list[str]:
     return [st.name for st in selected_stages(ns, gate_stages(ns))]
 
 
+def run_halves(ns: argparse.Namespace) -> set[str]:
+    """The halves the per-run stages of this run sit in: none for the island, one for a half, both for the whole gate."""
+    return {stage_half(st.name) for st in selected_stages(ns, gate_stages(ns)) if ALONE not in st.needs}
+
+
 #: The stage that reads the replica topologies: the stand's replica check is a start condition only where it runs.
 REPLICA_STAGE = "replica read"
 
@@ -2615,7 +2624,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {line}")
     replica = not ns.without_replica_topologies and any(
         st.name == REPLICA_STAGE for st in selected_stages(ns, gate_stages(ns)))
-    refused = stand_profiles.preflight(replica=replica)
+    refused = stand_profiles.preflight(replica=replica, halves=run_halves(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3

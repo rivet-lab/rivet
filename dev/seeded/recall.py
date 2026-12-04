@@ -1083,10 +1083,11 @@ def self_test() -> int:
                "    thread 'live_a::t5' panicked at tests/x.rs:3:3:\n    assertion `left == right` failed\n")
     spoke = Ledger(colour=False)
     spoke._buf = []
-    with mock.patch.dict(SKIP_ALLOWED, {"live_a::listed": "why"}):
-        for cell, verdict in (("listed", "SKIP"), ("other", "SKIP"), ("listed", "FAIL"), ("lib:ok", "PASS")):
-            control_line(spoke, "control", cell, verdict, {"live_a::listed": "r", "live_a::other": "r"})
-    assert [line.split()[0] for line in spoke._buf] == ["⊘", "✗", "✗", "✓"], spoke._buf
+    with mock.patch.dict(SKIP_ALLOWED, {"live_a::listed": "why", "live_a::twin": "why"}):
+        for cell, verdict in (("listed", "SKIP"), ("other", "SKIP"), ("listed", "FAIL"), ("lib:ok", "PASS"), ("twin", "SKIP")):
+            control_line(spoke, "control", cell, verdict, {"live_a::listed": "r", "live_a::other": "r", "live_a::twin": "r", "live_b::twin": "r"})
+    assert [line.split()[0] for line in spoke._buf] == ["⊘", "✗", "✗", "✓", "✗"], \
+        f"a control skip is named only when every cell of that name is in SKIP_ALLOWED: {spoke._buf}"
     cells = ("t1", "t2", "t3", "t4", "t5")
     assert cell_outcomes(crashed, {}, cells) == {"t1": STAND, "t2": STAND, "t3": "FAIL", "t4": "FAIL", "t5": "FAIL"}, \
         "a red whose panic is the oracle's own crash graded nothing, a disagreement or a product io error is a verdict"
