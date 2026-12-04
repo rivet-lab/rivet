@@ -684,7 +684,8 @@ pub(crate) fn needs_run(
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
     let v = super::prefix_gate::resume_verdict(config, &expanded, export, state, false);
-    let finished = v.inspection.verdict.kind() == VerdictKind::Complete
+    let finished = v.state_readable
+        && v.inspection.verdict.kind() == VerdictKind::Complete
         && matches!(
             super::prefix_gate::mode_class(config, export),
             ModeClass::Snapshot | ModeClass::CheckpointedPaging

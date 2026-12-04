@@ -5664,6 +5664,95 @@ fn resume_killed_mongo() {
     );
 }
 
+/// What a cell removes from the last delivery before a later run writes and fails.
+#[derive(Clone, Copy, Debug)]
+enum Removed {
+    Nothing,
+    APart,
+    Everything,
+}
+
+/// A later run that writes parts, then fails its quality gate, leaves a failed `manifest.json` and no `_SUCCESS`: over an intact delivery `--resume` continues and delivers the source; over a gone part or a lost delivery it stays refused under `run --resume` and `apply --resume`, twice.
+fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), removed: Removed) {
+    let mut rig = rig
+        .export_line("quality:")
+        .export_line("  row_count_max: 60")
+        .a_failed_run_may_leave(
+            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
+            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
+        );
+    rig.run_ok();
+    match removed {
+        Removed::Nothing => {}
+        Removed::APart => {
+            let part = a_declared_part(&rig.out_dir());
+            std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivered part");
+        }
+        Removed::Everything => {
+            for f in std::fs::read_dir(rig.out_dir())
+                .expect("the prefix")
+                .flatten()
+            {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+    grow();
+    let failed = rig.run_args(&[]);
+    assert!(
+        !failed.status.success(),
+        "fixture: the later run fails its gate: {}",
+        text(&failed)
+    );
+    assert!(
+        rig.out_dir().join("manifest.json").exists(),
+        "fixture: the failed run wrote its manifest"
+    );
+    if let Removed::Nothing = removed {
+        rig.replace_export_line("  row_count_max:", "  row_count_max: 100000");
+        let resumed = rig.run_args(&["--resume"]);
+        assert!(
+            resumed.status.success(),
+            "an intact delivery continues: {}",
+            text(&resumed)
+        );
+        return;
+    }
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+fn resume_wrote_and_failed_sql(engine: SqlEngine) {
+    for removed in [Removed::Nothing, Removed::APart, Removed::Everything] {
+        let (table, _guard) = range_table(engine, "oc_vwrote", ROWS);
+        let rig = engine
+            .rig(&table)
+            .mode("incremental")
+            .export_line("cursor_column: id");
+        resume_after_a_run_that_wrote_and_failed(
+            rig,
+            || insert_ids(engine, &table, ROWS + 1..=ROWS + 100),
+            removed,
+        );
+    }
+}
+
+fn resume_wrote_and_failed_mongo() {
+    for removed in [Removed::Nothing, Removed::APart, Removed::Everything] {
+        let (url, m, _guard) = mongo_db("oc_vwrote", 1);
+        m.seed_objectid("t", ROWS);
+        let rig = Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true");
+        resume_after_a_run_that_wrote_and_failed(rig, || m.append_objectid("t", 100), removed);
+    }
+}
+
 fn resume_gone_part_sql(engine: SqlEngine) {
     for (i, range) in ["key range", "key range", "range not recorded"]
         .into_iter()
@@ -5938,4 +6027,35 @@ fn resume_over_a_gone_part_stays_refused_after_a_killed_run_oracle() {
 #[ignore = "live: requires docker compose mongo"]
 fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mongo() {
     resume_killed_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_postgres() {
+    resume_wrote_and_failed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mysql() {
+    resume_wrote_and_failed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mssql() {
+    resume_wrote_and_failed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_oracle() {
+    resume_wrote_and_failed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mongo() {
+    resume_wrote_and_failed_mongo();
 }

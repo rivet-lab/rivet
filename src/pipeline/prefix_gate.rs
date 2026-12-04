@@ -18,6 +18,7 @@ pub(crate) struct ResumeVerdict {
     pub inspection: PrefixInspection,
     pub action: ResumeAction,
     pub read_cause: Option<RetryClass>,
+    pub state_readable: bool,
 }
 
 /// The mode class of an export: one column of the resume table; a continued-key export (`keyset_incremental`, Mongo `resume`) is a cursor.
@@ -43,12 +44,14 @@ pub(crate) fn resume_verdict(
     force: bool,
 ) -> ResumeVerdict {
     let (evidence, read_cause) = read_evidence(dest, export, state);
+    let state_readable = evidence.state.readable;
     let inspection = inspect(&evidence);
     let action = resume_action(inspection.verdict.kind(), mode_class(config, export), force);
     ResumeVerdict {
         inspection,
         action,
         read_cause,
+        state_readable,
     }
 }
 
@@ -70,13 +73,13 @@ fn read_evidence(
         marker: Read::Done(false),
         manifest: Read::Done(None),
         listing: Read::Done(Vec::new()),
-        state: state_view(
-            state,
-            &export.name,
-            &super::finalize::destination_uri_for_manifest(dest_config),
-        ),
+        last_delivery: Read::Done(None),
+        state: StateView::default(),
         part_ranges: BTreeMap::new(),
     };
+    let uri = super::finalize::destination_uri_for_manifest(dest_config);
+    let (view, last_success) = state_view(state, &export.name, &uri);
+    ev.state = view;
     let mut cause = None;
     let dest = match crate::destination::create_destination(dest_config) {
         Ok(d) => d,
@@ -93,6 +96,9 @@ fn read_evidence(
     ev.manifest = read(read_manifest(dest.as_ref()), &mut cause);
     if let Read::Done(Some(m)) = &ev.manifest {
         ev.part_ranges = page_ranges(state, m);
+    }
+    if let Some(run) = last_success.filter(|run| !canonical_is(&ev.manifest, run)) {
+        ev.last_delivery = read(read_copy(dest.as_ref(), &run), &mut cause);
     }
     ev.part_ranges
         .extend(chunk_part_ranges(state, &export.name));
@@ -111,36 +117,60 @@ fn read<T>(r: Result<T>, cause: &mut Option<RetryClass>) -> Read<T> {
     }
 }
 
+/// Whether the canonical manifest read is the delivered success of `run`.
+fn canonical_is(manifest: &Read<Option<RunManifest>>, run: &str) -> bool {
+    matches!(manifest, Read::Done(Some(m)) if m.run_id == run && m.status == crate::manifest::ManifestStatus::Success)
+}
+
+/// The run-unique manifest copy `run` left at the prefix, `None` when it is gone.
+fn read_copy(dest: &dyn crate::destination::Destination, run: &str) -> Result<Option<RunManifest>> {
+    read_manifest_at(dest, &crate::manifest::run_unique_manifest_name(run))
+}
+
 /// The prefix's `manifest.json`, `None` when there is none; one that does not parse is a failed read.
 fn read_manifest(dest: &dyn crate::destination::Destination) -> Result<Option<RunManifest>> {
-    if dest.head(MANIFEST_FILENAME)?.is_none() {
+    read_manifest_at(dest, MANIFEST_FILENAME)
+}
+
+/// The manifest at `key`, `None` when there is none; one that does not parse is a failed read.
+fn read_manifest_at(
+    dest: &dyn crate::destination::Destination,
+    key: &str,
+) -> Result<Option<RunManifest>> {
+    if dest.head(key)?.is_none() {
         return Ok(None);
     }
-    let bytes = super::validate_manifest::read_capped(dest, MANIFEST_FILENAME, MANIFEST_MAX_BYTES)?;
+    let bytes = super::validate_manifest::read_capped(dest, key, MANIFEST_MAX_BYTES)?;
     match serde_json::from_slice(&bytes) {
         Ok(m) => Ok(Some(m)),
         Err(e) => crate::rivet_bail!(
             crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
-            "{MANIFEST_FILENAME} does not parse: {e}"
+            "{key} does not parse: {e}"
         ),
     }
 }
 
-/// What the state records about `export`'s runs at `uri`; a row the state cannot read lifts no refusal.
-fn state_view(state: &StateStore, export: &str, uri: &str) -> StateView {
+/// What the state records about `export`'s runs at `uri`, and its newest successful run there; a row the state cannot read lifts no refusal and marks the view unreadable.
+fn state_view(state: &StateStore, export: &str, uri: &str) -> (StateView, Option<String>) {
     let newest = state.newest_run(export);
+    let failed = last_run_failed(state, export);
+    let success = state.newest_success_run(export, uri);
+    let readable = newest.is_ok() && failed.is_ok() && success.is_ok();
     let unfinished_run = match &newest {
         Ok(Some((id, status))) if matches!(status.as_str(), "running" | "interrupted") => {
             Some(id.clone())
         }
         _ => None,
     };
-    StateView {
+    let last_success = success.ok().flatten();
+    let view = StateView {
         unfinished_run,
-        last_run_failed: last_run_failed(state, export).unwrap_or(false),
+        last_run_failed: failed.unwrap_or(false),
         last_run_id: newest.ok().flatten().map(|(id, _)| id),
-        recorded_success: state.has_recorded_success(export, uri).unwrap_or(false),
-    }
+        recorded_success: last_success.is_some(),
+        readable,
+    };
+    (view, last_success)
 }
 
 /// Whether the export's newest journaled run failed.

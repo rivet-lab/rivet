@@ -21,6 +21,7 @@ pub struct StateView {
     pub last_run_failed: bool,
     pub last_run_id: Option<String>,
     pub recorded_success: bool,
+    pub readable: bool,
 }
 
 /// The key range one part covered, as far as the state or manifest recorded it.
@@ -46,6 +47,7 @@ pub struct PrefixEvidence {
     pub marker: Read<bool>,
     pub manifest: Read<Option<RunManifest>>,
     pub listing: Read<Vec<ObjectMeta>>,
+    pub last_delivery: Read<Option<RunManifest>>,
     pub state: StateView,
     pub part_ranges: BTreeMap<String, PartRange>,
 }
@@ -224,6 +226,9 @@ pub fn inspect(ev: &PrefixEvidence) -> PrefixInspection {
         Read::Done(l) => l.as_slice(),
         Read::Failed(cause) => return verdict_only(unreadable(ReadStep::Listing, cause)),
     };
+    if let Read::Failed(cause) = &ev.last_delivery {
+        return verdict_only(unreadable(ReadStep::Manifest, cause));
+    }
     match manifest {
         Some(m) => inspect_with_manifest(ev, m, marker, listing),
         None => verdict_only(inspect_without_manifest(&ev.state, marker, listing)),
@@ -254,26 +259,52 @@ fn inspect_with_manifest(
     let rec = reconcile_manifest_against_listing(m, listing, "");
     let untracked = rec.untracked.iter().map(|o| o.key.clone()).collect();
     let delivered = m.status == ManifestStatus::Success && marker;
-    let parts: Vec<GonePart> = rec
+    let unfinished = !delivered || ev.state.unfinished_run.is_some() || ev.state.last_run_failed;
+    let partial = || PrefixVerdict::Partial {
+        run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
+    };
+    let last = if delivered {
+        Some(m)
+    } else {
+        last_delivery(ev)
+    };
+    let verdict = match last {
+        Some(d) => {
+            let parts = gone_parts(ev, d, listing);
+            if !parts.is_empty() {
+                PrefixVerdict::CompleteGone { parts }
+            } else if unfinished {
+                partial()
+            } else {
+                PrefixVerdict::Complete
+            }
+        }
+        None if ev.state.recorded_success => PrefixVerdict::Lost,
+        None => partial(),
+    };
+    PrefixInspection { verdict, untracked }
+}
+
+/// The success manifest copy of the state's newest successful run, when the canonical manifest is no longer it.
+fn last_delivery(ev: &PrefixEvidence) -> Option<&RunManifest> {
+    match &ev.last_delivery {
+        Read::Done(Some(c)) if c.status == ManifestStatus::Success => Some(c),
+        _ => None,
+    }
+}
+
+/// The parts `d` names that are not at the prefix as recorded, each with its range.
+fn gone_parts(ev: &PrefixEvidence, d: &RunManifest, listing: &[ObjectMeta]) -> Vec<GonePart> {
+    reconcile_manifest_against_listing(d, listing, "")
         .per_part
         .into_iter()
         .filter(|c| !matches!(c.presence, PartPresence::Present { .. }))
         .map(|c| GonePart {
-            range: part_range(ev, m, &c.path),
+            range: part_range(ev, d, &c.path),
             path: c.path,
             presence: c.presence,
         })
-        .collect();
-    let verdict = if delivered && !parts.is_empty() {
-        PrefixVerdict::CompleteGone { parts }
-    } else if !delivered || ev.state.unfinished_run.is_some() || ev.state.last_run_failed {
-        PrefixVerdict::Partial {
-            run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
-        }
-    } else {
-        PrefixVerdict::Complete
-    };
-    PrefixInspection { verdict, untracked }
+        .collect()
 }
 
 /// The manifest's owner when it is not this export: another mode, or another family (a legacy CDC manifest names its table and no family, so it is not judged).
@@ -441,6 +472,7 @@ mod tests {
             marker: Read::Done(marker),
             manifest: Read::Done(m),
             listing: Read::Done(listing),
+            last_delivery: Read::Done(None),
             state: StateView::default(),
             part_ranges: BTreeMap::new(),
         }
@@ -674,6 +706,38 @@ mod tests {
             lost.state.unfinished_run = open;
             assert_eq!(inspect(&lost).verdict.kind(), VerdictKind::Lost);
         }
+    }
+
+    /// A later run that wrote parts and a failed `manifest.json` does not hide the last delivery: its copy's gone parts refuse, and with no copy left the delivery is Lost.
+    #[test]
+    fn a_failed_canonical_manifest_keeps_the_last_delivery() {
+        let failed = || {
+            let mut ev = evidence(
+                false,
+                Some(manifest(ManifestStatus::Failed, &[("c.parquet", 30)])),
+                vec![obj("c.parquet", 30), obj("b.parquet", 20)],
+            );
+            ev.state.recorded_success = true;
+            ev
+        };
+        let mut gone = failed();
+        gone.last_delivery = Read::Done(Some(manifest(
+            ManifestStatus::Success,
+            &[("a.parquet", 10), ("b.parquet", 20)],
+        )));
+        assert_eq!(inspect(&gone).verdict.kind(), VerdictKind::CompleteGone);
+        let mut whole = failed();
+        whole.listing = Read::Done(vec![
+            obj("a.parquet", 10),
+            obj("b.parquet", 20),
+            obj("c.parquet", 30),
+        ]);
+        whole.last_delivery = gone.last_delivery.clone();
+        assert_eq!(inspect(&whole).verdict.kind(), VerdictKind::Partial);
+        assert_eq!(inspect(&failed()).verdict.kind(), VerdictKind::Lost);
+        let mut unread = failed();
+        unread.last_delivery = Read::Failed("denied".into());
+        assert_eq!(inspect(&unread).verdict.kind(), VerdictKind::Unreadable);
     }
 
     /// A run killed after its first part, before any manifest, is Partial when the state records it (owner decision 5).

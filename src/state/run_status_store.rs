@@ -104,6 +104,21 @@ impl StateStore {
         )
     }
 
+    /// The newest run of `export` that finished `success` at the destination `uri`.
+    pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        let recorded = self.query(
+            "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 AND status = 'success' \
+             ORDER BY started_at DESC",
+            &[export.into()],
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let want = uri.trim_end_matches('/');
+        Ok(recorded.into_iter().find_map(|(run, p)| {
+            let p = p.trim_end_matches('/');
+            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
+        }))
+    }
+
     /// Whether a run of `export` finished `success` at the destination `uri`.
     pub fn has_recorded_success(&self, export: &str, uri: &str) -> Result<bool> {
         let recorded = self.query(

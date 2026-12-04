@@ -111,10 +111,10 @@ fn check_resume_without_checkpoint(diags: &mut Vec<Diagnostic>, plan: &ResolvedR
                 level: DiagnosticLevel::Warning,
                 rule: "resume-no-checkpoint",
                 message: format!(
-                    "export '{}': --resume continues no interrupted run without \
-                     chunk_checkpoint: true; over a finished prefix the prefix verdict decides \
-                     (a cursor export delivers its delta, a finished snapshot is skipped or \
-                     refused)",
+                    "export '{}': --resume keeps no checkpoint for this export: a chunked \
+                     export without chunk_checkpoint: true is refused, and for any other the \
+                     prefix verdict decides (a cursor export delivers its delta, a finished \
+                     snapshot is skipped or refused)",
                     plan.export_name
                 ),
             });
