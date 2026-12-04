@@ -1,9 +1,18 @@
 - **A rename that replaced a captured collection or table was delivered as if nothing had
   happened.** MongoDB `renameCollection` of another collection onto a captured one with
-  `dropTarget: true`, and on MySQL without `columns_from: grants` a `RENAME TABLE` or
-  `ALTER TABLE ... RENAME` whose old or new name is a captured table, ended with exit 0. The
-  destination kept the rows the replaced table held and never received the rows of the table
-  now under the name (#1356). **Now** the run stops before the statement with
+  `dropTarget: true`; on MySQL without `columns_from: grants` a `RENAME TABLE` or
+  `ALTER TABLE ... RENAME` whose old or new name is a captured table; on PostgreSQL and Oracle a
+  captured table renamed away or dropped and another table renamed or created under its name.
+  The run ended with exit 0. The destination kept the rows the replaced table held and never
+  received the rows of the table now under the name (#1356). **Now** the run stops with
   `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), naming the collection or table, and the checkpoint
-  stays before it. **What to do:** re-baseline the export as the message says. A rename between
-  collections or tables the export does not capture is read as before.
+  stays before the change. PostgreSQL compares the relation each captured name resolves to
+  against the one the stream read under it: rivet writes that record into the WAL as a
+  `rivet_relations` logical message when a run pins its bound (or at the end of a
+  `until_current: false` run), and re-reads the catalog after every batch. Oracle records the
+  `OBJECT_ID` of each captured table in the checkpoint (`objects`); a checkpoint from an
+  earlier release has none and is given them on the next run. SQL Server already stops: the
+  capture instance follows the renamed table, so the next run is refused with
+  `RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH`. **What to do:** re-baseline the export as the
+  message says. A rename between collections or tables the export does not capture is read as
+  before.

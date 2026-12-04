@@ -9291,15 +9291,13 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     );
 }
 
-/// A rename that puts another table under a captured table's name between runs must not end clean over rows the source no longer holds (#1356 class).
-#[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
-fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergence() {
-    let cdc_db = CdcDb::new("cdc_rnto");
+/// A captured table `tbl` and an uncaptured `other`, each with rows, under a slot; the rig captures `tbl`.
+fn pg_rename_cell(label: &str) -> (CdcDb, Slot, String, String, Rig) {
+    let cdc_db = CdcDb::new(label);
     let tbl = unique_name("rivet_cdc_rn").to_lowercase();
     let other = unique_name("rivet_cdc_rno").to_lowercase();
     let slot = unique_name("rivet_rnto_slot").to_lowercase();
-    let _slot = Slot::new(slot.clone());
+    let guard = Slot::new(slot.clone());
     let mut c = cdc_db.connect();
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); \
@@ -9316,15 +9314,118 @@ fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergenc
         "INSERT INTO {tbl} VALUES (1,10),(2,20); INSERT INTO {other} VALUES (3,30)"
     ))
     .unwrap();
-    rig.run_ok();
-    c.batch_execute(&format!(
-        "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
-         INSERT INTO {tbl} VALUES (4,40)"
-    ))
-    .unwrap();
-    let out = rig.run_args(&[]);
+    (cdc_db, guard, tbl, other, rig)
+}
+
+/// Panic unless `out` is the stop for a captured table another relation replaced, naming `tbl`.
+fn assert_replaced_stop(out: &std::process::Output, tbl: &str) {
     assert!(
         !out.status.success(),
-        "the run after the rename exited 0; the source `{tbl}` now holds ids 3 and 4"
+        "the run after the captured name changed relation exited 0; `{tbl}` is another table now"
     );
+    assert_refused(out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(&format!("public.{tbl}")), "{said}");
+}
+
+/// A rename that puts another table under a captured table's name between runs stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergence() {
+    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnto");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
+             INSERT INTO {tbl} VALUES (4,40)"
+        ))
+        .unwrap();
+    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+}
+
+/// A captured table dropped and created again under its name between runs stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_captured_table_dropped_and_created_again_stops_the_next_run() {
+    let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rcre");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "DROP TABLE {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); \
+             INSERT INTO {tbl} VALUES (5,50)"
+        ))
+        .unwrap();
+    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+}
+
+/// A continuous run (`until_current: false`) leaves the same record, so a rename after it stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_rename_onto_a_captured_name_after_a_continuous_run_stops_the_next_run() {
+    let (cdc_db, _slot, tbl, other, mut rig) = pg_rename_cell("cdc_rncont");
+    rig.replace_cdc_line("until_current", "until_current: false");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}"
+        ))
+        .unwrap();
+    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+}
+
+/// A rename onto the captured name inside a run's window, after the run read which relation the name is, stops that run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_rename_onto_a_captured_name_inside_the_run_stops_that_run() {
+    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnmid");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!("INSERT INTO {tbl} VALUES (6,60)"))
+        .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let paused = scratch.path().join("paused");
+    let run = rig.spawn_args_env(
+        &[],
+        &[
+            ("RIVET_TEST_PAUSE_AT", "pg_cdc_after_relations_read:4000"),
+            ("RIVET_TEST_PAUSE_MARKER", paused.to_str().unwrap()),
+        ],
+    );
+    let waited = std::time::Instant::now();
+    while !paused.exists() {
+        assert!(
+            waited.elapsed().as_secs() < 60,
+            "the run never read the relations"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
+             INSERT INTO {tbl} VALUES (7,70)"
+        ))
+        .unwrap();
+    assert_replaced_stop(&run.wait_with_output().unwrap(), &tbl);
+}
+
+/// A rename between tables the export does not capture reads on and delivers what the source holds.
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_rename_between_uncaptured_tables_reads_on() {
+    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnun");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {other} RENAME TO {other}_old; INSERT INTO {tbl} VALUES (8,80)"
+        ))
+        .unwrap();
+    rig.run_ok();
+    rig.run_ok();
 }

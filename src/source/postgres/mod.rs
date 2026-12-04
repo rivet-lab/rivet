@@ -9,6 +9,7 @@ mod from_parse;
 pub(crate) mod pgoutput;
 #[allow(dead_code)]
 pub(crate) mod publication;
+pub(crate) mod relation_identity;
 pub(crate) mod td_line;
 #[allow(dead_code)]
 pub(crate) mod type_labels;
