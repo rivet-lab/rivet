@@ -362,7 +362,8 @@ pub(crate) fn event_pipeline(grants: &HashMap<String, ReadableColumns>) -> Vec<D
     );
     vec![
         doc! { "$match": { "$or": [
-            { "ns.coll": { "$in": tables } },
+            { "ns.coll": { "$in": tables.clone() } },
+            { "operationType": "rename", "to.coll": { "$in": tables } },
             { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
         ] } },
         doc! { "$project": {

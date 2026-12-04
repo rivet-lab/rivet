@@ -111,29 +111,44 @@ enum OpClass {
     Invalidate,
 }
 
-/// Whether a DDL event drops or renames a captured collection — every one of them, for `dropDatabase`.
-fn ddl_removes_a_capture(
+/// What a DDL event does to a captured collection: removes it, or replaces it by a rename onto it (#1356).
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureLoss<'a> {
+    Removed,
+    ReplacedBy { from: &'a str },
+}
+
+/// Whether a DDL event removes a captured collection or renames another one onto it.
+fn ddl_removes_a_capture<'a>(
     op: &OperationType,
-    coll: Option<&str>,
+    coll: Option<&'a str>,
     db: &str,
+    to: Option<(&str, &str)>,
     configured: &[String],
-) -> bool {
-    match (op, coll) {
+) -> Option<CaptureLoss<'a>> {
+    let ours = |db: &str, c: &str| {
+        configured.is_empty()
+            || configured.iter().any(|t| {
+                crate::source::cdc::sink::table_matches(
+                    crate::source::cdc::CdcEngine::Mongo,
+                    t,
+                    db,
+                    c,
+                )
+            })
+    };
+    let removes = match (op, coll) {
         (OperationType::DropDatabase, _) => true,
         (OperationType::Drop | OperationType::Rename, None) => true,
-        (OperationType::Drop | OperationType::Rename, Some(c)) => {
-            configured.is_empty()
-                || configured.iter().any(|t| {
-                    crate::source::cdc::sink::table_matches(
-                        crate::source::cdc::CdcEngine::Mongo,
-                        t,
-                        db,
-                        c,
-                    )
-                })
-        }
+        (OperationType::Drop | OperationType::Rename, Some(c)) => ours(db, c),
         _ => false,
+    };
+    if removes {
+        return Some(CaptureLoss::Removed);
     }
+    let from = coll.filter(|_| matches!(op, OperationType::Rename))?;
+    to.filter(|(to_db, to_coll)| *to_db == db && ours(to_db, to_coll))
+        .map(|_| CaptureLoss::ReplacedBy { from })
 }
 
 /// Refuse a captured collection that left the source without per-document deletes.
@@ -146,6 +161,39 @@ fn dropped_capture_message(op: &OperationType, db: &str, coll: Option<&str>) -> 
         "mongodb cdc: captured {what} was removed by `{op:?}`, and a change stream carries no \
          per-document deletes for that — skipping it would leave every document it held live in \
          the destination. {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// The stop a skipped DDL event carries when it removes or replaces a captured collection.
+fn ddl_refusal(
+    cse: &ChangeStreamEvent<Document>,
+    db_name: &str,
+    configured: &[String],
+) -> Option<String> {
+    let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
+    let to = cse
+        .to
+        .as_ref()
+        .and_then(|n| n.coll.as_deref().map(|c| (n.db.as_str(), c)));
+    match (
+        ddl_removes_a_capture(&cse.operation_type, coll, db_name, to, configured)?,
+        to,
+    ) {
+        (CaptureLoss::ReplacedBy { from }, Some((to_db, to_coll))) => {
+            Some(replaced_capture_message(db_name, from, to_db, to_coll))
+        }
+        _ => Some(dropped_capture_message(&cse.operation_type, db_name, coll)),
+    }
+}
+
+/// Refuse a captured collection whose documents another collection's rename replaced.
+fn replaced_capture_message(db: &str, from: &str, to_db: &str, to_coll: &str) -> String {
+    format!(
+        "mongodb cdc: captured collection `{to_db}.{to_coll}` was replaced by renaming \
+         `{db}.{from}` onto it (`renameCollection` with `dropTarget`), and a change stream \
+         carries no per-document deletes for the documents it held: skipping it would leave \
+         them live in the destination and miss the documents the renamed collection brought. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -943,12 +991,8 @@ impl ChangeStream for MongoChangeStream {
                     }));
                 }
                 OpClass::Skip => {
-                    let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
-                    if ddl_removes_a_capture(&cse.operation_type, coll, db_name, configured_tables)
-                    {
-                        return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
-                            dropped_capture_message(&cse.operation_type, db_name, coll),
-                        )));
+                    if let Some(why) = ddl_refusal(&cse, db_name, configured_tables) {
+                        return Some(Err(crate::source::cdc::checkpoint_identity::truncated(why)));
                     }
                     continue;
                 }
@@ -975,9 +1019,17 @@ mod tests {
     #[test]
     fn only_a_ddl_on_a_captured_collection_is_refused() {
         let cap = ["orders".to_string()];
-        let r = |op, coll| ddl_removes_a_capture(&op, coll, "shop", &cap);
+        let r = |op, coll| ddl_removes_a_capture(&op, coll, "shop", None, &cap).is_some();
         assert!(r(OperationType::Drop, Some("orders")));
         assert!(r(OperationType::Rename, Some("orders")));
+        assert!(
+            r(OperationType::Drop, None),
+            "a drop that names no collection"
+        );
+        assert!(
+            r(OperationType::Rename, None),
+            "a rename that names no collection"
+        );
         assert!(
             !r(OperationType::Drop, Some("audit_log")),
             "another collection's drop is skipped"
@@ -988,9 +1040,24 @@ mod tests {
             "a row change is not DDL"
         );
         assert!(
-            ddl_removes_a_capture(&OperationType::Drop, Some("x"), "shop", &[]),
+            ddl_removes_a_capture(&OperationType::Drop, Some("x"), "shop", None, &[]).is_some(),
             "capture-all owns every collection"
         );
+    }
+
+    /// A rename onto a captured collection replaces it; a rename between uncaptured ones does not (#1356).
+    #[test]
+    fn a_rename_onto_a_captured_collection_replaces_it() {
+        let cap = ["orders".to_string()];
+        let rename =
+            |to| ddl_removes_a_capture(&OperationType::Rename, Some("staging"), "shop", to, &cap);
+        assert_eq!(
+            rename(Some(("shop", "orders"))),
+            Some(CaptureLoss::ReplacedBy { from: "staging" })
+        );
+        assert_eq!(rename(Some(("shop", "archive"))), None);
+        assert_eq!(rename(Some(("other", "orders"))), None);
+        assert_eq!(rename(None), None);
     }
 
     #[test]

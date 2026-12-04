@@ -460,3 +460,41 @@ fn the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds_mys
         },
     );
 }
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_captured_table_renamed_away_or_swapped_stops_the_stream_mysql() {
+    for (label, steps) in [
+        (
+            "seam_rs",
+            vec!["RENAME TABLE kinds TO kinds_old, other TO kinds"],
+        ),
+        (
+            "seam_rt",
+            vec!["RENAME TABLES kinds TO kinds_old, other TO kinds"],
+        ),
+        (
+            "seam_ra",
+            vec!["RENAME TABLE kinds TO kinds_old", CREATE_KINDS],
+        ),
+        (
+            "seam_aa",
+            vec!["ALTER TABLE kinds RENAME TO kinds_old", CREATE_KINDS],
+        ),
+    ] {
+        let s = Seam::new(label);
+        let steps: Vec<String> = steps.into_iter().map(str::to_string).collect();
+        stops(&s, "kinds", "(1,10),(2,20)", &steps, TRUNCATED);
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_rename_between_tables_the_export_does_not_capture_leaves_the_stream_running_mysql() {
+    let s = Seam::new("seam_rn");
+    passes(
+        &s,
+        "kinds",
+        &["RENAME TABLE other TO other_old, swap TO other".to_string()],
+    );
+}

@@ -1788,7 +1788,9 @@ pub(crate) fn renamed_tables(
     mode: SqlMode,
 ) -> Option<Vec<Option<(String, String)>>> {
     let tokens = alter_tokens(sql, mode)?;
-    if alter_word(&tokens, 0, "rename") && alter_word(&tokens, 1, "table") {
+    if alter_word(&tokens, 0, "rename")
+        && (alter_word(&tokens, 1, "table") || alter_word(&tokens, 1, "tables"))
+    {
         let (mut out, mut at) = (Vec::new(), 2);
         loop {
             let Some((from, next)) = alter_table_name(&tokens, at, event_db) else {
@@ -1876,6 +1878,7 @@ pub(crate) enum QueryRefusal {
     Truncate((String, String)),
     ColumnRename((String, String)),
     TableRename(Option<(String, String)>),
+    TableReplaced(Option<(String, String)>),
     Drop(Option<(String, String)>),
     DropDatabase(Option<String>),
     PartitionRows(Option<(String, String)>),
@@ -1893,6 +1896,7 @@ impl QueryRefusal {
                 undecodable(column_rename_refusal_message(&sc, &tb))
             }
             QueryRefusal::TableRename(t) => undecodable(table_rename_refusal_message(t.as_ref())),
+            QueryRefusal::TableReplaced(t) => truncated(table_replaced_refusal_message(t.as_ref())),
             QueryRefusal::Drop(t) => truncated(drop_refusal_message(t.as_ref())),
             QueryRefusal::DropDatabase(db) => {
                 truncated(drop_database_refusal_message(db.as_deref()))
@@ -2055,6 +2059,12 @@ pub(crate) fn query_refusal(
     }
     if let Some(t) = refused_table_rename(mention.is_some(), sql, event_db, mode, configured) {
         return Some(QueryRefusal::TableRename(t));
+    }
+    if let Some(t) = renamed_tables(sql, event_db, mode)
+        .filter(|_| by_text)
+        .and_then(|ts| ts.into_iter().find_map(|t| ours(t.as_ref())))
+    {
+        return Some(QueryRefusal::TableReplaced(t));
     }
     if let Some(t) = drop_table_targets(sql, event_db, mode)
         .filter(|_| by_text)
@@ -2246,6 +2256,21 @@ pub(crate) fn purged_binlog_message(file: &str, server_said: &str) -> String {
          (ERROR 1236: {server_said}) — it was purged past the checkpoint, and the changes \
          between the checkpoint and the oldest binlog the server still has are no longer in \
          the log. {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// A captured table renamed away, or another table renamed onto its name, without row events (#1356).
+pub(crate) fn table_replaced_refusal_message(target: Option<&(String, String)>) -> String {
+    let what = match target {
+        Some((schema, table)) if !schema.is_empty() => format!("`{schema}.{table}`"),
+        Some((_, table)) => format!("`{table}`"),
+        None => "a table this reader could not identify".to_string(),
+    };
+    format!(
+        "mysql cdc: captured table {what} was renamed away, or another table was renamed onto its \
+         name, and this reader cannot represent that as a change. Skipping it would leave the rows \
+         it held live in the destination and miss the rows the renamed table brought. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -4491,10 +4516,18 @@ mod tests {
                 refusal(false, fold, b"ALTER TABLE shop.kinds RENAME COLUMN a TO b"),
                 None
             );
-            assert_eq!(
-                refusal(false, fold, b"RENAME TABLE shop.kinds TO shop.z"),
-                None
-            );
+            for rename in [
+                &b"RENAME TABLE shop.kinds TO shop.z"[..],
+                b"RENAME TABLES shop.z TO shop.y, shop.kinds TO shop.x",
+            ] {
+                assert_eq!(
+                    refusal(false, fold, rename),
+                    Some(QueryRefusal::TableReplaced(Some((
+                        "shop".to_string(),
+                        "kinds".to_string()
+                    ))))
+                );
+            }
         }
     }
 
