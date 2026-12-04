@@ -585,7 +585,7 @@ pub(super) fn run_diagnosis(
     ))
 }
 
-/// Run `SELECT COUNT(*) FROM ({query})` against the source and compare with exported rows.
+/// Count the export query's rows on the source and compare with exported rows.
 fn resolve_final_result(
     failed: bool,
     run_result: crate::error::Result<()>,
@@ -700,10 +700,11 @@ fn reconcile_source_count(
         return None;
     }
 
-    let count_sql = format!(
-        "SELECT COUNT(*) FROM ({}) {}",
-        plan.base_query,
-        crate::sql::derived(plan.source.source_type, "_rivet_reconcile")
+    let count_sql = crate::sql::select_over(
+        plan.source.source_type,
+        &crate::sql::count_expr(plan.source.source_type, None),
+        &plan.base_query,
+        "_rivet_reconcile",
     );
     log::info!(
         "reconcile: running source count query for '{}'",

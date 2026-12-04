@@ -56,17 +56,7 @@ pub fn run_validate_command(
 
     let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
     let run_set = RunSet::select(&config, export_name)?;
-    if target.depth.runs_part_reconcile() {
-        for export in run_set.declared() {
-            crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
-                &export.name,
-                export.verify,
-                export.destination.destination_type,
-                "pass `--depth light` (manifest and _SUCCESS only), or set `verify: size` on the \
-                 export; `--export` validates the others.",
-            )?;
-        }
-    }
+    refuse_unmeetable_exports(run_set.declared(), target.depth)?;
     let exports: Vec<ExportConfig> = if target.prefix_override.is_some()
         || seeded!("validate-reads-literal-partition-prefix", true, false)
     {
@@ -94,7 +84,7 @@ pub fn run_validate_command(
             "no exports defined in config — nothing to validate"
         );
     }
-    if exports.is_empty() {
+    if nothing_to_validate(&exports, target.depth) {
         println!("partition_by found no rows in the source: no partition to validate");
         return Ok(());
     }
@@ -111,13 +101,7 @@ pub fn run_validate_command(
     let mut hard_failures: Vec<String> = Vec::new();
 
     for export in &exports {
-        let ctx = target.placeholder_context(&export.name);
-        let mut expanded_dest =
-            crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-        if let Some(p) = &target.prefix_override {
-            expanded_dest.path = Some(p.clone());
-            expanded_dest.prefix = Some(p.clone());
-        }
+        let expanded_dest = expanded_destination(export, &target);
         let multiplex = export.multiplex_tables();
         let has_snapshot = export.mode == crate::config::ExportMode::Cdc
             && export.cdc.as_ref().is_some_and(|c| c.has_baseline());
@@ -161,6 +145,18 @@ pub fn run_validate_command(
         }
     }
 
+    if target.depth.reads_source() {
+        report_unexpanded_partitions(run_set.declared(), &exports, &mut hard_failures);
+        grade_against_source(
+            &config,
+            config_dir,
+            &exports,
+            &target,
+            &mut all_results,
+            &mut hard_failures,
+        );
+    }
+
     settle_recorded_deliveries(config_path, &mut all_results)?;
 
     match format {
@@ -199,6 +195,127 @@ pub fn run_validate_command(
         );
     }
     Ok(())
+}
+
+/// Refuses, before any read, a declared export whose `verify: content` the part reconcile of `depth` can never meet.
+fn refuse_unmeetable_exports(declared: &[ExportConfig], depth: ValidateDepth) -> Result<()> {
+    if !depth.runs_part_reconcile() {
+        return Ok(());
+    }
+    for export in declared {
+        crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
+            &export.name,
+            export.verify,
+            export.destination.destination_type,
+            "pass `--depth light` (manifest and _SUCCESS only), or set `verify: size` on the \
+             export; `--export` validates the others.",
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether an empty partition expansion ends the command before any verdict.
+fn nothing_to_validate(exports: &[ExportConfig], depth: ValidateDepth) -> bool {
+    exports.is_empty() && !depth.reads_source()
+}
+
+/// List each declared `partition_by` export that expanded to no partition: none of its delivery was read back.
+fn report_unexpanded_partitions(
+    declared: &[ExportConfig],
+    exports: &[ExportConfig],
+    hard_failures: &mut Vec<String>,
+) {
+    for d in declared.iter().filter(|d| d.partition_by.is_some()) {
+        let expanded = exports.iter().any(|e| {
+            e.name == d.name
+                || e.partition_window
+                    .as_ref()
+                    .is_some_and(|w| w.parent == d.name)
+        });
+        if !expanded {
+            hard_failures.push(format!(
+                "export '{name}': the delivery was not read back against the source: `partition_by` found no rows in the source, so no partition was validated; check a delivered partition's files with `rivet validate --export {name} --prefix <partition directory>`",
+                name = d.name
+            ));
+        }
+    }
+}
+
+/// The export's destination with its placeholders and any `--prefix` applied.
+fn expanded_destination(
+    export: &ExportConfig,
+    target: &ValidateTarget,
+) -> crate::config::DestinationConfig {
+    let ctx = target.placeholder_context(&export.name);
+    let mut dest =
+        crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
+    if let Some(p) = &target.prefix_override {
+        dest.path = Some(p.clone());
+        dest.prefix = Some(p.clone());
+    }
+    dest
+}
+
+/// `--depth source`: read each passed export's delivery back against the source's own counts, or say why it cannot be.
+fn grade_against_source(
+    config: &Config,
+    config_dir: &Path,
+    exports: &[ExportConfig],
+    target: &ValidateTarget,
+    results: &mut [ExportVerdict],
+    hard_failures: &mut Vec<String>,
+) {
+    use crate::pipeline::validate_manifest::Failure;
+    use crate::pipeline::validate_source::{grade_export, not_applicable};
+    for export in exports {
+        if export.destination.destination_type == crate::config::DestinationType::Stdout {
+            hard_failures.push(format!(
+                "export '{}': the delivery was not read back against the source: a stdout destination keeps nothing to read back; deliver to a local or cloud destination to have it read back",
+                export.name
+            ));
+            continue;
+        }
+        let unread = not_applicable(export, config.source.source_type).or_else(|| {
+            (!results.iter().any(|r| {
+                r.name == export.name && r.verification.manifest_found && r.verification.passed
+            }))
+            .then(|| "no passing delivery to read back".to_string())
+        });
+        if let Some(reason) = unread {
+            let nested = format!("{}/", export.name);
+            for r in results
+                .iter_mut()
+                .filter(|r| r.name == export.name || r.name.starts_with(&nested))
+            {
+                r.verification.passed = false;
+                r.verification
+                    .failures
+                    .push(Failure::SourceReadbackNotAvailable {
+                        reason: reason.clone(),
+                    });
+            }
+            continue;
+        }
+        let Some(r) = results.iter_mut().find(|r| {
+            r.name == export.name && r.verification.manifest_found && r.verification.passed
+        }) else {
+            continue;
+        };
+        let graded = crate::destination::create_destination(&expanded_destination(export, target))
+            .and_then(|dest| grade_export(export, &config.source, config_dir, &*dest));
+        match graded {
+            Ok(found) if found.is_empty() => {}
+            Ok(found) => {
+                r.verification.passed = false;
+                r.verification.failures.extend(found);
+            }
+            Err(e) => hard_failures.push(format!(
+                "export '{}': the source read-back could not complete: {e:#}; \
+                 `rivet validate --depth full` grades the delivered files without the source",
+                export.name
+            )),
+        }
+    }
 }
 
 /// Turn each bare absent-manifest verdict of a batch export into a lost delivery when the state records a successful run of the export at that destination.
@@ -844,6 +961,38 @@ mod tests {
         assert_eq!(verification["failures"][0]["kind"], "manifest_read_error");
     }
 
+    /// `rivet validate` refuses an unmeetable `verify: content` where `--depth` reads the parts, and passes `light`.
+    #[test]
+    fn unmeetable_content_verify_is_refused_only_where_the_depth_reads_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("out");
+        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        let cfg = write_cfg(dir.path(), &prefix);
+        let yaml = std::fs::read_to_string(&cfg).unwrap();
+        std::fs::write(
+            &cfg,
+            yaml.replace("    mode: full\n", "    mode: full\n    verify: content\n"),
+        )
+        .unwrap();
+        let run = |depth| {
+            run_validate_command(
+                cfg.to_str().unwrap(),
+                Some("orders"),
+                ValidateOutputFormat::Pretty,
+                ValidateTarget {
+                    depth,
+                    ..Default::default()
+                },
+            )
+        };
+
+        for depth in [ValidateDepth::Sample, ValidateDepth::Full] {
+            let err = run(depth).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
+        run(ValidateDepth::Light).expect("`light` reads no part, so nothing is unmeetable");
+    }
+
     #[test]
     fn untracked_surplus_alone_keeps_exit_zero() {
         let dir = tempfile::tempdir().unwrap();
@@ -1276,6 +1425,337 @@ mod tests {
         assert_eq!(warning["kind"], "untracked_object");
         assert_eq!(warning["code"], "RIVET_VERIFY_UNTRACKED_OBJECT");
         assert_eq!(json["exports"][0]["verification"]["depth_level"], "full");
+    }
+
+    /// An export `--depth source` did not read against the source fails the run as could-not-verify, never exit 0.
+    #[test]
+    fn an_export_the_source_did_not_read_back_is_unverified() {
+        let cfg = serde_yaml_ng::from_str::<Config>(
+            "source:\n  type: postgres\n  url: postgresql://localhost/db\nexports:\n\
+             \x20 - { name: inc, table: t, mode: incremental, cursor_column: u, format: parquet, destination: { type: local, path: /tmp/x } }\n\
+             \x20 - { name: gone, table: t, mode: full, format: parquet, destination: { type: local, path: /tmp/x } }\n",
+        )
+        .expect("a config");
+        let mut inc = bare_verdict("inc", "u", false);
+        inc.verification.manifest_found = true;
+        inc.verification.passed = true;
+        let mut results = vec![inc, bare_verdict("gone", "u", false)];
+        let mut hard = Vec::new();
+        grade_against_source(
+            &cfg,
+            Path::new("."),
+            &cfg.exports,
+            &ValidateTarget::default(),
+            &mut results,
+            &mut hard,
+        );
+        assert!(hard.is_empty(), "{hard:?}");
+        for r in &results {
+            let v = &r.verification;
+            assert!(verdict_fails_exit(v), "{}: {v:?}", r.name);
+            assert!(!v.has_verified_wrong_failure(), "{}: {v:?}", r.name);
+            assert!(
+                v.failures
+                    .iter()
+                    .any(|f| matches!(f, VFailure::SourceReadbackNotAvailable { .. })),
+                "{}: {v:?}",
+                r.name
+            );
+        }
+    }
+
+    /// A delivery `--depth source` did not read back is could-not-verify, whatever advisory its verdict already carries.
+    #[test]
+    fn a_delivery_the_source_did_not_read_back_is_unverified_beside_every_advisory() {
+        let inc = "mode: incremental\n    cursor_column: u\n    format: parquet";
+        let full_csv = "mode: full\n    format: csv";
+        let full = "mode: full\n    format: parquet";
+        let split = "mode: full\n    format: parquet\n    partition_by: created_at";
+        for (shape, keys, advisory) in [
+            ("stray object", inc, Some("untracked_object")),
+            ("csv parts", full_csv, Some("value_check_not_available")),
+            ("zero dates", inc, Some("cells_written_as_null")),
+            ("one partition by --prefix", split, None),
+            (
+                "a stray object under a failed run",
+                full,
+                Some("untracked_object"),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let prefix = dir.path().join("out");
+            let mut manifest = success_manifest(Vec::new());
+            if keys == full_csv {
+                manifest.format = "csv".into();
+            }
+            if advisory == Some("cells_written_as_null") {
+                manifest.nulled_cells = Some([("d".to_string(), 2)].into());
+            }
+            if keys == full {
+                manifest.status = ManifestStatus::Failed;
+            }
+            stage_dataset(&prefix, &manifest);
+            if advisory == Some("untracked_object") {
+                std::fs::write(prefix.join("rogue.parquet"), b"XX").unwrap();
+            }
+            let path = if keys == split {
+                format!("{}/{{partition}}", dir.path().display())
+            } else {
+                prefix.display().to_string()
+            };
+            let cfg = dir.path().join("rivet.yaml");
+            std::fs::write(
+                &cfg,
+                format!(
+                    "source:\n  type: postgres\n  url: postgresql://nobody@127.0.0.1:1/nope\nexports:\n  - name: orders\n    table: orders\n    {keys}\n    destination:\n      type: local\n      path: \"{path}\"\n"
+                ),
+            )
+            .unwrap();
+            let report = dir.path().join("report.json");
+            let err = run_validate_command(
+                cfg.to_str().unwrap(),
+                Some("orders"),
+                ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
+                ValidateTarget {
+                    depth: ValidateDepth::Source,
+                    prefix_override: (keys == split).then(|| prefix.display().to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect_err("an export that was not read back is never exit 0");
+            let text = std::fs::read_to_string(&report).unwrap();
+            assert!(
+                err.downcast_ref::<crate::error::DataIntegrityError>()
+                    .is_none(),
+                "{shape}: not verified wrong: {err:#}\n{text}"
+            );
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some(crate::error::codes::VALIDATE_UNVERIFIED.id),
+                "{shape}: {err:#}"
+            );
+            let kinds = ["source_readback_not_available"]
+                .into_iter()
+                .chain(advisory);
+            for kind in kinds {
+                assert!(text.contains(kind), "{shape}: no {kind} in {text}");
+            }
+        }
+    }
+
+    /// A partition_by export with no partition in the source is could-not-verify at `--depth source` only.
+    #[test]
+    fn a_partition_export_with_no_partition_is_unverified_only_at_the_source_depth() {
+        let cfg = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\nexports:\n  - name: events\n    table: events\n    mode: full\n    format: parquet\n    partition_by: u\n    destination: { type: local, path: \"./events/{partition}\" }\n  - name: orders\n    table: orders\n    mode: full\n    format: parquet\n    destination: { type: local, path: ./orders }\n",
+        )
+        .unwrap();
+        let declared = &cfg.exports;
+        let orders = declared[1].clone();
+        let mut bucket = declared[0].clone();
+        bucket.name = "events__2026-01-01".into();
+        bucket.partition_by = None;
+        bucket.partition_window = Some(crate::config::PartitionSynth {
+            parent: "events".into(),
+            column: "u".into(),
+            range: None,
+        });
+        let unread = |exports: &[ExportConfig]| {
+            let mut failures = Vec::new();
+            report_unexpanded_partitions(declared, exports, &mut failures);
+            failures
+        };
+
+        for exports in [vec![], vec![orders.clone()]] {
+            let failures = unread(&exports);
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(
+                failures[0],
+                "export 'events': the delivery was not read back against the source: `partition_by` found no rows in the source, so no partition was validated; check a delivered partition's files with `rivet validate --export events --prefix <partition directory>`"
+            );
+        }
+        assert!(unread(&[bucket.clone(), orders.clone()]).is_empty());
+        assert!(
+            unread(declared).is_empty(),
+            "--prefix keeps the declared export"
+        );
+
+        assert!(!nothing_to_validate(&[], ValidateDepth::Source));
+        for depth in [
+            ValidateDepth::Light,
+            ValidateDepth::Sample,
+            ValidateDepth::Full,
+        ] {
+            assert!(nothing_to_validate(&[], depth), "{depth:?}");
+            assert!(!nothing_to_validate(std::slice::from_ref(&orders), depth));
+        }
+    }
+
+    /// `--depth source` over a stdout destination is could-not-verify, and the other depths keep exit 0.
+    #[test]
+    fn a_stdout_export_is_unverified_only_when_the_source_depth_asks_to_read_it_back() {
+        for mode in ["mode: full", "mode: incremental, cursor_column: u"] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = dir.path().join("rivet.yaml");
+            std::fs::write(
+                &cfg,
+                format!(
+                    "source:\n  type: postgres\n  url: postgresql://nobody@127.0.0.1:1/nope\nexports:\n  - {{ name: orders, table: orders, {mode}, format: parquet, destination: {{ type: stdout }} }}\n"
+                ),
+            )
+            .unwrap();
+            let report = dir.path().join("report.json");
+            let validate = |depth| {
+                run_validate_command(
+                    cfg.to_str().unwrap(),
+                    Some("orders"),
+                    ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
+                    ValidateTarget {
+                        depth,
+                        ..Default::default()
+                    },
+                )
+            };
+            let err = validate(ValidateDepth::Source).expect_err("nothing was read back");
+            assert_eq!(
+                crate::error::code_of(&err).map(|c| c.id),
+                Some(crate::error::codes::VALIDATE_UNVERIFIED.id),
+                "{mode}: {err:#}"
+            );
+            let text = std::fs::read_to_string(&report).unwrap();
+            assert!(
+                text.contains(
+                    "export 'orders': the delivery was not read back against the source: a stdout destination keeps nothing to read back; deliver to a local or cloud destination to have it read back"
+                ),
+                "{mode}: {text}"
+            );
+            validate(ValidateDepth::Full).expect("nothing to verify at the other depths");
+            validate(ValidateTarget::default().depth).expect("nothing to verify by default");
+        }
+    }
+
+    /// Land two parts under `prefix`: `id` 1..=5 with no NULL, `v` non-NULL twice, and one `v` cell recorded as written NULL.
+    fn stage_readable_delivery(prefix: &Path) {
+        use arrow::array::{ArrayRef, Int64Array};
+        use std::sync::Arc;
+
+        std::fs::create_dir_all(prefix).unwrap();
+        let rows: [(Vec<i64>, Vec<Option<i64>>); 2] = [
+            (vec![1, 2, 3], vec![Some(10), None, Some(30)]),
+            (vec![4, 5], vec![None, None]),
+        ];
+        let mut parts = Vec::new();
+        for (i, (ids, values)) in rows.into_iter().enumerate() {
+            let path = format!("part-{i}.parquet");
+            let batch = arrow::record_batch::RecordBatch::try_from_iter_with_nullable([
+                (
+                    "id",
+                    Arc::new(Int64Array::from(ids.clone())) as ArrayRef,
+                    false,
+                ),
+                ("v", Arc::new(Int64Array::from(values)) as ArrayRef, true),
+            ])
+            .unwrap();
+            let file = std::fs::File::create(prefix.join(&path)).unwrap();
+            let mut writer =
+                parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+            parts.push(ManifestPart {
+                part_id: i as u32,
+                size_bytes: std::fs::metadata(prefix.join(&path)).unwrap().len(),
+                path,
+                rows: ids.len() as i64,
+                content_fingerprint: String::new(),
+                content_md5: String::new(),
+                status: PartStatus::Committed,
+            });
+        }
+        let mut manifest = success_manifest(parts);
+        manifest.nulled_cells = Some([("v".to_string(), 1)].into());
+        stage_dataset(prefix, &manifest);
+    }
+
+    /// Grade the staged delivery of `orders` against a source answering `answer`, with the passed verdicts named in `names`.
+    fn read_back(answer: &'static str, names: &[&str]) -> (Vec<ExportVerdict>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("out");
+        stage_readable_delivery(&prefix);
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: mysql, url: \"{url}\" }}\nexports:\n  - {{ name: orders, query: \"SELECT 1\", mode: full, format: parquet, destination: {{ type: local, path: \"{path}\" }} }}\n",
+            url = crate::source::mysql::fake_server::answering_counts(answer),
+            path = prefix.display()
+        ))
+        .unwrap();
+        let mut results: Vec<ExportVerdict> = names
+            .iter()
+            .map(|name| {
+                let mut v = bare_verdict(name, "u", false);
+                v.verification.manifest_found = true;
+                v.verification.passed = true;
+                v
+            })
+            .collect();
+        let mut hard = Vec::new();
+        grade_against_source(
+            &cfg,
+            dir.path(),
+            &cfg.exports,
+            &ValidateTarget::default(),
+            &mut results,
+            &mut hard,
+        );
+        (results, hard)
+    }
+
+    /// Source counts that match the delivered parts, less the recorded NULL cell, leave the verdict passed and unmarked.
+    #[test]
+    fn a_source_read_back_that_agrees_leaves_the_delivery_passed() {
+        for names in [&["orders"][..], &["other", "orders"][..]] {
+            let (results, hard) = read_back("5,5,3", names);
+            assert_eq!(hard, Vec::<String>::new(), "{names:?}");
+            let graded: Vec<(&str, bool, usize)> = results
+                .iter()
+                .map(|r| {
+                    let v = &r.verification;
+                    (r.name.as_str(), v.passed, v.failures.len())
+                })
+                .collect();
+            let want: Vec<(&str, bool, usize)> = names.iter().map(|n| (*n, true, 0)).collect();
+            assert_eq!(graded, want);
+        }
+    }
+
+    /// Source counts the delivered parts do not hold fail that export's verdict alone, naming each count.
+    #[test]
+    fn a_source_read_back_that_disagrees_fails_only_the_export_it_read() {
+        for names in [&["orders"][..], &["other", "orders"][..]] {
+            let (results, hard) = read_back("6,5,4", names);
+            assert!(hard.is_empty(), "{names:?}: {hard:?}");
+            for r in &results {
+                let v = &r.verification;
+                if r.name != "orders" {
+                    assert!(v.passed && v.failures.is_empty(), "{}: {v:?}", r.name);
+                    continue;
+                }
+                assert!(!v.passed, "{v:?}");
+                let details: Vec<&str> = v
+                    .failures
+                    .iter()
+                    .map(|f| match f {
+                        VFailure::SourceReadbackMismatch { detail } => detail.as_str(),
+                        other => panic!("unexpected failure {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(
+                    details,
+                    [
+                        "the source query returns 6 rows, the delivered parts hold 5",
+                        "column 'v': the source holds 4 non-NULL values, the delivered parts hold 2 (expected 3)",
+                    ]
+                );
+            }
+        }
     }
 
     /// A bare verdict for `export` at `uri`, recorded or not.
