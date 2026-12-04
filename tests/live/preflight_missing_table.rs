@@ -51,7 +51,7 @@ fn oracle_check_rejects_missing_table() {
 /// A keyset (`chunk_by_key`) or auto-keyed chunked export over a table the engine does not hold: `check` and `run` both refuse as `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn keyed_export_on_a_missing_table(base: Rig, key_line: Option<&str>) {
     let absent = unique_name("kmt_absent");
-    let mut rig = base.export_named(&absent).mode("chunked");
+    let mut rig = base.repoint(&absent).export_named(&absent).mode("chunked");
     if let Some(line) = key_line {
         rig = rig.export_line(line);
     }

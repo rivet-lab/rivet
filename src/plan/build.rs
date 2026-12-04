@@ -483,8 +483,10 @@ fn introspect_table(
     tbl: &str,
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
-    let mut introspection = src.introspect_for_chunking(tbl)?;
-    confirm_relation_exists(src, source_type, tbl, &introspection)?;
+    let mut introspection = src
+        .introspect_for_chunking(tbl)
+        .map_err(|e| crate::source::code_a_missing_relation(e, &export.name, Some(tbl), None))?;
+    confirm_relation_exists(src, source_type, tbl, export, &introspection)?;
     confirm_one_chunk_estimate(src, source_type, tbl, export, &mut introspection)?;
     let composite = export
         .chunk_by_key
@@ -512,11 +514,12 @@ fn introspect_table(
     Ok(introspection)
 }
 
-/// Asks the engine to read one row of `tbl` when its catalog probe found nothing, so a relation that is absent ends as the engine's own missing-relation error rather than as an unusable key.
+/// Refuse an absent `tbl` as SOURCE_TABLE_NOT_FOUND when its catalog probe found nothing; any other answer of the one-row read keeps the plan's own verdict.
 fn confirm_relation_exists(
     src: &mut dyn crate::source::Source,
     source_type: crate::config::SourceType,
     tbl: &str,
+    export: &ExportConfig,
     introspection: &crate::source::TableIntrospection,
 ) -> Result<()> {
     if introspection.single_int_pk.is_some()
@@ -525,8 +528,12 @@ fn confirm_relation_exists(
     {
         return Ok(());
     }
-    src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1))?;
-    Ok(())
+    match src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1)) {
+        Err(e) if crate::source::names_a_missing_relation(&e) => Err(
+            crate::source::code_a_missing_relation(e, &export.name, Some(tbl), None),
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// The shape knobs that pin `mode: chunked` to range windows whatever the table's size.
