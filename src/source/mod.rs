@@ -1053,6 +1053,39 @@ mod missing_relation_tests {
         crate::error::coded(crate::error::codes::SOURCE_QUERY_FAILED, text.to_string())
     }
 
+    /// A source that keeps every default.
+    struct Plain;
+
+    impl super::Source for Plain {
+        fn export(
+            &mut self,
+            _request: &super::ExportRequest<'_>,
+            _sink: &mut dyn super::BatchSink,
+        ) -> crate::error::Result<()> {
+            unimplemented!("reads no rows")
+        }
+        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
+            unimplemented!("reads no scalar")
+        }
+        fn type_mappings(
+            &mut self,
+            _q: &str,
+            _o: &crate::types::ColumnOverrides,
+        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
+            unimplemented!("types nothing")
+        }
+    }
+
+    /// A source's own reading of a missing relation is the shared verdict unless the engine overrides it.
+    #[test]
+    fn a_source_reads_a_missing_relation_as_the_shared_verdict() {
+        use super::Source as _;
+        assert!(
+            Plain.names_a_missing_relation(&mysql_error(1146, "Table 'rivet.t' doesn't exist"))
+        );
+        assert!(!Plain.names_a_missing_relation(&anyhow::anyhow!("connection reset by peer")));
+    }
+
     #[test]
     fn each_engines_verdict_for_a_missing_relation_is_coded_and_no_other_is() {
         let cases: Vec<(&str, anyhow::Error, bool)> = vec![

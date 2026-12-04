@@ -436,6 +436,20 @@ pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
     unexpanded_partition_error(plan).map_or(Ok(()), Err)
 }
 
+/// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
+pub(crate) fn missing_relation_of(
+    export: &crate::config::ExportConfig,
+) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    move |e| {
+        crate::source::code_a_missing_relation(
+            e,
+            &export.name,
+            export.table.as_deref(),
+            export.query.as_deref(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1501,19 +1515,5 @@ mod tests {
             verdict_of_orders(&full, dir).is_ok(),
             "a full export reads no cursor"
         );
-    }
-}
-
-/// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
-pub(crate) fn missing_relation_of(
-    export: &crate::config::ExportConfig,
-) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
-    move |e| {
-        crate::source::code_a_missing_relation(
-            e,
-            &export.name,
-            export.table.as_deref(),
-            export.query.as_deref(),
-        )
     }
 }

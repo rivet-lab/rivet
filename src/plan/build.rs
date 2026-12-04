@@ -1469,6 +1469,67 @@ mod tests {
         assert!(m.contains("chunk_column"), "{m}");
     }
 
+    /// A held connection whose catalog shows nothing and whose one-row read fails, as a missing relation or otherwise.
+    struct EmptyCatalog {
+        missing: bool,
+        probed: bool,
+    }
+
+    impl crate::source::Source for EmptyCatalog {
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            self.probed = true;
+            Err(anyhow::anyhow!("the read failed"))
+        }
+        fn names_a_missing_relation(&self, _err: &anyhow::Error) -> bool {
+            self.missing
+        }
+        fn export(
+            &mut self,
+            _request: &crate::source::ExportRequest<'_>,
+            _sink: &mut dyn crate::source::BatchSink,
+        ) -> Result<()> {
+            unimplemented!("the planner reads no rows")
+        }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _column_overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// An empty catalog over an absent relation fails with the engine's error; any other failure of the read, or a catalog that shows a key, keeps the plan's verdict.
+    #[test]
+    fn only_an_absent_relation_behind_an_empty_catalog_fails_the_plan() {
+        let empty = crate::source::TableIntrospection::default();
+        let pg = crate::config::SourceType::Postgres;
+        let mut absent = EmptyCatalog {
+            missing: true,
+            probed: false,
+        };
+        assert!(confirm_relation_exists(&mut absent, pg, "t", &empty).is_err());
+        let mut flaky = EmptyCatalog {
+            missing: false,
+            probed: false,
+        };
+        assert!(confirm_relation_exists(&mut flaky, pg, "t", &empty).is_ok());
+        assert!(flaky.probed);
+        let keyed = crate::source::TableIntrospection {
+            keyset_keys: vec!["id".into()],
+            ..Default::default()
+        };
+        let mut untouched = EmptyCatalog {
+            missing: true,
+            probed: false,
+        };
+        assert!(confirm_relation_exists(&mut untouched, pg, "t", &keyed).is_ok());
+        assert!(
+            !untouched.probed,
+            "a catalog that shows a key is not probed"
+        );
+    }
+
     /// A held connection whose catalog says `id` is the only keyset key.
     struct CatalogProbe;
 
