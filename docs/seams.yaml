@@ -11,6 +11,18 @@ seams:
       - {at: src/load/reconcile.rs::is_run_unique_manifest, dated: 2026-10-31, reason: "name wrapper feeding is_manifest_key for the GCS lister", closes: "ManifestCensus owns the name test; call it from fetch_manifests_keyed"}
       - {at: src/pipeline/manifest_reconcile.rs::reconcile_manifest_against_listing, dated: 2026-10-31, reason: "name filter of the untracked-object scan, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
       - {at: src/pipeline/prefix_verdict.rs::is_control_object, dated: 2026-12-04, reason: "name filter that keeps bookkeeping objects out of the verdict's untracked set, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
+  - id: prefix-verdict
+    owner: src/pipeline/prefix_verdict.rs::inspect
+    reads: "what a destination prefix holds for one export (_SUCCESS, manifest.json, the listing and the state's runs) and what --resume or a skip may do about it (ADR-0041)"
+    scope: [src/pipeline/]
+    also_in: [src/pipeline/prefix_gate.rs]
+    bypass:
+      - "head ( SUCCESS_FILENAME )"
+      - "head ( \"_SUCCESS\" )"
+      - "destination_has_success ("
+      - "last_run_failed ("
+      - "list_prefix ( \"\" )"
+    exceptions: []
   - id: run-set
     owner: src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"

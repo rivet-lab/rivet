@@ -104,10 +104,16 @@ fn state_view(state: &StateStore, export: &str, uri: &str) -> StateView {
     };
     StateView {
         unfinished_run,
-        last_run_failed: super::finalize::last_run_failed(state, export).unwrap_or(true),
+        last_run_failed: last_run_failed(state, export).unwrap_or(true),
         last_run_id: newest.ok().flatten().map(|(id, _)| id),
         recorded_success: state.has_recorded_success(export, uri).unwrap_or(false),
     }
+}
+
+/// Whether the export's newest journaled run failed.
+fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
+    let newest = state.get_metrics(Some(export_name), 1)?;
+    Ok(newest.first().is_some_and(|m| m.status == "failed"))
 }
 
 /// The recorded key range of each part the newest chunk run wrote.

@@ -542,12 +542,6 @@ pub(crate) fn write_split_success_marker(
     put_success_marker(&*dest, &success_marker_body(&manifest_bytes))
 }
 
-/// Whether the export's newest journaled run failed.
-pub(crate) fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
-    let newest = state.get_metrics(Some(export_name), 1)?;
-    Ok(newest.first().is_some_and(|m| m.status == "failed"))
-}
-
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
 pub(super) fn check_success_gate_for_resume(
     plan: &ResolvedRunPlan,
