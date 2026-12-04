@@ -347,6 +347,81 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     );
 }
 
+/// A first run whose manifest or `_SUCCESS` write fails after its snapshot parts are durable keeps its anchor: a row deleted before the retry reaches the destination as a delete.
+pub(crate) fn failed_marker_first_snapshot_keeps_its_anchor(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+    point: &str,
+    args: &[&str],
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = rig.cdc_line("initial: snapshot").a_failed_run_may_leave(
+        &[
+            Leftover::CdcCheckpoint,
+            Leftover::ChunkCheckpoint,
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::SuccessManifest,
+            Leftover::ObservedSchema,
+        ],
+        "a first run whose marker write failed keeps its parts, their manifest and the anchor it created",
+    );
+    let out = rig.out_dir();
+    let failed = rig.run_args_env(args, &[("RIVET_TEST_ERROR_AT", point)]);
+    assert!(
+        !failed.status.success(),
+        "fixture: the injected {point} failure fails the run\n{}",
+        text(&failed)
+    );
+    assert!(
+        !parts_below(&out.join("snapshot")).is_empty(),
+        "fixture: the failed run's snapshot parts are durable\n{}",
+        text(&failed)
+    );
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    rig.run_ok();
+    exec(Churn::Insert(7));
+    rig.run_ok();
+    assert_eq!(
+        folded_keys(&out, key),
+        ["3", "5", "7"],
+        "the destination, its changes folded over its snapshots, holds the source: the row deleted after the failed run is deleted\n{}",
+        text(&failed)
+    );
+}
+
+/// Keys of every part under `out` with the changes folded in: an `__op = 'delete'` row removes its key, any other row adds it.
+fn folded_keys(out: &std::path::Path, key: &str) -> Vec<String> {
+    use arrow::array::{Array, StringArray};
+    let utf8 = |b: &arrow::record_batch::RecordBatch, name: &str| {
+        b.column_by_name(name).map(|c| {
+            arrow::compute::cast(c, &arrow::datatypes::DataType::Utf8).expect("text")
+        })
+    };
+    let (mut live, mut gone) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    let dirs: std::collections::BTreeSet<_> = parts_below(out)
+        .iter()
+        .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    for b in dirs.iter().flat_map(|d| read_all_parts(d)) {
+        let keys = utf8(&b, key).expect("the key column");
+        let keys = keys.as_any().downcast_ref::<StringArray>().expect("Utf8");
+        let ops = utf8(&b, "__op");
+        let ops = ops.as_ref().map(|o| o.as_any().downcast_ref::<StringArray>().expect("Utf8"));
+        for i in 0..keys.len() {
+            let k = keys.value(i).to_string();
+            match ops.is_some_and(|o| o.value(i) == "delete") {
+                true => gone.insert(k),
+                false => live.insert(k),
+            };
+        }
+    }
+    live.difference(&gone).cloned().collect()
+}
+
 /// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
 pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     rig: Rig,
