@@ -1005,4 +1005,7 @@ exclude_re = [
     "replace read_utf8_list ->",
     # 2026-11-25: mask_spans is compiled only with feature `seeded`, so both stubs are the code as shipped in the graded build; with the feature on it runs only under the `registered-anchor-masked` switch, which dev/seeded/recall.py grades (CAUGHT); closes never.
     "replace mask_spans -> String with ",
+    # 2026-12-04: the transaction_event match in grants_re_read_due feeds only `transaction_event && seeded!(column-grants-foreign-event-reconnects, true, false)`, which is `&& false` in the default build, so these two arm deletions are true equivalents there; the seeded build still reads them (seed column-grants-foreign-event-reconnects, cell writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql). Anchored to these two arms, not the function: `&& -> ||` at 2407 is a live mutant. Closes when the seed guard at 2407 is removed and the arms are read by the default build.
+    "delete match arm Some\\(EventData::QueryEvent\\(qe\\)\\) in grants_re_read_due$",
+    "delete match arm Some\\(EventData::TableMapEvent\\(_\\) \\| EventData::RowsEvent\\(_\\) \\| EventData::XidEvent\\(_\\)\\) in grants_re_read_due$",
 ]
