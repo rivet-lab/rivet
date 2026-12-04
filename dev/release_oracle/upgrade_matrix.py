@@ -50,6 +50,28 @@ INIT_REFUSES = (
 )
 
 
+UNIT_REMEDY = {"updated_at": "timestamp"}
+
+
+def unit_remedy(returncode: int, stderr: str) -> dict[str, str]:
+    """The `columns:` entries a RIVET_LOAD_COLUMN_UNIT_CHANGED refusal prints; empty for any other result."""
+    if returncode != 5 or "[RIVET_LOAD_COLUMN_UNIT_CHANGED]" not in stderr:
+        return {}
+    m = re.search(r"declare under the export's `columns:` (`[^`]+`(?:, `[^`]+`)*)", stderr)
+    return dict(re.findall(r"`([^`:]+): (\w+)`", m.group(1))) if m else {}
+
+
+def declare_columns(cfg_path: Path, columns: dict[str, str]) -> dict[str, str]:
+    """Add `columns` to the first export's `columns:`, as the operator does from the refusal; returns them."""
+    import yaml
+
+    cfg = yaml.safe_load(cfg_path.read_text())
+    export = cfg["exports"][0]
+    export["columns"] = {**(export.get("columns") or {}), **columns}
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return columns
+
+
 def load_mode_arms(src: str) -> list[tuple[str, str, str]]:
     """(export mode, guard identifier or "", load mode) for every arm of `load_mode_of` in `src`."""
     m = re.search(r"pub fn load_mode_of\b.*?\bmatch export\.mode \{(.*?)\n    \}\n\}", src, re.S)
@@ -219,6 +241,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                 return led.skipped(engine, "-", scen, store, f"{name}: the previous release's init scaffolds "
                                    f"no `# {line}` here", "no init line", cause=SkipCause.DESIGN)
             cfg_path.write_text(text)
+        declared: dict[str, str] = {}
         for binary, step in ((prev, "run"), (prev, "load"), (None, "change"), (rivet_bin(), "run"),
                              (rivet_bin(), "load")):
             if binary is None:
@@ -226,6 +249,9 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                     return led.failed(engine, "-", scen, store, f"{name}: the source change failed", "change")
                 continue
             p = run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
+            if binary != prev and step == "run" and engine == "mssql" and unit_remedy(p.returncode, p.stderr) == UNIT_REMEDY:
+                declared = declare_columns(cfg_path, UNIT_REMEDY)
+                p = run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
             if not p.ok and binary == prev and own_refusal_skips and "Error: config file" in p.stderr:
                 return led.skipped(engine, "-", scen, store, f"{name}: the old release refuses the config its own init "
                                    f"wrote: {p.why}", "own config refused", cause=SkipCause.DESIGN)
@@ -236,7 +262,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
         cfg = yaml.safe_load(cfg_path.read_text())
         export = cfg["exports"][0]
         spec = {"engine": engine, "url": url, "database": url.rsplit("/", 1)[-1].split("?")[0],
-                "table": export.get("table"), "query": export.get("query"), "mode": "batch", "key": [KEY[engine]], "overrides": {},
+                "table": export.get("table"), "query": export.get("query"), "mode": "batch", "key": [KEY[engine]], "overrides": declared,
                 "cursor_expr": None, "state": str(d / ".rivet_state.db"), "load": cfg["load"],
                 "password": CH_PASSWORD if target == "clickhouse" else "", "export": export["name"],
                 "verb": "load", "delta": load_mode == "Incremental", "snapshot": False, "capture_instance": None,
@@ -248,6 +274,8 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                               "oracle error")
         if status == "skip":
             return led.skipped(engine, "-", scen, store, f"{name}: {detail}", status, cause=SkipCause.ENV)
+        if declared:
+            detail = f"after RIVET_LOAD_COLUMN_UNIT_CHANGED and its `columns:` {declared}: {detail}"
         {"fail": led.failed, "pass": led.passed}[status](engine, "-", scen, store, f"{name}: {detail}", status)
     finally:
         _drop(engine, url, table)
@@ -287,7 +315,10 @@ def matrix_cells(led: Ledger, prev: Path, root: Path, engines: tuple[str, ...] =
 
 def _self_test() -> None:
     """The arm parser reads main's and the Mongo-resume branch's shapes; the opt-in and verdict readers are strict; no env names no warehouse."""
+    import tempfile
     from unittest import mock
+
+    import yaml
 
     with mock.patch.dict(os.environ, {"BQ_ORACLE_PROJECT": "", "BQ_ORACLE_BUCKET": ""}):
         assert _warehouse()[:2] == ("", ""), "the registry alone must never name the warehouse an upgrade cell writes to"
@@ -327,6 +358,19 @@ def _self_test() -> None:
     assert opt_in("x:\n    # keyset_incremental: true  # why\n", "keyset_incremental: true") == \
         "x:\n    keyset_incremental: true  # why\n"
     assert opt_in("x: 1\n", "keyset_incremental: true") is None
+    refusal = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export 'x': ... To keep microseconds, declare under the "
+               "export's `columns:` `updated_at: timestamp` (the 100 ns digit is dropped, as in the recorded runs); a "
+               "sealed plan is made again after the declaration. `time_ns` / `timestamp_ns` / `timestamp_tz_ns` "
+               "declares nanoseconds instead, for a warehouse table built anew.")
+    assert unit_remedy(5, refusal) == UNIT_REMEDY
+    assert unit_remedy(5, refusal.replace("`updated_at: timestamp`", "`a.t: time`, `updated_at: timestamp`")) == \
+        {"a.t": "time", "updated_at": "timestamp"}
+    assert unit_remedy(1, refusal) == {} and unit_remedy(5, refusal.replace("UNIT_CHANGED", "OTHER")) == {}
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Path(tmp) / "c.yaml"
+        c.write_text("exports:\n- name: e\n  columns:\n    d: decimal(18,4)\n")
+        declare_columns(c, UNIT_REMEDY)
+        assert yaml.safe_load(c.read_text())["exports"][0]["columns"] == {"d": "decimal(18,4)", **UNIT_REMEDY}
     assert verdict_status({"failures": [], "facts": {"n": 1}})[0] == "pass"
     assert verdict_status({"failures": ["COUNT: 1 vs 2"]}) == ("fail", "COUNT: 1 vs 2")
     assert verdict_status({"skip": "no table"}) == ("skip", "no table")
