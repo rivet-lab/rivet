@@ -19,6 +19,7 @@ pub enum Read<T> {
 pub struct StateView {
     pub unfinished_run: Option<String>,
     pub last_run_failed: bool,
+    pub last_run_id: Option<String>,
     pub recorded_success: bool,
 }
 
@@ -280,7 +281,7 @@ fn inspect_with_manifest(
     PrefixInspection { verdict, untracked }
 }
 
-/// The manifest's owner when it is not this export: another mode, or another recorded family (a manifest that records no family is not judged).
+/// The manifest's owner when it is not this export: another mode, or another family (a legacy CDC manifest names its table and no family, so it is not judged).
 fn foreign(ev: &PrefixEvidence, m: &RunManifest) -> Option<Foreign> {
     if !m.mode.is_empty() && m.mode != ev.manifest_mode {
         return Some(Foreign::Mode {
@@ -288,8 +289,13 @@ fn foreign(ev: &PrefixEvidence, m: &RunManifest) -> Option<Foreign> {
             run_id: m.run_id.clone(),
         });
     }
-    (!m.export_family.is_empty() && m.export_family != ev.export_family).then(|| Foreign::Export {
-        family: m.export_family.clone(),
+    let family = match (m.export_family.is_empty(), m.mode.as_str()) {
+        (false, _) => m.export_family.as_str(),
+        (true, "cdc") => return None,
+        (true, _) => crate::manifest::snapshot_family(&m.export_name),
+    };
+    (family != ev.export_family).then(|| Foreign::Export {
+        family: family.to_string(),
         run_id: m.run_id.clone(),
     })
 }
@@ -303,7 +309,7 @@ fn inspect_without_manifest(
     let holds_objects = marker || listing.iter().any(|o| !is_control_object(&o.key));
     if state.unfinished_run.is_some() || (state.last_run_failed && holds_objects) {
         return PrefixVerdict::Partial {
-            run_id: state.unfinished_run.clone(),
+            run_id: state.unfinished_run.clone().or(state.last_run_id.clone()),
         };
     }
     match (state.recorded_success, holds_objects) {
@@ -576,15 +582,21 @@ mod tests {
         );
     }
 
-    /// A manifest that records no family is not judged by family.
+    /// A legacy batch manifest is judged by its export name; a legacy CDC one, which names its table, is not.
     #[test]
-    fn a_manifest_without_a_recorded_family_is_not_judged_by_it() {
-        let mut ev = complete_prefix();
-        ev.export_family = "customers".into();
-        if let Read::Done(Some(m)) = &mut ev.manifest {
-            m.export_family.clear();
-        }
-        assert_eq!(inspect(&ev).verdict, PrefixVerdict::Complete);
+    fn a_legacy_manifest_is_judged_by_its_name_unless_it_is_cdc() {
+        let legacy = |mode: &str| {
+            let mut ev = complete_prefix();
+            ev.export_family = "customers".into();
+            ev.manifest_mode = mode.into();
+            if let Read::Done(Some(m)) = &mut ev.manifest {
+                m.export_family.clear();
+                m.mode = mode.into();
+            }
+            inspect(&ev).verdict.kind()
+        };
+        assert_eq!(legacy("batch"), VerdictKind::ForeignExport);
+        assert_eq!(legacy("cdc"), VerdictKind::Complete);
     }
 
     /// A failed last run that left parts and no manifest is Partial, not Untracked (owner decision 5).
@@ -592,9 +604,12 @@ mod tests {
     fn a_failed_run_with_parts_and_no_manifest_is_partial() {
         let mut ev = evidence(false, None, vec![obj("part-1.parquet", 10)]);
         ev.state.last_run_failed = true;
+        ev.state.last_run_id = Some("r7".into());
         assert_eq!(
             inspect(&ev).verdict,
-            PrefixVerdict::Partial { run_id: None }
+            PrefixVerdict::Partial {
+                run_id: Some("r7".into())
+            }
         );
         let mut empty = evidence(false, None, vec![]);
         empty.state.last_run_failed = true;
