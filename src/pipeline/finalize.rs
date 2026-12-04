@@ -203,6 +203,22 @@ fn record_value_checks(
     builder.set_nulled_cells(&summary.nulled_cells);
 }
 
+/// The cursor column and the range this run read of it, when the summary holds one.
+fn record_cursor_range(
+    builder: &mut crate::pipeline::manifest_writer::ManifestBuilder,
+    summary: &RunSummary,
+) {
+    if summary.cursor_column.is_some() || summary.cursor_high.is_some() {
+        builder.set_cursor_range(
+            summary.cursor_column.clone(),
+            None,
+            summary.cursor_low.clone(),
+            summary.cursor_high.clone(),
+            None,
+        );
+    }
+}
+
 fn write_run_manifest(
     plan: &ResolvedRunPlan,
     export_family: &str,
@@ -318,15 +334,7 @@ fn write_run_manifest(
         );
     }
     record_value_checks(&mut builder, summary);
-    if summary.cursor_column.is_some() || summary.cursor_high.is_some() {
-        builder.set_cursor_range(
-            summary.cursor_column.clone(),
-            None,
-            summary.cursor_low.clone(),
-            summary.cursor_high.clone(),
-            None,
-        );
-    }
+    record_cursor_range(&mut builder, summary);
     builder.set_source_row_count(summary.source_count);
     let manifest = builder.finalize(status);
 

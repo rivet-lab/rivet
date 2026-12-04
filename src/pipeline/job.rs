@@ -2670,10 +2670,10 @@ mod tests {
                 }
             }
             assert_eq!(dir.path().join("_SUCCESS").exists(), selected == 1);
-            let dest = crate::destination::create_destination(&plan.destination).unwrap();
+            let dest = crate::destination::local::LocalDestination::new(&plan.destination).unwrap();
             let depth = crate::pipeline::validate_manifest::ValidateDepth::Full;
             let checked =
-                crate::pipeline::validate_manifest::verify_at_destination(&*dest, "", depth);
+                crate::pipeline::validate_manifest::verify_at_destination(&dest, "", depth);
             assert_eq!(checked.unwrap().passed, selected == 1, "{status:?}");
         }
     }
