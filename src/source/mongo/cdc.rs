@@ -137,17 +137,18 @@ fn ddl_removes_a_capture<'a>(
                 )
             })
     };
-    match (op, coll) {
-        (OperationType::DropDatabase, _) => Some(CaptureLoss::Removed),
-        (OperationType::Drop | OperationType::Rename, None) => Some(CaptureLoss::Removed),
-        (OperationType::Drop | OperationType::Rename, Some(c)) if ours(db, c) => {
-            Some(CaptureLoss::Removed)
-        }
-        (OperationType::Rename, Some(c)) => to
-            .filter(|(to_db, to_coll)| *to_db == db && ours(to_db, to_coll))
-            .map(|_| CaptureLoss::ReplacedBy { from: c }),
-        _ => None,
+    let removes = match (op, coll) {
+        (OperationType::DropDatabase, _) => true,
+        (OperationType::Drop | OperationType::Rename, None) => true,
+        (OperationType::Drop | OperationType::Rename, Some(c)) => ours(db, c),
+        _ => false,
+    };
+    if removes {
+        return Some(CaptureLoss::Removed);
     }
+    let from = coll.filter(|_| matches!(op, OperationType::Rename))?;
+    to.filter(|(to_db, to_coll)| *to_db == db && ours(to_db, to_coll))
+        .map(|_| CaptureLoss::ReplacedBy { from })
 }
 
 /// Refuse a captured collection that left the source without per-document deletes.

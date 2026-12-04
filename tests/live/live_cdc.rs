@@ -9317,13 +9317,11 @@ fn pg_rename_cell(label: &str) -> (CdcDb, Slot, String, String, Rig) {
     (cdc_db, guard, tbl, other, rig)
 }
 
-/// Panic unless `out` is the stop for a captured table another relation replaced, naming `tbl`.
-fn assert_replaced_stop(out: &std::process::Output, tbl: &str) {
-    assert!(
-        !out.status.success(),
-        "the run after the captured name changed relation exited 0; `{tbl}` is another table now"
-    );
-    assert_refused(out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
+/// The refusal of a run whose captured table another relation replaced.
+const REPLACED: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+
+/// Panic unless the refusal `out` names the captured table `tbl`.
+fn names_the_table(out: &std::process::Output, tbl: &str) {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains(&format!("public.{tbl}")), "{said}");
 }
@@ -9341,10 +9339,13 @@ fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergenc
              INSERT INTO {tbl} VALUES (4,40)"
         ))
         .unwrap();
-    assert_replaced_stop(&rig.run_args(&[]), &tbl);
-    let out = rig.run_args(&[]);
-    assert_replaced_stop(&out, &tbl);
-    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let mut said = String::new();
+    for _ in 0..2 {
+        let out = rig.run_args(&[]);
+        assert_refused(&out, REPLACED);
+        names_the_table(&out, &tbl);
+        said = String::from_utf8_lossy(&out.stderr).into_owned();
+    }
     let advance = said
         .split("SELECT pg_replication_slot_advance(")
         .nth(1)
@@ -9368,7 +9369,9 @@ fn pg_cdc_a_captured_table_dropped_and_created_again_stops_the_next_run() {
              INSERT INTO {tbl} VALUES (5,50)"
         ))
         .unwrap();
-    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+    names_the_table(&out, &tbl);
 }
 
 /// A continuous run (`until_current: false`) leaves the same record, so a rename after it stops the next run (#1356).
@@ -9384,7 +9387,9 @@ fn pg_cdc_a_rename_onto_a_captured_name_after_a_continuous_run_stops_the_next_ru
             "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}"
         ))
         .unwrap();
-    assert_replaced_stop(&rig.run_args(&[]), &tbl);
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+    names_the_table(&out, &tbl);
 }
 
 /// A rename between tables the export does not capture reads on and delivers what the source holds.
@@ -9401,6 +9406,7 @@ fn pg_cdc_a_rename_between_uncaptured_tables_reads_on() {
         .unwrap();
     rig.run_ok();
     rig.run_ok();
+    assert_eq!(ids_read_all(&rig.out_dir()), vec![1, 2, 8]);
 }
 
 /// The previous release reads a stream this tree wrote its relations record into, and this tree adopts a stream the previous release ran (#1356 format change).
@@ -9419,4 +9425,5 @@ fn pg_cdc_the_relations_record_rolls_back_and_forward_across_the_previous_releas
     old.run_ok();
     c(&format!("UPDATE {tbl} SET v = 41 WHERE id = 4"));
     rig.run_ok();
+    assert_eq!(ids_read_all(&rig.out_dir()), vec![1, 2, 4, 4, 5]);
 }

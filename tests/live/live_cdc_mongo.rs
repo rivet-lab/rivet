@@ -1404,13 +1404,5 @@ fn mongo_cdc_rename_onto_a_captured_collection_is_refused() {
     .expect("renameCollection with dropTarget");
 
     let out = rig.run_args(&[]);
-    if out.status.success() {
-        panic!(
-            "a rename onto the captured collection exited 0: source `orders` now holds {:?}, \
-             the destination holds {:?}",
-            m.ids("orders"),
-            duckdb_declared_distinct_set(rig.oracle_dir(), "_id")
-        );
-    }
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
 }

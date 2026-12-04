@@ -3208,14 +3208,9 @@ fn mssql_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
          INSERT INTO dbo.{table} VALUES (4,40)"
     ));
     let out = rig.run_args(&[]);
-    let said = String::from_utf8_lossy(&out.stderr).into_owned();
     for t in [&table, &format!("{table}_old")] {
         mssql_cdc_drop_table(&format!("dbo.{t}"));
     }
-    assert!(
-        !out.status.success(),
-        "the run after `{table}` became another table exited 0:\n{said}"
-    );
     assert_refused(
         &out,
         Refused::by_code("RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 1),
