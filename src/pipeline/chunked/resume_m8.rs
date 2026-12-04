@@ -205,17 +205,17 @@ pub(crate) fn rehydrate_manifest_parts_probed(
             .and_then(|p| p.get(base))
             .and_then(|p| p.md5.clone())
             .unwrap_or_default();
-        if let Some(present) = present {
-            if seeded!(
+        if let Some(present) = present
+            && seeded!(
                 "resume-trusts-a-part-of-another-size",
                 !present.contains_key(base),
                 present.get(base).map(|p| p.size) != u64::try_from(f.bytes).ok()
-            ) {
-                let idx = super::chunk_index_of(&f.file_name).and_then(|i| i.parse::<u32>().ok());
-                surviving.remove(super::chunk_index_of(&f.file_name).unwrap_or_default());
-                missing.push((idx, f.file_name.clone()));
-                continue;
-            }
+            )
+        {
+            let idx = super::chunk_index_of(&f.file_name).and_then(|i| i.parse::<u32>().ok());
+            surviving.remove(super::chunk_index_of(&f.file_name).unwrap_or_default());
+            missing.push((idx, f.file_name.clone()));
+            continue;
         }
         next_id += 1;
         let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
