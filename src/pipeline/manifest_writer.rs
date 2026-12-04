@@ -298,7 +298,7 @@ pub enum WriteOutcome {
 /// Write `manifest.json`, then (for `Success` runs only) `_SUCCESS`.
 pub fn write_manifest(dest: &dyn Destination, manifest: &RunManifest) -> Result<WriteOutcome> {
     let emit_success_marker = matches!(manifest.status, ManifestStatus::Success);
-    write_manifest_inner(dest, manifest, emit_success_marker, true)
+    write_manifest_inner(dest, manifest, emit_success_marker, true, false)
 }
 
 /// Like [`write_manifest`] but never writes the prefix-level `_SUCCESS` marker, even for a `Success` manifest.
@@ -306,7 +306,7 @@ pub fn write_manifest_without_success_marker(
     dest: &dyn Destination,
     manifest: &RunManifest,
 ) -> Result<WriteOutcome> {
-    write_manifest_inner(dest, manifest, false, false)
+    write_manifest_inner(dest, manifest, false, false, false)
 }
 
 /// Like [`write_manifest`] but WITHOUT the prefix-level `_SUCCESS`.
@@ -314,7 +314,17 @@ pub fn write_manifest_keep_canonical_no_success(
     dest: &dyn Destination,
     manifest: &RunManifest,
 ) -> Result<WriteOutcome> {
-    write_manifest_inner(dest, manifest, false, true)
+    write_manifest_inner(dest, manifest, false, true, false)
+}
+
+/// [`write_manifest`] with any `_SUCCESS` removed and none written, returning the body to publish once the run is verified.
+pub fn write_manifest_marker_held(
+    dest: &dyn Destination,
+    manifest: &RunManifest,
+) -> Result<(WriteOutcome, String)> {
+    let outcome = write_manifest_inner(dest, manifest, false, true, true)?;
+    let body = success_marker_body(&serde_json::to_vec_pretty(manifest)?);
+    Ok((outcome, body))
 }
 
 fn write_manifest_inner(
@@ -322,6 +332,7 @@ fn write_manifest_inner(
     manifest: &RunManifest,
     emit_success_marker: bool,
     write_canonical: bool,
+    retire_marker: bool,
 ) -> Result<WriteOutcome> {
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         log::info!(
@@ -336,7 +347,7 @@ fn write_manifest_inner(
 
     let manifest_tmp = tempfile::NamedTempFile::new()?;
     std::fs::write(manifest_tmp.path(), &bytes)?;
-    if write_canonical && !matches!(manifest.status, ManifestStatus::Success) {
+    if write_canonical && (retire_marker || !matches!(manifest.status, ManifestStatus::Success)) {
         dest.remove(SUCCESS_FILENAME)?;
     }
     if write_canonical {

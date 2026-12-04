@@ -3144,3 +3144,30 @@ fn legacy_lob_delete_refusal_remedy_delivers_the_deleted_values() {
     assert_eq!(deletes.len(), 1, "one delete part after the remedy");
     assert_kept_row(&deletes[0]);
 }
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_ms_vfirst");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let mut changes = 0;
+    crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
+        Rig::mssql_cdc(&table, &ci),
+        "id",
+        &mut |op| {
+            mssql_cdc_exec(&op.sql(&format!("dbo.{table}")));
+            changes += 1;
+            wait_for_capture(&ci, changes);
+        },
+    );
+}
