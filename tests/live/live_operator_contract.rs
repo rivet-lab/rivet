@@ -5351,3 +5351,55 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
 }
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_first_cdc_run_refused_after_its_anchor_releases_it_beside_a_snapshot_named_export_postgres() {
+    let slot = unique_name("oc_relsib");
+    let _guard = Slot::new(slot.clone());
+    let table = unique_name("oc_relsib");
+    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let mut pg =
+        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    pg.batch_execute(&format!(
+        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, ts TIMESTAMP); \
+         INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
+    ))
+    .expect("create and seed the table");
+    let rig = Rig::pg_cdc(&table, &slot)
+        .cdc("initial: snapshot")
+        .export_line("columns: {ts: timestamp_ns}");
+    let export = rig.export_name().to_string();
+    let sibling = format!("{export}__snapshot_other");
+    let rig = rig
+        .also_export(&sibling, &format!("SELECT id FROM {table}"))
+        .a_failed_run_may_leave(
+            &[Leftover::ObservedSchema],
+            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
+        );
+    let delivered = rig.run_args(&["--export", &sibling]);
+    assert!(
+        delivered.status.success(),
+        "fixture: the export whose name starts like a leg delivers\n{}",
+        text(&delivered)
+    );
+    let refused = rig.run_args(&["--export", &export]);
+    assert!(
+        text(&refused).contains("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"),
+        "fixture: the first CDC run is refused after its anchor\n{}",
+        text(&refused)
+    );
+    let slots: i64 = pg
+        .query_one(
+            "SELECT COUNT(*) FROM pg_replication_slots WHERE slot_name = $1",
+            &[&slot],
+        )
+        .expect("pg_replication_slots")
+        .get(0);
+    assert_eq!(
+        slots,
+        0,
+        "another export's parts are no delivery of this stream: its refused first run releases its slot\n{}",
+        text(&refused)
+    );
+}
