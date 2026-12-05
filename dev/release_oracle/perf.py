@@ -84,7 +84,7 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
-LOSS_RATIO = 10
+LOSS_RATIO = 4
 # What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum

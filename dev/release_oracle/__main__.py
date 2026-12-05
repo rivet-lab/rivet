@@ -1554,8 +1554,11 @@ def _self_test() -> int:
     whole = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 484, "oracle_disk_reads": 0, "oracle_rows_processed": 23183})
     purged = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 368, "oracle_disk_reads": 0, "oracle_rows_processed": 7})
     halved = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 250, "oracle_disk_reads": 0, "oracle_rows_processed": 11000})
+    evicted = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 268, "oracle_disk_reads": 0, "oracle_rows_processed": 2657})
+    live_prev = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 455, "oracle_disk_reads": 0, "oracle_rows_processed": 25832})
     assert unmeasured("oracle", whole, whole) == [] and unmeasured("oracle", whole, halved) == [], "a halved read is an improvement"
     assert len(unmeasured("oracle", whole, purged)) == 1 and "oracle_rows_processed 7" in unmeasured("oracle", whole, purged)[0], "cursors purged between the readings"
+    assert len(unmeasured("oracle", live_prev, evicted)) == 1, "the LogMiner contents cursors purged on one side only: a 9.7x row loss"
     assert unmeasured("oracle", purged, whole) == [], "a previous release that lost cursors reads as a regression, not as a green"
     assert regression.harm_verdict("oracle", whole.harm, purged.harm, 1.25, 200)[0], "the harm stage grades the same floor"
     from contextlib import nullcontext
