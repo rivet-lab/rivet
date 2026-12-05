@@ -98,6 +98,19 @@ impl FanIn {
         kind: impl Fn(usize, UnitId) -> PartKind,
         on_err: impl FnOnce(&[String]) -> anyhow::Error,
     ) -> Result<()> {
+        let errors = self.drain(plan, summary, file_log, governor, kind);
+        settle_units(plan, summary, errors, on_err)
+    }
+
+    /// [`Self::finish`] up to the bail: every unit's failure, labelled, for the caller to settle.
+    pub(crate) fn drain(
+        self,
+        plan: &ResolvedRunPlan,
+        summary: &mut RunSummary,
+        file_log: Option<&StateStore>,
+        governor: Option<GovernorHarness>,
+        kind: impl Fn(usize, UnitId) -> PartKind,
+    ) -> Vec<(String, anyhow::Error)> {
         if let Some(g) = governor {
             g.drain_into(summary);
         }
@@ -110,7 +123,7 @@ impl FanIn {
             kind,
             inner(self.committed),
         );
-        let mut errors: Vec<(String, anyhow::Error)> = inner(self.errors)
+        inner(self.errors)
             .into_iter()
             .map(|(label, e)| {
                 let e = crate::source::code_a_missing_relation(
@@ -121,16 +134,33 @@ impl FanIn {
                 );
                 (label, e)
             })
-            .collect();
-        if errors.is_empty() {
-            if !summary.manifest_parts.is_empty() {
-                mark_validated(plan, summary);
-            }
-            return Ok(());
-        }
-        errors.sort_by(|a, b| a.0.cmp(&b.0));
-        Err(unit_failures(errors, on_err))
+            .collect()
     }
+}
+
+/// The end of a drained fan-in: `Ok` (validated when parts landed) without a failure, else every failure in label order.
+pub(crate) fn settle_units(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    errors: Vec<(String, anyhow::Error)>,
+    on_err: impl FnOnce(&[String]) -> anyhow::Error,
+) -> Result<()> {
+    if errors.is_empty() && !summary.manifest_parts.is_empty() {
+        mark_validated(plan, summary);
+    }
+    unit_result(errors, on_err)
+}
+
+/// `Ok` without a failure, else every failure in label order through [`unit_failures`].
+pub(crate) fn unit_result(
+    mut errors: Vec<(String, anyhow::Error)>,
+    on_err: impl FnOnce(&[String]) -> anyhow::Error,
+) -> Result<()> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+    errors.sort_by(|a, b| a.0.cmp(&b.0));
+    Err(unit_failures(errors, on_err))
 }
 
 /// `on_err` over every unit's `label: cause`.
