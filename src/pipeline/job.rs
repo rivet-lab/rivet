@@ -169,21 +169,22 @@ fn capture_open_forensics(
             summary.open_mappings = Some(mappings);
             None
         }
-        Err(e) => {
-            log::debug!(
-                "open-forensics: type_mappings failed for '{}': {e}",
-                plan.export_name
-            );
-            Some(crate::source::code_read_failure(
-                crate::source::code_a_missing_relation(
-                    e,
-                    &plan.export_name,
-                    plan.source_table.as_deref(),
-                    Some(&plan.base_query),
-                ),
-            ))
-        }
+        Err(e) => Some(open_probe_failure(plan, e)),
     }
+}
+
+/// A failed open column probe, logged and coded as `rivet check` codes its cause.
+fn open_probe_failure(plan: &ResolvedRunPlan, e: anyhow::Error) -> anyhow::Error {
+    log::debug!(
+        "open-forensics: type_mappings failed for '{}': {e}",
+        plan.export_name
+    );
+    crate::source::code_read_failure(crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    ))
 }
 
 /// The run's column plan.
