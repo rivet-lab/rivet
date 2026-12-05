@@ -6577,6 +6577,83 @@ fn rewind_interrupted_sql(engine: SqlEngine) {
     rewind_beside_an_interrupted_run(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 30));
 }
 
+/// A delivery whose `manifest-<run_id>.json` copy is gone (a release before run-unique copies, a lifecycle rule) behind an empty run is checked from the parts the state logged: intact, the plain run delivers; with a part gone, it is refused.
+fn plain_run_with_the_delivery_copy_gone(rig: Rig, grow: impl FnOnce(), part_gone: bool) {
+    let rig = rig.no_oracle(
+        "the cell removes the delivery's manifest copy, and the oracle reads deliveries through manifests",
+    );
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    let copy: Vec<_> = std::fs::read_dir(rig.out_dir())
+        .expect("the prefix")
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("manifest-") && n.ends_with(".json"))
+        })
+        .collect();
+    assert_eq!(copy.len(), 1, "fixture: the delivering run wrote one copy");
+    let empty = rig.run_args(&[]);
+    assert!(
+        empty.status.success(),
+        "fixture: the empty run: {}",
+        text(&empty)
+    );
+    std::fs::remove_file(&copy[0]).expect("remove the delivery's copy");
+    grow();
+    if part_gone {
+        std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivered part");
+        assert_refused(&rig.run_args(&[]), PART_GONE);
+    } else {
+        let run = rig.run_args(&[]);
+        assert!(
+            run.status.success(),
+            "an intact delivery runs: {}",
+            text(&run)
+        );
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(rig.out_dir().join("manifest.json")).expect("the delta's manifest"),
+        )
+        .expect("a manifest");
+        assert_eq!(
+            manifest["row_count"], 5,
+            "the delta is delivered: {manifest}"
+        );
+        assert!(
+            rig.out_dir().join(&part).exists(),
+            "the delivered part stays"
+        );
+    }
+}
+
+fn copy_gone_sql(engine: SqlEngine) {
+    for part_gone in [false, true] {
+        let (table, _guard) = range_table(engine, "oc_pnocopy", ROWS);
+        let rig = engine
+            .rig(&table)
+            .mode("incremental")
+            .export_line("cursor_column: id");
+        plain_run_with_the_delivery_copy_gone(
+            rig,
+            || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+            part_gone,
+        );
+    }
+}
+
+fn copy_gone_mongo() {
+    for part_gone in [false, true] {
+        let (url, m, _guard) = mongo_db("oc_pnocopy", 1);
+        m.seed_objectid("t", ROWS);
+        let rig = Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true");
+        plain_run_with_the_delivery_copy_gone(rig, || m.append_objectid("t", 5), part_gone);
+    }
+}
+
 /// An export whose stored cursor is cleared reads every row on its next plain run: `state rewind` over its gone part moves no cursor and marks no run.
 fn rewind_with_no_stored_cursor(rig: Rig, grow: impl FnOnce()) {
     rig.run_ok();
@@ -7109,4 +7186,35 @@ fn state_rewind_abandons_an_interrupted_keyset_run_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn state_rewind_abandons_an_interrupted_keyset_run_oracle() {
     rewind_interrupted_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_plain_run_with_the_delivery_copy_gone_checks_its_logged_parts_postgres() {
+    copy_gone_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_plain_run_with_the_delivery_copy_gone_checks_its_logged_parts_mysql() {
+    copy_gone_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_plain_run_with_the_delivery_copy_gone_checks_its_logged_parts_mssql() {
+    copy_gone_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_plain_run_with_the_delivery_copy_gone_checks_its_logged_parts_oracle() {
+    copy_gone_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn a_plain_run_with_the_delivery_copy_gone_checks_its_logged_parts_mongo() {
+    copy_gone_mongo();
 }
