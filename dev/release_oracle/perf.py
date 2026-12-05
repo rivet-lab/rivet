@@ -84,7 +84,7 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
-LOW_FLOOR = 10
+LOSS_RATIO = 10
 # What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
@@ -355,10 +355,10 @@ def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
 
 
 def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int]) -> list[str]:
-    """The `worked` metrics on which `cur` is under 1/LOW_FLOOR of `prev`: a cache that lost the run's cursors, never an improvement a cell may pass."""
-    return [f"{m} {cur[m]} < {prev[m]}/{LOW_FLOOR}: the counter lost the run's cursors, not measured"
+    """The `worked` metrics on which `cur` is under 1/LOSS_RATIO of `prev`: a cache that lost the run's cursors, never an improvement a cell may pass."""
+    return [f"{m} {cur[m]} < {prev[m]}/{LOSS_RATIO}: the counter lost the run's cursors, not measured"
             for m in (COUNTERS[engine].worked if engine in COUNTERS else ())
-            if m in prev and m in cur and cur[m] * LOW_FLOOR < prev[m]]
+            if m in prev and m in cur and cur[m] * LOSS_RATIO < prev[m]]
 
 
 def unmeasured(engine: str, prev: Sample, cur: Sample) -> list[str]:
