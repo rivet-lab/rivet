@@ -59,6 +59,7 @@ from typing import Callable
 
 from . import stand_health
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
+from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
 
 __all__ = ["verify_upgrade_from_field_state", "COMPATIBILITY_FLOOR", "ACCEPTED_DIFFERENCES"]
 
@@ -657,12 +658,12 @@ def _tag(olds: list[tuple[str, Path]]) -> str:
     return olds[0][0].replace(".", "") if len(olds) == 1 else "lad"
 
 
-def config_row(led: Ledger, row: tuple, name: str, e, ver: str, old: Path, unasked: str = "") -> None:
-    """This build's `check` and `plan` over the config the old release ran, against the old release's own answers; `unasked` says why the warehouse its `load:` block names is not there."""
+def config_row(led: Ledger, row: tuple, name: str, e, ver: str, old: Path, unasked: str = "", this: Callable[[str], Proc] | None = None) -> None:
+    """This build's `check` and `plan` (by `this`, which settles a unit refusal) over the config the old release ran, against the old release's own answers; `unasked` says why the warehouse its `load:` block names is not there."""
     if unasked:
         return led.skipped(*row, f"{name} config: {unasked}, so the dataset `rivet check` asks for was not created", "no bigquery", cause=SkipCause.ENV)
     was = {v: e.rivet(old, v, "-c", "c.yaml") for v in ("check", "plan")}
-    now = {v: e.rivet(rivet_bin(), v, "-c", "c.yaml") for v in ("check", "plan")}
+    now = {v: (this or (lambda v: e.rivet(rivet_bin(), v, "-c", "c.yaml")))(v) for v in ("check", "plan")}
     why = next((now[v].why for v in ("check", "plan") if not now[v].ok and was[v].ok), "")
     bad = config_finding({v: (p.ok, checked_exports(p)) for v, p in was.items()}, {v: (p.ok, checked_exports(p)) for v, p in now.items()},
                          why, backfill_recipes((e.dir / "c.yaml").read_text()))
@@ -916,16 +917,27 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 owed = _touched(cycle)
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
-            config_row(led, row, name, e, *olds[-1], unasked=down if re.search(r"(?m)^load:", cfg.read_text()) else "")
+            unit = UNIT_REMEDY["stream"] if engine in UNIT_ENGINES else None
+            declared: dict[str, str] = {}
+
+            def this(verb: str) -> Proc:
+                p, got = settle_unit(lambda: e.rivet(rivet_bin(), verb, "-c", "c.yaml"), cfg, unit)
+                declared.update(got)
+                return p
+
+            config_row(led, row, name, e, *olds[-1], unasked=down if re.search(r"(?m)^load:", cfg.read_text()) else "", this=this)
             said: list[str] = []
             for n in (1, 2):
                 if n == 2:
                     if not change():
                         return fail("setup", "the source change failed")
                     owed = _touched(cycle)
-                p = e.rivet(rivet_bin(), "run", "-c", "c.yaml")
+                p = this("run")
                 if not p.ok:
                     return fail("refuses its own old state", f"run {n} of this build: {p.why}")
+                if unit and not declared:
+                    return fail("unit", f"run {n} of this build met the recorded {engine} columns without RIVET_LOAD_COLUMN_UNIT_CHANGED: "
+                                        "the unit refusal this cell grades is gone")
                 now = _objects(pfx)
                 again = rebaselined(left, now, done)
                 if again:
@@ -959,6 +971,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             took = (f"the baseline was killed in {big} after {len(tables) - 1} tables; " if kill == "baseline" else
                     f"{tables[1]} left `tables:` after its baseline; "
                     + ("the bucket was emptied as a `cleanup_source` load leaves it; " if how == "cleaned" else ""))
+            took += f"after RIVET_LOAD_COLUMN_UNIT_CHANGED and its `columns:` {declared}, " * bool(declared)
             led.passed(*row, f"{name}: the old release wrote {wrote}, checkpoint {ckpt or 'in the source'}; {took}this build (now schema "
                              f"v{ver1}) wrote nothing under a finished `snapshot/`; {'; '.join(said)}; each table's latest image "
                              "equals the source", variant)
@@ -1602,6 +1615,9 @@ def _self_test() -> None:
         def skipped(self, *a, **_):
             self.got.append(("skip", a[4]))
 
+        def passed(self, *a, **_):
+            self.got.append(("pass", a[4]))
+
         def failed(self, *a):
             self.got.append(("fail", a[4]))
 
@@ -1615,6 +1631,28 @@ def _self_test() -> None:
     rec = _Rows()
     config_row(rec, r, "n", None, "0.1.0", Path("old"), unasked="no BQ_ORACLE_PROJECT")
     assert [k for k, _ in rec.got] == ["skip"], f"a config row whose warehouse is not there is not a skip: {rec.got}"
+    with tempfile.TemporaryDirectory() as tmp:
+        cfgp = Path(tmp) / "c.yaml"
+        cfgp.write_text("exports:\n- name: s_0\n")
+        refusal = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export 's_0': ... declare under the export's `columns:` "
+                   "`created_at: timestamp_tz` (the 100 ns digit is dropped)")
+
+        class _Cfg:
+            dir = Path(tmp)
+
+            def rivet(self, binary, verb, *a):
+                refused = "created_at" not in cfgp.read_text() and binary == rivet_bin()
+                return Proc([], 5 if refused else 0, "", refusal if refused else "")
+
+        def settled(verb: str) -> Proc:
+            return settle_unit(lambda: _Cfg().rivet(rivet_bin(), verb), cfgp, UNIT_REMEDY["stream"])[0]
+
+        rec = _Rows()
+        config_row(rec, r, "n", _Cfg(), "0.1.0", Path("old"))
+        assert [k for k, _ in rec.got] == ["fail"] and "config no longer loads" in rec.got[0][1], f"an unremedied unit refusal is a red row: {rec.got}"
+        rec = _Rows()
+        config_row(rec, r, "n", _Cfg(), "0.1.0", Path("old"), this=settled)
+        assert [k for k, _ in rec.got] == ["pass"] and "created_at" in cfgp.read_text(), f"a settled unit refusal grades the config row: {rec.got}"
     rel = [(v, Path(v)) for v in ("0.29.0", "0.30.0", "0.31.0")]
     assert [v for v, _ in having(rel, key)] == ["0.30.0", "0.31.0"] and having(rel, ("postgres", "source")) == rel
     assert [v for v, _ in having(rel, key, ("oracle", "stream"))] == ["0.31.0"]

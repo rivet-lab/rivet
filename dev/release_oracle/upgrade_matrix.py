@@ -17,8 +17,9 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Callable
 
-from .core import ROOT, Ledger, SkipCause, rivet_bin, run, run_lanes, server_of
+from .core import ROOT, Ledger, Proc, SkipCause, rivet_bin, run, run_lanes, server_of
 from .engines import sql as _sql
 
 SCEN = "upgrade_continuity"
@@ -50,26 +51,45 @@ INIT_REFUSES = (
 )
 
 
-UNIT_REMEDY = {"updated_at": "timestamp"}
+#: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
+UNIT_ENGINES = ("mssql",)
+UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
+UNIT_REFUSAL = re.compile(r"export '([^']+)':.*?declare under the export's `columns:` (`[^`]+`(?:, `[^`]+`)*)", re.S)
 
 
-def unit_remedy(returncode: int, stderr: str) -> dict[str, str]:
-    """The `columns:` entries a RIVET_LOAD_COLUMN_UNIT_CHANGED refusal prints; empty for any other result."""
+def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
+    """The `columns:` entries a RIVET_LOAD_COLUMN_UNIT_CHANGED refusal prints, by export; empty for any other result."""
     if returncode != 5 or "[RIVET_LOAD_COLUMN_UNIT_CHANGED]" not in stderr:
         return {}
-    m = re.search(r"declare under the export's `columns:` (`[^`]+`(?:, `[^`]+`)*)", stderr)
-    return dict(re.findall(r"`([^`:]+): (\w+)`", m.group(1))) if m else {}
+    return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
 
 
-def declare_columns(cfg_path: Path, columns: dict[str, str]) -> dict[str, str]:
-    """Add `columns` to the first export's `columns:`, as the operator does from the refusal; returns them."""
+def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
+    """Add each export's printed `columns:` to that export of the config, as the operator does; False when the config has no such export."""
     import yaml
 
     cfg = yaml.safe_load(cfg_path.read_text())
-    export = cfg["exports"][0]
-    export["columns"] = {**(export.get("columns") or {}), **columns}
+    exports = {x.get("name"): x for x in cfg["exports"]}
+    if not remedy or not set(remedy) <= set(exports):
+        return False
+    for name, columns in remedy.items():
+        exports[name]["columns"] = {**(exports[name].get("columns") or {}), **columns}
     cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
-    return columns
+    return True
+
+
+def settle_unit(step: Callable[[], Proc], cfg_path: Path, expected: dict[str, str] | None) -> tuple[Proc, dict[str, str]]:
+    """`step`, run again after each RIVET_LOAD_COLUMN_UNIT_CHANGED refusal whose every export prints exactly `expected`, declared as the operator does; (last result, columns declared)."""
+    import yaml
+
+    p, declared = step(), {}
+    for _ in range(len(yaml.safe_load(cfg_path.read_text())["exports"]) + 1 if expected else 0):
+        refused = unit_remedy(p.returncode, p.stderr)
+        if not refused or any(cols != expected for cols in refused.values()) or not declare_columns(cfg_path, refused):
+            break
+        declared |= expected
+        p = step()
+    return p, declared
 
 
 def load_mode_arms(src: str) -> list[tuple[str, str, str]]:
@@ -248,10 +268,9 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                 if not _change(engine, url, table, append_only=bool(guard)):
                     return led.failed(engine, "-", scen, store, f"{name}: the source change failed", "change")
                 continue
-            p = run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
-            if binary != prev and step == "run" and engine == "mssql" and unit_remedy(p.returncode, p.stderr) == UNIT_REMEDY:
-                declared = declare_columns(cfg_path, UNIT_REMEDY)
-                p = run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
+            expected = UNIT_REMEDY["batch"] if engine in UNIT_ENGINES and binary != prev and step == "run" else None
+            p, got = settle_unit(lambda: run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None), cfg_path, expected)
+            declared |= got
             if not p.ok and binary == prev and own_refusal_skips and "Error: config file" in p.stderr:
                 return led.skipped(engine, "-", scen, store, f"{name}: the old release refuses the config its own init "
                                    f"wrote: {p.why}", "own config refused", cause=SkipCause.DESIGN)
@@ -358,19 +377,40 @@ def _self_test() -> None:
     assert opt_in("x:\n    # keyset_incremental: true  # why\n", "keyset_incremental: true") == \
         "x:\n    keyset_incremental: true  # why\n"
     assert opt_in("x: 1\n", "keyset_incremental: true") is None
-    refusal = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export 'x': ... To keep microseconds, declare under the "
-               "export's `columns:` `updated_at: timestamp` (the 100 ns digit is dropped, as in the recorded runs); a "
-               "sealed plan is made again after the declaration. `time_ns` / `timestamp_ns` / `timestamp_tz_ns` "
-               "declares nanoseconds instead, for a warehouse table built anew.")
-    assert unit_remedy(5, refusal) == UNIT_REMEDY
-    assert unit_remedy(5, refusal.replace("`updated_at: timestamp`", "`a.t: time`, `updated_at: timestamp`")) == \
-        {"a.t": "time", "updated_at": "timestamp"}
+    one = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export '{}': ... To keep microseconds, declare under the "
+           "export's `columns:` {} (the 100 ns digit is dropped, as in the recorded runs); a sealed plan is made again "
+           "after the declaration. `time_ns` / `timestamp_ns` declares nanoseconds instead.")
+    refusal = one.format("x", "`updated_at: timestamp`")
+    assert unit_remedy(5, refusal) == {"x": UNIT_REMEDY["batch"]}
+    assert unit_remedy(5, one.format("x", "`a.t: time`, `updated_at: timestamp`")) == {"x": {"a.t": "time", "updated_at": "timestamp"}}
+    many = f"Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] 2 export(s) failed (also: {one.format('s_0', '`created_at: timestamp_tz`')[7:]}): {one.format('s_2', '`created_at: timestamp_tz`')[7:]}"
+    assert unit_remedy(5, many) == {"s_0": UNIT_REMEDY["stream"], "s_2": UNIT_REMEDY["stream"]}, unit_remedy(5, many)
     assert unit_remedy(1, refusal) == {} and unit_remedy(5, refusal.replace("UNIT_CHANGED", "OTHER")) == {}
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "c.yaml"
-        c.write_text("exports:\n- name: e\n  columns:\n    d: decimal(18,4)\n")
-        declare_columns(c, UNIT_REMEDY)
-        assert yaml.safe_load(c.read_text())["exports"][0]["columns"] == {"d": "decimal(18,4)", **UNIT_REMEDY}
+        c.write_text("exports:\n- name: e\n  columns:\n    d: decimal(18,4)\n- name: f\n")
+        assert declare_columns(c, {"e": UNIT_REMEDY["batch"]}) and not declare_columns(c, {"nope": UNIT_REMEDY["batch"]})
+        assert yaml.safe_load(c.read_text())["exports"][0]["columns"] == {"d": "decimal(18,4)", **UNIT_REMEDY["batch"]}
+        assert [x.get("columns") for x in yaml.safe_load(c.read_text())["exports"][1:]] == [None]
+        c.write_text("exports:\n- name: s_0\n- name: s_2\n")
+        st = UNIT_REMEDY["stream"]
+        seen: list[bool] = []
+
+        def refuses() -> Proc:
+            cols = [x.get("columns") for x in yaml.safe_load(c.read_text())["exports"]]
+            todo = [n for n, have in zip(("s_0", "s_2"), cols) if have != st]
+            seen.append(bool(todo))
+            return Proc([], 5, "", one.format(todo[0], "`created_at: timestamp_tz`")) if todo else Proc([], 0, "", "")
+
+        p, got = settle_unit(refuses, c, st)
+        assert p.ok and got == st and seen == [True, True, False], (p.returncode, got, seen)
+        assert [x["columns"] for x in yaml.safe_load(c.read_text())["exports"]] == [st, st]
+        c.write_text("exports:\n- name: s_0\n- name: s_2\n")
+        p, got = settle_unit(refuses, c, UNIT_REMEDY["batch"])
+        assert p.returncode == 5 and got == {}, "a refusal that prints another remedy than the cell's must stay a failure"
+        p, got = settle_unit(refuses, c, None)
+        assert p.returncode == 5 and got == {}, "a cell that expects no refusal must see it as one"
+        assert settle_unit(lambda: Proc([], 0, "", ""), c, st)[1] == {}, "a step that was not refused declares nothing"
     assert verdict_status({"failures": [], "facts": {"n": 1}})[0] == "pass"
     assert verdict_status({"failures": ["COUNT: 1 vs 2"]}) == ("fail", "COUNT: 1 vs 2")
     assert verdict_status({"skip": "no table"}) == ("skip", "no table")
