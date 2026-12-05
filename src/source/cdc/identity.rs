@@ -120,6 +120,11 @@ pub(crate) fn resolve_captured_table(
     }
 }
 
+/// A config `table:` entry cut at its first dot into schema and table, or `None` for a bare name.
+pub(crate) fn split_configured(cfg: &str) -> Option<(&str, &str)> {
+    cfg.split_once('.')
+}
+
 /// Does a config `table:` entry match an event's identity?
 pub(crate) fn table_matches(
     engine: super::CdcEngine,
@@ -137,7 +142,7 @@ pub(crate) fn table_matches(
     ) {
         return true;
     }
-    match cfg.split_once('.') {
+    match split_configured(cfg) {
         Some((cs, ct)) => cs == schema && ct == table,
         None => seeded!(
             "qualified-table-matches-a-literal-dotted-name",

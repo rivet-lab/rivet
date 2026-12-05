@@ -23,12 +23,12 @@ pub(crate) type Domains = std::collections::HashMap<String, String>;
 
 pub(crate) struct PgChangeStream {
     client: Client,
-    /// The database's domains, so a domain-typed cell decodes as its base type.
+    /// The domains and server-text arrays the captured columns use, so a domain-typed cell decodes as its base type.
     domains: Domains,
-    /// Array labels the catalog has confirmed, whether or not they decode as server text.
-    arrays_seen: std::collections::HashSet<String>,
-    /// Whether the open read every array type, so no label met later is asked of the catalog.
-    arrays_complete: bool,
+    /// The type labels the captured columns have shown, so a label met for the first time is asked of the catalog once.
+    known_labels: std::collections::HashSet<String>,
+    /// The type oids the session has decided, so a later read adds only types it has not.
+    decided_oids: std::collections::HashSet<u32>,
     slot: String,
     pending: VecDeque<ChangeEvent>,
     /// Directory for an oversized transaction's spill, or `None` when the run has nowhere it knows is sized for it.
@@ -637,7 +637,11 @@ impl PgChangeStream {
                 bare_schema.insert(cfg.clone(), sch);
             }
         }
-        let (domains, arrays_complete) = load_domains(&mut client)?;
+        let TypeKnowledge {
+            domains,
+            known: known_labels,
+            decided: decided_oids,
+        } = load_domains(&mut client, configured_tables, &bare_schema)?;
         let existing = slot_plugin_on(&mut client, slot)?;
         match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
@@ -703,8 +707,8 @@ impl PgChangeStream {
         Ok(Self {
             client,
             domains,
-            arrays_seen: std::collections::HashSet::new(),
-            arrays_complete,
+            known_labels,
+            decided_oids,
             slot: slot.to_string(),
             pending: VecDeque::new(),
             spill_dir: spill_dir.map(std::path::Path::to_path_buf),
@@ -843,7 +847,7 @@ impl PgChangeStream {
         let Some(line) = td_line::tokenize(data) else {
             return Ok(None);
         };
-        self.learn_arrays(&line)?;
+        self.learn_types(&line)?;
         let projected = self
             .readable
             .as_deref()
@@ -863,15 +867,30 @@ impl PgChangeStream {
         decode_line(lsn, line, &self.domains, Some(&keep))
     }
 
-    /// Ask the catalog once about each array label of a change that the session has not decided yet.
-    fn learn_arrays(&mut self, line: &td_line::Line<'_>) -> Result<()> {
-        let unseen =
-            unseen_array_labels(&self.domains, &self.arrays_seen, self.arrays_complete, line);
-        if unseen.is_empty() {
+    /// Read the captured columns' types again, once, when a captured table's change shows a type label the session has not met.
+    fn learn_types(&mut self, line: &td_line::Line<'_>) -> Result<()> {
+        let unmet = unmet_labels(
+            line,
+            &self.configured_tables,
+            &self.bare_schema,
+            &self.known_labels,
+        );
+        if unmet.is_empty() {
             return Ok(());
         }
-        let held = load_arrays(&mut self.client, &unseen)?;
-        absorb_arrays(&mut self.domains, &mut self.arrays_seen, &unseen, held);
+        let reached = read_reached_types(
+            &mut self.client,
+            &self.configured_tables,
+            &self.bare_schema,
+            &self.decided_oids,
+        )?;
+        settle_types(
+            &mut self.domains,
+            &mut self.known_labels,
+            &mut self.decided_oids,
+            reached,
+            &unmet,
+        );
         Ok(())
     }
 
@@ -1407,6 +1426,28 @@ pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String
     }
 }
 
+/// The type labels of a captured table's change that the session has not met, in the order they appear.
+fn unmet_labels<'a>(
+    line: &'a td_line::Line<'_>,
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+    known: &std::collections::HashSet<String>,
+) -> Vec<&'a str> {
+    let (schema, table) = split_qualified_ident(line.relations);
+    if !routes(configured, bare_schema, &schema, &table)
+        || seeded!("pg-cdc-new-column-type-not-read-after-open", true, false)
+    {
+        return Vec::new();
+    }
+    let mut unmet: Vec<&str> = Vec::new();
+    for col in line.new.iter().chain(line.old.iter().flatten()) {
+        if !known.contains(&col.typ) && !unmet.contains(&col.typ.as_str()) {
+            unmet.push(&col.typ);
+        }
+    }
+    unmet
+}
+
 /// Whether a change of `schema.table` is captured.
 pub(crate) fn routes(
     configured: &[String],
@@ -1715,190 +1756,153 @@ fn array_is_server_text(oid: u32, elem_typtype: &str) -> bool {
     server_text && !seeded!("cdc-array-text-parsed-as-list", true, false)
 }
 
-/// The distinct array labels of a line's cells, domains followed, that the catalog has not confirmed yet; none once the open read every array type.
-fn unseen_array_labels(
-    domains: &Domains,
-    seen: &std::collections::HashSet<String>,
-    complete: bool,
-    line: &td_line::Line<'_>,
-) -> Vec<String> {
-    let mut unseen: Vec<String> = Vec::new();
-    if complete {
-        return unseen;
-    }
-    for col in line.new.iter().chain(line.old.iter().flatten()) {
-        let base = domain_base(domains, &col.typ);
-        if base.ends_with("[]") && !seen.contains(base) && !unseen.iter().any(|u| u == base) {
-            unseen.push(base.to_string());
-        }
-    }
-    unseen
+/// One type the open's catalog read reached from a captured column: its label, the base label when it is a domain, and the element's kind when it is an array.
+struct ReachedType {
+    oid: u32,
+    label: String,
+    base: Option<String>,
+    elem_typtype: Option<String>,
 }
 
-/// Map every array label batch delivers as the server's text to `text`, and record every label asked or returned, so a label the catalog does not hold is asked once.
-fn absorb_arrays(
-    domains: &mut Domains,
-    seen: &mut std::collections::HashSet<String>,
-    asked: &[String],
-    arrays: impl IntoIterator<Item = (u32, String, String)>,
-) {
-    for (oid, label, elem_typtype) in arrays {
-        if array_is_server_text(oid, &elem_typtype) {
-            domains.insert(label.clone(), "text".to_string());
-        }
-        seen.insert(label);
-    }
-    let decided: &[String] = seeded!("pg-cdc-unheld-array-label-asked-per-row", &[], asked);
-    seen.extend(decided.iter().cloned());
+/// The types a set of captured relations reach, with the types they decode through: a domain's base and an array's element, each read by its oid.
+const REACHED_TYPES_SQL: &str = "\
+    WITH RECURSIVE \
+    w AS (SELECT s, r FROM unnest($1::pg_catalog.text[], $2::pg_catalog.name[]) AS w(s, r)), \
+    cap AS ( \
+        SELECT c.oid FROM w CROSS JOIN LATERAL ( \
+            SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relname = w.r AND (w.s IS NULL OR n.nspname = w.s) AND c.relkind IN ('r','p') OFFSET 0) c \
+         WHERE NOT $3::pg_catalog.bool \
+        UNION ALL \
+        SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE $3::pg_catalog.bool AND c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema','pg_toast')), \
+    reached(oid) AS ( \
+        SELECT a.atttypid FROM cap CROSS JOIN LATERAL ( \
+            SELECT a.atttypid FROM pg_attribute a \
+             WHERE a.attrelid = cap.oid AND a.attnum > 0 AND NOT a.attisdropped OFFSET 0) a \
+        UNION \
+        SELECT n.oid FROM reached r CROSS JOIN LATERAL ( \
+            SELECT CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.typelem END AS oid FROM pg_type t \
+             WHERE t.oid = r.oid AND ((t.typtype = 'd' AND t.typbasetype <> 0) OR (t.typcategory = 'A' AND t.typelem <> 0)) OFFSET 0) n) \
+    SELECT format_type(a.oid, NULL), \
+           CASE WHEN a.typtype = 'd' THEN format_type(a.typbasetype, NULL) END, \
+           a.oid, \
+           CASE WHEN a.typcategory = 'A' AND a.typelem <> 0 THEN a.elem_typtype END \
+      FROM reached r CROSS JOIN LATERAL ( \
+            SELECT t.oid, t.typtype, t.typbasetype, t.typcategory, t.typelem, e.typtype::pg_catalog.text AS elem_typtype \
+              FROM pg_type t LEFT JOIN pg_type e ON e.oid = t.typelem WHERE t.oid = r.oid OFFSET 0) a \
+     WHERE a.oid <> ALL($4::pg_catalog.oid[])";
+
+/// The `(schema, relation)` each configured name means, as `table_matches` reads it: a dotted name by its first dot, a bare name in the schema its search path resolved or in any.
+fn captured_relations(
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+) -> (Vec<Option<String>>, Vec<String>) {
+    configured
+        .iter()
+        .map(
+            |c| match crate::source::cdc::identity::split_configured(c) {
+                Some((s, t)) => (Some(s.to_string()), t.to_string()),
+                None => (bare_schema.get(c).cloned(), c.clone()),
+            },
+        )
+        .unzip()
 }
 
-/// Every domain's label mapped to its base type's label, and every array label batch delivers as the server's text mapped to `text`.
-fn domain_map(
-    domains: impl IntoIterator<Item = (String, String)>,
-    arrays: impl IntoIterator<Item = (u32, String, String)>,
-) -> Domains {
-    let mut map: Domains = domains.into_iter().collect();
-    absorb_arrays(&mut map, &mut std::collections::HashSet::new(), &[], arrays);
-    map
+/// A session with no configured table has no captured columns to narrow to, so it reads every type.
+fn reads_whole_catalog(configured: &[String]) -> bool {
+    configured.is_empty() || seeded!("pg-cdc-session-reads-whole-type-catalog", true, false)
 }
 
-/// The first object id a user creates: every catalog type below it is built in, in `pg_catalog` or in `information_schema`.
-const FIRST_USER_OID: u32 = 16384;
-
-/// One row of the session open's single `pg_type` read: what the open decides about one type, with whether a user type bears a built-in name repeated on every row.
-struct OpenTypeRow {
-    taken: bool,
-    domain: Option<(String, String)>,
-    array: Option<(u32, String, String)>,
-    listed: bool,
-    schema_array: bool,
-}
-
-/// The domains, the arrays the open decides and whether a user type bears a built-in name, as `domain_map` takes them, from the rows of the open's single read.
-fn open_types(rows: impl IntoIterator<Item = OpenTypeRow>) -> (Domains, bool) {
-    let mut taken = false;
-    let mut domains = Vec::new();
-    let mut listed = Vec::new();
-    let mut schema = Vec::new();
-    for row in rows {
-        taken = row.taken;
-        domains.extend(row.domain);
-        if let Some(array) = row.array {
-            if row.listed {
-                listed.push(array.clone());
-            }
-            if row.schema_array {
-                schema.push(array);
-            }
-        }
-    }
-    let listed: Vec<(u32, String, String)> =
-        seeded!("pg-cdc-array-map-decided-at-read-time", Vec::new(), listed);
-    let schema: Vec<(u32, String, String)> = seeded!(
-        "pg-cdc-built-in-schema-arrays-not-read-at-open",
+/// The types the captured relations' columns reach that the session has not decided, at the catalog as it is now.
+fn read_reached_types(
+    client: &mut Client,
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+    decided: &std::collections::HashSet<u32>,
+) -> Result<Vec<ReachedType>> {
+    let (schemas, relations) = captured_relations(configured, bare_schema);
+    let all = reads_whole_catalog(configured);
+    let decided: Vec<u32> = seeded!(
+        "pg-cdc-array-map-decided-at-read-time",
         Vec::new(),
-        schema
+        decided.iter().copied().collect()
     );
-    (domain_map(domains, listed.into_iter().chain(schema)), taken)
-}
-
-/// The session open's one `pg_type` scan: every domain, every user-defined array type and the arrays of the other built-in schemas, plus every `pg_catalog` array when a user type bears a built-in name.
-const OPEN_TYPES_SQL: &str = "\
-    WITH t AS MATERIALIZED ( \
-        SELECT oid, typname, typnamespace, typtype, typcategory, typelem, typbasetype FROM pg_type), \
-    k AS (SELECT $2::pg_catalog.bool AND EXISTS ( \
-            SELECT 1 FROM t u JOIN t b ON b.typname = u.typname \
-             WHERE u.oid >= $1::pg_catalog.oid AND b.oid < $1::pg_catalog.oid AND b.typnamespace = 'pg_catalog'::pg_catalog.regnamespace) AS taken) \
-    SELECT k.taken, r.label, r.base, r.oid, r.elem_typtype, r.listed, r.schema_array \
-      FROM k LEFT JOIN LATERAL ( \
-        SELECT format_type(a.oid, NULL) AS label, \
-               CASE WHEN a.typtype = 'd' THEN format_type(a.typbasetype, NULL) END AS base, \
-               a.oid, e.typtype::pg_catalog.text AS elem_typtype, \
-               (a.typcategory = 'A' AND a.typelem <> 0 \
-                AND a.oid >= CASE WHEN $3::pg_catalog.bool OR k.taken THEN 0::pg_catalog.oid ELSE $1::pg_catalog.oid END) AS listed, \
-               (a.typtype <> 'd' AND a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $1::pg_catalog.oid \
-                AND a.typnamespace <> 'pg_catalog'::pg_catalog.regnamespace) AS schema_array \
-          FROM t a LEFT JOIN t e ON e.oid = a.typelem \
-         WHERE a.typtype = 'd' \
-            OR (a.typcategory = 'A' AND a.typelem <> 0 \
-                AND (a.oid >= CASE WHEN $3::pg_catalog.bool OR k.taken THEN 0::pg_catalog.oid ELSE $1::pg_catalog.oid END \
-                     OR a.typnamespace <> 'pg_catalog'::pg_catalog.regnamespace))) r ON true";
-
-/// The catalog's domains and the array types the open decides, as `domain_map` takes them, and whether that is every array type.
-fn load_domains(client: &mut Client) -> Result<(Domains, bool)> {
-    let name_read = seeded!("pg-cdc-builtin-name-taken-not-read-at-open", false, true);
-    let whole = seeded!("pg-cdc-session-reads-whole-type-catalog", true, false);
     let sql = seeded!(
         "pg-cdc-open-casts-unqualified",
-        std::borrow::Cow::Owned(OPEN_TYPES_SQL.replace("::pg_catalog.", "::")),
-        std::borrow::Cow::Borrowed(OPEN_TYPES_SQL)
+        std::borrow::Cow::Owned(REACHED_TYPES_SQL.replace("::pg_catalog.", "::")),
+        std::borrow::Cow::Borrowed(REACHED_TYPES_SQL)
     );
-    for _ in 0..seeded!("pg-cdc-open-reads-type-catalog-per-decision", 2, 0) {
-        client.query(&*sql, &[&FIRST_USER_OID, &name_read, &whole])?;
-    }
-    let rows = client.query(&*sql, &[&FIRST_USER_OID, &name_read, &whole])?;
-    Ok(open_types(rows.iter().map(|r| {
-        let label: Option<String> = r.get(1);
-        let base: Option<String> = r.get(2);
-        let oid: Option<u32> = r.get(3);
-        let elem: Option<String> = r.get(4);
-        OpenTypeRow {
-            taken: r.get(0),
-            domain: label.clone().zip(base),
-            array: oid.zip(label).zip(elem).map(|((o, l), e)| (o, l, e)),
-            listed: r.get::<_, Option<bool>>(5).unwrap_or(false),
-            schema_array: r.get::<_, Option<bool>>(6).unwrap_or(false),
-        }
-    })))
-}
-
-/// Whether a printed array label can name a built-in `pg_catalog` type: unqualified, or qualified by `pg_catalog`; a label of another schema is decided at the session open and never asked.
-fn names_pg_catalog_type(label: &str) -> bool {
-    let mut quoted = false;
-    for (at, ch) in label.char_indices() {
-        match ch {
-            '"' => quoted = !quoted,
-            '.' if !quoted => return &label[..at] == "pg_catalog",
-            _ => {}
-        }
-    }
-    true
-}
-
-/// The built-in array types the catalog holds under the `pg_catalog` names among `labels`, named as a search path of `pg_catalog` alone prints them; an array type outside `pg_catalog` is decided at the session open, and a label of a schema the role cannot use is never put to the catalog.
-fn load_arrays(client: &mut Client, labels: &[String]) -> Result<Vec<(u32, String, String)>> {
-    let asked: Vec<&String> = labels
-        .iter()
-        .filter(|l| {
-            seeded!(
-                "pg-cdc-user-schema-label-asked-of-catalog",
-                true,
-                names_pg_catalog_type(l)
-            )
-        })
-        .collect();
-    if asked.is_empty() {
-        return Ok(Vec::new());
-    }
-    let ceiling = seeded!(
-        "pg-cdc-array-map-decided-at-read-time",
-        u32::MAX,
-        FIRST_USER_OID
-    );
-    let mut tx = client.transaction()?;
-    tx.batch_execute("SET LOCAL search_path = pg_catalog")?;
-    let rows = tx.query(
-        "SELECT a.oid, format_type(a.oid, NULL), e.typtype::pg_catalog.text \
-           FROM pg_type a JOIN pg_type e ON e.oid = a.typelem \
-          WHERE a.oid IN (SELECT to_regtype(l)::pg_catalog.oid FROM unnest($1::pg_catalog.text[]) l) \
-            AND a.typcategory = 'A' AND a.typelem <> 0 AND a.oid < $2",
-        &[&asked, &ceiling],
-    )?;
-    tx.commit()?;
+    let rows = client.query(&*sql, &[&schemas, &relations, &all, &decided])?;
     Ok(rows
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| ReachedType {
+            label: r.get(0),
+            base: r.get(1),
+            oid: r.get(2),
+            elem_typtype: r.get(3),
+        })
         .collect())
+}
+
+/// Map each reached domain to its base label and each array label batch delivers as the server's text to `text`, and record every label and oid decided.
+fn absorb_types(
+    domains: &mut Domains,
+    known: &mut std::collections::HashSet<String>,
+    decided: &mut std::collections::HashSet<u32>,
+    reached: Vec<ReachedType>,
+) {
+    for t in reached {
+        if let Some(base) = t.base {
+            domains.insert(t.label.clone(), base);
+        }
+        if let Some(elem) = &t.elem_typtype
+            && array_is_server_text(t.oid, elem)
+        {
+            domains.insert(t.label.clone(), "text".to_string());
+        }
+        decided.insert(t.oid);
+        known.insert(t.label);
+    }
+}
+
+/// Absorb a re-read and hold the labels that triggered it, so a label the catalog does not hold is asked once per session.
+fn settle_types(
+    domains: &mut Domains,
+    known: &mut std::collections::HashSet<String>,
+    decided: &mut std::collections::HashSet<u32>,
+    reached: Vec<ReachedType>,
+    unmet: &[&str],
+) {
+    absorb_types(domains, known, decided, reached);
+    if !seeded!("pg-cdc-unheld-array-label-asked-per-row", true, false) {
+        known.extend(unmet.iter().map(|l| (*l).to_string()));
+    }
+}
+
+/// The session open's one catalog read: the domains and arrays the captured tables' columns use, with every label and oid it decided.
+fn load_domains(
+    client: &mut Client,
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+) -> Result<TypeKnowledge> {
+    let mut knowledge = TypeKnowledge::default();
+    let reached = read_reached_types(client, configured, bare_schema, &knowledge.decided)?;
+    absorb_types(
+        &mut knowledge.domains,
+        &mut knowledge.known,
+        &mut knowledge.decided,
+        reached,
+    );
+    Ok(knowledge)
+}
+
+/// What the session knows of the types its captured columns use: the decode map, the labels it has met and the type oids it has decided.
+#[derive(Default)]
+struct TypeKnowledge {
+    domains: Domains,
+    known: std::collections::HashSet<String>,
+    decided: std::collections::HashSet<u32>,
 }
 
 /// The built-in type a (possibly nested) domain label decodes as; any other label as is.
@@ -2780,8 +2784,9 @@ mod tests {
 
     const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
     const SLOT: &str = "rivet_cdc_test";
-    const SESSION_OPEN_TUPLE_CEILING: i64 = 1_000;
-    const TAKEN_SESSION_OPEN_TUPLE_CEILING: i64 = 1_500;
+    const SESSION_OPEN_TUPLE_CEILING: i64 = 600;
+    const TAKEN_SESSION_OPEN_TUPLE_CEILING: i64 = 600;
+    const UNCAPTURED_SESSION_OPEN_TUPLE_CEILING: i64 = 600;
     const LABEL_LOOKUP_TRANSACTION_CEILING: i64 = 60;
 
     #[test]
@@ -2873,28 +2878,38 @@ mod tests {
         );
     }
 
-    /// The map holds each domain at its base label, each server-text array at `text`, and nothing for a mapped array.
+    fn reached(oid: u32, label: &str, base: Option<&str>, elem: Option<&str>) -> ReachedType {
+        ReachedType {
+            oid,
+            label: label.to_string(),
+            base: base.map(String::from),
+            elem_typtype: elem.map(String::from),
+        }
+    }
+
+    fn absorbed(types: Vec<ReachedType>) -> TypeKnowledge {
+        let mut k = TypeKnowledge::default();
+        absorb_types(&mut k.domains, &mut k.known, &mut k.decided, types);
+        k
+    }
+
+    /// The map holds each domain at its base label, each server-text array at `text`, and nothing for a mapped array or a plain type.
     #[test]
     fn the_domain_map_holds_domains_and_server_text_arrays_only() {
         use postgres::types::Type;
-        let map = domain_map(
-            [("money_d".to_string(), "numeric".to_string())],
-            [
-                (
-                    Type::INET_ARRAY.oid(),
-                    "inet[]".to_string(),
-                    "b".to_string(),
-                ),
-                (
-                    Type::INT4_ARRAY.oid(),
-                    "integer[]".to_string(),
-                    "b".to_string(),
-                ),
-                (900_003, "mood[]".to_string(), "e".to_string()),
-                (900_001, "pair[]".to_string(), "c".to_string()),
-            ],
-        );
-        let mut got: Vec<_> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let k = absorbed(vec![
+            reached(900_010, "money_d", Some("numeric"), None),
+            reached(Type::INET_ARRAY.oid(), "inet[]", None, Some("b")),
+            reached(Type::INT4_ARRAY.oid(), "integer[]", None, Some("b")),
+            reached(900_003, "mood[]", None, Some("e")),
+            reached(900_001, "pair[]", None, Some("c")),
+            reached(Type::INT4.oid(), "integer", None, None),
+        ]);
+        let mut got: Vec<_> = k
+            .domains
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         got.sort();
         assert_eq!(
             got,
@@ -2904,8 +2919,100 @@ mod tests {
                 ("pair[]", "text")
             ]
         );
-        assert_eq!(domain_base(&map, "inet[]"), "text");
-        assert_eq!(domain_base(&map, "integer[]"), "integer[]");
+        assert_eq!(domain_base(&k.domains, "inet[]"), "text");
+        assert_eq!(domain_base(&k.domains, "integer[]"), "integer[]");
+    }
+
+    /// A type label is unmet when its change is captured and no earlier read held it, once per label, new and old image alike.
+    #[test]
+    fn a_captured_change_names_the_labels_the_session_has_not_met() {
+        let configured = ["public.t".to_string()];
+        let bare: HashMap<String, String> = HashMap::new();
+        let known: std::collections::HashSet<String> = ["integer".to_string()].into();
+        let line = td_line::tokenize(
+            "table public.t: UPDATE: old-key: id[integer]:1 tags[mood[]]:'{a}' new-tuple: id[integer]:1 tags[mood[]]:'{b}' w[money_d]:1",
+        )
+        .expect("a test_decoding line");
+        assert_eq!(
+            unmet_labels(&line, &configured, &bare, &known),
+            ["mood[]", "money_d"]
+        );
+        let held: std::collections::HashSet<String> = ["integer", "mood[]", "money_d"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(unmet_labels(&line, &configured, &bare, &held).is_empty());
+        let other = td_line::tokenize("table public.u: INSERT: tags[mood[]]:'{a}'")
+            .expect("a test_decoding line");
+        assert!(unmet_labels(&other, &configured, &bare, &known).is_empty());
+        assert_eq!(unmet_labels(&other, &[], &bare, &known), ["mood[]"]);
+    }
+
+    /// Every label and oid a read returns is decided, mapped or not, so a later read excludes them and a label met again is not asked again.
+    #[test]
+    fn absorbing_reached_types_decides_every_label_and_oid() {
+        let k = absorbed(vec![
+            reached(900_010, "money_d", Some("numeric"), None),
+            reached(1007, "integer[]", None, Some("b")),
+            reached(23, "integer", None, None),
+        ]);
+        let labels: std::collections::HashSet<String> = ["money_d", "integer[]", "integer"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(k.known, labels);
+        let oids: std::collections::HashSet<u32> = [900_010, 1007, 23].into();
+        assert_eq!(k.decided, oids);
+    }
+
+    /// Only a session with no configured table reads the whole type catalog.
+    #[test]
+    fn only_a_session_with_no_configured_table_reads_the_whole_type_catalog() {
+        assert!(reads_whole_catalog(&[]));
+        assert!(!reads_whole_catalog(&["public.t".to_string()]));
+    }
+
+    /// A re-read holds the labels that triggered it even when the catalog returned nothing for them.
+    #[test]
+    fn a_re_read_holds_the_labels_that_triggered_it() {
+        let mut k = TypeKnowledge::default();
+        settle_types(
+            &mut k.domains,
+            &mut k.known,
+            &mut k.decided,
+            vec![reached(1007, "integer[]", None, Some("b"))],
+            &["ghost[]", "integer[]"],
+        );
+        let labels: std::collections::HashSet<String> = ["ghost[]", "integer[]"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(k.known, labels);
+        let oids: std::collections::HashSet<u32> = [1007].into();
+        assert_eq!(k.decided, oids);
+    }
+
+    /// A configured name is read as `table_matches` reads it: a dotted name by its first dot, a bare name in the schema its search path resolved or in any, case kept.
+    #[test]
+    fn captured_relations_read_a_name_as_table_matches_does() {
+        let bare: HashMap<String, String> = [("orders".to_string(), "sales".to_string())].into();
+        let configured = [
+            "public.Cap2".to_string(),
+            "orders".to_string(),
+            "Loose".to_string(),
+            "s.a.b".to_string(),
+        ];
+        let (schemas, relations) = captured_relations(&configured, &bare);
+        assert_eq!(
+            schemas,
+            [
+                Some("public".to_string()),
+                Some("sales".to_string()),
+                None,
+                Some("s".to_string())
+            ]
+        );
+        assert_eq!(relations, ["Cap2", "orders", "Loose", "a.b"]);
     }
 
     #[test]
@@ -3024,141 +3131,6 @@ mod tests {
         }
         assert_eq!(map_pg_value("bit", "110", false), None);
         assert_eq!(map_pg_value("bit", "null", false), Some(RivetValue::Null));
-    }
-
-    /// A line asks the catalog once for each array label it carries that is neither confirmed nor a plain type, the old image and a domain over an array included.
-    #[test]
-    fn unseen_array_labels_names_each_unconfirmed_array_once() {
-        let domains: Domains = [("pgd_nets".to_string(), "inet[]".to_string())].into();
-        let line = td_line::tokenize(
-            "table public.t: UPDATE: old-key: a[integer[]]:'{1}' b[inet[]]:'{2}' new-tuple: id[integer]:1 a[integer[]]:'{1}' d[pgd_nets]:'{3}' c[cidr[]]:'{4}' t[text]:'x'",
-        )
-        .unwrap();
-        let mut seen = std::collections::HashSet::new();
-        assert_eq!(
-            unseen_array_labels(&domains, &seen, false, &line),
-            ["integer[]", "inet[]", "cidr[]"]
-        );
-        seen.insert("inet[]".to_string());
-        assert_eq!(
-            unseen_array_labels(&domains, &seen, false, &line),
-            ["integer[]", "cidr[]"]
-        );
-        seen.extend(["integer[]".to_string(), "cidr[]".to_string()]);
-        assert!(unseen_array_labels(&domains, &seen, false, &line).is_empty());
-        assert!(
-            unseen_array_labels(&domains, &std::collections::HashSet::new(), true, &line)
-                .is_empty()
-        );
-    }
-
-    /// A label the catalog was asked about is decided for the session, whether the catalog held it or not, and only a held server-text array is mapped to text.
-    #[test]
-    fn absorbing_an_answer_decides_every_label_asked() {
-        let mut domains = Domains::new();
-        let mut seen = std::collections::HashSet::new();
-        let asked = [
-            "inet[]".to_string(),
-            "gone[]".to_string(),
-            "integer[]".to_string(),
-        ];
-        absorb_arrays(
-            &mut domains,
-            &mut seen,
-            &asked,
-            [
-                (1041, "inet[]".to_string(), "b".to_string()),
-                (1007, "integer[]".to_string(), "b".to_string()),
-            ],
-        );
-        assert_eq!(domains.get("inet[]").map(String::as_str), Some("text"));
-        assert_eq!(domains.get("integer[]"), None);
-        assert_eq!(domains.get("gone[]"), None);
-        let want: std::collections::HashSet<String> = asked.into_iter().collect();
-        assert_eq!(seen, want);
-    }
-
-    /// Only an unqualified label or one qualified by `pg_catalog` is put to the catalog; a label of any other schema, quoted or not, never is.
-    #[test]
-    fn only_a_pg_catalog_label_is_put_to_the_catalog() {
-        for (label, asked) in [
-            ("inet[]", true),
-            ("integer[]", true),
-            ("character varying[]", true),
-            ("\"char\"[]", true),
-            ("\"a.b\"[]", true),
-            ("pg_catalog.inet[]", true),
-            ("secret.mood[]", false),
-            ("public.comp[]", false),
-            ("information_schema.sql_identifier[]", false),
-            ("\"Odd Schema\".t[]", false),
-            ("\"a.b\".t[]", false),
-            ("\"a\"\"b\".t[]", false),
-            ("pg_catalogs.t[]", false),
-        ] {
-            assert_eq!(names_pg_catalog_type(label), asked, "{label}");
-        }
-    }
-
-    fn open_row(taken: bool) -> OpenTypeRow {
-        OpenTypeRow {
-            taken,
-            domain: None,
-            array: None,
-            listed: false,
-            schema_array: false,
-        }
-    }
-
-    /// The open's rows become one map: a domain at its base, a listed or a built-in-schema server-text array at `text`, a mapped array and an unlisted row not at all, and `taken` as the rows carry it.
-    #[test]
-    fn the_open_rows_decide_the_domain_map_and_the_taken_flag() {
-        use postgres::types::Type;
-        let domain = OpenTypeRow {
-            domain: Some(("money_d".to_string(), "numeric".to_string())),
-            ..open_row(true)
-        };
-        let listed = OpenTypeRow {
-            array: Some((900_001, "pair[]".to_string(), "c".to_string())),
-            listed: true,
-            ..open_row(true)
-        };
-        let schema = OpenTypeRow {
-            array: Some((
-                900_002,
-                "information_schema.ids[]".to_string(),
-                "d".to_string(),
-            )),
-            schema_array: true,
-            ..open_row(true)
-        };
-        let mapped = OpenTypeRow {
-            array: Some((
-                Type::INT4_ARRAY.oid(),
-                "integer[]".to_string(),
-                "b".to_string(),
-            )),
-            listed: true,
-            ..open_row(true)
-        };
-        let unlisted = OpenTypeRow {
-            array: Some((900_003, "other[]".to_string(), "c".to_string())),
-            ..open_row(true)
-        };
-        let (map, taken) = open_types([domain, listed, schema, mapped, unlisted]);
-        let mut got: Vec<_> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                ("information_schema.ids[]", "text"),
-                ("money_d", "numeric"),
-                ("pair[]", "text"),
-            ]
-        );
-        assert!(taken);
-        assert!(!open_types([open_row(false)]).1);
-        assert!(open_types([open_row(false)]).0.is_empty());
     }
 
     /// A line whose array type label is in the domain map decodes as text and keeps the server's literal whole.
@@ -3602,8 +3574,8 @@ mod tests {
         PgChangeStream {
             client,
             domains: Domains::new(),
-            arrays_seen: std::collections::HashSet::new(),
-            arrays_complete: false,
+            known_labels: std::collections::HashSet::new(),
+            decided_oids: std::collections::HashSet::new(),
             slot: "s".into(),
             pending: VecDeque::new(),
             spill_dir: None,
@@ -4197,8 +4169,8 @@ mod tests {
         assert_eq!(slot_plugin_on(&mut c, &slot).unwrap(), None);
     }
 
-    /// One scratch database with `setup_sql` applied: the pg_type tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics.
-    fn session_open_pg_type_tuples(tag: &str, setup_sql: &str) -> i64 {
+    /// One scratch database with `setup_statements` applied: the catalog tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics.
+    fn session_open_catalog_tuples(tag: &str, setup_statements: &[String]) -> i64 {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_scan_{tag}_{}", std::process::id());
         let slot = format!("{db}_slot");
@@ -4211,10 +4183,11 @@ mod tests {
         let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
         let mut setup = Client::connect(&conn, NoTls).unwrap();
         setup
-            .batch_execute(&format!(
-                "CREATE TABLE public.t (id INT PRIMARY KEY, v TEXT); {setup_sql}"
-            ))
+            .batch_execute("CREATE TABLE public.t (id INT PRIMARY KEY, v TEXT)")
             .unwrap();
+        for statement in setup_statements {
+            setup.batch_execute(statement).unwrap();
+        }
         drop(setup);
         let mut monitor = Client::connect(&conn, NoTls).unwrap();
         let type_catalog_tuples = |monitor: &mut Client| -> i64 {
@@ -4238,7 +4211,7 @@ mod tests {
                     .unwrap();
                 let now: i64 = monitor
                     .query_one(
-                        "SELECT (seq_tup_read + idx_tup_fetch)::bigint FROM pg_stat_sys_tables WHERE relname = 'pg_type'",
+                        "SELECT COALESCE(sum(seq_tup_read + idx_tup_fetch), 0)::bigint FROM pg_stat_sys_tables WHERE relname IN ('pg_type', 'pg_attribute')",
                         &[],
                     )
                     .unwrap()
@@ -4276,27 +4249,51 @@ mod tests {
         after - before
     }
 
-    /// Live: a session whose captured table holds no array reads no array catalog; the pg_type tuples one open reads stay under the cost of the array scan alone.
+    /// Live: a session whose captured table holds no array reads no array catalog; the catalog tuples one open reads stay under the cost of the array scan alone.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog() {
-        let delta = session_open_pg_type_tuples("plain", "");
-        eprintln!("session open read {delta} pg_type tuples");
+        let delta = session_open_catalog_tuples("plain", &[]);
+        eprintln!("session open read {delta} catalog tuples");
         assert!(
             delta < SESSION_OPEN_TUPLE_CEILING,
-            "one session open read {delta} pg_type tuples, over {SESSION_OPEN_TUPLE_CEILING}: it read the type catalog wholesale"
+            "one session open read {delta} catalog tuples, over {SESSION_OPEN_TUPLE_CEILING}: it read the type catalog wholesale"
         );
     }
 
-    /// Live: a session that must read every array type, because a user type takes a built-in name, still reads the type catalog once, not once per decision.
+    /// Live: a session over a database holding a thousand tables it does not capture reads no more of the type catalog than one over a database holding none.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_a_session_that_reads_every_array_type_reads_the_type_catalog_once() {
-        let delta = session_open_pg_type_tuples("taken", "CREATE DOMAIN public.inet AS text;");
-        eprintln!("session open with a built-in name taken read {delta} pg_type tuples");
+    fn live_a_session_open_does_not_read_the_types_of_uncaptured_tables() {
+        let thousand: Vec<String> = (0..4)
+            .map(|q| {
+                format!(
+                    "DO $$ BEGIN FOR i IN {}..{} LOOP EXECUTE format('CREATE TABLE public.u%s (id int PRIMARY KEY, v text, a int[])', i); END LOOP; END $$",
+                    q * 250 + 1,
+                    (q + 1) * 250
+                )
+            })
+            .collect();
+        let delta = session_open_catalog_tuples("thousand", &thousand);
+        eprintln!("session open over 1000 uncaptured tables read {delta} catalog tuples");
+        assert!(
+            delta < UNCAPTURED_SESSION_OPEN_TUPLE_CEILING,
+            "one session open read {delta} catalog tuples, over {UNCAPTURED_SESSION_OPEN_TUPLE_CEILING}: its cost grows with the tables it does not capture"
+        );
+    }
+
+    /// Live: a session whose database holds a user type bearing a built-in name still reads the type catalog once, not once per decision.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_user_type_bearing_a_built_in_name_does_not_raise_the_cost_of_a_session_open() {
+        let delta = session_open_catalog_tuples(
+            "taken",
+            &["CREATE DOMAIN public.inet AS text".to_string()],
+        );
+        eprintln!("session open with a built-in name taken read {delta} catalog tuples");
         assert!(
             delta < TAKEN_SESSION_OPEN_TUPLE_CEILING,
-            "one session open read {delta} pg_type tuples, over {TAKEN_SESSION_OPEN_TUPLE_CEILING}: it read the type catalog more than once"
+            "one session open read {delta} catalog tuples, over {TAKEN_SESSION_OPEN_TUPLE_CEILING}: it read the type catalog more than once"
         );
     }
 
@@ -4555,7 +4552,8 @@ mod tests {
         let mut c = Client::connect(&conn, NoTls).unwrap();
         c.batch_execute(
             "CREATE TYPE pgd_mood AS ENUM ('a', 'b'); CREATE DOMAIN pgd_nets AS inet[]; \
-             CREATE TABLE public.pgd_arr (id INT PRIMARY KEY, ip inet[], n int[], m pgd_mood[], d pgd_nets, t text[], mac macaddr[], p point[])",
+             CREATE DOMAIN pgd_dom AS int; CREATE DOMAIN \"PgdMix\" AS inet; \
+             CREATE TABLE public.pgd_arr (id INT PRIMARY KEY, ip inet[], n int[], m pgd_mood[], d pgd_nets, t text[], mac macaddr[], p point[], ad pgd_dom[], \"Mx\" \"PgdMix\"[], \"Dm\" \"PgdMix\")",
         )
         .unwrap();
         let mut stream = PgChangeStream::open(
@@ -4573,7 +4571,7 @@ mod tests {
         .unwrap();
         let whole = whole_map(&mut c);
         c.batch_execute(
-            "INSERT INTO pgd_arr VALUES (1, '{10.0.0.1/32,::1}', '{1,2}', '{a,b}', '{192.168.0.0/16}', '{x,\"y z\"}', '{08:00:2b:01:02:03}', '{\"(1,2)\"}'); \
+            "INSERT INTO pgd_arr VALUES (1, '{10.0.0.1/32,::1}', '{1,2}', '{a,b}', '{192.168.0.0/16}', '{x,\"y z\"}', '{08:00:2b:01:02:03}', '{\"(1,2)\"}', '{7,8}', '{10.9.0.1}', '10.9.0.2'); \
              ALTER TABLE pgd_arr ADD COLUMN late cidr[]; \
              INSERT INTO pgd_arr (id, ip, late) VALUES (2, '{10.0.0.2}', '{10.1.0.0/16}')",
         )
@@ -4614,6 +4612,7 @@ mod tests {
         db_set: &str,
         setup: &str,
         after: &str,
+        map_after_the_ddl: bool,
     ) -> (Vec<DecodedImage>, Vec<DecodedImage>) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_sc_{tag}_{}", std::process::id());
@@ -4646,8 +4645,11 @@ mod tests {
         )
         .unwrap();
         let mut oracle = Client::connect(&conn, NoTls).unwrap();
-        let whole = whole_map(&mut oracle);
+        let mut whole = whole_map(&mut oracle);
         c.batch_execute(after).unwrap();
+        if map_after_the_ddl {
+            whole = whole_map(&mut oracle);
+        }
         let mut got = Vec::new();
         while let Some(ev) = stream.next_change() {
             let ev = ev.unwrap();
@@ -4740,10 +4742,10 @@ mod tests {
                 "INSERT INTO t VALUES (1, ARRAY[ROW(1,'x')::comp]); DROP TYPE comp CASCADE; ALTER TABLE t ADD COLUMN v text; INSERT INTO t VALUES (2, 'z')",
             ),
             (
-                "composite_created_after_the_open",
+                "existing_domain_added_as_a_column",
                 "",
-                "CREATE TABLE t (id int primary key, v text);".to_string(),
-                "CREATE TYPE cm AS (a int); ALTER TABLE t ADD COLUMN m cm[]; INSERT INTO t VALUES (1, 'x', ARRAY[ROW(1)::cm])",
+                "CREATE DOMAIN dint AS int; CREATE DOMAIN dnets AS inet[]; CREATE TABLE t (id int primary key, v text);".to_string(),
+                "ALTER TABLE t ADD COLUMN d dint, ADD COLUMN n dnets; INSERT INTO t VALUES (1, 'x', 7, '{10.0.0.1/32}')",
             ),
             (
                 "enum_created_after_the_open",
@@ -4778,7 +4780,7 @@ mod tests {
         ];
         let mut diverged = Vec::new();
         for (tag, db_set, setup, after) in &scenarios {
-            let (got, want) = scenario_matches_the_open_map(tag, db_set, setup, after);
+            let (got, want) = scenario_matches_the_open_map(tag, db_set, setup, after, false);
             if got.is_empty() || got != want {
                 diverged.push(format!("{tag}:\n  stream {got:?}\n  main   {want:?}"));
             }
@@ -4789,6 +4791,22 @@ mod tests {
             "scenarios of {} decode differently from the open-time whole map",
             scenarios.len()
         );
+    }
+
+    /// Live: a composite type created after the open and used by a column added to a captured table decodes as the catalog holds it: the server's text, as batch delivers it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it() {
+        let (got, want) = scenario_matches_the_open_map(
+            "created_after_open",
+            "",
+            "CREATE TABLE t (id int primary key, v text);",
+            "CREATE TYPE cm AS (a int); ALTER TABLE t ADD COLUMN m cm[]; INSERT INTO t VALUES (1, 'x', ARRAY[ROW(1)::cm])",
+            true,
+        );
+        assert_eq!(got, want);
+        let literal = RivetValue::Bytes(b"{(1)}".to_vec());
+        assert_eq!(got[0].1.as_ref().and_then(|a| a.last()), Some(&literal));
     }
 
     /// Live: a session that opens and then reads 300 rows carrying the label of a composite type renamed after the open commits a handful of transactions, counted once every backend of the database has exited and flushed its statistics.
@@ -4983,25 +5001,28 @@ mod tests {
 
     type DecodedImage = (Option<std::sync::Arc<[String]>>, Option<Vec<RivetValue>>);
 
-    /// The whole-catalog map as the session open of a server as it is now builds it.
+    /// The whole-catalog map: every domain and every array type of the server as it is now.
     fn whole_map(c: &mut Client) -> Domains {
-        domain_map(
-            c.query(
-                "SELECT format_type(oid, NULL), format_type(typbasetype, NULL) FROM pg_type WHERE typtype = 'd'",
+        let mut k = TypeKnowledge::default();
+        let rows: Vec<ReachedType> = c
+            .query(
+                "SELECT format_type(t.oid, NULL), CASE WHEN t.typtype = 'd' THEN format_type(t.typbasetype, NULL) END, t.oid, \
+                        CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN e.typtype::text END \
+                   FROM pg_type t LEFT JOIN pg_type e ON e.oid = t.typelem \
+                  WHERE t.typtype = 'd' OR (t.typcategory = 'A' AND t.typelem <> 0)",
                 &[],
             )
             .unwrap()
             .iter()
-            .map(|r| (r.get(0), r.get(1))),
-            c.query(
-                "SELECT a.oid, format_type(a.oid, NULL), e.typtype::text FROM pg_type a \
-                 JOIN pg_type e ON e.oid = a.typelem WHERE a.typcategory = 'A' AND a.typelem <> 0",
-                &[],
-            )
-            .unwrap()
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2))),
-        )
+            .map(|r| ReachedType {
+                label: r.get(0),
+                base: r.get(1),
+                oid: r.get(2),
+                elem_typtype: r.get(3),
+            })
+            .collect();
+        absorb_types(&mut k.domains, &mut k.known, &mut k.decided, rows);
+        k.domains
     }
 
     /// Every change the slot holds, decoded by `whole`, cut to `tables`.
@@ -5040,7 +5061,7 @@ mod tests {
              CREATE DOMAIN pgo_label_v AS varchar(10)",
         )
         .unwrap();
-        let (domains, _) = load_domains(&mut c).unwrap();
+        let domains = whole_map(&mut c);
         let labels = crate::source::postgres::type_labels::TypeLabels::load(&mut c).unwrap();
         let rows = c
             .query(

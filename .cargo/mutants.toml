@@ -545,7 +545,19 @@ exclude_re = [
     # 2026-11-17 text_rows runs a catalog query on a live Client; witness: live_pg_catalog_rows_are_the_servers_text_cells.
     "replace <impl CatalogRows for Client>::text_rows -> Result<Vec<Vec<Option<String>>>> with Ok\\(vec!\\[",
     # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
-    "replace load_domains -> Result<\\(Domains, bool\\)> with ",
+    "replace load_domains -> Result<TypeKnowledge> with ",
+    # 2026-12-05 learn_types re-reads the captured columns' types on a live Client; witness: live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it, RED under the Ok(()) stub; its decisions are graded offline (unmet_labels, settle_types).
+    "replace PgChangeStream::learn_types -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-05 read_reached_types runs the narrowed catalog statement on a live Client; witness: live_a_session_open_does_not_read_the_types_of_uncaptured_tables and live_arrays_met_after_open_decode_as_the_whole_catalog_map_does, RED under the Ok(vec![]) stub.
+    "replace read_reached_types -> Result<Vec<ReachedType>> with ",
+    # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
+    "replace search_path_schema -> Result<Option<String>> with ",
+    "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace PgChangeStream::advance_slot -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
+    # 2026-12-05 publication::observe reads pg_publication on a live Client; witness: lib cell live_a_publication_is_created_verified_and_a_drift_is_repaired_by_the_message, CAUGHT under the Ok(None) stub.
+    "^src/source/postgres/publication\\.rs:\\d+:\\d+: replace observe -> Result<Option<ObservedPublication>> with .*$",
     # 2026-10-31 #728: `note_statement` only sets `in_transaction` and `grants_pending`, both live-only; the live_cdc_column_grants:: cells kill its stub.
     "replace MysqlChangeStream::note_statement with \\(\\)",
     # 2026-11-18 readable_columns: live catalog read; witness live_cdc_column_grants::a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql (RED in the 2026-11-15 stub run).

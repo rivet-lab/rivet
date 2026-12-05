@@ -6757,30 +6757,13 @@ seeds:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
   - name: pg-cdc-session-reads-whole-type-catalog
-    class: "the PostgreSQL CDC reader reads every array type of pg_type, built-in ones included, when a session opens, whatever the captured tables hold, so each reader session costs about 400 more source tuples than the tables it reads need"
-    history: "found 2026-11-24 by the Nightly Gate perf probe (postgres/cdc pg_tup_returned 6905 over its 5077 baseline, first red b04f2301, since #1145); re-cut 2026-12-04 when the open folded its three catalog reads into one: the ceiling is 1000 tuples, a plain open reads 825"
+    class: "the PostgreSQL CDC reader reads the types of every relation of the database, or every domain and array type of pg_type, when a session opens, whatever the captured tables hold, so each reader session costs more source tuples the more tables and types the database holds"
+    history: "found 2026-11-24 by the Nightly Gate perf probe (postgres/cdc pg_tup_returned 6905 over its 5077 baseline, first red b04f2301, since #1145); RED on main 2026-12-05: one open over a database of 1000 further tables read 10163 to 11487 pg_type and pg_attribute tuples on PG14/16/18, 330 to 363 on the branch whatever the table count"
     scope: source
     switch: pg-cdc-session-reads-whole-type-catalog
     engines:
       postgres:
-        cells: ["lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog"]
-      mysql:
-        na: "the MySQL reader asks information_schema.TABLES for each configured table by name at open and holds no whole-catalog read"
-      mssql:
-        na: "the SQL Server reader joins sys.tables and sys.columns on the one capture instance it reads, never the whole catalog"
-      mongo:
-        na: "a MongoDB change stream reads no type catalog"
-      oracle:
-        na: "the Oracle reader reads all_tab_cols for the one owner and table it mines, never the whole catalog"
-
-  - name: pg-cdc-open-reads-type-catalog-per-decision
-    class: "the PostgreSQL CDC reader puts one catalog statement to the server for each decision a session open makes (domains, the array types, whether a user type takes a built-in name), so every reader session scans pg_type again for each of them, twice per run since the anchor opens a session of its own"
-    history: "found 2026-12-04 by the release gate (postgres/cdc-20-tables pg_tup_returned 12432 over v0.33.0's 9364, since #1145, which split the one domain read of v0.33.0 into three); RED on main: one open with a built-in name taken read 2529 pg_type tuples over the 1500 ceiling, 1215 on the fold"
-    scope: source
-    switch: pg-cdc-open-reads-type-catalog-per-decision
-    engines:
-      postgres:
-        cells: ["lib:live_a_session_that_reads_every_array_type_reads_the_type_catalog_once", "lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog"]
+        cells: ["lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog", "lib:live_a_session_open_does_not_read_the_types_of_uncaptured_tables"]
       mysql:
         na: "the MySQL reader asks information_schema.TABLES for each configured table by name at open and holds no whole-catalog read"
       mssql:
@@ -6808,7 +6791,7 @@ seeds:
         na: "Oracle resolves a type name by schema and owns no search path a user type takes first"
 
   - name: pg-cdc-array-map-decided-at-read-time
-    class: "the PostgreSQL CDC reader decides which array types deliver as the server's text when it reads a row, not when the session opens, so a type renamed, moved to another schema or dropped between the open and the read, or a search_path with one name in two schemas, is delivered as a list where the open-time map delivers the server's text"
+    class: "the PostgreSQL CDC reader decides again at read time a type it decided at the session open, so a type renamed, moved to another schema or dropped between the open and the read is delivered as the label it now prints, as a list, where the open-time map delivers its text"
     history: "found 2026-11-25 by rivet-verifier on #1214 head a719fc94: after ALTER TYPE comp RENAME the stream delivered A[B((1,x))] where main delivered B({\"(1,x)\"}); same for RENAME SCHEMA, SET SCHEMA, a table row type rename and an enum and a composite of one name under a search_path"
     scope: source
     switch: pg-cdc-array-map-decided-at-read-time
@@ -6824,65 +6807,14 @@ seeds:
       oracle:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
-  - name: pg-cdc-builtin-name-taken-not-read-at-open
-    class: "the PostgreSQL CDC reader leaves the built-in array types unread at the session open even when a user type bears a built-in name, so a built-in array label printed schema-qualified is delivered as a list where the whole-catalog map delivers the server's text"
-    history: "found 2026-11-25 while probing #1214 after a719fc94: with search_path public, pg_catalog and a public.inet type, an inet[] column arrives as pg_catalog.inet[]"
-    scope: source
-    switch: pg-cdc-builtin-name-taken-not-read-at-open
-    engines:
-      postgres:
-        cells: ["lib:live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does"]
-      mysql:
-        na: "MySQL has no array column type, so no array label is resolved"
-      mssql:
-        na: "SQL Server has no array column type, so no array label is resolved"
-      mongo:
-        na: "a MongoDB change stream carries no column types to resolve"
-      oracle:
-        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
-
-  - name: pg-cdc-built-in-schema-arrays-not-read-at-open
-    class: "the PostgreSQL CDC reader leaves the array types of a built-in schema other than pg_catalog unread at the session open, so an information_schema domain array is delivered as a list where the whole-catalog map delivers the server's text"
-    history: "found 2026-11-25 by rivet-verifier on #1214 head e2f742b7: with search_path public, information_schema, a cardinal_number[] column arrives as a list on the head and as text on main"
-    scope: source
-    switch: pg-cdc-built-in-schema-arrays-not-read-at-open
-    engines:
-      postgres:
-        cells: ["lib:live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does"]
-      mysql:
-        na: "MySQL has no array column type, so no array label is resolved"
-      mssql:
-        na: "SQL Server has no array column type, so no array label is resolved"
-      mongo:
-        na: "a MongoDB change stream carries no column types to resolve"
-      oracle:
-        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
-
-  - name: pg-cdc-user-schema-label-asked-of-catalog
-    class: "the PostgreSQL CDC reader puts the array label of a schema other than pg_catalog to the catalog by to_regtype, which raises permission denied for a schema the CDC role cannot use, so a change of a table outside the export stops the run"
-    history: "found 2026-11-25 by rivet-verifier on #1214 head 27141343: a REPLICATION role with no USAGE on schema secret, a secret.mood[] column changed and then a captured public table changed, stopped on permission denied for schema secret where main delivered both rows"
-    scope: source
-    switch: pg-cdc-user-schema-label-asked-of-catalog
-    engines:
-      postgres:
-        cells: ["lib:live_a_role_without_usage_on_a_schema_reads_past_its_array_labels"]
-      mysql:
-        na: "MySQL has no array column type, so no array label is resolved"
-      mssql:
-        na: "SQL Server has no array column type, so no array label is resolved"
-      mongo:
-        na: "a MongoDB change stream carries no column types to resolve"
-      oracle:
-        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
-
   - name: pg-cdc-unheld-array-label-asked-per-row
-    class: "the PostgreSQL CDC reader asks the catalog again for an array label it has been told the catalog does not hold, so each row carrying a renamed or dropped type costs a catalog query and its transactions"
+    class: "the PostgreSQL CDC reader reads the captured columns' types again for a type label it has already asked about, so each row carrying a renamed or dropped type costs a catalog read and its transactions"
     history: "found 2026-11-25 by rivet-verifier on #1214 head a719fc94: 20000 rows of a renamed composite array read in 18.6 s and 40025 transactions against 0.26 s and 25 on main"
     scope: source
     switch: pg-cdc-unheld-array-label-asked-per-row
     engines:
       postgres:
-        cells: ["lib:live_a_label_the_catalog_does_not_hold_is_asked_once_per_session", "lib:absorbing_an_answer_decides_every_label_asked"]
+        cells: ["lib:live_a_label_the_catalog_does_not_hold_is_asked_once_per_session", "lib:absorbing_reached_types_decides_every_label_and_oid"]
       mysql:
         na: "MySQL has no array column type, so no array label is resolved"
       mssql:
@@ -6891,6 +6823,40 @@ seeds:
         na: "a MongoDB change stream carries no column types to resolve"
       oracle:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-new-column-type-not-read-after-open
+    class: "the PostgreSQL CDC reader never reads a captured table's column types again after the session open, so a domain or an array type that a column added after the open uses is delivered as the generic text where the type's own decode (the domain's base type, the server's text of an array) is the value"
+    history: "found 2026-12-05 while narrowing the session open to the captured tables' column types (#1379): the open no longer lists every domain, so a column added to a captured table after the open needs its type read when its label first appears"
+    scope: source
+    switch: pg-cdc-new-column-type-not-read-after-open
+    engines:
+      postgres:
+        cells: ["lib:live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does", "lib:live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it"]
+      mysql:
+        na: "MySQL has no domain or array column type, so no label is resolved"
+      mssql:
+        na: "SQL Server has no domain or array column type, so no label is resolved"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-batch-catalog-casts-unqualified
+    class: "a PostgreSQL batch catalog statement casts to a built-in type by its bare name, so a user type or domain of that name (text, regclass, int2) first on the search path takes the cast and the export fails with a type error or silently loses the primary key"
+    history: "found 2026-12-05 while fixing #1379: with search_path public, pg_catalog and a public.text, public.regclass or public.int2 type, the batch export of a table failed on text and regclass and read no primary key on int2 on main"
+    scope: source
+    switch: pg-batch-catalog-casts-unqualified
+    engines:
+      postgres:
+        cells: ["live:a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged"]
+      mysql:
+        na: "MySQL has no user types and no search path a cast name resolves through"
+      mssql:
+        na: "SQL Server resolves a type name by schema and owns no search path a user type takes first"
+      mongo:
+        na: "a MongoDB export issues no SQL cast"
+      oracle:
+        na: "Oracle resolves a type name by schema and owns no search path a user type takes first"
 
   - name: oracle-cdc-number-infinity-uncoded
     class: "an Oracle CDC run that reads NUMBER infinity (LogMiner `~`) stops as an unreadable cell under RIVET_SOURCE_CDC_CELL_UNSUPPORTED where batch refuses the same value as RIVET_SOURCE_VALUE_UNREPRESENTABLE"

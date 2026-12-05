@@ -473,3 +473,11 @@ scenarios:
     mssql:    { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
     mongo:    { test: mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds }
     oracle:   { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
+
+  - id: cdc_session_open_catalog_cost
+    what: "a CDC session open reads the catalog rows of the captured tables' column types only, so the source tuples it returns do not grow with the other tables of the database, and a user type named like a built-in type first on the search path leaves the open and a batch export unchanged"
+    postgres: { test: live_a_session_open_does_not_read_the_types_of_uncaptured_tables, note: "a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged beside it for the batch statements" }
+    mysql:    { na: "MySQL reads no type catalog at the session open and has no user type or search path a cast name resolves through" }
+    mssql:    { na: "SQL Server reads no type catalog at the session open and has no search path a user type takes first" }
+    mongo:    { na: "MongoDB has no type catalog: a change stream event carries its own BSON types" }
+    oracle:   { na: "Oracle reads no type catalog at the session open and resolves a type name by schema, not by a search path" }

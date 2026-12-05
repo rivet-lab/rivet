@@ -383,15 +383,18 @@ fn introspect_pg_on(
     };
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
-    let pk_rows = client.query(
-        "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
+    const PK_SQL: &str = "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
          JOIN pg_type t ON t.oid = a.atttypid \
          WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
-           AND i.indisprimary",
-        &[&schema, &table],
-    )?;
+           AND i.indisprimary";
+    let pk_sql = seeded!(
+        "pg-batch-catalog-casts-unqualified",
+        PK_SQL.replace("::pg_catalog.", "::"),
+        PK_SQL.to_string()
+    );
+    let pk_rows = client.query(&pk_sql, &[&schema, &table])?;
     let single_int_pk = if pk_rows.len() == 1 {
         let col: String = pk_rows[0].get(0);
         let pg_type: String = pk_rows[0].get(1);
