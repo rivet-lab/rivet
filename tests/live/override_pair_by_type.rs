@@ -946,6 +946,22 @@ fn an_enum_declared_json_is_judged_by_the_probe_mysql() {
     assert!(said.contains("not JSON"), "{said}");
 }
 
+/// A MySQL VARBINARY declared `string` whose first row in key order is not UTF-8 is refused by `check` with the code and exit of the run, which judges the same value.
+#[test]
+#[ignore = "live: mysql"]
+fn a_varbinary_declared_string_is_judged_by_the_probe_mysql() {
+    require_alive(LiveService::Mysql);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = mysql_fx("VARBINARY(16)", &[(2, "0x41"), (1, "0xC0")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: string}}"));
+    let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
+    assert!(said.contains("not valid UTF-8"), "{said}");
+}
+
 /// A text column whose first value as written is good and whose first value in order is no integer is refused by `check` as by the run, every time.
 #[test]
 #[ignore = "live: mysql"]

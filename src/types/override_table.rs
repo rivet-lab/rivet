@@ -355,14 +355,15 @@ pub(crate) fn is_unsized_integer(native: &str) -> bool {
     native.eq_ignore_ascii_case("intn")
 }
 
-/// Whether a pair the table admits still reads the value: any column declared `json` (a PostgreSQL `json` column too, which holds text the sink refuses), a text or binary column parsed to another kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
+/// Whether a pair the table admits still reads the value: any column declared `json` (a PostgreSQL `json` column too, which holds text the sink refuses), a text column parsed to another kind, a binary column under any other kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
 pub(crate) fn reads_values(engine: Engine, native: &str, src: &RivetType, tgt: &RivetType) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
     t == Json && engine == Engine::Postgres && native.eq_ignore_ascii_case("json")
         || src != tgt
             && (t == Json && s != Json
                 || match s {
-                    Text | Binary => t != Text,
+                    Text => t != Text,
+                    Binary => t != Binary,
                     I64 => is_unsized_integer(native) && t != Text,
                     Dec => matches!(t, F32 | F64) || is_unsized_decimal(native) && t != Text,
                     Naive | Utc => matches!(t, NaiveNs | UtcNs),
@@ -2525,6 +2526,37 @@ mod tests {
             "datetime2",
             &micros(),
             &nanos()
+        ));
+    }
+
+    /// A MySQL byte string or an Oracle RAW declared text still reads the value, since the run refuses a MySQL cell that is not UTF-8; one declared binary does not.
+    #[test]
+    fn reads_values_reads_a_binary_column_under_text() {
+        for tgt in [RivetType::Text, RivetType::String] {
+            assert!(reads_values(
+                Engine::Mysql,
+                "varbinary",
+                &RivetType::Binary,
+                &tgt
+            ));
+            assert!(reads_values(
+                Engine::Mysql,
+                "blob",
+                &RivetType::Binary,
+                &tgt
+            ));
+            assert!(reads_values(
+                Engine::Oracle,
+                "RAW",
+                &RivetType::Binary,
+                &tgt
+            ));
+        }
+        assert!(!reads_values(
+            Engine::Mysql,
+            "varbinary",
+            &RivetType::Binary,
+            &RivetType::Binary
         ));
     }
 

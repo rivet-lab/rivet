@@ -170,7 +170,7 @@ report says `lossy` with the cause and the remedy, the default policy runs, and 
 (`RIVET_TYPE_UNSAFE_MAPPING`). The verdict follows the column the query returns:
 an alias keeps it, a `CAST` to a coarser type or a column that is not finer is
 `exact`. When the source cannot say whether the column is finer (the query cannot be described), the column is graded `lossy` with that cause. To keep the digits, drop the override on SQL Server, or declare
-`timestamp_ns` on an Oracle `TIMESTAMP(7..9)` and `timestamp_tz_ns` on an Oracle `TIMESTAMP(7..9) WITH TIME ZONE`. SQL Server refuses `timestamp_tz_ns` over `datetimeoffset(7)` on batch (`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`). A `date` declared over such a column is refused by code, on `check` and on `run`, with the same `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`: a time column keeps its time type or is read as text.
+`timestamp_ns` on an Oracle `TIMESTAMP(7..9)` and `timestamp_tz_ns` on an Oracle `TIMESTAMP(7..9) WITH TIME ZONE`. SQL Server refuses `timestamp_tz_ns` over `datetimeoffset(7)` on every leg, batch, the CDC baseline and the stream alike (`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`, exit 1). A `date` declared over such a column is refused by code, on `check` and on `run`, with the same `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`: a time column keeps its time type or is read as text.
 
 An override the source reader cannot build is refused by code, not run:
 `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) names the column, the declared
@@ -208,14 +208,16 @@ form. **Text that does not parse emits `NULL`, never silent garbage.** Same
 convention as `decimal` overrides whose values do not parse cleanly. A value
 the declared type cannot read at all is a different case and is never `NULL`:
 
-- **MySQL integer under `float4`/`float8`** is decided by the column's type: it is
-  delivered when every value of the type fits the float exactly (up to 2^24 for
-  `float4`, 2^53 for `float8`): `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT` and
-  `INT UNSIGNED` under `float8`; `TINYINT`, `SMALLINT`, `SMALLINT UNSIGNED`,
-  `MEDIUMINT` and `MEDIUMINT UNSIGNED` under `float4`. Any other pair is refused
-  before any row with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1), whatever the
-  rows hold (`BIGINT` under `float8` even when it holds `1`, `INT` under `float4`);
-  the remedy is `decimal(20,0)`, or removing the override.
+- **MySQL integer under `float4`/`float8`** is decided by the column's type, signed
+  or `UNSIGNED`: it is delivered when the type's whole range fits the float
+  exactly, up to 2^24 for `float4` and 2^53 for `float8`, and refused otherwise,
+  before any row, with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1), whatever
+  the rows hold. So every `TINYINT`, `SMALLINT`, `MEDIUMINT` and `INT`, signed or
+  unsigned, is delivered under `float8`, and every `TINYINT`, `SMALLINT` and
+  `MEDIUMINT` under `float4`; `BIGINT` and `BIGINT UNSIGNED` are refused under
+  `float8` (even when the column holds `1`), and `INT`, `INT UNSIGNED`, `BIGINT`
+  and `BIGINT UNSIGNED` under `float4`. The remedy is `decimal(20,0)`, or
+  removing the override.
 - **A decimal under `float8`** (MySQL `DECIMAL`, SQL Server `money`, Oracle `NUMBER`,
   batch and CDC): a whole-number column (MySQL `DECIMAL(p,0)`, Oracle `NUMBER(p,0)`,
   `INTEGER` included) is decided by its type, delivered for p up to 15 and refused
@@ -241,9 +243,11 @@ the declared type cannot read at all is a different case and is never `NULL`:
   `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any write, on a batch
   export and on a CDC export alike; the remedy is `text`, `binary` or removing the
   override.
-- **PostgreSQL** refuses the same mismatch at `check` with
-  `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`; **SQL Server** and **Oracle** stop
-  on the run (the table of outcomes per engine is pinned by
+- **PostgreSQL**, **SQL Server** and **Oracle** refuse the same mismatch (a SQL
+  Server `int` under `float8`, a `float` under `int8`, an Oracle `VARCHAR2` under
+  `int4`, an Oracle `NUMBER` under `decimal(40,2)`) with
+  `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) at `check` and at the run alike,
+  before any row (the table of outcomes per engine is pinned by
   `a_declared_override_delivers_the_source_or_refuses_by_code_*`).
 
 `rivet init` does **not** apply heuristics ("column is 36 chars wide and
