@@ -2134,10 +2134,20 @@ exports:
     destination:
       type: local
       path: /tmp/x
+  - name: later
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    columns:
+      a: "string"
+    destination:
+      type: local
+      path: /tmp/x
 "#,
         )
         .unwrap();
-        let [overridden, plain] = [&config.exports[0], &config.exports[1]];
+        let [overridden, plain, later] =
+            [&config.exports[0], &config.exports[1], &config.exports[2]];
         let dir = std::path::Path::new(".");
         let run = |exports: &[&ExportConfig], planned: &[&str]| {
             let strategies: super::PlannedStrategies = planned
@@ -2158,6 +2168,11 @@ exports:
         assert!(
             run(&[plain], &[]).is_ok(),
             "an export with no override reads nothing"
+        );
+        let behind_an_admitted_one = run(&[overridden, later], &["overridden"]).unwrap_err();
+        assert!(
+            format!("{behind_an_admitted_one:#}").contains("127.0.0.1"),
+            "an export behind an admitted one is probed on its own: {behind_an_admitted_one:#}"
         );
     }
 
