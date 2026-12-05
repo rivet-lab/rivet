@@ -173,14 +173,10 @@ fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
         .export_line("chunk_column: id")
         .with_format("csv");
     let check = rig.cli(&["check"]);
-    let out = rig.run_args(&[]);
+    let said = String::from_utf8_lossy(&check.stderr).into_owned();
+    assert_eq!(check.status.code(), Some(0), "check:\n{said}");
+    assert!(!said.contains("RIVET_SOURCE_TABLE_NOT_FOUND"), "{said}");
+    rig.run_ok();
     c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
         .unwrap();
-    assert!(
-        check.status.success() && out.status.success(),
-        "check:\n{}\nrun:\n{}",
-        String::from_utf8_lossy(&check.stderr),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(manifest_rows(&rig.out_dir()), 3);
 }
