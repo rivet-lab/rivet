@@ -121,7 +121,7 @@ seams:
     exceptions: []
   - id: destination-write-code
     owner: src/destination/mod.rs::create_destination
-    reads: "the prefix destination a run writes through, whose failed write carries RIVET_DEST_MANIFEST_NOT_WRITTEN when the backend gave it no code"
+    reads: "the prefix destination a run writes through, whose failed write carries RIVET_DEST_MANIFEST_NOT_WRITTEN when the backend gave it no code; the doctor probe (create_destination_for_probe, same file) is built bare and keeps its own verdict"
     bypass:
       - "LocalDestination :: new ("
       - "S3Destination :: new ("

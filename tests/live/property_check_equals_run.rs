@@ -42,10 +42,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_CODES,
     ),
     (
-        "check-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=-]",
-        R_CODES,
-    ),
-    (
         "check-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_CODES,
     ),
@@ -70,10 +66,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_STRICT,
     ),
     (
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=-]",
-        R_CODES,
-    ),
-    (
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
         R_CODES,
     ),
@@ -89,7 +81,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_CODES,
     ),
-    ("doctor-run pre[exit=0 code=-] run[exit=1 code=-]", R_DOCTOR),
     (
         "doctor-run pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_COLLECTION_NOT_FOUND]",
         R_DOCTOR,
@@ -117,10 +108,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     (
         "plan-apply pre[exit=0 code=-] run[exit=1 code=RIVET_SOURCE_QUERY_FAILED]",
         R_PLAN,
-    ),
-    (
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=-]",
-        R_WRAP,
     ),
     (
         "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
