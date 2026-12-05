@@ -232,7 +232,6 @@ pub fn run_apply_command(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
     let config = admitted_config(&artifact, &state, plan_dir, &plan)?;
-    check_sealed_plan_prefix(config.as_ref(), &artifact.export_name, &plan, &state)?;
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,
@@ -282,27 +281,39 @@ fn check_sealed_plan_prefix(
     plan: &ResolvedRunPlan,
     state: &StateStore,
 ) -> Result<()> {
-    match config.and_then(|cfg| {
-        cfg.exports
-            .iter()
-            .find(|e| e.name == export_name)
-            .map(|e| (cfg, e))
-    }) {
+    let declared = |cfg| {
+        crate::config::declared_exports(cfg, Some(export_name))
+            .ok()?
+            .pop()
+    };
+    match config.and_then(|cfg| declared(cfg).map(|e| (cfg, e))) {
         Some((cfg, export)) => {
-            super::finalize::check_prefix_before_a_run(cfg, plan, export, state, (false, false))
+            super::finalize::check_prefix_before_a_run(cfg, plan, &export, state, (false, false))
         }
         None => {
             log::warn!(
-                "plan '{export_name}': its config could not be read, so the parts of its last \
-                 delivery were not checked before this run; `rivet run -c <config>` checks them"
+                "plan '{export_name}': its config could not be read or does not declare it, so the \
+                 parts of its last delivery were not checked before this run; `rivet run -c <config>` checks them"
             );
             Ok(())
         }
     }
 }
 
-/// The plan's config, once the units recorded for its export still match what the source delivers.
+/// The sealed plan's config as `read_admitted_config` admits it, after the check of the export's last delivery a plain run makes.
 fn admitted_config(
+    artifact: &PlanArtifact,
+    state: &StateStore,
+    plan_dir: &Path,
+    plan: &ResolvedRunPlan,
+) -> Result<Option<crate::config::Config>> {
+    let config = read_admitted_config(artifact, state, plan_dir, plan)?;
+    check_sealed_plan_prefix(config.as_ref(), &artifact.export_name, plan, state)?;
+    Ok(config)
+}
+
+/// The plan's config, once the units recorded for its export still match what the source delivers.
+fn read_admitted_config(
     artifact: &PlanArtifact,
     state: &StateStore,
     plan_dir: &Path,

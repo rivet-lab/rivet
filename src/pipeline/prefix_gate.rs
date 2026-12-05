@@ -145,9 +145,6 @@ pub(crate) struct LastDelivery {
     pub denied: bool,
 }
 
-/// How many delivering runs are looked past when each held its cursor.
-const HELD_RUNS_LOOKED_PAST: usize = 8;
-
 /// Check the parts of `export`'s last delivering run (the state's newest `success` run that logged a part and moved the stored `cursor` to its own high) with one HEAD per part and no listing; `None` when there is no such run or the destination keeps no objects. A run whose high is past the stored cursor held it (`--validate` failed), so its rows are read again and the run before it is the one checked.
 pub(crate) fn last_delivery_verdict(
     config: &Config,
@@ -158,7 +155,7 @@ pub(crate) fn last_delivery_verdict(
 ) -> Result<Option<LastDelivery>> {
     let uri = super::finalize::destination_uri_for_manifest(dest_config);
     let runs = state.delivering_runs(&export.name, &uri)?;
-    for run_id in runs.into_iter().take(HELD_RUNS_LOOKED_PAST) {
+    for run_id in runs {
         let Some(last) = delivery_of(config, dest_config, export, state, run_id)? else {
             return Ok(None);
         };

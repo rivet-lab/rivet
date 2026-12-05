@@ -6572,7 +6572,7 @@ fn rewind_beside_an_interrupted_run(rig: Rig, grow: impl FnOnce()) {
 }
 
 fn rewind_interrupted_sql(engine: SqlEngine) {
-    let (table, _guard) = range_table(engine, "oc_pinter", ROWS);
+    let (table, _guard) = range_table(engine, "oc_pabandon", ROWS);
     let rig = cursor_rigs(engine, &table).into_iter().nth(1).unwrap();
     rewind_beside_an_interrupted_run(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 30));
 }
