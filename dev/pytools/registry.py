@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import socket
 from pathlib import Path
 
 import yaml
@@ -81,6 +82,19 @@ def orphaned(name: str) -> bool:
     return False
 
 
+def host_tag_of(host: bytes) -> str:
+    """The 8-hex FNV-1a tag of a hostname, the value tests/common's `host_tag_of` computes."""
+    h = 0x811C9DC5
+    for b in host:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return f"{h:08x}"
+
+
+def orphaned_here(name: str) -> bool:
+    """Is `name` a `<prefix>_h<tag>_<pid>_<n>` object of THIS machine whose creating process is gone?"""
+    return re.search(rf"_h{host_tag_of(socket.gethostname().encode())}_[0-9]+_[0-9]+$", name) is not None and orphaned(name)
+
+
 def _self_test() -> None:
     assert source("postgres")["container"] == "rivet-postgres-1"
     assert bq_tmp("gate").startswith("rivet_tmp_")
@@ -90,6 +104,12 @@ def _self_test() -> None:
     assert not orphaned(f"t_{os.getpid()}_3"), "a live process's object is spared"
     dead = 2**22 + 12345
     assert orphaned(f"t_{dead}_1"), "a dead pid's object is swept"
+    assert host_tag_of(b"rivet-host") == "a715c858", "the host tag is the FNV-1a tests/common computes"
+    here = host_tag_of(socket.gethostname().encode())
+    assert orphaned_here(f"hints_xe_h{here}_{dead}_1"), "this machine's dead pid is swept"
+    assert not orphaned_here(f"hints_xe_h{here}_{os.getpid()}_1"), "this machine's live pid is spared"
+    assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_1"), "another machine's pid is not judged here"
+    assert not orphaned_here(f"hints_xe_{dead}_1"), "an untagged name has no machine to judge it"
     print("registry self-test ok")
 
 
