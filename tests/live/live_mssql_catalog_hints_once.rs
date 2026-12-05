@@ -18,6 +18,13 @@ const HINT_PATTERNS: [&str; 3] = [
 /// The hint statements of each pattern a request adds beyond a whole read: the chunk planner reads one `datetime2` scale.
 const PLAN_READS: [i64; 3] = [0, 1, 0];
 
+/// What the server received over one export: each hint pattern's statements and every catalog read, whatever its wording.
+#[derive(Clone, Copy)]
+struct Reads {
+    hints: [i64; 3],
+    catalog: i64,
+}
+
 /// A table with a decimal, a datetime2(7), a time(7) and a datetimeoffset(7) column, seeded with `ROWS` rows.
 fn seed_typed_table() -> MssqlTable {
     let name = format!("dbo.{}", unique_name("hints_once"));
@@ -63,7 +70,7 @@ impl StatementLog {
     /// Start a session that keeps the statements and batches naming `table`.
     fn start(table: &str) -> Self {
         let log = Self {
-            session: unique_name("hints_xe"),
+            session: host_unique_name("hints_xe"),
             bare: table.trim_start_matches("dbo.").to_string(),
         };
         let (session, named) = (&log.session, log.named());
@@ -111,6 +118,21 @@ impl StatementLog {
         )
     }
 
+    /// How many recorded requests read `sys.columns`, `sys.types` or `TYPE_NAME`, whatever their wording.
+    fn catalog_events(&self) -> i64 {
+        mssql_query_i64_on(
+            PORT,
+            &format!(
+                "SELECT CAST(COUNT(*) AS BIGINT) FROM (SELECT CAST(t.target_data AS XML) AS x {}) d \
+                 CROSS APPLY d.x.nodes('/RingBufferTarget/event') n(e) \
+                 WHERE CAST(n.e.query('.') AS NVARCHAR(MAX)) COLLATE Latin1_General_CI_AS LIKE N'%sys.columns%' \
+                    OR CAST(n.e.query('.') AS NVARCHAR(MAX)) COLLATE Latin1_General_CI_AS LIKE N'%sys.types%' \
+                    OR CAST(n.e.query('.') AS NVARCHAR(MAX)) COLLATE Latin1_General_CI_AS LIKE N'%TYPE_NAME%'",
+                self.buffer()
+            ),
+        )
+    }
+
     /// 1 when the ring buffer reports no truncation and no dropped event, 0 when it lost any.
     fn intact(&self) -> i64 {
         mssql_query_i64_on(
@@ -123,8 +145,8 @@ impl StatementLog {
         )
     }
 
-    /// The statements of each catalog-hint pattern the server ran over the table, read once the session holds a marker sent after them.
-    fn hint_statements(&self) -> [i64; 3] {
+    /// The reads of the table's catalog the server ran, read once the session holds a marker sent after them.
+    fn reads(&self) -> Reads {
         mssql_exec_on(
             PORT,
             &format!("SELECT 1 /* o.name = N'{}' {MARKER} */", self.bare),
@@ -144,7 +166,10 @@ impl StatementLog {
             "the event session {} lost events: its ring buffer reports truncation or dropped events",
             self.session
         );
-        HINT_PATTERNS.map(|p| self.occurrences(p))
+        Reads {
+            hints: HINT_PATTERNS.map(|p| self.occurrences(p)),
+            catalog: self.catalog_events(),
+        }
     }
 }
 
@@ -162,14 +187,8 @@ impl Drop for StatementLog {
     }
 }
 
-/// Run an export of `table` as the login of `url` with `lines` and return the hint statements of each pattern the server received.
-fn run_and_count(
-    table: &MssqlTable,
-    url: &str,
-    name: &str,
-    mode: &str,
-    lines: &[&str],
-) -> [i64; 3] {
+/// Run an export of `table` as the login of `url` with `lines` and return the catalog reads the server received.
+fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &[&str]) -> Reads {
     let log = StatementLog::start(table.name());
     let tmp = tempfile::tempdir().expect("tmpdir");
     let out_dir = tmp.path().join("out");
@@ -184,13 +203,13 @@ fn run_and_count(
     rig.run_ok();
     let rows: usize = read_all_parts(&out_dir).iter().map(|b| b.num_rows()).sum();
     assert_eq!(rows as i64, ROWS, "{name}: every row is delivered");
-    log.hint_statements()
+    log.reads()
 }
 
 /// The hint statements a whole read of a fresh table sends, then a 2-piece and a 10-piece split of another, as `url`'s login.
-fn whole_and_split_counts(url: &str, mode_lines: &[&str]) -> ([i64; 3], [[i64; 3]; 2]) {
+fn whole_and_split_counts(url: &str, mode_lines: &[&str]) -> (Reads, [Reads; 2]) {
     let whole = run_and_count(&seed_typed_table(), url, "hints_whole", "full", &[]);
-    let mut counts = [[0; 3]; 2];
+    let mut counts = [whole; 2];
     for (slot, pieces) in counts.iter_mut().zip(SPLITS) {
         let size = format!("chunk_size: {}", ROWS / pieces);
         let mut lines = mode_lines.to_vec();
@@ -205,27 +224,38 @@ fn admin_url() -> String {
     MSSQL_URL.replace(":1433/", &format!(":{PORT}/"))
 }
 
-/// A table read in 2 and in 10 chunks or pages sends, per hint statement, exactly what a whole read plus the plan sends.
+/// A table read in 2 and in 10 chunks or pages sends, per hint statement, what a whole read plus the plan sends, and no more catalog reads of any wording than 2 do.
 fn assert_flat(mode_lines: &[&str], what: &str) {
     let (whole, counts) = whole_and_split_counts(&admin_url(), mode_lines);
     for (i, pattern) in HINT_PATTERNS.iter().enumerate() {
         assert!(
-            whole[i] >= 1,
+            whole.hints[i] >= 1,
             "a whole read sent no `{pattern}` statement: the pattern no longer names the hint it grades"
         );
         assert_eq!(
-            counts[0][i], counts[1][i],
+            counts[0].hints[i], counts[1].hints[i],
             "catalog-hint statements must not grow with the {what} count: `{pattern}` ran {} for 2 {what}s, {} for 10",
-            counts[0][i], counts[1][i]
+            counts[0].hints[i], counts[1].hints[i]
         );
         assert_eq!(
-            counts[1][i],
-            whole[i] + PLAN_READS[i],
+            counts[1].hints[i],
+            whole.hints[i] + PLAN_READS[i],
             "`{pattern}`: a whole read ran {}, 10 {what}s ran {}",
-            whole[i],
-            counts[1][i]
+            whole.hints[i],
+            counts[1].hints[i]
         );
     }
+    assert!(
+        whole.catalog >= whole.hints.iter().sum::<i64>(),
+        "the catalog-read filter missed a hint statement: a whole read ran {} catalog reads but {:?} hint statements",
+        whole.catalog,
+        whole.hints
+    );
+    assert_eq!(
+        counts[0].catalog, counts[1].catalog,
+        "catalog reads of any wording must not grow with the {what} count: {} for 2 {what}s, {} for 10",
+        counts[0].catalog, counts[1].catalog
+    );
 }
 
 /// A login that reads every table of `rivet` but is denied `sys.types`, dropped with the guard.
@@ -235,7 +265,7 @@ struct DeniedTypesLogin {
 
 impl DeniedTypesLogin {
     fn create() -> Self {
-        let login = unique_name("hints_denied");
+        let login = host_unique_name("hints_denied");
         mssql_exec_on(
             PORT,
             &format!(
@@ -292,7 +322,7 @@ fn mssql_a_failed_catalog_lookup_is_retried_by_every_chunk() {
     require_alive(LiveService::Mssql);
     let login = DeniedTypesLogin::create();
     let (_, counts) = whole_and_split_counts(&login.url(), &["chunk_column: id"]);
-    let totals = counts.map(|c| c.iter().sum::<i64>());
+    let totals = counts.map(|c| c.hints.iter().sum::<i64>());
     assert!(
         totals[1] - totals[0] >= SPLITS[1] - SPLITS[0],
         "a lookup the server refused must be retried by each chunk: 2 chunks ran {}, 10 ran {}",

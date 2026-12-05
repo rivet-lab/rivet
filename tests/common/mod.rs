@@ -446,6 +446,23 @@ pub fn unique_name(prefix: &str) -> String {
     format!("{prefix}_{pid}_{c}")
 }
 
+/// The 8-hex FNV-1a tag of `host`, the value `dev/pytools/registry.py::host_tag` computes for this machine.
+fn host_tag_of(host: &[u8]) -> String {
+    let hash = host.iter().fold(0x811c_9dc5_u32, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    format!("{hash:08x}")
+}
+
+/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
+pub fn host_unique_name(prefix: &str) -> String {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    assert_eq!(rc, 0, "gethostname failed");
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    unique_name(&format!("{prefix}_h{}", host_tag_of(&buf[..len])))
+}
+
 /// RAII cross-process lock for the suite's QUIET WINDOW.
 pub struct QuietWindowGuard {
     _file: std::fs::File,
@@ -625,5 +642,16 @@ mod unique_name_tests {
         assert_eq!(parts[0], std::process::id().to_string(), "{name}");
         assert!(parts[1].parse::<u64>().is_ok(), "{name}");
         assert!(prefix.len() + "_99999_999".len() <= 32, "{name}");
+    }
+
+    /// The tag is the FNV-1a of the hostname, the value the Python sweep pins for the same bytes.
+    #[test]
+    fn the_host_tag_is_the_fnv_1a_the_sweep_recomputes() {
+        assert_eq!(host_tag_of(b"rivet-host"), "a715c858");
+        let name = host_unique_name("hints_xe");
+        let parts: Vec<&str> = name.split('_').collect();
+        assert_eq!(parts.len(), 5, "{name}");
+        assert!(parts[2].starts_with('h') && parts[2].len() == 9, "{name}");
+        assert_eq!(parts[3], std::process::id().to_string(), "{name}");
     }
 }
