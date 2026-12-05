@@ -259,6 +259,14 @@ scenarios:
     mongo:    { test: validate_sees_a_removed_part_mongo }
     oracle:   { test: validate_sees_a_removed_part_oracle }
 
+  - id: corrupt_delivered_part_removed_before_the_next_run
+    what: "a part a cursor export (incremental, keyset_incremental; Mongo full with resume) delivered is deleted before the next run: that run delivers every source row or refuses"
+    postgres: { test: a_run_after_a_removed_delivered_part_delivers_or_refuses_postgres }
+    mysql:    { test: a_run_after_a_removed_delivered_part_delivers_or_refuses_mysql }
+    mssql:    { test: a_run_after_a_removed_delivered_part_delivers_or_refuses_mssql }
+    mongo:    { test: a_run_after_a_removed_delivered_part_delivers_or_refuses_mongo }
+    oracle:   { test: a_run_after_a_removed_delivered_part_delivers_or_refuses_oracle }
+
   - id: corrupt_prefix_removed
     what: "the whole prefix of a recorded delivery removed (parts, manifest and `_SUCCESS`): `validate` fails naming RIVET_VERIFY_DELIVERY_ABSENT, the next run delivers"
     postgres: { test: validate_fails_on_a_removed_prefix_of_a_recorded_delivery_postgres }

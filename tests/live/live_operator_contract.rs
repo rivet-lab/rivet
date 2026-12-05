@@ -6167,3 +6167,271 @@ fn resume_over_a_gone_part_behind_an_empty_run_is_refused_oracle() {
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mongo() {
     resume_empty_run_mongo();
 }
+
+const REWIND_UNRECORDED: Refused = Refused::by_code("RIVET_STATE_REWIND_RANGE_UNRECORDED", 5);
+const RUN_IN_PROGRESS: Refused = Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 2);
+
+/// Owner decision 8: a PLAIN run of a cursor export is refused before it extracts when a part its last delivering run delivered is gone, `apply` and `run --resume` read the same verdict, and the printed `state rewind` walks out with no reset.
+fn plain_run_refuses_the_last_runs_gone_part(mut rig: Rig, grow: impl FnOnce(), range: &str) {
+    rig.run_ok();
+    grow();
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    let export = rig.export_name().to_string();
+    let command = format!("rivet state rewind -c <config> --export {export}");
+    let plain = rig.run_args(&[]);
+    assert_refused(&plain, PART_GONE);
+    let said = text(&plain);
+    for want in [part.as_str(), range, command.as_str()] {
+        assert!(said.contains(want), "the refusal names `{want}`: {said}");
+    }
+    assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+    for extra in [&[][..], &["--resume"][..]] {
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), extra, &[]),
+            PART_GONE,
+        );
+    }
+    let rewound = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "Run `rivet state rewind -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let out = r.cli(&["state", "rewind", "--export", &rewound]);
+                    assert!(out.status.success(), "{}", text(&out));
+                    let said = text(&out);
+                    for want in ["rewound", part.as_str(), "To undo"] {
+                        assert!(said.contains(want), "rewind says `{want}`: {said}");
+                    }
+                    let journal = r.cli(&["journal", "--export", &rewound]);
+                    assert!(
+                        text(&journal).contains("rewound:"),
+                        "the journal shows the rewind: {}",
+                        text(&journal)
+                    );
+                },
+            ),
+            Remedy::wrong(
+                "keeps the cursor and runs with --resume",
+                Then::Refuses(PART_GONE),
+                |_| {},
+            )
+            .rerun_as(&["run", "--resume"]),
+        ],
+    );
+}
+
+fn plain_run_gone_part_sql(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_pgone", ROWS);
+        let rig = cursor_rigs(engine, &table).into_iter().nth(i).unwrap();
+        let grow = || insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+        plain_run_refuses_the_last_runs_gone_part(rig, grow, &format!("{ROWS} .. {}", ROWS + 5));
+    }
+}
+
+fn plain_run_gone_part_mongo() {
+    let (url, m, _guard) = mongo_db("oc_pgone", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    plain_run_refuses_the_last_runs_gone_part(rig, || m.append_objectid("t", 5), "..");
+}
+
+/// A manifest that records no cursor bounds: the gone part's range is unrecorded, so `state rewind` refuses by code, names `state reset` and a fresh prefix, and changes nothing.
+fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    grow();
+    rig.run_ok();
+    let out = rig.out_dir();
+    for entry in std::fs::read_dir(&out).expect("the destination") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if name.starts_with("manifest") && name.ends_with(".json") {
+            let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap())
+                .expect("a manifest");
+            m["source"].as_object_mut().unwrap().remove("extraction");
+            std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+    }
+    let part = a_declared_part(&out);
+    std::fs::remove_file(out.join(&part)).expect("remove the last run's part");
+    let plain = rig.run_args(&[]);
+    assert_refused(&plain, PART_GONE);
+    assert!(
+        text(&plain).contains("range not recorded") && text(&plain).contains("rivet state reset"),
+        "the refusal says the range is not recorded and names the reset: {}",
+        text(&plain)
+    );
+    let export = rig.export_name().to_string();
+    let argv = ["state", "rewind", "--export", export.as_str()];
+    let before = rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'");
+    let refused = rig.cli(&argv);
+    assert_refused(&refused, REWIND_UNRECORDED);
+    for want in ["rivet state reset", "destination prefix"] {
+        assert!(text(&refused).contains(want), "names `{want}`: {}", text(&refused));
+    }
+    assert_eq!(
+        rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'"),
+        before,
+        "a refused rewind marks no run"
+    );
+    rig.refuses_twice_and_walks_out(
+        &argv,
+        &[],
+        REWIND_UNRECORDED,
+        vec![
+            Remedy::new(
+                "`rivet state reset -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                    r.resume_into_fresh_dest();
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong("repeats the rewind", Then::Refuses(REWIND_UNRECORDED), |_| {}),
+        ],
+    );
+}
+
+fn rewind_unrecorded_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_pnorange", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    rewind_refuses_an_unrecorded_range(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 5));
+}
+
+fn rewind_unrecorded_mongo() {
+    let (url, m, _guard) = mongo_db("oc_pnorange", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    rewind_refuses_an_unrecorded_range(rig, || m.append_objectid("t", 5));
+}
+
+/// `state rewind` beside a live run of the export is refused by the run lease (`RIVET_STATE_RUN_IN_PROGRESS`, exit 2), also over a gone part; the run delivers, and the rewind then walks out.
+fn rewind_beside_a_live_run(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_plive", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id")
+        .slowed(600);
+    rig.run_ok();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 200);
+    let running = "SELECT COUNT(*) FROM run_status WHERE export_name = '{export}' \
+                   AND status = 'running'";
+    let export = rig.export_name().to_string();
+    let met = rig.beside_a_live_run(
+        &[],
+        |r| r.state_count(running) > 0,
+        |r| r.cli(&["state", "rewind", "--export", &export]),
+    );
+    let (run, rewind) = met.answered_while_alive();
+    assert!(run.status.success(), "the live run delivers: {}", text(&run));
+    assert_refused(&rewind, RUN_IN_PROGRESS);
+    assert_eq!(
+        rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'"),
+        0,
+        "a rewind refused beside a run marks nothing"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_plain_cursor_run_over_a_gone_part_is_refused_and_walked_out_postgres() {
+    plain_run_gone_part_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_plain_cursor_run_over_a_gone_part_is_refused_and_walked_out_mysql() {
+    plain_run_gone_part_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_plain_cursor_run_over_a_gone_part_is_refused_and_walked_out_mssql() {
+    plain_run_gone_part_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_plain_cursor_run_over_a_gone_part_is_refused_and_walked_out_oracle() {
+    plain_run_gone_part_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn a_plain_cursor_run_over_a_gone_part_is_refused_and_walked_out_mongo() {
+    plain_run_gone_part_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn state_rewind_refuses_an_unrecorded_range_postgres() {
+    rewind_unrecorded_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn state_rewind_refuses_an_unrecorded_range_mysql() {
+    rewind_unrecorded_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn state_rewind_refuses_an_unrecorded_range_mssql() {
+    rewind_unrecorded_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn state_rewind_refuses_an_unrecorded_range_oracle() {
+    rewind_unrecorded_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn state_rewind_refuses_an_unrecorded_range_mongo() {
+    rewind_unrecorded_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn state_rewind_beside_a_live_run_is_refused_postgres() {
+    rewind_beside_a_live_run(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn state_rewind_beside_a_live_run_is_refused_mysql() {
+    rewind_beside_a_live_run(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn state_rewind_beside_a_live_run_is_refused_mssql() {
+    rewind_beside_a_live_run(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn state_rewind_beside_a_live_run_is_refused_oracle() {
+    rewind_beside_a_live_run(SqlEngine::Oracle);
+}
