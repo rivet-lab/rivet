@@ -112,6 +112,14 @@ fn read_evidence(
     };
     if let Some(run) = target.filter(|run| !canonical_is(&ev.manifest, run)) {
         ev.last_delivery = read(read_copy(dest.as_ref(), &run), &mut cause);
+        if let (Read::Done(None), Read::Done(Some(m))) = (&ev.last_delivery, &ev.manifest) {
+            match logged_delivery(state, m, &run) {
+                Ok(logged) => ev.last_delivery = Read::Done(logged),
+                Err(e) => {
+                    state_error.get_or_insert(e);
+                }
+            }
+        }
     }
     if let Read::Done(Some(copy)) = &ev.last_delivery {
         ev.part_ranges.extend(page_ranges(state, copy));
@@ -131,6 +139,37 @@ fn read<T>(r: Result<T>, cause: &mut Option<RetryClass>) -> Read<T> {
             Read::Failed(format!("{e:#}"))
         }
     }
+}
+
+/// The parts `run` logged in the state, as the delivery to check when its `manifest-<run_id>.json` copy is gone; `None` when it logged none.
+fn logged_delivery(
+    state: &StateStore,
+    canonical: &RunManifest,
+    run: &str,
+) -> Result<Option<RunManifest>> {
+    let files = state.list_files_for_run(run)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let parts = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| crate::manifest::ManifestPart {
+            part_id: i as u32,
+            path: f.file_name.clone(),
+            rows: f.row_count,
+            size_bytes: f.bytes.max(0) as u64,
+            content_fingerprint: String::new(),
+            content_md5: String::new(),
+            status: crate::manifest::PartStatus::Committed,
+        })
+        .collect();
+    Ok(Some(RunManifest {
+        run_id: run.to_string(),
+        status: crate::manifest::ManifestStatus::Success,
+        parts,
+        ..canonical.clone()
+    }))
 }
 
 /// Whether the canonical manifest read is the delivered success of `run`.
