@@ -438,10 +438,12 @@ pub(crate) fn is_sortable(source_type: SourceType, native: &str) -> bool {
 /// The expression of `quoted` that tells apart two values the column's collation or numeric order calls equal (`'7'` and `'7 '`, `'A'` and `'a'`, `1.0` and `1.00`), so no two different values tie.
 fn exact_form(source_type: SourceType, quoted: &str) -> String {
     match source_type {
-        SourceType::Mssql => format!("CAST({quoted} AS VARBINARY(MAX))"),
+        SourceType::Mssql => format!("CAST({quoted} AS VARBINARY(MAX)), DATALENGTH({quoted})"),
         SourceType::Oracle => format!("DUMP({quoted})"),
-        SourceType::Mysql => format!("MD5({quoted})"),
-        SourceType::Postgres | SourceType::Mongo => format!("MD5(CAST({quoted} AS text))"),
+        SourceType::Mysql => format!("CAST({quoted} AS BINARY)"),
+        SourceType::Postgres | SourceType::Mongo => {
+            format!("CAST({quoted} AS text) COLLATE \"C\"")
+        }
     }
 }
 
@@ -585,22 +587,22 @@ mod tests {
             first_row_probe_sql(SqlEngine::Postgres, q, &[], &["a"]),
             format!(
                 "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {} LIMIT 1",
-                order("\"a\"", "MD5(CAST(\"a\" AS text))".into())
+                order("\"a\"", "CAST(\"a\" AS text) COLLATE \"C\"".into())
             )
         );
         assert_eq!(
             first_row_probe_sql(SqlEngine::Mysql, q, &[], &["a", "b"]),
             format!(
                 "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {}, {} LIMIT 1",
-                order("`a`", "MD5(`a`)".into()),
-                order("`b`", "MD5(`b`)".into())
+                order("`a`", "CAST(`a` AS BINARY)".into()),
+                order("`b`", "CAST(`b` AS BINARY)".into())
             )
         );
         assert_eq!(
             first_row_probe_sql(SqlEngine::Mssql, q, &[], &["a"]),
             format!(
                 "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe ORDER BY {}",
-                order("[a]", "CAST([a] AS VARBINARY(MAX))".into())
+                order("[a]", "CAST([a] AS VARBINARY(MAX)), DATALENGTH([a])".into())
             )
         );
         assert_eq!(

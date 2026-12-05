@@ -615,7 +615,7 @@ fn a_keyless_table_with_an_unorderable_column_is_probed_postgres() {
     .unwrap();
     let _guard = PgTable::adopt(table.clone());
     conn.batch_execute(&format!(
-        "INSERT INTO {table} VALUES ('(1,1)', ROW('(1,1)'), 'abc'), ('(2,2)', ROW('(2,2)'), 'abd')"
+        "INSERT INTO {table} VALUES ('(1,1)', ROW('(1,1)'), 'abc'), ('(2,2)', ROW('(2,2)'), 'xyz')"
     ))
     .unwrap();
     let rig =
@@ -697,7 +697,7 @@ fn the_probe_of_a_query_is_ordered_by_its_columns_mssql() {
     twenty_checks_give_the_runs_verdict(&rig, &name);
 }
 
-/// Two values the collation calls equal, one of which is no integer, are ordered by their exact form: `check` reads the same one every time and gives the run's verdict.
+/// Two values the collation calls equal, one of which (`TRUE`, the first by bytes) is no JSON, are ordered by their exact form: `check` reads the same one every time and gives the run's verdict.
 #[test]
 #[ignore = "live: mysql"]
 fn two_values_a_collation_calls_equal_give_one_probe_row_mysql() {
@@ -706,12 +706,12 @@ fn two_values_a_collation_calls_equal_give_one_probe_row_mysql() {
     let rig = readback_only(
         Rig::mysql_batch(&name)
             .query(
-                "SELECT CAST('1' AS CHAR(5) CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci AS c \
-                 UNION ALL SELECT '1 '",
+                "SELECT CAST('true' AS CHAR(5) CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci AS c \
+                 UNION ALL SELECT 'TRUE'",
             )
             .mode("full"),
     )
-    .export_line("columns: {c: int64}");
+    .export_line("columns: {c: json}");
     twenty_checks_give_the_runs_verdict(&rig, &name);
 }
 
@@ -761,6 +761,37 @@ fn a_nullable_integer_is_judged_by_its_own_size_mssql() {
         let rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
         refused_by_type(&rig, ty);
     }
+}
+
+/// A column with no override is delivered at the decimal type 0.34.1 gave it, whatever the server describes: a product at the first batch's scale with the widest precision, and a re-cast column at the table's declared precision.
+#[test]
+#[ignore = "live: mssql"]
+fn a_decimal_with_no_override_keeps_its_delivered_type_mssql() {
+    require_alive(LiveService::Mssql);
+    let table = unique_name("opt_ms_keep");
+    mssql_exec(&format!(
+        "CREATE TABLE {table} (id INT PRIMARY KEY, price DECIMAL(10,2) NULL, qty INT NULL, amount DECIMAL(38,10) NULL)"
+    ));
+    let _guard = MssqlTable::adopt(table.clone());
+    mssql_exec(&format!(
+        "INSERT INTO {table} (id, price, qty, amount) VALUES (1, 1.50, 3, 1.5)"
+    ));
+    let rig = readback_only(
+        Rig::mssql_batch(&table)
+            .query(&format!(
+                "SELECT id, price*qty AS total, CAST(amount AS DECIMAL(12,2)) AS amount FROM {table}"
+            ))
+            .mode("full"),
+    );
+    rig.run_ok();
+    assert_eq!(
+        parquet_column_type(&rig.out_dir(), "total"),
+        DataType::Decimal128(38, 2)
+    );
+    assert_eq!(
+        parquet_column_type(&rig.out_dir(), "amount"),
+        DataType::Decimal128(38, 10)
+    );
 }
 
 /// A column a query re-casts is judged as the query returns it, not as its table declares it: the override is delivered when it holds the cast type, and refused when it does not.
@@ -830,6 +861,22 @@ fn a_range_and_an_enum_declared_json_are_judged_by_the_probe_postgres() {
     }
     conn.batch_execute(&format!("DROP TYPE IF EXISTS {kind}"))
         .unwrap();
+}
+
+/// A PostgreSQL `json` column declared `json` is read per value: its first value, a lone surrogate the server stores as text, is refused by `check` as by the run.
+#[test]
+#[ignore = "live: postgres"]
+fn a_json_column_declared_json_is_judged_by_the_probe_postgres() {
+    require_alive(LiveService::Postgres);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = pg_fx("json", &[(1, "'\"\\ud800\"'")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: json}}"));
+    let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
+    assert!(said.contains("not JSON"), "{said}");
 }
 
 /// `check` reads each export's probe row once: a column the source cannot order, declared `json`, is warned about once, not once per probe.

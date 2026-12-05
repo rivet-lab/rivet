@@ -355,18 +355,19 @@ pub(crate) fn is_unsized_integer(native: &str) -> bool {
     native.eq_ignore_ascii_case("intn")
 }
 
-/// Whether a pair the table admits still reads the value: any column declared `json`, a text or binary column parsed to another kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
+/// Whether a pair the table admits still reads the value: any column declared `json` (a native `json` column too, which holds text the sink refuses), a text or binary column parsed to another kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
 pub(crate) fn reads_values(native: &str, src: &RivetType, tgt: &RivetType) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
-    src != tgt
-        && (t == Json && s != Json
-            || match s {
-                Text | Binary => t != Text,
-                I64 => is_unsized_integer(native) && t != Text,
-                Dec => matches!(t, F32 | F64) || is_unsized_decimal(native) && t != Text,
-                Naive | Utc => matches!(t, NaiveNs | UtcNs),
-                _ => false,
-            })
+    t == Json && native.eq_ignore_ascii_case("json")
+        || src != tgt
+            && (t == Json && s != Json
+                || match s {
+                    Text | Binary => t != Text,
+                    I64 => is_unsized_integer(native) && t != Text,
+                    Dec => matches!(t, F32 | F64) || is_unsized_decimal(native) && t != Text,
+                    Naive | Utc => matches!(t, NaiveNs | UtcNs),
+                    _ => false,
+                })
 }
 
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
@@ -2652,6 +2653,7 @@ mod tests {
         assert!(reads_values("binary_double", &RivetType::Float64, &json));
         assert!(reads_values("numeric", &dec(38, 0), &json));
         assert!(!reads_values("jsonb", &json, &json));
+        assert!(reads_values("json", &json, &json));
         assert!(!reads_values("enum", &RivetType::Enum, &RivetType::Text));
     }
 
@@ -2672,6 +2674,15 @@ mod tests {
         assert!(reads_values("intn", &RivetType::Int64, &dec(2, 0)));
         assert!(!reads_values("int", &RivetType::Int64, &dec(2, 0)));
         assert!(!reads_values("intn", &RivetType::Int64, &RivetType::Text));
+        for tgt in [
+            RivetType::Bool,
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Float64,
+        ] {
+            assert!(!decided(Engine::Mssql, "intn", &RivetType::Int64, &tgt));
+            assert!(reads_values("intn", &RivetType::Int64, &tgt), "{tgt:?}");
+        }
         let tiny = decided(Engine::Mssql, "int1", &RivetType::Int16, &dec(3, 0));
         assert!(!tiny);
         let refused = refusal_message(Engine::Mssql, "c", "tinyint", &RivetType::Int64, &dec(2, 0));
