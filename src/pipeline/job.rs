@@ -108,7 +108,7 @@ fn capture_open_forensics(
             "open-forensics: no source connection for '{}'",
             plan.export_name
         );
-        return None;
+        return meta.open_failure();
     };
     summary.server_context_json = src.server_context();
     match crate::preflight::type_report::probe_mappings(
@@ -175,10 +175,12 @@ fn capture_open_forensics(
                 plan.export_name
             );
             Some(crate::source::code_read_failure(
-                e,
-                &plan.export_name,
-                plan.source_table.as_deref(),
-                Some(&plan.base_query),
+                crate::source::code_a_missing_relation(
+                    e,
+                    &plan.export_name,
+                    plan.source_table.as_deref(),
+                    Some(&plan.base_query),
+                ),
             ))
         }
     }
@@ -336,21 +338,35 @@ fn recorded_harm(deltas: Vec<(String, i64)>) -> Vec<(String, i64)> {
 pub(super) struct MetaConn<'a> {
     cfg: &'a crate::config::SourceConfig,
     src: Option<Box<dyn crate::source::Source>>,
+    failed: Option<anyhow::Error>,
 }
 
 impl<'a> MetaConn<'a> {
     /// Connect once for the run; a failed connect leaves it empty rather than failing the run.
     pub(super) fn open(cfg: &'a crate::config::SourceConfig) -> Self {
-        Self {
-            cfg,
-            src: crate::source::create_source(cfg).ok(),
-        }
+        let (src, failed) = match crate::source::create_source(cfg) {
+            Ok(src) => (Some(src), None),
+            Err(e) => (
+                None,
+                Some(crate::pipeline::single::attach_connect_hint(e, cfg)),
+            ),
+        };
+        Self { cfg, src, failed }
+    }
+
+    /// Why the run's open could not connect, once.
+    pub(super) fn open_failure(&mut self) -> Option<anyhow::Error> {
+        self.failed.take()
     }
 
     /// No connection yet; the first `require` opens one.
     #[cfg(test)]
     pub(super) fn empty(cfg: &'a crate::config::SourceConfig) -> Self {
-        Self { cfg, src: None }
+        Self {
+            cfg,
+            src: None,
+            failed: None,
+        }
     }
 
     /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
@@ -1280,8 +1296,7 @@ fn execute_resolved_plan(
         return (Err(e), summary);
     }
     let ledger_run_id = summary.run_id.clone();
-    let unresolved =
-        capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
+    let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
 
@@ -1293,13 +1308,7 @@ fn execute_resolved_plan(
     }
 
     let gate = settle_columns_are_temporal(plan, summary.open_mappings.as_deref())
-        .and_then(|()| {
-            let unresolved = match unresolved {
-                None if tail.strict && summary.open_mappings.is_none() => meta.require().err(),
-                cause => cause,
-            };
-            plan_open_columns(plan, &mut summary.open_mappings, tail.strict, unresolved)
-        })
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict, cause))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
         Err(e) => Err(e),
@@ -4077,6 +4086,7 @@ mod tests {
         MetaConn {
             cfg,
             src: Some(Box::new(src)),
+            failed: None,
         }
     }
 
@@ -4355,6 +4365,7 @@ mod tests {
             let mut meta = MetaConn {
                 cfg: &plan.source,
                 src: Some(Box::new(FinerSource)),
+                failed: None,
             };
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
             summary.open_finer_than_microsecond

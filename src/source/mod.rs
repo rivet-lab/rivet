@@ -438,28 +438,18 @@ pub(crate) fn code_a_missing_relation(
     crate::plan::build::missing_relation_refusal(err, export, table, query)
 }
 
-/// A read failure under the code `rivet check` gives its cause: a missing relation is `RIVET_SOURCE_TABLE_NOT_FOUND`, any other uncoded one `RIVET_SOURCE_QUERY_FAILED`; a coded one passes unchanged.
-pub(crate) fn code_read_failure(
-    err: anyhow::Error,
-    export: &str,
-    table: Option<&str>,
-    query: Option<&str>,
-) -> anyhow::Error {
-    let err = code_a_missing_relation(err, export, table, query);
+/// An uncoded read failure as `RIVET_SOURCE_QUERY_FAILED`, the code `rivet check` gives a refused statement, with the failure kept in the chain for its retry verdict; a coded one passes unchanged.
+pub(crate) fn code_read_failure(err: anyhow::Error) -> anyhow::Error {
     if crate::error::error_code(&err).is_some() {
         return err;
     }
-    let verdict = crate::error::retry::classify_error(&err);
-    err.context(
-        crate::error::CodedError::new(
-            crate::error::codes::SOURCE_QUERY_FAILED,
-            format!("export '{export}': the source refused the read"),
-        )
-        .over(verdict),
-    )
+    err.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_QUERY_FAILED,
+        "the source refused the read",
+    ))
 }
 
-/// The sink a [`read_export`] hands the source, remembering whether the sink itself failed.
+/// The sink a [`ReadExport::read_export`] hands the source, remembering whether the sink itself failed.
 struct WatchedSink<'a> {
     sink: &'a mut dyn BatchSink,
     failed: bool,
@@ -487,22 +477,22 @@ impl BatchSink for WatchedSink<'_> {
     }
 }
 
-/// `src.export` into `sink`: a failure of the source is coded by [`code_read_failure`], one the sink raised is returned as it is.
-pub(crate) fn read_export<S: Source + ?Sized>(
-    src: &mut S,
-    request: &ExportRequest<'_>,
-    sink: &mut dyn BatchSink,
-    export: &str,
-    table: Option<&str>,
-    query: &str,
-) -> Result<()> {
-    let mut watched = WatchedSink {
-        sink,
-        failed: false,
-    };
-    match src.export(request, &mut watched) {
-        Err(e) if !watched.failed => Err(code_read_failure(e, export, table, Some(query))),
-        other => other,
+/// The export read every pipeline path calls: a failure of the source is coded by [`code_read_failure`], one the sink raised is returned as it is.
+pub(crate) trait ReadExport {
+    /// [`Source::export`] into `sink` under the read seam's coding.
+    fn read_export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
+}
+
+impl<S: Source + ?Sized> ReadExport for S {
+    fn read_export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+        let mut watched = WatchedSink {
+            sink,
+            failed: false,
+        };
+        match self.export(request, &mut watched) {
+            Err(e) if !watched.failed => Err(code_read_failure(e)),
+            other => other,
+        }
     }
 }
 
@@ -1566,15 +1556,9 @@ mod read_export_tests {
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = ColumnOverrides::new();
         let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
-        read_export(
-            &mut Failing(failure),
-            &request,
-            &mut Sink(sink_fails),
-            "e",
-            Some("t"),
-            "SELECT a FROM t",
-        )
-        .unwrap_err()
+        Failing(failure)
+            .read_export(&request, &mut Sink(sink_fails))
+            .unwrap_err()
     }
 
     #[test]
@@ -1612,13 +1596,8 @@ mod read_export_tests {
     }
 
     #[test]
-    fn an_export_named_like_a_transient_word_does_not_make_a_permanent_failure_transient() {
-        let err = code_read_failure(
-            anyhow::anyhow!("a value the converter cannot hold"),
-            "dns_deadlock_timeout",
-            None,
-            None,
-        );
+    fn the_words_the_code_adds_do_not_make_a_permanent_failure_transient() {
+        let err = code_read_failure(anyhow::anyhow!("a value the converter cannot hold"));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
     }
 

@@ -375,8 +375,7 @@ mod tests {
 
     #[test]
     fn a_denied_read_the_export_seam_already_coded_as_a_query_failure_keeps_its_grants_code() {
-        let read =
-            || crate::source::code_read_failure(server_said(1143), "orders", Some("orders"), None);
+        let read = || crate::source::code_read_failure(server_said(1143));
         let batch = code_a_revoked_column(read(), "orders", true, false);
         assert_eq!(
             crate::error::code_of(&batch),
