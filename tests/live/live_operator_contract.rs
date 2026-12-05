@@ -5384,10 +5384,9 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_beside_a_snapshot_named_
         text(&delivered)
     );
     let refused = rig.run_args(&["--export", &export]);
-    assert!(
-        text(&refused).contains("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"),
-        "fixture: the first CDC run is refused after its anchor\n{}",
-        text(&refused)
+    assert_refused(
+        &refused,
+        Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
     );
     let slots: i64 = pg
         .query_one(
@@ -5400,6 +5399,14 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_beside_a_snapshot_named_
         slots,
         0,
         "another export's parts are no delivery of this stream: its refused first run releases its slot\n{}",
+        text(&refused)
+    );
+    assert_eq!(
+        rig.state_count(&format!(
+            "SELECT COUNT(*) FROM export_state WHERE export_name = '{export}' AND stream IS NOT NULL"
+        )),
+        0,
+        "the refused first run forgets the capture it recorded\n{}",
         text(&refused)
     );
 }
