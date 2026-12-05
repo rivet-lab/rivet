@@ -255,16 +255,48 @@ fn no_mapping(ct: ColumnType) -> RivetType {
     }
 }
 
-/// Map a SQL Server column type to its `RivetType`.
-pub(super) fn mssql_type_to_rivet(col: &Column, overrides: &ColumnOverrides) -> Result<RivetType> {
+/// The native name of a column: the wire type, except an overridden decimal the server described, which is the sized `decimal` or `numeric`.
+pub(super) fn mssql_native_name(
+    col: &Column,
+    overrides: &ColumnOverrides,
+    hints: Option<&CatalogHints>,
+) -> String {
+    let wire = format!("{:?}", col.column_type()).to_lowercase();
+    let sized = overrides.contains_key(col.name())
+        && hints.is_some_and(|h| h.described.contains_key(col.name()));
+    match wire.as_str() {
+        "decimaln" if sized => "decimal".into(),
+        "numericn" if sized => "numeric".into(),
+        _ => wire,
+    }
+}
+
+/// Map a SQL Server column type to its `RivetType`; an overridden decimal is judged at the precision the server described.
+pub(super) fn mssql_type_to_rivet(
+    col: &Column,
+    overrides: &ColumnOverrides,
+    hints: Option<&CatalogHints>,
+) -> Result<RivetType> {
     resolve_column(
         crate::types::override_table::Engine::Mssql,
         overrides,
         col.name(),
-        &format!("{:?}", col.column_type()).to_lowercase(),
-        || match mssql_common_kind(col.column_type()) {
-            Some(kind) => kind.rivet_type().unwrap_or_else(bare_decimal),
-            None => mssql_engine_type(col.column_type()),
+        &mssql_native_name(col, overrides, hints),
+        || {
+            let detected = match mssql_common_kind(col.column_type()) {
+                Some(kind) => kind.rivet_type().unwrap_or_else(bare_decimal),
+                None => mssql_engine_type(col.column_type()),
+            };
+            if !overrides.contains_key(col.name()) {
+                return detected;
+            }
+            resolve_decimal(
+                detected,
+                col.name(),
+                &ColumnOverrides::new(),
+                hints.map(|h| &h.described),
+                None,
+            )
         },
     )
 }
@@ -282,13 +314,13 @@ pub(super) fn mssql_columns_to_schema(
 
     for (idx, col) in columns.iter().enumerate() {
         let rivet = resolve_catalog_type(
-            mssql_type_to_rivet(col, overrides)?,
+            mssql_type_to_rivet(col, overrides, hints)?,
             col.name(),
             overrides,
             hints,
             Some((idx, rows)),
         );
-        let native = format!("{:?}", col.column_type()).to_lowercase();
+        let native = mssql_native_name(col, overrides, hints);
         let source = SourceColumn::simple(col.name(), native, true);
         let mapping = label_sql_variant(
             label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
@@ -393,13 +425,13 @@ pub(super) fn mssql_type_mappings(
         .iter()
         .map(|col| {
             let rivet = resolve_catalog_type(
-                mssql_type_to_rivet(col, overrides)?,
+                mssql_type_to_rivet(col, overrides, hints)?,
                 col.name(),
                 overrides,
                 hints,
                 None,
             );
-            let native = format!("{:?}", col.column_type()).to_lowercase();
+            let native = mssql_native_name(col, overrides, hints);
             let source = SourceColumn::simple(col.name(), native.clone(), true);
             let mapping = label_sql_variant(
                 label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
@@ -440,6 +472,8 @@ pub(super) fn mssql_type_mappings(
 #[derive(Default)]
 pub(super) struct CatalogHints {
     pub decimals: HashMap<String, (u8, i8)>,
+    /// The decimals as the server describes the query's result, which only a `columns:` override is judged against.
+    pub described: HashMap<String, (u8, i8)>,
     pub fine_timestamps: HashSet<String>,
     /// The `time` columns declared finer than a microsecond (the bare `time` is scale 7).
     pub fine_times: HashSet<String>,
@@ -1241,9 +1275,13 @@ mod type_table;
 
 #[cfg(test)]
 mod type_map_tests {
-    use super::{bare_decimal, mssql_common_kind, mssql_engine_type, mssql_type_to_rivet};
+    use super::{
+        CatalogHints, bare_decimal, mssql_common_kind, mssql_engine_type, mssql_native_name,
+        mssql_type_to_rivet,
+    };
     use crate::types::kind::CommonKind;
     use crate::types::{ColumnOverrides, RivetType, TimeUnit as RivetTimeUnit};
+    use std::collections::HashMap;
     use tiberius::{Column, ColumnType};
 
     fn ts(timezone: Option<&str>) -> RivetType {
@@ -1328,7 +1366,7 @@ mod type_map_tests {
     fn every_wire_type_is_typed_through_its_kind_or_the_engine_table() {
         for (ct, kind, want) in wire_table() {
             let column = Column::new("c".to_string(), ct);
-            let got = mssql_type_to_rivet(&column, &ColumnOverrides::new()).expect("maps");
+            let got = mssql_type_to_rivet(&column, &ColumnOverrides::new(), None).expect("maps");
             assert_eq!(got, want, "{ct:?}");
             match kind.and_then(CommonKind::rivet_type) {
                 Some(by_kind) => assert_eq!(got, by_kind, "{ct:?} is the kind's own type"),
@@ -1373,9 +1411,71 @@ mod type_map_tests {
         };
         let overrides = ColumnOverrides::from([("c".to_string(), decimal.clone())]);
         assert_eq!(
-            mssql_type_to_rivet(&column, &overrides).expect("int to decimal is read"),
+            mssql_type_to_rivet(&column, &overrides, None).expect("int to decimal is read"),
             decimal
         );
+    }
+
+    /// A decimal the server described is judged by it when overridden, whatever the rows hold, and never typed by it without an override: `decimal(38,10)` declared `decimal(18,2)` is refused, a column the catalog said nothing of is read per value, and a decimal that fits is delivered.
+    #[test]
+    fn a_decimal_declared_over_a_wider_catalog_decimal_is_refused_by_its_precision() {
+        let column = Column::new("c".to_string(), ColumnType::Decimaln);
+        let declared = |p: u8, s: i8| {
+            ColumnOverrides::from([(
+                "c".to_string(),
+                RivetType::Decimal {
+                    precision: p,
+                    scale: s,
+                },
+            )])
+        };
+        let hints = |p: u8, s: i8| CatalogHints {
+            described: HashMap::from([("c".to_string(), (p, s))]),
+            ..Default::default()
+        };
+        let none = ColumnOverrides::new();
+        assert_eq!(
+            mssql_type_to_rivet(&column, &none, Some(&hints(12, 2))).unwrap(),
+            bare_decimal()
+        );
+        let err = mssql_type_to_rivet(&column, &declared(18, 2), Some(&hints(38, 10))).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
+        );
+        assert!(mssql_type_to_rivet(&column, &declared(18, 2), None).is_ok());
+        assert!(mssql_type_to_rivet(&column, &declared(18, 2), Some(&hints(12, 2))).is_ok());
+        assert_eq!(
+            mssql_native_name(&column, &declared(18, 2), None),
+            "decimaln"
+        );
+        assert_eq!(
+            mssql_native_name(&column, &declared(18, 2), Some(&hints(12, 2))),
+            "decimal"
+        );
+    }
+
+    /// A SQL Server integer is judged by its own size: `tinyint` holds 255, so `decimal(3,0)` takes it and `decimal(2,0)` does not; an integer of an odd wire length is read per value.
+    #[test]
+    fn a_sql_server_integer_is_judged_by_its_own_size() {
+        let declared = |p: u8| {
+            ColumnOverrides::from([(
+                "c".to_string(),
+                RivetType::Decimal {
+                    precision: p,
+                    scale: 0,
+                },
+            )])
+        };
+        let tiny = Column::new("c".to_string(), ColumnType::Int1);
+        assert!(mssql_type_to_rivet(&tiny, &declared(3), None).is_ok());
+        let err = mssql_type_to_rivet(&tiny, &declared(2), None).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
+        );
+        let odd = Column::new("c".to_string(), ColumnType::Intn);
+        assert!(mssql_type_to_rivet(&odd, &declared(2), None).is_ok());
     }
 }
 
@@ -1897,6 +1997,7 @@ mod tests {
         };
         let hints = CatalogHints {
             decimals: HashMap::new(),
+            described: HashMap::new(),
             fine_timestamps: [
                 "fine".to_string(),
                 "fine_tz".to_string(),
@@ -2127,11 +2228,13 @@ mod tests {
         let none = ColumnOverrides::new();
         let catalog_fine = CatalogHints {
             decimals: HashMap::new(),
+            described: HashMap::new(),
             fine_timestamps: ["t".to_string()].into_iter().collect(),
             fine_times: HashSet::new(),
         };
         let catalog_empty = CatalogHints {
             decimals: HashMap::new(),
+            described: HashMap::new(),
             fine_timestamps: HashSet::new(),
             fine_times: HashSet::new(),
         };
@@ -2521,7 +2624,7 @@ mod error_code_tests {
             ),
             "{err}"
         );
-        for ok in [declared("decimal(38,2)"), ColumnOverrides::new()] {
+        for ok in [declared("decimal(38,0)"), ColumnOverrides::new()] {
             let (schema, _) = mssql_columns_to_schema(rows[0].columns(), &ok, &rows, None).unwrap();
             assert_eq!(schema.fields().len(), 1);
         }

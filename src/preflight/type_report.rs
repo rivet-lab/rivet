@@ -122,14 +122,21 @@ pub(crate) fn refuse_override_wire_mismatch(
             )?;
             continue;
         }
+        let whole = whole_relation(table.as_deref().or(export.table.as_deref()), &query);
         source::refuse_override_wire_mismatch(
             src.as_mut(),
             config.source.source_type,
             &query,
             &overrides,
+            whole,
         )?;
     }
     Ok(())
+}
+
+/// The relation `query` reads whole, as `SELECT * FROM <relation>`: the table whose key orders the one-row probe.
+fn whole_relation<'a>(table: Option<&'a str>, query: &str) -> Option<&'a str> {
+    table.filter(|t| query == format!("SELECT * FROM {t}"))
 }
 
 /// Whether the export's types are the CDC change-event builder's, not the batch reader's.
@@ -905,6 +912,21 @@ fn rivet_type_label(t: &crate::types::RivetType) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Only a query that reads the named table whole names it, so a filtered or joined query is ordered by its columns.
+    #[test]
+    fn a_relation_is_whole_only_when_the_query_selects_all_of_it() {
+        use super::whole_relation;
+        assert_eq!(
+            whole_relation(Some("public.t"), "SELECT * FROM public.t"),
+            Some("public.t")
+        );
+        assert_eq!(
+            whole_relation(Some("t"), "SELECT * FROM t WHERE id > 1"),
+            None
+        );
+        assert_eq!(whole_relation(Some("t"), "SELECT id FROM t"), None);
+        assert_eq!(whole_relation(None, "SELECT * FROM t"), None);
+    }
 
     /// A batch column with no Arrow type is refused under every policy, with its reason; the rest is untouched.
     #[test]
@@ -1033,7 +1055,7 @@ mod tests {
         assert_eq!(read(stream, None).unwrap(), 1);
     }
 
-    /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it; a text override passes.
+    /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it, a text one too, and an override of another column passes.
     #[test]
     fn the_stream_probe_refuses_an_integer_override_over_a_numeric_by_the_batch_table() {
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
@@ -1073,8 +1095,10 @@ mod tests {
         let err =
             super::probe_mappings(&mut Table, true, "q", &declared(RivetType::Int64)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::probe_mappings(&mut Table, true, "q", &declared(RivetType::String))
-            .expect("a string override is not the batch table's pair");
+        super::probe_mappings(&mut Table, true, "q", &declared(RivetType::String)).unwrap_err();
+        let other = ColumnOverrides::from([("w".to_string(), RivetType::Int64)]);
+        super::probe_mappings(&mut Table, true, "q", &other)
+            .expect("an override of another column is no pair of this one");
     }
 
     /// The two callers must DIVERGE, and only where divergence is warranted.

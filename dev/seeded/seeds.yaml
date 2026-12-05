@@ -2179,7 +2179,7 @@ seeds:
       mysql:
         cells:
           - an_int_column_declared_float_is_delivered_with_its_values_mysql
-          - an_integer_past_the_floats_integer_range_is_refused_never_rounded_mysql
+          - an_integer_the_float_cannot_hold_whole_is_refused_by_type_never_rounded_mysql
           - a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql
           - a_declared_override_delivers_the_source_or_refuses_by_code_mysql
           - "lib:an_integer_is_a_float_only_when_the_float_holds_it_exactly"
@@ -7040,23 +7040,19 @@ seeds:
       postgres:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_postgres
           - "lib:a_bool_override_over_an_integer_that_is_not_a_flag_is_refused_on_every_engine"
       mysql:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_mysql
           - a_flag_column_outside_zero_and_one_is_refused_in_cdc_never_turned_into_true_mysql
           - "lib:a_boolean_is_a_flag_or_refused_by_code_for_signed_and_unsigned_wire_ints"
       mssql:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_mssql
           - "lib:a_bool_override_over_an_integer_that_is_not_a_flag_is_refused_on_every_engine"
       oracle:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_oracle
           - "lib:a_bool_override_over_an_integer_that_is_not_a_flag_is_refused_on_every_engine"
       mongo:
         na: "a MongoDB change row is two text cells, and no integer is built as a boolean"
@@ -8007,7 +8003,7 @@ seeds:
       mongo:
         na: "a MongoDB change row is two text cells; the typed cell builder does not run"
       oracle:
-        cells: ["lib:an_override_refusal_by_value_carries_the_value_code_as_batch_does", "oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it"]
+        cells: ["lib:an_override_refusal_by_value_carries_the_value_code_as_batch_does", "oracle_cdc_a_uuid_override_on_a_raw_refuses_a_short_value_by_code_and_never_checkpoints"]
   - name: integer-text-cut-to-leading-digits
     class: "a text cell under an integer override is read as its leading digits (`1.0`, `1.5` and `1 ` as 1) on one leg while another leg of the same engine refuses it, so one value is delivered changed by a run and refused by the next leg"
     history: "2026-11-22: the MySQL CDC stream read `1.0` and `1 ` under int32 through decimal_text_to_int and delivered 1 while batch, check and the snapshot refused them; one shared whole_int_text now reads the cell on every leg"
@@ -8025,7 +8021,7 @@ seeds:
       oracle:
         na: "a VARCHAR2 column under an integer override is refused at plan time on the baseline leg and on a stream-only export alike (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle), so no text cell is read as an integer"
   - name: cdc-integer-override-skips-table
-    class: "a numeric, float or text column under an integer `columns:` override on a stream-only CDC export is graded by the cell builder by its first value and not by the override table the batch and snapshot legs read, so the same config is refused at plan on one leg, delivered on another and refused by a value on a third, with `check` saying exact"
+    class: "a column under any `columns:` override on a stream-only CDC export (an integer override over a numeric, float or text column among them) is graded by the cell builder by its first value and not by the override table the batch and snapshot legs read, so the same config is refused at plan on one leg, delivered on another and refused by a value on a third, with `check` saying exact"
     history: "2026-11-22: PR #1148 verifier finding, a PostgreSQL numeric(10,2) declared int8 delivered 43 on main and stopped with a false `is not an exact integer` on the branch while the snapshot leg stopped RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; the stream, the baseline and `check` now share one decision"
     scope: source
     switch: cdc-integer-override-skips-table
@@ -8104,38 +8100,6 @@ seeds:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
         na: "the switch sits in the SQL Server reader of the override table"
-  - name: json-override-skips-cdc-routing
-    class: "a json override over a never-JSON column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so check and the stream deliver non-JSON text under a JSON column"
-    history: "2026-11-28: on PostgreSQL the stream delivered a uuid, an interval, a date and timestamps under json after the snapshot leg refused them; on MySQL the stream delivered date, datetime, timestamp and time"
-    scope: source
-    switch: json-override-skips-cdc-routing
-    engines:
-      postgres:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
-      mysql:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql]
-      mssql:
-        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql]
-      mongo:
-        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
-      oracle:
-        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle]
-  - name: json-override-routes-json-text-columns
-    class: "a json override over a column whose text can be JSON (an integer, boolean, float, numeric) is routed from a stream-only CDC export to the batch table that refuses the pair, so a stream that delivered valid JSON stops with exit 1"
-    history: "2026-11-30: the first stream routing of #1274 sent every json override to the batch table; SQL Server int, bit, numeric, money and float and PostgreSQL int, boolean, real and numeric stopped on the stream where main delivered them"
-    scope: source
-    switch: json-override-routes-json-text-columns
-    engines:
-      postgres:
-        cells: [a_json_override_over_json_text_is_delivered_on_the_stream_postgres, "lib:a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json"]
-      mysql:
-        na: "the MySQL batch table reads int, decimal and double as json, so the seeded routing refuses nothing there"
-      mssql:
-        cells: [a_json_override_over_json_text_is_delivered_on_the_stream_mssql, "lib:a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json"]
-      mongo:
-        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
-      oracle:
-        na: "the Oracle batch table reads number and binary_double as json, so the seeded routing refuses nothing there"
   - name: json-override-over-xml-read
     class: "the override table lets a `columns: {c: json}` override read a PostgreSQL xml or an Oracle XMLTYPE column, so check and run accept it and write the document text, which is not JSON, under a Parquet JSON column"
     history: "2026-11-30: a json override over PostgreSQL xml and Oracle XMLTYPE passed check and run and delivered the document text under a JSON column on batch (#1276); SQL Server xml was already refused by the table"
@@ -8152,22 +8116,6 @@ seeds:
         na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:an_xml_document_is_not_read_as_json_on_postgresql_and_oracle_and_is_read_as_text"]
-  - name: json-override-skips-bytes-routing
-    class: "a json override over a bytea, a binary or varbinary or a MySQL bit column on a stream-only CDC export is not routed to the override table the batch and snapshot legs read, so the stream delivers hex under a JSON column after the batch refused the pair"
-    history: "2026-11-30: PostgreSQL bytea under json was refused on batch and the CDC snapshot leg but delivered by the stream (#1276)"
-    scope: source
-    switch: json-override-skips-bytes-routing
-    engines:
-      postgres:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
-      mysql:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
-      mssql:
-        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs"]
-      mongo:
-        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
-      oracle:
-        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
   - name: json-override-text-remedy-ignores-cdc-leg
     class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
     history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"

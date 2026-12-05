@@ -1,9 +1,10 @@
-//! An integer column under a `bool` override is delivered as the same 0/1 flags, or refused by code; any other value is never turned into `true`.
+//! An integer column under a `bool` override is refused by its types alone; a flag column is delivered as 0/1 flags, or refused by code on any other value, never turned into `true`.
 
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
 const NOT_EXACT: &str = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
+const WIRE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
 
 fn mysql_table(ty: &str, values: &[&str]) -> (String, MysqlTable) {
     use mysql::prelude::Queryable;
@@ -38,47 +39,24 @@ const INT_TYPES: [&str; 6] = [
     "BIGINT UNSIGNED",
 ];
 
-/// 0, 1 and NULL under a `bool` override are delivered as false, true and NULL on every integer type.
+/// An integer under a `bool` override is refused by its types alone, whatever the column holds: 0, 1, NULL, or a value that is no flag.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn zero_and_one_under_a_bool_override_are_delivered_as_flags_mysql() {
+fn an_integer_under_a_bool_override_is_refused_by_type_never_turned_into_true_mysql() {
     require_alive(LiveService::Mysql);
     for ty in INT_TYPES {
-        let (table, _guard) = mysql_table(ty, &["0", "1", "NULL"]);
-        let rig = mysql_rig(&table);
-        rig.run_ok();
-        assert_eq!(
-            dir_parquet_display(&rig.out_dir(), "i"),
-            vec![Some("false".into()), Some("true".into()), None],
-            "{ty} as bool"
-        );
-    }
-}
-
-/// A value other than 0 or 1 under a `bool` override is refused by code and nothing is written, never `true`.
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_integer_that_is_not_a_flag_is_refused_never_turned_into_true_mysql() {
-    require_alive(LiveService::Mysql);
-    let cases: [(&str, &str); 7] = [
-        ("TINYINT", "2"),
-        ("TINYINT", "-1"),
-        ("SMALLINT", "300"),
-        ("INT", "2147483647"),
-        ("BIGINT", "-9223372036854775808"),
-        ("BIGINT UNSIGNED", "18446744073709551615"),
-        ("BIGINT UNSIGNED", "2"),
-    ];
-    for (ty, value) in cases {
-        let (table, _guard) = mysql_table(ty, &["0", "1", value]);
-        let rig = mysql_rig(&table);
-        let out = rig.run();
-        assert_refused(&out, Refused::by_code(NOT_EXACT, 5));
-        assert_eq!(
-            files_with_extension(&rig.out_dir(), "parquet").len(),
-            0,
-            "{ty} holding {value}: nothing written"
-        );
+        for values in [["0", "1", "NULL"], ["0", "1", "2"]] {
+            let (table, _guard) = mysql_table(ty, &values);
+            let rig = mysql_rig(&table);
+            let want = Refused::by_code(WIRE, 1);
+            assert_refused(&rig.run(), want);
+            assert_refused(&rig.cli(&["check", "--export", &table]), want);
+            assert_eq!(
+                files_with_extension(&rig.out_dir(), "parquet").len(),
+                0,
+                "{ty} holding {values:?}: nothing written"
+            );
+        }
     }
 }
 
@@ -152,64 +130,6 @@ fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_mysql() 
         got,
         vec![Some("-1".into()), Some("0".into()), Some("5".into())]
     );
-}
-
-fn cdc_scenario(ty: &str) -> CdcScenario {
-    let sc = CdcScenario::mysql_with(
-        "ovb_cdc",
-        &format!("id INT PRIMARY KEY, i {ty} NULL"),
-        |r, _| readback_only(r).export_line("columns: {i: bool}"),
-    );
-    sc.rig.run_ok();
-    sc
-}
-
-/// 0, 1 and NULL under a `bool` override are delivered as false, true and NULL in CDC on every integer type.
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_mysql() {
-    for ty in INT_TYPES {
-        let mut sc = cdc_scenario(ty);
-        let t = sc.table.clone();
-        sc.sql(&format!(
-            "INSERT INTO {t} (id, i) VALUES (1, 0), (2, 1), (3, NULL)"
-        ));
-        sc.rig.run_ok();
-        let mut got = dir_parquet_display(&sc.rig.out_dir(), "i");
-        got.sort();
-        assert_eq!(
-            got,
-            vec![None, Some("false".into()), Some("true".into())],
-            "{ty} as bool in CDC"
-        );
-    }
-}
-
-/// A value other than 0 or 1 under a `bool` override is refused by code in CDC, never delivered as `true`.
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_mysql() {
-    let cases: [(&str, &str); 5] = [
-        ("TINYINT", "2"),
-        ("SMALLINT", "300"),
-        ("INT", "2147483647"),
-        ("BIGINT", "-9223372036854775808"),
-        ("BIGINT UNSIGNED", "18446744073709551615"),
-    ];
-    for (ty, value) in cases {
-        let mut sc = cdc_scenario(ty);
-        let t = sc.table.clone();
-        sc.sql(&format!(
-            "INSERT INTO {t} (id, i) VALUES (1, 0), (2, 1), (3, {value})"
-        ));
-        let out = sc.rig.run();
-        assert_refused(&out, Refused::by_code(NOT_EXACT, 5));
-        assert_eq!(
-            files_with_extension(&sc.rig.out_dir(), "parquet").len(),
-            0,
-            "{ty} holding {value}: nothing written"
-        );
-    }
 }
 
 /// A `TINYINT(1)` and a `BIT(1)` in CDC holding 0, 1 and NULL are delivered as false, true and NULL with no override.
@@ -317,7 +237,7 @@ fn pg_flag_scenario(declared: &str) -> (CdcScenario, String, &'static str) {
 }
 
 fn mssql_flag_scenario(declared: &str) -> (CdcScenario, String, &'static str) {
-    let sc = CdcScenario::mssql_with("ovb_cdc_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
+    let sc = CdcScenario::mssql_with("ovb_cdc_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
         readback_only(r.repoint(&format!("dbo.{t}")))
             .export_line(&format!("columns: {{v: {declared}}}"))
     });
@@ -336,29 +256,6 @@ fn oracle_flag_scenario(declared: &str) -> (CdcScenario, String, &'static str) {
     (sc, t, "V")
 }
 
-fn flags_are_delivered_in_cdc(make: fn(&str) -> (CdcScenario, String, &'static str)) {
-    let (mut sc, t, col) = make("bool");
-    put(&mut sc, &t, &[(1, "0"), (2, "1"), (3, "NULL")]);
-    sc.rig.run_ok();
-    let mut got = dir_parquet_display(&sc.rig.out_dir(), col);
-    got.sort();
-    assert_eq!(got, vec![None, Some("false".into()), Some("true".into())]);
-}
-
-fn a_non_flag_is_refused_in_cdc(make: fn(&str) -> (CdcScenario, String, &'static str)) {
-    for value in ["2", "5", "-1", "2147483647"] {
-        let (mut sc, t, _) = make("bool");
-        put(&mut sc, &t, &[(1, "0"), (2, "1"), (3, value)]);
-        let out = sc.rig.run();
-        assert_refused(&out, Refused::by_code(NOT_EXACT, 5));
-        assert_eq!(
-            files_with_extension(&sc.rig.out_dir(), "parquet").len(),
-            0,
-            "holding {value}: nothing written"
-        );
-    }
-}
-
 fn the_refusal_remedy_delivers_the_number_in_cdc(
     make: fn(&str) -> (CdcScenario, String, &'static str),
 ) {
@@ -373,44 +270,14 @@ fn the_refusal_remedy_delivers_the_number_in_cdc(
     );
 }
 
-/// 0, 1 and NULL under a `bool` override over an integer column are delivered as false, true and NULL in a PostgreSQL stream.
-#[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
-fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_postgres() {
-    flags_are_delivered_in_cdc(pg_flag_scenario);
-}
-
-/// An integer outside 0 and 1 under a `bool` override is refused by code in a PostgreSQL stream, never delivered as `true`.
-#[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
-fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_postgres() {
-    a_non_flag_is_refused_in_cdc(pg_flag_scenario);
-}
-
-/// The remedy the PostgreSQL stream refusal names works: the same column declared `int64` delivers the number.
+/// A PostgreSQL integer column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_postgres() {
     the_refusal_remedy_delivers_the_number_in_cdc(pg_flag_scenario);
 }
 
-/// 0, 1 and NULL under a `bool` override over an integer column are delivered as false, true and NULL in a SQL Server stream.
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
-    flags_are_delivered_in_cdc(mssql_flag_scenario);
-}
-
-/// An integer outside 0 and 1 under a `bool` override is refused by code in a SQL Server stream, never delivered as `true`.
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
-    a_non_flag_is_refused_in_cdc(mssql_flag_scenario);
-}
-
-/// The remedy the SQL Server stream refusal names works: the same column declared `int64` delivers the number.
+/// A SQL Server `bigint` column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[test]
 #[ignore = "live: requires docker compose mssql (CDC)"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_mssql() {
@@ -418,25 +285,7 @@ fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_m
     the_refusal_remedy_delivers_the_number_in_cdc(mssql_flag_scenario);
 }
 
-/// 0, 1 and NULL under a `bool` override over a NUMBER column are delivered as false, true and NULL in an Oracle stream.
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
-fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
-    flags_are_delivered_in_cdc(oracle_flag_scenario);
-}
-
-/// A NUMBER outside 0 and 1 under a `bool` override is refused by code in an Oracle stream, never delivered as `true`.
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
-fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
-    a_non_flag_is_refused_in_cdc(oracle_flag_scenario);
-}
-
-/// The remedy the Oracle stream refusal names works: the same column declared `int64` delivers the number.
+/// A Oracle integer column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle (LogMiner)"]

@@ -21,6 +21,7 @@ fn of(ty: ColumnType, hints: Option<&CatalogHints>) -> TypeMapping {
 fn decimal(precision: u8, scale: i8) -> CatalogHints {
     CatalogHints {
         decimals: HashMap::from([("c".to_string(), (precision, scale))]),
+        described: HashMap::new(),
         fine_timestamps: HashSet::new(),
         fine_times: HashSet::new(),
     }
@@ -30,6 +31,7 @@ fn decimal(precision: u8, scale: i8) -> CatalogHints {
 fn fine() -> CatalogHints {
     CatalogHints {
         decimals: HashMap::new(),
+        described: HashMap::new(),
         fine_timestamps: HashSet::from(["c".to_string()]),
         fine_times: HashSet::new(),
     }
@@ -39,6 +41,7 @@ fn fine() -> CatalogHints {
 fn fine_time() -> CatalogHints {
     CatalogHints {
         decimals: HashMap::new(),
+        described: HashMap::new(),
         fine_timestamps: HashSet::new(),
         fine_times: HashSet::from(["c".to_string()]),
     }
@@ -80,7 +83,7 @@ fn table() -> Vec<Case> {
         case(
             "int8 (bigint)",
             of(ColumnType::Int8, None),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
+            "int64 | Int64 | native | exact | reads int64,string",
         ),
         case(
             "intn",
@@ -105,12 +108,12 @@ fn table() -> Vec<Case> {
         case(
             "money",
             of(ColumnType::Money, None),
-            "decimal(19,4) | Decimal128(19, 4) | native | exact | reads float64,decimal(18,2),string",
+            "decimal(19,4) | Decimal128(19, 4) | native | exact | reads float64,string",
         ),
         case(
             "money4 (smallmoney)",
             of(ColumnType::Money4, None),
-            "decimal(10,4) | Decimal128(10, 4) | native | exact | reads float64,decimal(18,2),string",
+            "decimal(10,4) | Decimal128(10, 4) | native | exact | reads float64,string",
         ),
         case(
             "guid (uniqueidentifier)",

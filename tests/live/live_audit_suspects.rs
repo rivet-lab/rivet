@@ -1002,7 +1002,7 @@ fn pg_batch_decimal_override_on_an_integer_column_keeps_its_values() {
         .query("SELECT 1::int8 AS v, 7::int4 AS w")
         .export_line("columns:")
         .export_line("  v: \"decimal(20,0)\"")
-        .export_line("  w: \"decimal(10,2)\"");
+        .export_line("  w: \"decimal(12,2)\"");
     assert_int_decimals_delivered(&rig);
     let said = Rig::pg_batch(&unique_name("aud_pgdecf"))
         .query("SELECT 1 AS id, 1.5::float8 AS f")
@@ -1024,7 +1024,7 @@ fn mssql_batch_decimal_and_uuid_overrides_on_other_wire_types_keep_their_values(
         .query("SELECT CAST(1 AS bigint) AS v, CAST(7 AS int) AS w")
         .export_line("columns:")
         .export_line("  v: \"decimal(38,0)\"")
-        .export_line("  w: \"decimal(10,2)\"");
+        .export_line("  w: \"decimal(12,2)\"");
     assert_int_decimals_delivered(&rig);
     let rig = Rig::mssql_batch(&unique_name("aud_msuuid"))
         .query("SELECT 1 AS id, CAST('6F1C2A3B-4D5E-4F60-8A7B-9C0D1E2F3A4B' AS nvarchar(36)) AS u")

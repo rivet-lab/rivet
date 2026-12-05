@@ -106,24 +106,24 @@ fn a_float64_override_over_money_delivers_the_nearest_f64() {
     assert_eq!(dir_parquet_floats(&rig.out_dir(), "v"), want);
 }
 
-/// A `decimal(19,2)` override over MONEY delivers the values that fit two decimals as the server prints them.
+/// A wider `decimal(38,4)` override over MONEY delivers every value as the server prints it at four decimals.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_narrower_decimal_override_over_money_delivers_values_that_fit() {
     require_alive(LiveService::Mssql);
     let (table, _guard) = table_of("MONEY", &["900719925474.09", "-5.5", "0", "12.34"]);
-    let rig = Rig::mssql_batch(&table).export_line("columns: {v: \"decimal(19,2)\"}");
+    let rig = Rig::mssql_batch(&table).export_line("columns: {v: \"decimal(38,4)\"}");
     rig.run_ok();
     let want = sqlcmd_lines(
         "rivet-mssql-1",
         &format!(
-            "SELECT ISNULL(CONVERT(varchar(40), CAST(v AS decimal(19,2))), '') FROM dbo.{table} ORDER BY id"
+            "SELECT ISNULL(CONVERT(varchar(40), CAST(v AS decimal(38,4))), '') FROM dbo.{table} ORDER BY id"
         ),
     );
     assert_eq!(delivered(&rig), want);
 }
 
-/// A `decimal(19,2)` override over a MONEY value holding four decimals is refused by code, never written rounded.
+/// A `decimal(19,2)` override over MONEY, which holds four decimals, is refused by type whatever the rows hold, never written rounded.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_narrower_decimal_override_over_money_refuses_a_value_it_would_round() {
@@ -133,7 +133,7 @@ fn a_narrower_decimal_override_over_money_refuses_a_value_it_would_round() {
     let out = rig.run();
     assert_refused(
         &out,
-        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+        Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
     );
 }
 

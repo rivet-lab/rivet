@@ -344,8 +344,12 @@ impl MssqlSource {
         }
     }
 
-    /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
-    fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<arrow_convert::CatalogHints> {
+    /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`, described only for an overridden export: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
+    fn mssql_catalog_hints_opt(
+        &mut self,
+        query: &str,
+        overridden: bool,
+    ) -> Option<arrow_convert::CatalogHints> {
         let (schema, table) = parse_mssql_simple_from_table(query)?;
         let decimals = match self.fetch_mssql_decimal_catalog_hints(&schema, &table) {
             Ok(m) => m.unwrap_or_default(),
@@ -356,6 +360,22 @@ impl MssqlSource {
                      override if an all-NULL first batch truncates it): {e}"
                 );
                 HashMap::new()
+            }
+        };
+        let described = match overridden
+            .then(|| self.fetch_mssql_described_decimals(query))
+            .transpose()
+        {
+            Ok(described) => described.unwrap_or_default(),
+            Err(e) => {
+                log::warn!(
+                    "mssql could not describe the result of the export's query ({e:#}) — a decimal is read per value, and a `columns:` override over it is judged on the rows"
+                );
+                if selects_every_column(query) {
+                    decimals.clone()
+                } else {
+                    HashMap::new()
+                }
             }
         };
         let fine_timestamps = match finer_than_microsecond_columns(self, &schema, &table) {
@@ -384,9 +404,63 @@ impl MssqlSource {
         };
         Some(arrow_convert::CatalogHints {
             decimals,
+            described,
             fine_timestamps,
             fine_times,
         })
+    }
+
+    /// The server's own description of the query's result: each `decimal` / `numeric` column's `(precision, scale)` as the query returns it (a re-cast column is described as cast).
+    fn fetch_mssql_described_decimals(&mut self, query: &str) -> Result<HashMap<String, (u8, i8)>> {
+        let sql = format!(
+            "SELECT name, system_type_name, precision, scale, error_number \
+             FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) \
+             WHERE is_hidden = 0 OR error_number IS NOT NULL",
+            query.replace('\'', "''")
+        );
+        let Self { rt, client, .. } = self;
+        let rows = rt.block_on(async {
+            client
+                .query(sql.as_str(), &[])
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: describing the query's result failed",
+                        e,
+                    )
+                })?
+                .into_first_result()
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: reading the query's description failed",
+                        e,
+                    )
+                })
+        })?;
+        let mut decimals = HashMap::new();
+        for row in &rows {
+            let error: Option<i32> = row.try_get(4)?;
+            if let Some(number) = error {
+                return Err(crate::error::coded(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    format!("mssql: the server cannot describe the query (error {number})"),
+                ));
+            }
+            let name: Option<&str> = row.try_get(0)?;
+            let ty: Option<&str> = row.try_get(1)?;
+            let precision: Option<u8> = row.try_get(2)?;
+            let scale: Option<u8> = row.try_get(3)?;
+            if let (Some(name), Some(ty), Some(p), Some(s)) = (name, ty, precision, scale)
+                && (ty.starts_with("decimal(") || ty.starts_with("numeric("))
+                && let Some(pair) = catalog_decimal_to_params(p, s)
+            {
+                decimals.insert(name.to_string(), pair);
+            }
+        }
+        Ok(decimals)
     }
 
     /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
@@ -451,6 +525,15 @@ impl MssqlSource {
             Ok(Some(map))
         }
     }
+}
+
+/// Whether the query's select list is `*`, so no column of it is re-cast.
+fn selects_every_column(query: &str) -> bool {
+    query
+        .trim_start()
+        .get(..6)
+        .is_some_and(|head| head.eq_ignore_ascii_case("select"))
+        && query.trim_start()[6..].trim_start().starts_with('*')
 }
 
 /// Convert `sys.columns` `(precision, scale)` into Rivet `decimal(p, s)` parameters, rejecting anything outside the bounds the YAML overrides accept.
@@ -546,7 +629,7 @@ impl Source for MssqlSource {
             .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
-        let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
+        let catalog_hints = self.mssql_catalog_hints_opt(hint_query, has_overrides(&overrides));
 
         if lock_timeout_ms > 0 {
             self.lock_timeout_applied = true;
@@ -721,7 +804,7 @@ impl Source for MssqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query);
+        let catalog_hints = self.mssql_catalog_hints_opt(query, has_overrides(column_overrides));
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
         let Self { rt, client, .. } = self;
@@ -1454,6 +1537,18 @@ mod tls_posture_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A select list that is `*` re-casts no column; any other, or a text that is not a select, does.
+    #[test]
+    fn only_a_select_star_is_known_to_re_cast_no_column() {
+        use super::selects_every_column as star;
+        assert!(star("SELECT * FROM dbo.t"));
+        assert!(star("  select\n* from t"));
+        assert!(!star("SELECT id, * FROM t"));
+        assert!(!star("SELECT CAST(a AS int) AS a FROM t"));
+        assert!(!star("sel"));
+        assert!(!star("é"));
+    }
+
     /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
     #[test]
     fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {
@@ -1866,12 +1961,26 @@ mod tests {
     }
 }
 
+/// Whether an export declares any `columns:` override.
+fn has_overrides(overrides: &crate::types::ColumnOverrides) -> bool {
+    !overrides.is_empty()
+}
+
 #[cfg(test)]
 mod key_probe_sql_tests {
     use super::{
         describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
         finer_than_microsecond_sql, keyset_keys_sql, single_int_pk_sql, split_char31,
     };
+
+    /// An export has overrides exactly when its `columns:` map is not empty.
+    #[test]
+    fn has_overrides_is_true_for_a_non_empty_map_only() {
+        let mut o = crate::types::ColumnOverrides::new();
+        assert!(!super::has_overrides(&o));
+        o.insert("v".into(), crate::types::RivetType::Int64);
+        assert!(super::has_overrides(&o));
+    }
 
     /// A catalog list splits on its separator and drops empty members.
     #[test]
