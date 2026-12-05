@@ -505,7 +505,7 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
 | `--export` | `-e` | string | Export name to repair (must be `mode: chunked`) **(required)** |
 | `--report` | | path | Path to a reconcile JSON report (from `rivet reconcile --format json`). Omit to run reconcile in-process against the latest chunk run |
-| `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2) |
+| `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2); a prefix with no `manifest.json` is refused with `RIVET_DEST_MANIFEST_MISSING` (exit 1) in both modes, so the dry run reads the destination (the head of `manifest.json`) and needs destination access |
 | `--format` | | `pretty` \| `json` | Output format for the plan / post-execute report (default `pretty`) |
 | `--output` | `-o` | string | Write plan / report JSON to this file (with `--format json`) |
 | `--param` | `-p` | KEY=VALUE | Query parameter (repeatable) |
@@ -513,10 +513,10 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 ### Examples
 
 ```bash
-# Dry run from the latest reconcile — prints the plan, nothing executes
+# Dry run from the latest reconcile — prints the plan, nothing executes (refused with RIVET_DEST_MANIFEST_MISSING when the prefix has no manifest.json)
 rivet repair -c my_export.yaml -e orders
 
-# Dry run from a saved reconcile report
+# Dry run from a saved reconcile report (reads the destination: needs destination access)
 rivet repair -c my_export.yaml -e orders --report reconcile.json
 
 # Execute — re-runs only the flagged chunks
