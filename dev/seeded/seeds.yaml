@@ -6848,7 +6848,7 @@ seeds:
     switch: pg-batch-catalog-casts-unqualified
     engines:
       postgres:
-        cells: ["live:a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged"]
+        cells: [a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged]
       mysql:
         na: "MySQL has no user types and no search path a cast name resolves through"
       mssql:
