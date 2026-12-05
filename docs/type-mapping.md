@@ -218,6 +218,13 @@ the declared type cannot read at all is a different case and is never `NULL`:
   `float8` (even when the column holds `1`), and `INT`, `INT UNSIGNED`, `BIGINT`
   and `BIGINT UNSIGNED` under `float4`. The remedy is `decimal(20,0)`, or
   removing the override.
+- **MySQL `TINYINT(1)` under a number** is judged by its byte, not by the flag it
+  is read as: the wire does not say whether it is signed, so it is taken to hold
+  -128 to 255. It is delivered under `int16`, `int32`, `int64`, `float4`,
+  `float8` and `decimal(3,0)` or wider, and refused before any row under
+  `decimal(1,0)`, `decimal(2,0)` or any decimal with fewer than three digits
+  before the point (`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`, exit 1). A `BIT(1)`
+  holds 0 and 1.
 - **A decimal under `float8`** (MySQL `DECIMAL`, SQL Server `money`, Oracle `NUMBER`,
   batch and CDC): a whole-number column (MySQL `DECIMAL(p,0)`, Oracle `NUMBER(p,0)`,
   `INTEGER` included) is decided by its type, delivered for p up to 15 and refused

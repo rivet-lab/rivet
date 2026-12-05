@@ -217,11 +217,11 @@ fn decimal_fits(engine: Engine, tgt: &RivetType) -> bool {
     }
 }
 
-/// The whole numbers a column of `engine` declared `native` and read as `src` holds, as an inclusive range (an Oracle `number(p,0)` holds p digits, a MySQL integer its own size), `None` for a column that is not whole numbers.
+/// The whole numbers a column of `engine` declared `native` and read as `src` holds, as an inclusive range (an Oracle `number(p,0)` holds p digits, a MySQL integer its own size, a MySQL `tinyint(1)` flag a signed or unsigned byte), `None` for a column that is not whole numbers.
 fn whole_range(engine: Engine, native: &str, src: &RivetType) -> Option<(i128, i128)> {
     let nines = |digits: u32| 10_i128.checked_pow(digits).map_or(i128::MAX, |n| n - 1);
     let by_type = match src {
-        RivetType::Bool => return Some((0, 1)),
+        RivetType::Bool => (0, 1),
         RivetType::Int16 => (i16::MIN.into(), i16::MAX.into()),
         RivetType::Int32 => (i32::MIN.into(), i32::MAX.into()),
         RivetType::Int64 => (i64::MIN.into(), i64::MAX.into()),
@@ -244,6 +244,9 @@ fn whole_range(engine: Engine, native: &str, src: &RivetType) -> Option<(i128, i
 
 /// The range of a MySQL integer column by its own name, `None` for any other type.
 fn mysql_integer_range(native: &str) -> Option<(i128, i128)> {
+    if native == "tinyint(1)" {
+        return Some((i8::MIN.into(), u8::MAX.into()));
+    }
     let (name, unsigned) = match native.strip_suffix(" unsigned") {
         Some(name) => (name, true),
         None => (native, false),
@@ -1467,6 +1470,42 @@ mod tests {
             assert!(
                 !override_is_read(e, "decimal", &dec(18, 2), &dec(18, -2)),
                 "{e:?}"
+            );
+        }
+    }
+
+    /// A MySQL `tinyint(1)` flag holds a whole byte, so a decimal of fewer than three whole digits is refused by type; any other engine's flag and a `bit(1)` keep 0 and 1.
+    #[test]
+    fn a_mysql_tinyint_flag_is_judged_by_its_byte_and_a_bit_flag_by_its_bit() {
+        let read = |native: &str, tgt: &RivetType| {
+            override_is_read(Engine::Mysql, native, &RivetType::Bool, tgt)
+        };
+        for narrow in [dec(1, 0), dec(2, 0), dec(4, 2)] {
+            assert!(!read("tinyint(1)", &narrow), "{narrow:?}");
+        }
+        for wide in [
+            dec(3, 0),
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Float32,
+            RivetType::Bool,
+        ] {
+            assert!(read("tinyint(1)", &wide), "{wide:?}");
+        }
+        assert_eq!(
+            whole_range(Engine::Mysql, "tinyint(1)", &RivetType::Bool),
+            Some((-128, 255))
+        );
+        for (engine, native) in [
+            (Engine::Mysql, "bit(1)"),
+            (Engine::Postgres, "bool"),
+            (Engine::Mssql, "bit"),
+            (Engine::Oracle, "boolean"),
+        ] {
+            assert_eq!(
+                whole_range(engine, native, &RivetType::Bool),
+                Some((0, 1)),
+                "{engine:?}"
             );
         }
     }
