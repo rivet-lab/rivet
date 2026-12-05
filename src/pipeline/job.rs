@@ -2143,6 +2143,25 @@ mod tests {
     use crate::plan::test_support::test_plan;
 
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
+    /// A failed verdict withdraws the prefix's `_SUCCESS`; a marker that cannot be removed is named as the gap.
+    #[test]
+    fn a_failed_validate_withdraws_the_marker_and_names_one_it_cannot_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(dir.path().display().to_string());
+        let marker = dir.path().join("_SUCCESS");
+        std::fs::write(&marker, "earlier run").unwrap();
+        assert_eq!(
+            crate::pipeline::finalize::withdraw_success_marker(&plan, "export", "e"),
+            None
+        );
+        assert!(!marker.exists(), "a failed verdict leaves no _SUCCESS");
+        std::fs::create_dir(&marker).unwrap();
+        let why = crate::pipeline::finalize::withdraw_success_marker(&plan, "export", "e")
+            .expect("a marker that cannot be removed is a gap");
+        assert!(why.contains("could not be removed"), "{why}");
+    }
+
     #[test]
     fn a_passing_validate_publishes_the_held_success_marker() {
         let dir = tempfile::tempdir().unwrap();
