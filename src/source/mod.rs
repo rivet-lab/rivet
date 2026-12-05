@@ -314,11 +314,6 @@ pub trait Source: Send {
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
 
-    /// Whether `err` is this engine saying the relation it was asked for does not exist.
-    fn names_a_missing_relation(&self, err: &anyhow::Error) -> bool {
-        names_a_missing_relation(err)
-    }
-
     /// [`Source::query_scalar`] cancelled after `statement_timeout_s` seconds (0 = no limit) with the engine's typed statement-timeout error.
     fn query_scalar_within(
         &mut self,
@@ -427,24 +422,7 @@ pub(crate) fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::TYPE_UNSAFE_MAPPING, message)
 }
 
-/// Whether `err` is an engine's typed verdict that a relation the export reads does not exist.
-pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
-    if seeded!("dropped-source-table-uncoded", true, false) {
-        return false;
-    }
-    if let Some(db) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<::postgres::Error>())
-        .and_then(::postgres::Error::as_db_error)
-    {
-        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
-    }
-    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
-        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
-    }
-    let text = format!("{err:#}");
-    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
-}
+pub(crate) use crate::plan::build::names_a_missing_relation;
 
 /// `err` as `RIVET_SOURCE_TABLE_NOT_FOUND` when [`names_a_missing_relation`], naming what `export` reads (its `table:`, or the one relation of a simple `query:`).
 pub(crate) fn code_a_missing_relation(
@@ -1034,39 +1012,6 @@ mod missing_relation_tests {
     /// The driver's rendering as the SQL Server and Oracle sources lift it: a coded string.
     fn rendered(text: &str) -> anyhow::Error {
         crate::error::coded(crate::error::codes::SOURCE_QUERY_FAILED, text.to_string())
-    }
-
-    /// A source that keeps every default.
-    struct Plain;
-
-    impl super::Source for Plain {
-        fn export(
-            &mut self,
-            _request: &super::ExportRequest<'_>,
-            _sink: &mut dyn super::BatchSink,
-        ) -> crate::error::Result<()> {
-            unimplemented!("reads no rows")
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            unimplemented!("reads no scalar")
-        }
-        fn type_mappings(
-            &mut self,
-            _q: &str,
-            _o: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            unimplemented!("types nothing")
-        }
-    }
-
-    /// A source's own reading of a missing relation is the shared verdict unless the engine overrides it.
-    #[test]
-    fn a_source_reads_a_missing_relation_as_the_shared_verdict() {
-        use super::Source as _;
-        assert!(
-            Plain.names_a_missing_relation(&mysql_error(1146, "Table 'rivet.t' doesn't exist"))
-        );
-        assert!(!Plain.names_a_missing_relation(&anyhow::anyhow!("connection reset by peer")));
     }
 
     #[test]

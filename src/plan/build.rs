@@ -515,7 +515,7 @@ fn introspect_table(
     Ok(introspection)
 }
 
-/// `err` coded SOURCE_TABLE_NOT_FOUND when the source names it a missing relation and a one-row read of `tbl` says so too; when the read reaches the table, the probe's miss as PLAN_SOURCE_UNREADABLE without the engine's missing-relation error; any other error unchanged.
+/// `err` coded SOURCE_TABLE_NOT_FOUND when it names a missing relation and a one-row read of `tbl` does too; when the read says otherwise, the probe's miss as PLAN_SOURCE_UNREADABLE without the missing-relation error; any other error unchanged.
 fn absent_or(
     src: &mut dyn crate::source::Source,
     source_type: crate::config::SourceType,
@@ -523,24 +523,43 @@ fn absent_or(
     export: &ExportConfig,
     tbl: &str,
 ) -> anyhow::Error {
-    if !src.names_a_missing_relation(&err) {
+    if !names_a_missing_relation(&err) {
         return err;
     }
-    match src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1)) {
-        Err(read) if src.names_a_missing_relation(&read) => {
-            missing_relation_refusal(err, &export.name, Some(tbl), None)
-        }
-        Ok(_) => crate::error::coded(
-            crate::error::codes::PLAN_SOURCE_UNREADABLE,
-            format!(
-                "export '{}': the chunk planner's catalog probe does not find `{tbl}`, though a \
-                 read of it succeeds (it is reached through the search_path). Qualify the table \
-                 as `schema.table` so the probe can reach it",
-                export.name
-            ),
-        ),
-        Err(_) => err,
+    let read = src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1));
+    if let Err(read) = &read
+        && names_a_missing_relation(read)
+    {
+        return missing_relation_refusal(err, &export.name, Some(tbl), None);
     }
+    let answered = read.map_or_else(|e| format!("fails: {e:#}"), |_| "succeeds".to_string());
+    crate::error::coded(
+        crate::error::codes::PLAN_SOURCE_UNREADABLE,
+        format!(
+            "export '{}': the chunk planner's catalog probe does not find `{tbl}`, but a read of \
+             it {answered}. Qualify the table as `schema.table` so the probe can reach it",
+            export.name
+        ),
+    )
+}
+
+/// Whether `err` is an engine's typed verdict that a relation the export reads does not exist.
+pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
+    if seeded!("dropped-source-table-uncoded", true, false) {
+        return false;
+    }
+    if let Some(db) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<::postgres::Error>())
+        .and_then(::postgres::Error::as_db_error)
+    {
+        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
+    }
+    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
+        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
+    }
+    let text = format!("{err:#}");
+    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
 }
 
 /// Whether a failed introspection still lets an explicit `chunk_column:` plan on the column it names.
@@ -611,7 +630,7 @@ fn confirm_relation_exists(
         return Ok(());
     }
     match src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1)) {
-        Err(e) if src.names_a_missing_relation(&e) => Err(e),
+        Err(e) if names_a_missing_relation(&e) => Err(e),
         _ => Ok(()),
     }
 }
@@ -1586,23 +1605,32 @@ mod tests {
     #[test]
     fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
         let export = minimal_export();
-        let code = |missing: bool, readable: bool| {
+        let code = |probe_missing: bool, read_missing: bool, readable: bool| {
             let mut src = EmptyCatalog {
-                missing,
+                missing: read_missing,
                 probed: false,
                 readable,
             };
             let pg = crate::config::SourceType::Postgres;
-            let err = absent_or(&mut src, pg, failure(missing), &export, "t");
-            crate::error::code_of(&err).map(|c| c.id)
+            let err = absent_or(&mut src, pg, failure(probe_missing), &export, "t");
+            let missing = crate::source::names_a_missing_relation(&err);
+            (crate::error::code_of(&err).map(|c| c.id), missing)
         };
-        assert_eq!(code(true, false), Some("RIVET_SOURCE_TABLE_NOT_FOUND"));
         assert_eq!(
-            code(true, true),
-            Some("RIVET_PLAN_SOURCE_UNREADABLE"),
+            code(true, true, false),
+            (Some("RIVET_SOURCE_TABLE_NOT_FOUND"), true)
+        );
+        assert_eq!(
+            code(true, false, true),
+            (Some("RIVET_PLAN_SOURCE_UNREADABLE"), false),
             "a table the search_path reaches is not missing"
         );
-        assert_eq!(code(false, false), None);
+        assert_eq!(
+            code(true, false, false),
+            (Some("RIVET_PLAN_SOURCE_UNREADABLE"), false),
+            "a read failing for another reason does not make the table missing"
+        );
+        assert_eq!(code(false, false, false), (None, false));
     }
 
     /// An empty catalog over an absent relation fails with the engine's error; any other failure of the read, or a catalog that shows a key, keeps the plan's verdict.
