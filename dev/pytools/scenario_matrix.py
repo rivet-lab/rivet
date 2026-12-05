@@ -612,7 +612,7 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bo
     elif scope == "manifest":
         files = manifest_parts(ctx.out_dir)
     else:
-        files = sorted(str(p) for p in ctx.out_dir.rglob("*.parquet") if p.stat().st_size)
+        files = sorted(str(p) for p in ctx.out_dir.rglob("*.parquet") if p.stat().st_size or not p.name.startswith("stdout-"))
     res = {"scope": scope, "where": where, "proj": proj, "files": len(files or []), "dedupe": dedupe}
     if scope == "manifest" and files is None:
         res.update(ok=False, error="manifest.json missing")
