@@ -2171,8 +2171,7 @@ mod tests {
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let gap =
-            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
+        let gap = super::validate_then_publish_marker(&plan, &mut summary, &done, "export");
         assert_eq!(gap, None);
         assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
         assert!(
