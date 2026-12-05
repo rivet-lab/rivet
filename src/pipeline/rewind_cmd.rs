@@ -74,6 +74,8 @@ pub fn rewind_state(
                     export.declared_name(),
                 ));
             };
+            let keyset = crate::plan::build::continued_key(&config, &export).is_some();
+            let bound = trusted_low(&state, export_name, &last.run_id, keyset, parts, bound)?;
             let Some(held) = stored.as_deref() else {
                 println!(
                     "Export '{export_name}' holds no stored cursor on this source: its next plain run reads every row; nothing to rewind."
@@ -141,6 +143,26 @@ fn unrecorded(export: &str, run: &str, declared: &str) -> anyhow::Error {
 /// Whether `bound` is known to sort strictly below the stored cursor `held`.
 fn below(bound: &str, held: &str) -> bool {
     super::single::cursor_is_past(held, bound) == Some(true)
+}
+
+/// A keyset run's own recorded low is its first row's key on a first pass, an inclusive bound: it counts only when it is the high of the last page logged before the run, else the cursor is cleared.
+fn trusted_low(
+    state: &StateStore,
+    export: &str,
+    run: &str,
+    keyset: bool,
+    parts: &[GonePart],
+    bound: Option<String>,
+) -> Result<Option<String>> {
+    let run_low = matches!(
+        parts.first().map(|p| &p.range),
+        Some(super::prefix_verdict::PartRange::RunOnly { .. })
+    );
+    if !(keyset && run_low) || bound.is_none() {
+        return Ok(bound);
+    }
+    let before = state.last_page_high_before(export, run)?;
+    Ok(bound.filter(|b| before.as_deref() == Some(b.as_str())))
 }
 
 /// The refusal for a gone range whose low bound is not below the stored cursor: moving there would skip rows, never read them again.
@@ -254,5 +276,47 @@ mod tests {
         assert!(!below("45", "45"));
         assert!(!below("50", "45"));
         assert!(!below("2026-01-01", "2026-01-01T00:00:00"));
+    }
+
+    /// A keyset run's own low is kept only when an earlier page ended there; a plain incremental run's low is the cursor before it and stays.
+    #[test]
+    fn a_keyset_runs_own_low_counts_only_after_an_earlier_page() {
+        use super::super::prefix_verdict::PartRange;
+        let s = StateStore::open_in_memory().unwrap();
+        let gone = |lo: &str| GonePart {
+            path: "p".into(),
+            presence: crate::pipeline::manifest_reconcile::PartPresence::Missing,
+            range: PartRange::RunOnly {
+                lo: Some(lo.into()),
+                hi: Some("99".into()),
+            },
+        };
+        let low = |keyset, lo: &str| {
+            trusted_low(&s, "orders", "r2", keyset, &[gone(lo)], Some(lo.into())).unwrap()
+        };
+        assert_eq!(low(true, "1"), None, "a first pass's first key is cleared");
+        assert_eq!(
+            low(false, "1").as_deref(),
+            Some("1"),
+            "incremental keeps its low"
+        );
+        for (run, hi) in [("r1", "20"), ("r2", "30")] {
+            s.record_file(crate::state::FilePart {
+                run_id: run,
+                export_name: "orders",
+                file_name: run,
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: Some(hi),
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            low(true, "20").as_deref(),
+            Some("20"),
+            "the earlier page's high stays"
+        );
     }
 }
