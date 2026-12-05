@@ -169,7 +169,7 @@ pub(crate) fn first_grants_change(
     })
 }
 
-/// Code an export error under `columns_from: grants`: a refused column is COLUMNS_UNREADABLE for a batch, GRANTS_CHANGED for a stream leg.
+/// Code an export error under `columns_from: grants`: a refused column is COLUMNS_UNREADABLE for a batch, GRANTS_CHANGED for a stream leg, also under the read's generic SOURCE_QUERY_FAILED.
 pub(crate) fn code_a_revoked_column(
     err: anyhow::Error,
     export: &str,
@@ -179,7 +179,9 @@ pub(crate) fn code_a_revoked_column(
     if seeded!(
         "column-grants-revoked-column-uncoded",
         true,
-        !grants_on || crate::error::code_of(&err).is_some()
+        !grants_on
+            || crate::error::code_of(&err)
+                .is_some_and(|c| c != crate::error::codes::SOURCE_QUERY_FAILED)
     ) {
         return err;
     }
@@ -368,6 +370,24 @@ mod tests {
             crate::error::code_of(&kept),
             Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED),
             "a coded error keeps its code"
+        );
+    }
+
+    #[test]
+    fn a_denied_read_the_export_seam_already_coded_as_a_query_failure_keeps_its_grants_code() {
+        let read =
+            || crate::source::code_read_failure(server_said(1143), "orders", Some("orders"), None);
+        let batch = code_a_revoked_column(read(), "orders", true, false);
+        assert_eq!(
+            crate::error::code_of(&batch),
+            Some(crate::error::codes::SOURCE_COLUMNS_UNREADABLE)
+        );
+        let leg = code_a_revoked_column(read(), "orders", true, true);
+        crate::error::assert_coded(&leg, "RIVET_SOURCE_CDC_GRANTS_CHANGED", 2);
+        let off = code_a_revoked_column(read(), "orders", false, false);
+        assert_eq!(
+            crate::error::code_of(&off),
+            Some(crate::error::codes::SOURCE_QUERY_FAILED)
         );
     }
 

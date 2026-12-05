@@ -449,10 +449,14 @@ pub(crate) fn code_read_failure(
     if crate::error::error_code(&err).is_some() {
         return err;
     }
-    err.context(crate::error::CodedError::new(
-        crate::error::codes::SOURCE_QUERY_FAILED,
-        format!("export '{export}': the source refused the read"),
-    ))
+    let verdict = crate::error::retry::classify_error(&err);
+    err.context(
+        crate::error::CodedError::new(
+            crate::error::codes::SOURCE_QUERY_FAILED,
+            format!("export '{export}': the source refused the read"),
+        )
+        .over(verdict),
+    )
 }
 
 /// The sink a [`read_export`] hands the source, remembering whether the sink itself failed.
@@ -1605,6 +1609,17 @@ mod read_export_tests {
             crate::error::error_code(&err),
             Some("RIVET_SOURCE_STATEMENT_TIMEOUT")
         );
+    }
+
+    #[test]
+    fn an_export_named_like_a_transient_word_does_not_make_a_permanent_failure_transient() {
+        let err = code_read_failure(
+            anyhow::anyhow!("a value the converter cannot hold"),
+            "dns_deadlock_timeout",
+            None,
+            None,
+        );
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
     }
 
     #[test]

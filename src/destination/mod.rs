@@ -181,10 +181,14 @@ fn code_write_failure(err: anyhow::Error, remote_key: &str) -> anyhow::Error {
     if crate::error::error_code(&err).is_some() {
         return err;
     }
-    err.context(crate::error::CodedError::new(
-        crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
-        format!("the destination refused the write of `{remote_key}`"),
-    ))
+    let verdict = crate::error::retry::classify_error(&err);
+    err.context(
+        crate::error::CodedError::new(
+            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
+            format!("the destination refused the write of `{remote_key}`"),
+        )
+        .over(verdict),
+    )
 }
 
 impl<D: Destination> Destination for CodedWrites<D> {
@@ -466,6 +470,15 @@ mod coded_writes_tests {
             err.downcast_ref::<std::io::Error>().is_some(),
             "the io error stays in the chain"
         );
+    }
+
+    #[test]
+    fn a_key_named_like_a_transient_word_does_not_make_a_permanent_failure_transient() {
+        let err = code_write_failure(
+            anyhow::anyhow!("refused"),
+            "dns_deadlock_timeout/part-0.parquet",
+        );
+        crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
     }
 
     #[test]
