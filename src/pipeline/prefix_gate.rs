@@ -435,7 +435,7 @@ pub(crate) fn refusal_error(
              delivered, but {} part(s) its manifest names are gone or changed: {}. {}",
             parts.len(),
             describe_gone(parts),
-            parts_gone_remedy(gate, &declared, parts)
+            parts_gone_remedy(gate, declared, parts)
         ),
         (Refusal::DeliveryLost, _) => format!(
             "export '{name}': {lead}: the state records a successful run of this export \

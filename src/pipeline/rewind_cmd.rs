@@ -71,7 +71,7 @@ pub fn rewind_state(
                 return Err(unrecorded(
                     export_name,
                     &last.run_id,
-                    &export.declared_name(),
+                    export.declared_name(),
                 ));
             };
             let done = state.rewind_cursor(export_name, &source, &last.run_id, bound.as_deref())?;
@@ -93,7 +93,7 @@ pub fn rewind_state(
         PrefixVerdict::Lost => Err(unrecorded(
             export_name,
             &last.run_id,
-            &export.declared_name(),
+            export.declared_name(),
         )),
         PrefixVerdict::Unreadable { .. } => Err(refusal_error(
             &export,
