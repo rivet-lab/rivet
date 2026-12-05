@@ -3699,6 +3699,16 @@ mod tests {
         );
         plan.strategy = settled(Some("absent"));
         assert!(settle_columns_are_temporal(&plan, Some(&mappings)).is_ok());
+
+        plan.strategy = settled(Some("ts"));
+        assert!(warn_then_check_settle(&plan, Some(&mappings)).is_ok());
+        plan.strategy = settled(Some("v"));
+        let err = warn_then_check_settle(&plan, Some(&mappings)).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL", 1);
+        assert!(
+            err.to_string().contains("settle column `v` is text"),
+            "{err}"
+        );
     }
 
     fn chunked_plan_with_quality(quality: Option<QualityConfig>) -> ResolvedRunPlan {
