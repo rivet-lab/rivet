@@ -1433,6 +1433,29 @@ mod type_map_tests {
         assert_eq!(mssql_native_name(&column, None), "decimaln");
         assert_eq!(mssql_native_name(&column, Some(&hints(12, 2))), "decimal");
     }
+
+    /// A SQL Server integer is judged by its own size: `tinyint` holds 255, so `decimal(3,0)` takes it and `decimal(2,0)` does not; an integer of an odd wire length is read per value.
+    #[test]
+    fn a_sql_server_integer_is_judged_by_its_own_size() {
+        let declared = |p: u8| {
+            ColumnOverrides::from([(
+                "c".to_string(),
+                RivetType::Decimal {
+                    precision: p,
+                    scale: 0,
+                },
+            )])
+        };
+        let tiny = Column::new("c".to_string(), ColumnType::Int1);
+        assert!(mssql_type_to_rivet(&tiny, &declared(3), None).is_ok());
+        let err = mssql_type_to_rivet(&tiny, &declared(2), None).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
+        );
+        let odd = Column::new("c".to_string(), ColumnType::Intn);
+        assert!(mssql_type_to_rivet(&odd, &declared(2), None).is_ok());
+    }
 }
 
 #[cfg(test)]

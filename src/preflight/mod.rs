@@ -403,14 +403,13 @@ pub fn check(
     }
 
     let url = config.source.resolve_url()?;
-
     let url = url.expose();
     let tls = config.source.tls.as_ref();
     crate::source::warn_if_tls_disabled(&config.source);
     let planned = exports_as_planned(&exports, strategies);
     let described: Vec<&ExportConfig> = planned.iter().collect();
     let grants = config.source.columns_from_grants();
-    let diagnostics: Vec<ExportDiagnostic> = match config.source.source_type {
+    let mut diagnostics: Vec<ExportDiagnostic> = match config.source.source_type {
         SourceType::Postgres => postgres::check_postgres(url, tls, &described, grants)?,
         SourceType::Mysql => mysql::check_mysql(url, tls, &described, grants)?,
         SourceType::Mssql => mssql::check_mssql(url, tls, &described, grants)?,
@@ -422,7 +421,6 @@ pub fn check(
             mongo::check_mongo(url, tls, &described, config.source.mongo.as_ref())?
         }
     };
-    let mut diagnostics = diagnostics;
     if let Ok(state) = crate::state::StateStore::open(config_path) {
         for d in &mut diagnostics {
             if let Some(e) = described.iter().find(|e| e.name == d.export_name) {

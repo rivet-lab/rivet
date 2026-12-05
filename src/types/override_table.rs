@@ -236,6 +236,7 @@ fn whole_range(engine: Engine, native: &str, src: &RivetType) -> Option<(i128, i
     let by_native = match engine {
         Engine::Oracle => oracle_number_digits(&native).map(|d| (-nines(d), nines(d))),
         Engine::Mysql => mysql_integer_range(&native),
+        Engine::Mssql => mssql_integer_range(&native),
         _ => None,
     };
     Some(by_native.unwrap_or(by_type))
@@ -258,6 +259,17 @@ fn mysql_integer_range(native: &str) -> Option<(i128, i128)> {
         (0, (1_i128 << bits) - 1)
     } else {
         (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+    })
+}
+
+/// The range of a SQL Server integer column by its own name, `None` for any other type.
+fn mssql_integer_range(native: &str) -> Option<(i128, i128)> {
+    Some(match native {
+        "tinyint" | "int1" => (0, u8::MAX.into()),
+        "smallint" | "int2" => (i16::MIN.into(), i16::MAX.into()),
+        "int" | "int4" => (i32::MIN.into(), i32::MAX.into()),
+        "bigint" | "int8" => (i64::MIN.into(), i64::MAX.into()),
+        _ => return None,
     })
 }
 
@@ -310,6 +322,7 @@ fn decimal_holds(src: &RivetType, tgt: &RivetType) -> bool {
 fn holds_every_value(engine: Engine, native: &str, src: &RivetType, tgt: &RivetType) -> bool {
     match (kind_of(src), kind_of(tgt)) {
         (Dec, _) if is_unsized_decimal(native) => true,
+        (I64, _) if is_unsized_integer(native) => true,
         (Naive | Utc | NaiveNs | UtcNs, Date) => false,
         (Dec, Dec) => decimal_holds(src, tgt),
         _ => match (whole_range(engine, native, src), exact_capacity(tgt)) {
@@ -337,16 +350,23 @@ pub(crate) fn is_unsized_decimal(native: &str) -> bool {
     )
 }
 
-/// Whether a pair the table admits still reads the value: a text or binary column parsed to another kind, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
+/// Whether `native` is a SQL Server nullable integer read off the wire, whose size the wire does not carry: it is read at 64 bits whether the column is `tinyint`, `smallint`, `int` or `bigint`.
+pub(crate) fn is_unsized_integer(native: &str) -> bool {
+    native.eq_ignore_ascii_case("intn")
+}
+
+/// Whether a pair the table admits still reads the value: any column declared `json`, a text or binary column parsed to another kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
 pub(crate) fn reads_values(native: &str, src: &RivetType, tgt: &RivetType) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
     src != tgt
-        && match s {
-            Text | Binary => t != Text,
-            Dec => matches!(t, F32 | F64) || is_unsized_decimal(native) && t != Text,
-            Naive | Utc => matches!(t, NaiveNs | UtcNs),
-            _ => false,
-        }
+        && (t == Json && s != Json
+            || match s {
+                Text | Binary => t != Text,
+                I64 => is_unsized_integer(native) && t != Text,
+                Dec => matches!(t, F32 | F64) || is_unsized_decimal(native) && t != Text,
+                Naive | Utc => matches!(t, NaiveNs | UtcNs),
+                _ => false,
+            })
 }
 
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
@@ -806,7 +826,15 @@ fn keep_or_derive_remedy(
             }
         ),
         None => format!(
-            "{engine:?} has no query expression that returns that type; a `mode: cdc` export has no `query:` either"
+            "{engine:?} has no query expression that returns that type{}; a `mode: cdc` export has no `query:` either",
+            if matches!(
+                target,
+                RivetType::Float32 | RivetType::Float64 | RivetType::Decimal { .. }
+            ) {
+                " without rounding"
+            } else {
+                ""
+            }
         ),
     };
     format!("Instead: keep the source's own type (remove the override){wide}; {derive}.")
@@ -2611,6 +2639,45 @@ mod tests {
         assert!(!reads_values("n", &nanos(), &nanos()));
     }
 
+    /// A column of any kind but `json` declared `json` is read per value, the pair of a PostgreSQL enum or unmapped type, a MySQL enum and an Oracle double; a `json` column declared `json` is not.
+    #[test]
+    fn every_column_declared_json_but_a_json_one_is_read_per_value() {
+        let unmapped = RivetType::Unsupported {
+            native_type: "tsrange".into(),
+            reason: "no mapping".into(),
+        };
+        let json = RivetType::Json;
+        assert!(reads_values("enum", &RivetType::Enum, &json));
+        assert!(reads_values("tsrange", &unmapped, &json));
+        assert!(reads_values("binary_double", &RivetType::Float64, &json));
+        assert!(reads_values("numeric", &dec(38, 0), &json));
+        assert!(!reads_values("jsonb", &json, &json));
+        assert!(!reads_values("enum", &RivetType::Enum, &RivetType::Text));
+    }
+
+    /// A SQL Server integer is judged by its own size: a nullable one (read at 64 bits) too when the catalog named it, and per value when it did not.
+    #[test]
+    fn a_sql_server_integer_is_judged_by_its_own_size_or_per_value() {
+        let own =
+            |native: &str, tgt: RivetType| decided(Engine::Mssql, native, &RivetType::Int64, &tgt);
+        assert!(!own("int", dec(12, 2)));
+        assert!(own("int", dec(9, 0)));
+        assert!(!own("smallint", dec(7, 2)));
+        assert!(own("smallint", dec(4, 0)));
+        assert!(!own("tinyint", dec(5, 2)));
+        assert!(own("tinyint", dec(2, 0)));
+        assert!(own("bigint", dec(18, 0)));
+        assert!(!own("bigint", dec(19, 0)));
+        assert!(!own("intn", dec(2, 0)));
+        assert!(reads_values("intn", &RivetType::Int64, &dec(2, 0)));
+        assert!(!reads_values("int", &RivetType::Int64, &dec(2, 0)));
+        assert!(!reads_values("intn", &RivetType::Int64, &RivetType::Text));
+        let tiny = decided(Engine::Mssql, "int1", &RivetType::Int16, &dec(3, 0));
+        assert!(!tiny);
+        let refused = refusal_message(Engine::Mssql, "c", "tinyint", &RivetType::Int64, &dec(2, 0));
+        assert!(refused.contains("declare `decimal(3,0)`"), "{refused}");
+    }
+
     /// A MySQL integer is judged by its own size, not the width rivet reads it at: an unsigned or medium integer is delivered under every type that holds its range and refused under every one that does not.
     #[test]
     fn a_mysql_integer_is_judged_by_its_own_size() {
@@ -2757,6 +2824,14 @@ mod tests {
             RivetType::Float64,
         );
         assert!(float.contains("declare `decimal(19,0)`"), "{float}");
+        assert!(
+            float.contains("no query expression that returns that type without rounding"),
+            "{float}"
+        );
+        assert!(
+            !my.contains("without rounding"),
+            "a flag is not a rounding: {my}"
+        );
         let other = said(
             Engine::Mysql,
             "double",

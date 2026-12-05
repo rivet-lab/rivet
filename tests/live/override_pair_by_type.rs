@@ -697,7 +697,180 @@ fn the_probe_of_a_query_is_ordered_by_its_columns_mssql() {
     twenty_checks_give_the_runs_verdict(&rig, &name);
 }
 
-/// A text column whose first value in order is no integer is refused by `check` as by the run, every time.
+/// Two values the collation calls equal, one of which is no integer, are ordered by their exact form: `check` reads the same one every time and gives the run's verdict.
+#[test]
+#[ignore = "live: mysql"]
+fn two_values_a_collation_calls_equal_give_one_probe_row_mysql() {
+    require_alive(LiveService::Mysql);
+    let name = unique_name("opt_tie_my");
+    let rig = readback_only(
+        Rig::mysql_batch(&name)
+            .query(
+                "SELECT CAST('1' AS CHAR(5) CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci AS c \
+                 UNION ALL SELECT '1 '",
+            )
+            .mode("full"),
+    )
+    .export_line("columns: {c: int64}");
+    twenty_checks_give_the_runs_verdict(&rig, &name);
+}
+
+/// A nullable integer is judged by its own size: a decimal that holds the size is delivered equal, one that does not is refused by `check` and the run alike, whatever the rows hold.
+#[test]
+#[ignore = "live: mssql"]
+fn a_nullable_integer_is_judged_by_its_own_size_mssql() {
+    require_alive(LiveService::Mssql);
+    for (ty, value, declared, want) in [
+        ("INT", "-2147483648", "decimal(12,2)", "-2147483648.00"),
+        ("INT", "7", "decimal(10,0)", "7"),
+        ("SMALLINT", "32767", "decimal(7,2)", "32767.00"),
+        ("TINYINT", "255", "decimal(5,2)", "255.00"),
+        ("BIGINT", "1", "decimal(19,0)", "1"),
+    ] {
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = mssql_fx(ty, &[(1, value)]);
+        let rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
+        assert!(
+            rig.cli(&["check", "--export", rig.export_name()])
+                .status
+                .success()
+        );
+        rig.run_ok();
+        assert_eq!(
+            dir_parquet_display(&rig.out_dir(), column),
+            vec![Some(want.to_string())],
+            "{ty} -> {declared}"
+        );
+    }
+    for (ty, declared) in [
+        ("INT", "decimal(9,0)"),
+        ("SMALLINT", "decimal(4,0)"),
+        ("TINYINT", "decimal(2,0)"),
+        ("BIGINT", "decimal(18,0)"),
+    ] {
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = mssql_fx(ty, &[(1, "1")]);
+        let rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
+        refused_by_type(&rig, ty);
+    }
+}
+
+/// A column a query re-casts is judged as the query returns it, not as its table declares it: the override is delivered when it holds the cast type, and refused when it does not.
+#[test]
+#[ignore = "live: mssql"]
+fn a_re_cast_column_is_judged_as_the_query_returns_it_mssql() {
+    require_alive(LiveService::Mssql);
+    for (ty, cast, declared, want) in [
+        ("DECIMAL(38,10)", "DECIMAL(12,2)", "decimal(18,2)", "1.50"),
+        ("DECIMAL(38,10)", "DECIMAL(20,4)", "decimal(20,4)", "1.5000"),
+    ] {
+        let Fixture {
+            rig,
+            column,
+            from,
+            _guard,
+        } = mssql_fx(ty, &[(1, "1.5")]);
+        let rig = rig
+            .query(&format!(
+                "SELECT id, CAST({column} AS {cast}) AS {column} FROM {from}"
+            ))
+            .export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
+        rig.run_ok();
+        assert_eq!(
+            dir_parquet_display(&rig.out_dir(), column),
+            vec![Some(want.to_string())],
+            "{ty} cast {cast}"
+        );
+    }
+    let Fixture {
+        rig,
+        column,
+        from,
+        _guard,
+    } = mssql_fx("DECIMAL(12,2)", &[(1, "1.5")]);
+    let rig = rig
+        .query(&format!(
+            "SELECT id, CAST({column} AS DECIMAL(38,10)) AS {column} FROM {from}"
+        ))
+        .export_line(&format!("columns: {{{column}: \"decimal(12,2)\"}}"));
+    refused_by_type(&rig, "re-cast wider");
+}
+
+/// A column that is not `json` and not text, declared `json`, is read per value: `check` refuses its first value that is not JSON as the run does, a PostgreSQL range and a PostgreSQL enum alike.
+#[test]
+#[ignore = "live: postgres"]
+fn a_range_and_an_enum_declared_json_are_judged_by_the_probe_postgres() {
+    require_alive(LiveService::Postgres);
+    let kind = unique_name("opt_enum");
+    let mut conn = pg_connect();
+    conn.batch_execute(&format!("CREATE TYPE {kind} AS ENUM ('red', 'blue')"))
+        .unwrap();
+    for (ty, value) in [
+        ("tsrange", "'[2020-01-01,2021-01-01)'"),
+        ("numrange", "'[1,2)'"),
+        (kind.as_str(), "'red'"),
+    ] {
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = pg_fx(ty, &[(1, value)]);
+        let rig = rig.export_line(&format!("columns: {{{column}: json}}"));
+        let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
+        assert!(said.contains("not JSON"), "{ty}: {said}");
+    }
+    conn.batch_execute(&format!("DROP TYPE IF EXISTS {kind}"))
+        .unwrap();
+}
+
+/// `check` reads each export's probe row once: a column the source cannot order, declared `json`, is warned about once, not once per probe.
+#[test]
+#[ignore = "live: postgres"]
+fn check_reads_the_probe_row_of_an_export_once_postgres() {
+    require_alive(LiveService::Postgres);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = pg_fx("jsonpath", &[(1, "'1'")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: json}}"));
+    let checked = rig.cli(&["check", "--export", rig.export_name()]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert!(checked.status.success(), "{said}");
+    assert_eq!(
+        said.matches("cannot be ordered by the source").count(),
+        1,
+        "{said}"
+    );
+}
+
+/// A MySQL enum declared `json` is read per value: `check` refuses its first value that is not JSON as the run does.
+#[test]
+#[ignore = "live: mysql"]
+fn an_enum_declared_json_is_judged_by_the_probe_mysql() {
+    require_alive(LiveService::Mysql);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = mysql_fx("ENUM('red', 'blue')", &[(1, "'red'")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: json}}"));
+    let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
+    assert!(said.contains("not JSON"), "{said}");
+}
+
+/// A text column whose first value as written is good and whose first value in order is no integer is refused by `check` as by the run, every time.
 #[test]
 #[ignore = "live: mysql"]
 fn the_ordered_probe_gives_one_verdict_for_a_text_under_an_integer_mysql() {
@@ -706,7 +879,7 @@ fn the_ordered_probe_gives_one_verdict_for_a_text_under_an_integer_mysql() {
     let rig = readback_only(
         Rig::mysql_batch(&name)
             .query(
-                "SELECT 'x' AS c UNION ALL SELECT '7' UNION ALL SELECT ' bad' UNION ALL SELECT '1'",
+                "SELECT '7' AS c UNION ALL SELECT 'x' UNION ALL SELECT ' bad' UNION ALL SELECT '1'",
             )
             .mode("full"),
     )

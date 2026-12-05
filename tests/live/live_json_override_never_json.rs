@@ -505,7 +505,10 @@ const WIRE_REFUSED: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const REFUSED: &str = "check refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); run refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const DELIVERED: &str = "check ok; run exit 0 delivered JSON as Utf8";
 
-const VALUE_REFUSED: &str = "check ok; run refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
+const STREAM_VALUE_REFUSED: &str =
+    "check ok; run refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
+
+const VALUE_REFUSED: &str = "check refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5); run refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
 
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
@@ -696,7 +699,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED.to_string(), true),
-            ValueRefused => (VALUE_REFUSED.to_string(), true),
+            ValueRefused => (STREAM_VALUE_REFUSED.to_string(), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
             NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
                 (REFUSED.to_string(), said.contains("its text is never JSON"))
