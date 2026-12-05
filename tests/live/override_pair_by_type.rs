@@ -1217,7 +1217,7 @@ fn a_decimal_declared_float4_is_refused_alike_on_every_leg_postgres() {
 fn a_numeric_declared_float8_is_refused_alike_on_every_leg_postgres() {
     let make = |snap: bool| {
         CdcScenario::pg_with(
-            "opt_cdc_pn",
+            "opt_cdc_pfloat",
             "id BIGINT PRIMARY KEY, v NUMERIC(20,2)",
             move |r, _| {
                 if snap {
@@ -1242,7 +1242,7 @@ fn a_numeric_declared_float8_is_refused_alike_on_every_leg_postgres() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_pair_the_batch_reads_per_value_is_delivered_on_the_stream_postgres() {
-    for (tag, declared) in [("pv", true), ("pn", false)] {
+    for (tag, declared) in [("pv", true), ("pnone", false)] {
         let mut scn = CdcScenario::pg_with(
             &format!("opt_cdc_{tag}"),
             "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
