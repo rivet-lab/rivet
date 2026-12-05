@@ -846,7 +846,7 @@ pub(super) fn write_running_manifest(
 pub(crate) use crate::manifest::destination_uri_for_manifest;
 
 #[cfg(test)]
-mod tests {
+pub(in crate::pipeline) mod tests {
     use crate::plan::test_support::test_plan;
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
@@ -1401,7 +1401,10 @@ mod tests {
     }
 
     /// A summary that carries everything finalize_manifest is supposed to surface into the manifest.
-    fn fin_summary(plan: &crate::plan::ResolvedRunPlan, status: &str) -> RunSummary {
+    pub(in crate::pipeline) fn fin_summary(
+        plan: &crate::plan::ResolvedRunPlan,
+        status: &str,
+    ) -> RunSummary {
         let mut s = RunSummary::stub_for_testing("finrun", plan.export_name.clone());
         s.status = status.into();
         s.schema_fingerprint = Some("xxh3:00000000feedface".into());

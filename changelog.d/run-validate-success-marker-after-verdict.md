@@ -10,9 +10,7 @@
   every run takes the snapshot every time and never reaches the change stream.
   A first CDC run that fails `--validate` this way keeps the anchor it created (the PostgreSQL slot, which holds WAL until a
   run succeeds or you drop it, or the checkpoint file), so a row deleted at the source before the retry is delivered as a delete.
-  This gate is `--validate`'s alone: a `--reconcile` count mismatch is judged after `_SUCCESS` is
-  written, so a CDC snapshot leg that fails it still leaves the marker, and a first run still releases
-  its anchor; this change does not touch that path.
+  `--reconcile` holds the marker the same way (see the next entry).
   **`--resume` after a failed `--validate`** is no longer refused as complete
   (`RIVET_DEST_ALREADY_COMPLETE` needs `_SUCCESS`). `--resume` acts only on a range-chunked export
   with `chunk_checkpoint: true`: that one has nothing to resume and stops
