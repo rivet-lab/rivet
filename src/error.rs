@@ -1625,7 +1625,7 @@ pub mod codes {
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
-        "`rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix",
+        "`rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; or export into a fresh prefix",
     );
     /// A manifest at the prefix that does not parse, or is far larger than one rivet writes.
     pub const DEST_CONTROL_ARTIFACT_INVALID: Code = refusal(
@@ -1817,6 +1817,11 @@ pub mod codes {
     pub const DEST_PREFIX_MODE_MISMATCH: Code = refusal(
         "RIVET_DEST_PREFIX_MODE_MISMATCH",
         "give the export its own destination prefix; a batch and a CDC export must not share one",
+    );
+    /// The destination prefix holds the manifest of another export (or another split window).
+    pub const DEST_PREFIX_FOREIGN_EXPORT: Code = refusal(
+        "RIVET_DEST_PREFIX_FOREIGN_EXPORT",
+        "give the export its own destination prefix",
     );
     /// The object-store I/O runtime could not start: the OS refused a thread or a file descriptor.
     pub const DEST_IO_RUNTIME_UNAVAILABLE: Code = environment(
@@ -2144,6 +2149,7 @@ pub mod codes {
         CONFIG_DESTINATION_SETTING_MISSING,
         DEST_CREDENTIALS_INVALID,
         DEST_PREFIX_MODE_MISMATCH,
+        DEST_PREFIX_FOREIGN_EXPORT,
         DEST_IO_RUNTIME_UNAVAILABLE,
         DEST_TOKEN_ENDPOINT_UNAVAILABLE,
         INIT_CDC_NAME_TAKEN,

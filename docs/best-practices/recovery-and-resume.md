@@ -74,15 +74,15 @@ This prevents accidentally treating a completed export as resumable.
 
 ### `--resume` on `full` or `incremental` mode
 
-`--resume` is silently validated for full/incremental exports — a plan
-validation warning is emitted:
-
-```
-[resume-no-checkpoint] export 'X': --resume has no effect on full/incremental
-exports. Remove --resume to suppress this warning.
-```
-
-The export proceeds normally. The flag is ignored.
+A `full` or `incremental` export keeps no checkpoint, so `--resume` continues
+no interrupted run; a plan validation warning says so
+(`[resume-no-checkpoint]`). What `--resume` does over the prefix a finished run
+left follows the prefix verdict (ADR-0041): a finished `full` export is skipped
+by `apply --resume` and refused by `run --resume` (`RIVET_DEST_ALREADY_COMPLETE`,
+`--force` goes on); an `incremental` export delivers the rows past its cursor;
+either is refused with `RIVET_DEST_COMMITTED_PART_GONE` when a part its current
+`manifest.json` names is gone. A `mode: chunked` export without
+`chunk_checkpoint` is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1).
 
 ---
 
