@@ -99,6 +99,7 @@ pub fn rewind_state(
                 &last.run_id,
                 parts,
                 (done.was, bound),
+                &done.resume,
             )
         }
         PrefixVerdict::Lost => Err(unrecorded(
@@ -165,6 +166,7 @@ fn report(
     run: &str,
     parts: &[GonePart],
     (was, now): (Option<String>, Option<String>),
+    resume: &Option<(String, Option<String>)>,
 ) -> Result<()> {
     let shown = |c: &Option<String>| {
         c.as_deref()
@@ -177,7 +179,9 @@ fn report(
         shown(&now),
         crate::state::REWOUND,
         gone.join(", ")
-    );
+    ) + &resume.as_ref().map_or(String::new(), |(r, _)| {
+        format!("; interrupted run '{r}' abandoned, its committed pages are read again")
+    });
     let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
     let mut journal = RunJournal::new(format!("{export}_rewind_{at}"), export);
     journal.record(RunEvent::Warning {
@@ -192,18 +196,31 @@ fn report(
     println!(
         "Rewound export '{export}': {message}.\n  The next plain run of the export reads the rows after {} again; parts of run '{run}' that are still at the prefix are delivered a second time.\n  To undo, in the state database: {}",
         shown(&now),
-        undo_sql(export, source, run, &was)
+        undo_sql(export, source, run, &was, resume)
     );
     state.store_journal(&journal)?;
     Ok(())
 }
 
-/// The two statements that put the cursor and the run row back as they were.
-fn undo_sql(export: &str, source: &str, run: &str, was: &Option<String>) -> String {
+/// The two statements that put the cursor, an abandoned resume anchor and the run row back as they were.
+fn undo_sql(
+    export: &str,
+    source: &str,
+    run: &str,
+    was: &Option<String>,
+    resume: &Option<(String, Option<String>)>,
+) -> String {
     let quote = |v: &str| format!("'{}'", v.replace('\'', "''"));
     let cursor = was.as_deref().map_or("NULL".to_string(), quote);
+    let anchor = resume.as_ref().map_or(String::new(), |(r, owner)| {
+        format!(
+            ", resume_run_id = {}, resume_owner = {}",
+            quote(r),
+            owner.as_deref().map_or("NULL".to_string(), quote)
+        )
+    });
     format!(
-        "UPDATE export_state SET last_cursor_value = {cursor} WHERE export_name = {} AND prefix = {}; UPDATE run_status SET status = 'success' WHERE run_id = {};",
+        "UPDATE export_state SET last_cursor_value = {cursor}{anchor} WHERE export_name = {} AND prefix = {}; UPDATE run_status SET status = 'success' WHERE run_id = {};",
         quote(export),
         quote(source),
         quote(run)
@@ -217,12 +234,16 @@ mod tests {
     /// The undo restores the cursor and the run row, quoting a value that holds a quote.
     #[test]
     fn the_undo_names_both_rows_and_quotes_values() {
-        let sql = undo_sql("o'rders", "pg", "r1", &Some("45".into()));
+        let sql = undo_sql("o'rders", "pg", "r1", &Some("45".into()), &None);
         assert_eq!(
             sql,
             "UPDATE export_state SET last_cursor_value = '45' WHERE export_name = 'o''rders' AND prefix = 'pg'; UPDATE run_status SET status = 'success' WHERE run_id = 'r1';"
         );
-        assert!(undo_sql("o", "pg", "r1", &None).contains("= NULL WHERE"));
+        assert!(undo_sql("o", "pg", "r1", &None, &None).contains("= NULL WHERE"));
+        assert!(
+            undo_sql("o", "pg", "r1", &None, &Some(("r2".into(), None)))
+                .contains("resume_run_id = 'r2', resume_owner = NULL WHERE")
+        );
     }
 
     /// A rewind only goes down: a bound above, equal to or not comparable with the stored cursor is not below it.

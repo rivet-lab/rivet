@@ -275,21 +275,29 @@ pub fn run_apply_command(
     result
 }
 
-/// A sealed plan of a cursor export makes the same check of its last delivery a plain run of its config makes; without its config there is no class to check by.
+/// A sealed plan of a cursor export makes the same check of its last delivery a plain run of its config makes; without its config it warns that the check was not made.
 fn check_sealed_plan_prefix(
     config: Option<&crate::config::Config>,
     export_name: &str,
     plan: &ResolvedRunPlan,
     state: &StateStore,
 ) -> Result<()> {
-    let Some(cfg) = config else {
-        return Ok(());
-    };
-    match cfg.exports.iter().find(|e| e.name == export_name) {
-        Some(export) => {
+    match config.and_then(|cfg| {
+        cfg.exports
+            .iter()
+            .find(|e| e.name == export_name)
+            .map(|e| (cfg, e))
+    }) {
+        Some((cfg, export)) => {
             super::finalize::check_prefix_before_a_run(cfg, plan, export, state, (false, false))
         }
-        None => Ok(()),
+        None => {
+            log::warn!(
+                "plan '{export_name}': its config could not be read, so the parts of its last \
+                 delivery were not checked before this run; `rivet run -c <config>` checks them"
+            );
+            Ok(())
+        }
     }
 }
 
