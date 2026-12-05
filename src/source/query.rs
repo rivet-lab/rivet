@@ -464,7 +464,17 @@ pub(crate) fn is_sortable(source_type: SourceType, native: &str) -> bool {
     }
 }
 
-/// `base` limited to its first row as a derived table every dialect accepts, in the order of `key` as it stands (the index of a table's key) or, with no key, of each of `columns` in turn with a NULL last: the same row for the same data.
+/// The expression of `quoted` that tells apart two values the column's collation or numeric order calls equal (`'7'` and `'7 '`, `'A'` and `'a'`, `1.0` and `1.00`), so no two different values tie.
+fn exact_form(source_type: SourceType, quoted: &str) -> String {
+    match source_type {
+        SourceType::Mssql => format!("CAST({quoted} AS VARBINARY(MAX))"),
+        SourceType::Oracle => format!("DUMP({quoted})"),
+        SourceType::Mysql => format!("MD5({quoted})"),
+        SourceType::Postgres | SourceType::Mongo => format!("MD5(CAST({quoted} AS text))"),
+    }
+}
+
+/// `base` limited to its first row as a derived table every dialect accepts, in the order of `key` as it stands (the index of a table's key) or, with no key, of each of `columns` in turn with a NULL last and the exact form of its value after it: the same row for the same data.
 pub(crate) fn first_row_probe_sql(
     source_type: SourceType,
     base: &str,
@@ -477,7 +487,10 @@ pub(crate) fn first_row_probe_sql(
             .iter()
             .map(|c| {
                 let q = quoted(c);
-                format!("CASE WHEN {q} IS NULL THEN 1 ELSE 0 END, {q}")
+                format!(
+                    "CASE WHEN {q} IS NULL THEN 1 ELSE 0 END, {q}, {}",
+                    exact_form(source_type, &q)
+                )
             })
             .collect()
     } else {
@@ -599,34 +612,36 @@ mod tests {
     #[test]
     fn first_row_probe_sql_orders_the_overridden_columns_and_limits_each_dialect_to_one_row() {
         let q = "SELECT 1 AS a";
-        let order = |c: &str| format!("CASE WHEN {c} IS NULL THEN 1 ELSE 0 END, {c}");
+        let order = |c: &str, exact: String| {
+            format!("CASE WHEN {c} IS NULL THEN 1 ELSE 0 END, {c}, {exact}")
+        };
         assert_eq!(
             first_row_probe_sql(SourceType::Postgres, q, &[], &["a"]),
             format!(
                 "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {} LIMIT 1",
-                order("\"a\"")
+                order("\"a\"", "MD5(CAST(\"a\" AS text))".into())
             )
         );
         assert_eq!(
             first_row_probe_sql(SourceType::Mysql, q, &[], &["a", "b"]),
             format!(
                 "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {}, {} LIMIT 1",
-                order("`a`"),
-                order("`b`")
+                order("`a`", "MD5(`a`)".into()),
+                order("`b`", "MD5(`b`)".into())
             )
         );
         assert_eq!(
             first_row_probe_sql(SourceType::Mssql, q, &[], &["a"]),
             format!(
                 "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe ORDER BY {}",
-                order("[a]")
+                order("[a]", "CAST([a] AS VARBINARY(MAX))".into())
             )
         );
         assert_eq!(
             first_row_probe_sql(SourceType::Oracle, q, &[], &["A"]),
             format!(
                 "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {} FETCH FIRST 1 ROWS ONLY",
-                order("\"A\"")
+                order("\"A\"", "DUMP(\"A\")".into())
             )
         );
     }

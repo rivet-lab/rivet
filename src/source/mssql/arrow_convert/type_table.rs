@@ -85,7 +85,7 @@ fn table() -> Vec<Case> {
         case(
             "intn",
             of(ColumnType::Intn, None),
-            "int64 | Int64 | native | exact | reads int64,string",
+            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
         ),
         case(
             "float4 (real)",
