@@ -1321,6 +1321,58 @@ exports:
         );
     }
 
+    /// The probe on a held connection returns the refusal the source gives and nothing else.
+    #[test]
+    fn the_override_probe_on_a_held_connection_returns_the_sources_refusal() {
+        struct Source(bool);
+        impl crate::source::Source for Source {
+            fn export(
+                &mut self,
+                _request: &crate::source::ExportRequest<'_>,
+                _sink: &mut dyn crate::source::BatchSink,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+                Ok(None)
+            }
+            fn type_mappings(
+                &mut self,
+                _query: &str,
+                _overrides: &ColumnOverrides,
+            ) -> Result<Vec<crate::types::TypeMapping>> {
+                match self.0 {
+                    true => Err(crate::error::coded(
+                        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+                        "pg: column `a` is declared string",
+                    )),
+                    false => Ok(vec![]),
+                }
+            }
+        }
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let with =
+            crate::plan::parse_column_overrides_pub(&config.exports[0].columns, "batch").unwrap();
+        let on = |src: &mut Source, overrides: &ColumnOverrides| {
+            refuse_override_wire_mismatch_on(
+                src,
+                &config,
+                &config.exports[0],
+                overrides,
+                std::path::Path::new("."),
+                None,
+            )
+        };
+        let refused = on(&mut Source(true), &with).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&refused).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
+            "{refused:#}"
+        );
+        assert!(on(&mut Source(false), &with).is_ok());
+        assert!(on(&mut Source(true), &ColumnOverrides::new()).is_ok());
+    }
+
     /// A multiplex `tables:` CDC export must resolve ONE unit per captured table.
     #[test]
     fn every_narrowing_site_keys_on_the_bare_table_name() {

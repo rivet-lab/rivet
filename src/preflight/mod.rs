@@ -2109,6 +2109,58 @@ mod tests {
         assert!(!super::admitted_by_plan(&partitioned, &strategies));
     }
 
+    /// The source-decided refusals read the source for an export the plan did not admit and skip it for one the plan admitted.
+    #[test]
+    fn source_decided_refusals_probe_only_what_the_plan_did_not_admit() {
+        let config = crate::config::Config::from_yaml(
+            r#"
+source:
+  type: postgres
+  url: "postgresql://rivet:rivet@127.0.0.1:1/none"
+exports:
+  - name: overridden
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    columns:
+      a: "string"
+    destination:
+      type: local
+      path: /tmp/x
+  - name: plain
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    destination:
+      type: local
+      path: /tmp/x
+"#,
+        )
+        .unwrap();
+        let [overridden, plain] = [&config.exports[0], &config.exports[1]];
+        let dir = std::path::Path::new(".");
+        let run = |exports: &[&ExportConfig], planned: &[&str]| {
+            let strategies: super::PlannedStrategies = planned
+                .iter()
+                .map(|n| (n.to_string(), crate::plan::ExtractionStrategy::Snapshot))
+                .collect();
+            super::refuse_source_decided_exports(&config, exports, dir, None, &strategies)
+        };
+        let unadmitted = run(&[overridden], &[]).unwrap_err();
+        assert!(
+            format!("{unadmitted:#}").contains("127.0.0.1"),
+            "an export the plan did not admit is probed on the source, unreachable here: {unadmitted:#}"
+        );
+        assert!(
+            run(&[overridden], &["overridden"]).is_ok(),
+            "an export the plan admitted is not probed a second time"
+        );
+        assert!(
+            run(&[plain], &[]).is_ok(),
+            "an export with no override reads nothing"
+        );
+    }
+
     /// `check` describes each export as the planner resolved it, and says when `mode: chunked` runs as one pass.
     #[test]
     fn check_describes_the_export_the_planner_resolved() {
