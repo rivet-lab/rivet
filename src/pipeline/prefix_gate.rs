@@ -80,7 +80,7 @@ fn read_evidence(
         part_ranges: BTreeMap::new(),
     };
     let uri = super::finalize::destination_uri_for_manifest(dest_config);
-    let (view, last_success, state_error) = state_view(state, &export.name, &uri);
+    let (view, last_success, mut state_error) = state_view(state, &export.name, &uri);
     ev.state = view;
     let mut cause = None;
     let dest = match crate::destination::create_destination(dest_config) {
@@ -99,10 +99,14 @@ fn read_evidence(
     if let Read::Done(Some(m)) = &ev.manifest {
         ev.part_ranges = page_ranges(state, m);
     }
-    let target = if cursor && names_no_part(&ev.manifest) {
+    let target = if cursor {
         state
             .newest_delivering_run(&export.name, &uri)
-            .unwrap_or(None)
+            .unwrap_or_else(|e| {
+                state_error.get_or_insert(e);
+                None
+            })
+            .or(last_success)
     } else {
         last_success
     };
@@ -127,11 +131,6 @@ fn read<T>(r: Result<T>, cause: &mut Option<RetryClass>) -> Read<T> {
             Read::Failed(format!("{e:#}"))
         }
     }
-}
-
-/// Whether the canonical manifest is a success that delivered no part (an empty cursor run).
-fn names_no_part(manifest: &Read<Option<RunManifest>>) -> bool {
-    matches!(manifest, Read::Done(Some(m)) if m.status == crate::manifest::ManifestStatus::Success && m.parts.is_empty())
 }
 
 /// Whether the canonical manifest read is the delivered success of `run`.
