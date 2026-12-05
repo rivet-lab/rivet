@@ -701,3 +701,151 @@ fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_
         l == "2024-01-01T10:30:00.000000000"
     });
 }
+
+const FIRST_ROW_PROBE: &str = ") rivet_probe";
+
+/// What one `rivet check --export name` cost the source through `forward`: connections opened, first-row probes sent.
+struct CheckCost {
+    connections: usize,
+    probes: usize,
+}
+
+/// Runs `check` on `rig` with the source respelled through a counting forwarder; asserts it exits 0.
+fn check_cost_through_forward(rig: Rig, name: &str, url: &str) -> CheckCost {
+    let (forward, respelled) = respelled_source(url);
+    let rig = rig.source_url(&respelled);
+    let out = rig.cli(&["check", "--export", name]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    CheckCost {
+        connections: forward.accepted(),
+        probes: forward.sent_count(FIRST_ROW_PROBE),
+    }
+}
+
+/// One export, with or without a `columns:` override, as `rig_of` builds it.
+fn overridden_or_plain(rig: Rig, declared: Option<(&str, &str)>, out: &std::path::Path) -> Rig {
+    let rig = rig.mode("full").dest_path(out.to_path_buf());
+    match declared {
+        Some((column, ty)) => rig
+            .export_line("columns:")
+            .export_line(&format!("  {column}: \"{ty}\"")),
+        None => rig,
+    }
+}
+
+/// `check` reads the first row of an overridden export once, on the plan's own connection; the plan and the preflight are the only two connections; the driver puts one probe on the wire `texts` times.
+fn check_probes_an_override_once(
+    rig_of: impl Fn(&str) -> Rig,
+    url: &str,
+    column: &str,
+    ty: &str,
+    tag: &str,
+    texts: usize,
+) {
+    let out = tempfile::tempdir().unwrap();
+    let name = unique_name(tag);
+    let with = check_cost_through_forward(
+        overridden_or_plain(rig_of(&name), Some((column, ty)), out.path()),
+        &name,
+        url,
+    );
+    assert_eq!(
+        with.probes, texts,
+        "the first-row probe of one overridden export is sent once"
+    );
+    assert_eq!(
+        with.connections, 2,
+        "the plan's connection and the preflight's, nothing else"
+    );
+    let name = unique_name(tag);
+    let without = check_cost_through_forward(
+        overridden_or_plain(rig_of(&name), None, out.path()),
+        &name,
+        url,
+    );
+    assert_eq!(without.probes, 0, "no override, no first-row probe");
+    assert_eq!(
+        without.connections, 2,
+        "the plan's connection and the preflight's"
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_reads_the_first_row_of_an_overridden_export_once_postgres() {
+    require_alive(LiveService::Postgres);
+    check_probes_an_override_once(
+        |name| Rig::pg_batch(name).query("SELECT CAST(1 AS BIGINT) AS n"),
+        POSTGRES_URL,
+        "n",
+        "int64",
+        "ovw_once_pg",
+        1,
+    );
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_reads_the_first_row_of_an_overridden_export_once_mysql() {
+    require_alive(LiveService::Mysql);
+    check_probes_an_override_once(
+        |name| Rig::mysql_batch(name).query("SELECT CAST(1.5 AS DECIMAL(12,2)) AS n"),
+        MYSQL_URL,
+        "n",
+        "decimal(12,2)",
+        "ovw_once_my",
+        1,
+    );
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn check_reads_the_first_row_of_an_overridden_export_once_oracle() {
+    require_alive(LiveService::Oracle);
+    check_probes_an_override_once(
+        |name| Rig::oracle_batch(name).query("SELECT CAST(1.5 AS NUMBER(12,2)) AS N FROM dual"),
+        ORACLE_URL,
+        "N",
+        "decimal(12,2)",
+        "ovw_once_or",
+        2,
+    );
+}
+
+/// First-row probes the server executed over a statement holding `marker`, read from its plan-cache statistics.
+fn mssql_first_row_probes_of(marker: &str) -> i64 {
+    mssql_query_i64(&format!(
+        "SELECT ISNULL(SUM(qs.execution_count), 0) FROM sys.dm_exec_query_stats qs \
+         CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t \
+         WHERE t.text LIKE '%{FIRST_ROW_PROBE}%' AND t.text LIKE '%{marker}%' \
+         AND t.text NOT LIKE '%dm_exec_query_stats%'"
+    ))
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
+    require_alive(LiveService::Mssql);
+    let marker = unique_name("ovw_once_ms_col");
+    let out = tempfile::tempdir().unwrap();
+    let name = unique_name("ovw_once_ms");
+    let rig = overridden_or_plain(
+        Rig::mssql_batch(&name).query(&format!("SELECT CAST(1.5 AS DECIMAL(12,2)) AS {marker}")),
+        Some((&marker, "decimal(12,2)")),
+        out.path(),
+    );
+    let cost = check_cost_through_forward(rig, &name, MSSQL_URL);
+    assert_eq!(
+        mssql_first_row_probes_of(&marker),
+        1,
+        "the server executed the first-row probe of one overridden export once"
+    );
+    assert_eq!(
+        cost.connections, 2,
+        "the plan's connection and the preflight's, nothing else"
+    );
+}

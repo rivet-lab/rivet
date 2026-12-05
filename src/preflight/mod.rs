@@ -321,6 +321,47 @@ fn one_pass_note(
     })
 }
 
+/// Whether the plan `check` ran already admitted this batch export, its `columns:` first-row probe included.
+fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bool {
+    !type_report::is_stream(export)
+        && seeded!(
+            "check-reprobes-an-admitted-override",
+            false,
+            strategies.contains_key(&export.name)
+        )
+}
+
+/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load key that lands inexactly.
+fn refuse_source_decided_exports(
+    config: &Config,
+    exports: &[&ExportConfig],
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+    strategies: &PlannedStrategies,
+) -> Result<()> {
+    for export in exports {
+        let column_overrides =
+            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
+        if !admitted_by_plan(export, strategies) {
+            type_report::refuse_override_wire_mismatch(
+                config,
+                export,
+                &column_overrides,
+                config_dir,
+                params,
+            )?;
+        }
+        type_report::refuse_inexact_load_keys(
+            config,
+            export,
+            &column_overrides,
+            config_dir,
+            params,
+        )?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn check(
     config_path: &str,
@@ -443,24 +484,7 @@ pub fn check(
     let config_dir = std::path::Path::new(config_path)
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    for export in &exports {
-        let column_overrides =
-            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
-        type_report::refuse_override_wire_mismatch(
-            &config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
-        type_report::refuse_inexact_load_keys(
-            &config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
-    }
+    refuse_source_decided_exports(&config, &exports, config_dir, params, strategies)?;
 
     let mut clean = true;
 
@@ -2060,6 +2084,22 @@ mod tests {
         .map(|v| v.message)
         .collect();
         assert_eq!(got, vec!["export 'e': m-a", "export 'e' table 't': m-c"]);
+    }
+
+    /// `check` skips its own first-row probe only for a batch export the plan admitted; a CDC export and an unplanned one keep it.
+    #[test]
+    fn check_reprobes_only_what_the_plan_did_not_admit() {
+        use crate::config::ExportMode;
+        use crate::plan::ExtractionStrategy;
+        let strategies: super::PlannedStrategies =
+            [("planned".to_string(), ExtractionStrategy::Snapshot)].into();
+        let planned = crate::config::sample_export("planned");
+        let unplanned = crate::config::sample_export("refused");
+        let mut stream = crate::config::sample_export("planned");
+        stream.mode = ExportMode::Cdc;
+        assert!(super::admitted_by_plan(&planned, &strategies));
+        assert!(!super::admitted_by_plan(&unplanned, &strategies));
+        assert!(!super::admitted_by_plan(&stream, &strategies));
     }
 
     /// `check` describes each export as the planner resolved it, and says when `mode: chunked` runs as one pass.

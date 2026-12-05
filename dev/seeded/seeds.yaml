@@ -5989,6 +5989,23 @@ seeds:
       mongo:
         na: "a document source has no declared column wire type: the probe returns before it reads a row (source_type == Mongo)"
 
+  - name: check-reprobes-an-admitted-override
+    class: "rivet check sends the first-row probe of a `columns:` override again in the preflight for an export its plan already admitted, on a second connection, so one overridden export costs two probes and four source connections instead of one probe and two"
+    history: "2026-12-05 verifier measure of v0.33.0 vs main 078ddf02: first-row reads 1 -> 2 per overridden export on PostgreSQL, MySQL and SQL Server; PostgreSQL check 27 statements / 2 connections -> 68 / 4 after #1041 made check plan through the run's planning function"
+    scope: source
+    switch: check-reprobes-an-admitted-override
+    engines:
+      postgres:
+        cells: [check_reads_the_first_row_of_an_overridden_export_once_postgres]
+      mysql:
+        cells: [check_reads_the_first_row_of_an_overridden_export_once_mysql]
+      mssql:
+        cells: [check_reads_the_first_row_of_an_overridden_export_once_mssql]
+      oracle:
+        cells: [check_reads_the_first_row_of_an_overridden_export_once_oracle]
+      mongo:
+        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (source_type == Mongo)"
+
   - name: stop-class
     class: "an environment stop (a code of kind Environment, or a wrapper over a driver error) exits by the word its message holds, not by its declaration and the typed verdict of its cause: a relation named login_timeouts or deadlock_log exits 2 retryable for good, a blocked read past its lock timeout exits 1, and a retryable stop recoded by an outer layer loses its verdict"
     history: "2026-11-03 seam stop-class - VP-8, MT-F-A, MT-F-B, MT-F-F, RC-C5, RER-2, RER-3; RED on main 2026-11-04 (a missing MSSQL, Oracle or MongoDB relation named for a failure exited 2 where its code says 1, an MSSQL read past lock_timeout_s exited 1 where the lock clears and the remedy is to run again)"
