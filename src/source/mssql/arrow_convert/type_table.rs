@@ -230,7 +230,7 @@ fn table() -> Vec<Case> {
         case(
             "decimaln(38,10) (catalog hint)",
             of(ColumnType::Decimaln, Some(&decimal(38, 10))),
-            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads decimal(18,2),string",
+            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads string",
         ),
         case(
             "numericn(10,0) (catalog hint)",

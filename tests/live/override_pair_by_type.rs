@@ -6,6 +6,7 @@ use crate::live_int_to_float_override::readback_only;
 use arrow::datatypes::DataType;
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+const VALUE: Refused<'static> = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
 
 /// A source table and the rig that exports it whole.
 struct Fixture {
@@ -182,6 +183,15 @@ fn an_integer_pair_that_could_lose_a_value_is_refused_by_type_mysql() {
         ("BIGINT", "1", "bool", Then::NoQuery(&["1"])),
         ("BIGINT", "1", "int32", Then::NoQuery(&["1"])),
         ("INT", "1", "int16", Then::Keep(&["1"])),
+        ("INT UNSIGNED", "1", "int32", Then::Keep(&["1"])),
+        ("MEDIUMINT UNSIGNED", "1", "int16", Then::Keep(&["1"])),
+        ("SMALLINT UNSIGNED", "1", "int16", Then::Keep(&["1"])),
+        (
+            "INT UNSIGNED",
+            "1",
+            "float4",
+            Then::Declared(DataType::Decimal128(10, 0), &["1"]),
+        ),
         (
             "BIGINT",
             "9007199254740993",
@@ -235,6 +245,14 @@ fn an_integer_pair_that_holds_every_value_is_delivered_equal_mysql() {
         ("SMALLINT", "7", "int32", "7"),
         ("SMALLINT", "7", "float4", "7.0"),
         ("INT", "2147483647", "float8", "2147483647.0"),
+        ("INT UNSIGNED", "4294967295", "float8", "4294967295.0"),
+        ("INT UNSIGNED", "4294967295", "int64", "4294967295"),
+        ("MEDIUMINT UNSIGNED", "16777215", "int32", "16777215"),
+        ("MEDIUMINT UNSIGNED", "16777215", "float4", "16777215.0"),
+        ("MEDIUMINT", "-8388608", "float4", "-8388608.0"),
+        ("MEDIUMINT", "-8388608", "int32", "-8388608"),
+        ("SMALLINT UNSIGNED", "65535", "float4", "65535.0"),
+        ("SMALLINT UNSIGNED", "65535", "int32", "65535"),
         ("DECIMAL(9,0)", "999999999", "int32", "999999999"),
         (
             "DECIMAL(18,0)",
@@ -474,7 +492,7 @@ fn twenty_checks_give_the_runs_verdict(rig: &Rig, name: &str) {
     }
 }
 
-/// A RAW column of a table keyed by `id`, whose first row in key order is no 16-byte uuid though a good one was inserted before it, is refused by `check` as by the run, every time.
+/// A RAW column of a table keyed by `id`, whose first row in key order is no 16-byte uuid and is not the column's smallest value, is refused by `check` as by the run, every time.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
@@ -489,7 +507,7 @@ fn the_probe_of_a_table_is_ordered_by_its_key_oracle() {
         "RAW(16)",
         &[
             (2, "HEXTORAW('22222222222222222222222222222222')"),
-            (1, "HEXTORAW('00')"),
+            (1, "HEXTORAW('FF')"),
             (3, "HEXTORAW('33333333333333333333333333333333')"),
         ],
     );
@@ -497,7 +515,7 @@ fn the_probe_of_a_table_is_ordered_by_its_key_oracle() {
     twenty_checks_give_the_runs_verdict(&rig, rig.export_name());
 }
 
-/// A microsecond timestamp under `timestamp_ns` is still read per value: the row first in key order is probed, so twenty checks give the verdict of the run on a table whose bad row is inserted after a good one.
+/// A microsecond timestamp under `timestamp_ns` is still read per value: the row first in key order is probed, so twenty checks give the verdict of the run on a table whose first row in key order is out of range and is not the column's smallest value.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
@@ -512,11 +530,152 @@ fn a_microsecond_timestamp_under_a_nanosecond_one_is_probed_in_key_order_oracle(
         "TIMESTAMP(6)",
         &[
             (2, "TIMESTAMP '2020-01-01 00:00:00'"),
-            (1, "TIMESTAMP '1500-01-01 00:00:00'"),
+            (1, "TIMESTAMP '2500-01-01 00:00:00'"),
         ],
     );
     let rig = rig.export_line(&format!("columns: {{{column}: timestamp_ns}}"));
     twenty_checks_give_the_runs_verdict(&rig, rig.export_name());
+}
+
+/// A text column of a table keyed by `id` whose first row in key order is bad and sorts after the good ones is refused by `check` as by the run, every time.
+fn the_probe_follows_the_key_not_the_column(make: Make, ty: &str, declared: &str, rows: &[&str]) {
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = make(ty, &[(2, rows[1]), (1, rows[0]), (3, rows[2])]);
+    let rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
+    twenty_checks_give_the_runs_verdict(&rig, rig.export_name());
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn the_probe_of_a_table_is_ordered_by_its_key_mysql() {
+    require_alive(LiveService::Mysql);
+    the_probe_follows_the_key_not_the_column(
+        mysql_fx,
+        "VARCHAR(40)",
+        "int64",
+        &["'zzz'", "'1'", "'2'"],
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn the_probe_of_a_table_is_ordered_by_its_key_postgres() {
+    require_alive(LiveService::Postgres);
+    the_probe_follows_the_key_not_the_column(pg_fx, "TEXT", "json", &["'zzz'", "'1'", "'2'"]);
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn the_probe_of_a_table_is_ordered_by_its_key_mssql() {
+    require_alive(LiveService::Mssql);
+    the_probe_follows_the_key_not_the_column(
+        mssql_fx,
+        "NVARCHAR(40)",
+        "uuid",
+        &[
+            "'zzz'",
+            "'11111111-1111-1111-1111-111111111111'",
+            "'22222222-2222-2222-2222-222222222222'",
+        ],
+    );
+}
+
+/// A text column declared `json` whose first value is not JSON is refused by `check` with the code and exit of the run, which judges the same value.
+#[test]
+#[ignore = "live: postgres"]
+fn a_text_declared_json_is_judged_by_the_probe_as_by_the_run_postgres() {
+    require_alive(LiveService::Postgres);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = pg_fx("TEXT", &[(1, "'not json'")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: json}}"));
+    let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
+    assert!(said.contains("not JSON"), "{said}");
+}
+
+/// A keyless table with a point and a composite holding one (neither can be ordered by) and a text column declared `json` over 'abc' is refused by `check` as by the run: the probe orders by the declared column only.
+#[test]
+#[ignore = "live: postgres"]
+fn a_keyless_table_with_an_unorderable_column_is_probed_postgres() {
+    require_alive(LiveService::Postgres);
+    let table = unique_name("opt_pt");
+    let shape = format!("{table}_shape");
+    let mut conn = pg_connect();
+    conn.batch_execute(&format!(
+        "CREATE TYPE {shape} AS (p point); \
+         CREATE TABLE {table} (loc point, shape {shape}, code text)"
+    ))
+    .unwrap();
+    let _guard = PgTable::adopt(table.clone());
+    conn.batch_execute(&format!(
+        "INSERT INTO {table} VALUES ('(1,1)', ROW('(1,1)'), 'abc'), ('(2,2)', ROW('(2,2)'), 'abd')"
+    ))
+    .unwrap();
+    let rig =
+        readback_only(Rig::pg_batch(&table).mode("full")).export_line("columns: {code: json}");
+    check_and_run_refuse_alike_of(&rig, &table, VALUE);
+    drop(_guard);
+    conn.batch_execute(&format!("DROP TYPE IF EXISTS {shape}"))
+        .unwrap();
+}
+
+/// A SQL Server decimal the catalog gave a wider precision than its declaration is refused by that precision, whatever the rows hold, by `check` and the run alike; a declaration that holds it is delivered.
+#[test]
+#[ignore = "live: mssql"]
+fn a_decimal_declared_narrower_than_its_catalog_precision_is_refused_by_type_mssql() {
+    require_alive(LiveService::Mssql);
+    for (ty, values) in [
+        ("DECIMAL(38,10)", vec!["1.5", "100000000000000000000"]),
+        ("DECIMAL(38,10)", vec!["1.5"]),
+        ("DECIMAL(20,2)", vec!["1.5"]),
+        ("DECIMAL(18,4)", vec!["1.5"]),
+    ] {
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = mssql_fx(ty, &rows_of(&values));
+        let rig = rig.export_line(&format!("columns: {{{column}: \"decimal(18,2)\"}}"));
+        refused_by_type(&rig, ty);
+    }
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = mssql_fx("DECIMAL(12,2)", &[(1, "1.5")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: \"decimal(18,2)\"}}"));
+    rig.run_ok();
+    assert_eq!(
+        dir_parquet_display(&rig.out_dir(), column),
+        vec![Some("1.50".to_string())]
+    );
+}
+
+/// A decimal of a query the catalog cannot describe is read per value: its first value in order that overflows the declaration is refused by `check` as by the run.
+#[test]
+#[ignore = "live: mssql"]
+fn a_decimal_of_a_query_is_probed_as_the_run_judges_it_mssql() {
+    require_alive(LiveService::Mssql);
+    let name = unique_name("opt_dec_ms");
+    let rig = readback_only(
+        Rig::mssql_batch(&name)
+            .query(
+                "SELECT CAST(-100000000000000000000 AS DECIMAL(38,10)) AS c \
+                 UNION ALL SELECT CAST(1.5 AS DECIMAL(38,10))",
+            )
+            .mode("full"),
+    )
+    .export_line("columns: {c: \"decimal(18,2)\"}");
+    check_and_run_refuse_alike_of(&rig, &name, VALUE);
 }
 
 /// A text column whose first value in order is no uuid is refused by `check` as by the run, every time, on a query with no key to order by.

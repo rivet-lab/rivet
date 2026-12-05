@@ -25,6 +25,7 @@ use crate::source::value_within_ceiling;
 /// The native type name every MySQL spatial column carries: one wire type stands for all six SQL types.
 pub(crate) const MYSQL_GEOMETRY_NATIVE: &str = "geometry";
 
+/// The name MySQL gives the column's type, an integer by its own size and sign.
 pub(super) fn mysql_native_type_name(col: &mysql::Column) -> String {
     use mysql::consts::ColumnType::*;
     let unsigned = col.flags().contains(ColumnFlags::UNSIGNED_FLAG);
@@ -39,7 +40,8 @@ pub(super) fn mysql_native_type_name(col: &mysql::Column) -> String {
         MYSQL_TYPE_TINY if col.column_length() == 1 => "tinyint(1)".into(),
         MYSQL_TYPE_TINY => int_name("tinyint"),
         MYSQL_TYPE_SHORT => int_name("smallint"),
-        MYSQL_TYPE_INT24 | MYSQL_TYPE_LONG => int_name("int"),
+        MYSQL_TYPE_INT24 => int_name("mediumint"),
+        MYSQL_TYPE_LONG => int_name("int"),
         MYSQL_TYPE_LONGLONG => int_name("bigint"),
         MYSQL_TYPE_FLOAT => "float".into(),
         MYSQL_TYPE_DOUBLE => "double".into(),
@@ -2914,8 +2916,8 @@ mod roast_mysql_bit_decode_tests {
             ("tinyu",   UTF8, 3,  MYSQL_TYPE_TINY as u8, UNSIGNED, 0, "tinyint unsigned", RivetType::Int16),
             ("short",   UTF8, 6,  MYSQL_TYPE_SHORT as u8, 0, 0, "smallint", RivetType::Int16),
             ("shortu",  UTF8, 5,  MYSQL_TYPE_SHORT as u8, UNSIGNED, 0, "smallint unsigned", RivetType::Int32),
-            ("int24",   UTF8, 9,  MYSQL_TYPE_INT24 as u8, 0, 0, "int", RivetType::Int32),
-            ("int24u",  UTF8, 8,  MYSQL_TYPE_INT24 as u8, UNSIGNED, 0, "int unsigned", RivetType::Int64),
+            ("int24",   UTF8, 9,  MYSQL_TYPE_INT24 as u8, 0, 0, "mediumint", RivetType::Int32),
+            ("int24u",  UTF8, 8,  MYSQL_TYPE_INT24 as u8, UNSIGNED, 0, "mediumint unsigned", RivetType::Int64),
             ("long",    UTF8, 11, MYSQL_TYPE_LONG as u8, 0, 0, "int", RivetType::Int32),
             ("longu",   UTF8, 10, MYSQL_TYPE_LONG as u8, UNSIGNED, 0, "int unsigned", RivetType::Int64),
             ("big",     UTF8, 20, MYSQL_TYPE_LONGLONG as u8, 0, 0, "bigint", RivetType::Int64),
