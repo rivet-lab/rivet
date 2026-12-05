@@ -68,23 +68,29 @@ impl StateStore {
         })
     }
 
-    /// Whether the state DB holds any delivery of the CDC export `export_name`: a finished baseline, or a part of the stream or of one of its baseline legs.
-    pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
-        let legs = seeded!(
-            "cdc-first-run-release-ignores-leg-parts",
-            "\u{1}".to_string(),
-            crate::manifest::snapshot_leg_name(export_name, "")
-        );
+    /// Whether the state DB holds any delivery of the CDC export `export_name`: a finished baseline, or a part of the stream or of one of its baseline `legs`.
+    pub fn cdc_delivery_recorded(&self, export_name: &str, legs: &[String]) -> Result<bool> {
+        let legs = seeded!("cdc-first-run-release-ignores-leg-parts", &[], legs);
+        if self.count_rows(
+            "SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1",
+            export_name,
+        )? > 0
+        {
+            return Ok(true);
+        }
+        for name in std::iter::once(export_name).chain(legs.iter().map(String::as_str)) {
+            if self.count_rows("SELECT COUNT(*) FROM file_log WHERE export_name = ?1", name)? > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The count `sql` returns for `name` bound as `?1`.
+    fn count_rows(&self, sql: &str, name: &str) -> Result<i64> {
         Ok(self
-            .query_opt(
-                "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1) \
-                      + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1 \
-                         OR substr(export_name, 1, length(?2)) = ?2)",
-                &[export_name.into(), legs.as_str().into()],
-                |r| r.i64(0),
-            )?
-            .unwrap_or(0)
-            > 0)
+            .query_opt(sql, &[name.into()], |r| r.i64(0))?
+            .unwrap_or(0))
     }
 
     /// Forget the tables recorded for `key` into `destination`, leaving any other progress on the row, and a row a batch run wrote.
@@ -258,14 +264,14 @@ mod tests {
     #[test]
     fn a_baseline_or_a_durable_part_is_a_recorded_delivery() {
         let s = StateStore::open_in_memory().unwrap();
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(!s.cdc_delivery_recorded("e", &[]).unwrap());
         s.record_captured_tables(&ProgressKey::cdc("e", "pg://h/db", &names(&["a"])), "b/out")
             .unwrap();
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(!s.cdc_delivery_recorded("e", &[]).unwrap());
         s.mark_snapshot_done("e", "a", "b/out/snapshot", "r1")
             .unwrap();
-        assert!(s.cdc_delivery_recorded("e").unwrap());
-        assert!(!s.cdc_delivery_recorded("other").unwrap());
+        assert!(s.cdc_delivery_recorded("e", &[]).unwrap());
+        assert!(!s.cdc_delivery_recorded("other", &[]).unwrap());
         let t = StateStore::open_in_memory().unwrap();
         t.record_file(crate::state::FilePart {
             run_id: "r1",
@@ -278,30 +284,41 @@ mod tests {
             cursor_high: None,
         })
         .unwrap();
-        assert!(t.cdc_delivery_recorded("e").unwrap());
-        assert!(!t.cdc_delivery_recorded("other").unwrap());
+        assert!(t.cdc_delivery_recorded("e", &[]).unwrap());
+        assert!(!t.cdc_delivery_recorded("other", &[]).unwrap());
     }
 
-    /// A part a baseline leg recorded under `<export>__snapshot_<table>` is a delivery of its export, and of no other.
+    /// A part one of the export's own baseline legs recorded is a delivery of that export; a part of another export whose name only starts like a leg is not.
     #[test]
     fn a_baseline_leg_part_is_a_recorded_delivery_of_its_export() {
         let s = StateStore::open_in_memory().unwrap();
+        let part = |export_name: &str| {
+            s.record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name,
+                file_name: "part-0",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+            })
+            .unwrap()
+        };
         let leg = crate::manifest::snapshot_leg_name("e_1", "public.a");
-        s.record_file(crate::state::FilePart {
-            run_id: "r1",
-            export_name: &leg,
-            file_name: "part-0",
-            rows: 1,
-            bytes: 1,
-            format: "parquet",
-            compression: None,
-            cursor_high: None,
-        })
-        .unwrap();
-        assert!(s.cdc_delivery_recorded("e_1").unwrap());
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
-        assert!(!s.cdc_delivery_recorded("e%1").unwrap());
-        assert!(!s.cdc_delivery_recorded("e_1__snapshot_public").unwrap());
+        part(&crate::manifest::snapshot_leg_name("e", "x"));
+        assert!(
+            !s.cdc_delivery_recorded("e", &[crate::manifest::snapshot_leg_name("e", "a")])
+                .unwrap(),
+            "an export named `e__snapshot_x` is not a leg of `e`, which captures `a`"
+        );
+        part(&leg);
+        assert!(
+            s.cdc_delivery_recorded("e_1", std::slice::from_ref(&leg))
+                .unwrap()
+        );
+        assert!(!s.cdc_delivery_recorded("e_1", &[]).unwrap());
+        assert!(!s.cdc_delivery_recorded("e", &[]).unwrap());
     }
 
     #[test]

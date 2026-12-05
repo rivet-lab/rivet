@@ -52,6 +52,7 @@ pub(super) struct FirstRun {
     key: ProgressKey,
     destination: String,
     export: String,
+    legs: Vec<String>,
 }
 
 impl FirstRun {
@@ -97,8 +98,12 @@ impl FirstRun {
             &crate::config::cdc_captured_tables(export),
         );
         let destination = export.destination.state_key();
+        let legs: Vec<String> = crate::config::cdc_captured_tables(export)
+            .iter()
+            .map(|table| crate::manifest::snapshot_leg_name(&export.name, table))
+            .collect();
         if state.captured_tables(&key, &destination).ok()?.is_some()
-            || state.cdc_delivery_recorded(&export.name).ok()?
+            || state.cdc_delivery_recorded(&export.name, &legs).ok()?
         {
             return None;
         }
@@ -134,6 +139,7 @@ impl FirstRun {
             key,
             destination,
             export: export.name.clone(),
+            legs,
         })
     }
 
@@ -166,7 +172,7 @@ impl FirstRun {
         ) {
             return;
         }
-        match state.cdc_delivery_recorded(&self.export) {
+        match state.cdc_delivery_recorded(&self.export, &self.legs) {
             Ok(false) => {}
             Ok(true) => return,
             Err(e) => {
@@ -369,6 +375,25 @@ mod tests {
                 cursor_high: None,
             })
             .unwrap();
+        }));
+        let part_of = |s: &StateStore, export_name: &str| {
+            s.record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name,
+                file_name: "part-0",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+            })
+            .unwrap();
+        };
+        assert!(!prove(&|_, _, e, s| {
+            part_of(s, &crate::manifest::snapshot_leg_name(&e.name, "orders"))
+        }));
+        assert!(prove(&|_, _, e, s| {
+            part_of(s, &crate::manifest::snapshot_leg_name(&e.name, "x"))
         }));
         assert!(!prove(&|d, _, _, _| write_checkpoint(d)));
     }
@@ -645,6 +670,7 @@ mod tests {
             key: key_of(&config, &export),
             destination: export.destination.state_key(),
             export: export.name.clone(),
+            legs: Vec::new(),
         };
         write_checkpoint(dir.path());
         let key = key_of(&config, &export);
