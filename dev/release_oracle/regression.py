@@ -1783,9 +1783,11 @@ def harm_verdict(engine: str, prev: dict[str, int], cur: dict[str, int],
                  tol: float, slack: int) -> tuple[list[str], list[str]]:
     """(regressions, comparable counters): a graded counter regresses when cur exceeds
     prev × tol + slack. Only counters both binaries recorded can be compared."""
+    from .perf import implausibly_low
+
     comparable = [m for m in HARM_GRADED.get(engine, ()) if m in prev and m in cur]
     worse = [f"{m} {cur[m]} > {prev[m]}×{tol}+{slack}"
-             for m in comparable if cur[m] > prev[m] * tol + slack]
+             for m in comparable if cur[m] > prev[m] * tol + slack] + implausibly_low(engine, prev, cur)
     return worse, comparable
 
 

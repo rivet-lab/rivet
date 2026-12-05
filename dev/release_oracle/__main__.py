@@ -1543,10 +1543,48 @@ def _self_test() -> int:
         "oracle_logical_reads": 40, "oracle_disk_reads": 0, "oracle_rows_processed": 695}, "a cursor aged out and recompiled counts by its total"
     assert measured_harm(ora_p, {}, {}, {"oracle_logical_reads": 9}) is None, "a V$SQL that holds no cursor of the probe is no measurement"
     assert measured_harm(ora_p, None, ora(1, 1), {}) is None
+    assert measured_harm(ora_p, ora(5, 5), ora(5, 5), {}) is None, "cursors that did not grow are no measurement"
+    assert measured_harm(ora_p, ora(5, 5), ora(9, 5), {}) is None and measured_harm(ora_p, ora(5, 5), ora(5, 9), {}) is None, "one worked metric at zero is none either"
+    assert measured_harm(mssql_p, {"k": 5}, {"k": 5}, {}) is None, "a plan cache that read nothing is no measurement"
+    assert measured_harm(pg_p, {"pg_tup_returned": 5}, {"pg_tup_returned": 5}, {}) == {"pg_tup_returned": 0}, "a server-wide counter may read zero"
     from .perf import unmeasured
     carried = Sample(True, 0.2, 0.02, 50 * 1024 * 1024, {"oracle_logical_reads": 1, "oracle_rows_processed": 1})
     assert unmeasured("oracle", carried, carried) == [] and len(unmeasured("oracle", carried, Sample(True, 0.2, 0.02, 0, {}))) == 2
     assert len(unmeasured("mongo", Sample(True, 0.2, 0.02, 0, {"mongo_docs_scanned": 1, "mongo_keys_scanned": 1}), Sample(True, 0.2, 0.02, 0, {}))) == 2
+    whole = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 484, "oracle_disk_reads": 0, "oracle_rows_processed": 23183})
+    purged = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 368, "oracle_disk_reads": 0, "oracle_rows_processed": 7})
+    halved = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 250, "oracle_disk_reads": 0, "oracle_rows_processed": 11000})
+    assert unmeasured("oracle", whole, whole) == [] and unmeasured("oracle", whole, halved) == [], "a halved read is an improvement"
+    assert len(unmeasured("oracle", whole, purged)) == 1 and "oracle_rows_processed 7" in unmeasured("oracle", whole, purged)[0], "cursors purged between the readings"
+    assert unmeasured("oracle", purged, whole) == [], "a previous release that lost cursors reads as a regression, not as a green"
+    assert regression.harm_verdict("oracle", whole.harm, purged.harm, 1.25, 200)[0], "the harm stage grades the same floor"
+    from contextlib import nullcontext
+
+    from . import value_diff as _vd
+    from .perf import COUNTERS, _grade, _login, _oracle_reads
+    lost = Ledger(colour=False)
+    lost._buf = []
+    _grade(lost, "oracle", "cdc", whole, purged)
+    assert lost.red and "lost the run's cursors, not measured" in lost._buf[-1], lost._buf
+    assert _login("oracle://c%23%23rivetcdc:rivet@h:1521/FREEPDB1") == "C##RIVETCDC" and COUNTERS["oracle"].user("oracle://rivet:x@h/F") == "RIVET"
+    asked: list = []
+
+    class _Cur:
+        def execute(self, text, **binds):
+            asked.append((text, binds))
+
+        def fetchall(self):
+            return [(3, "abc", 0, 10, 2, 7)]
+
+    real_cursor = _vd._oracle_cursor
+    _vd._oracle_cursor = lambda url: nullcontext(_Cur())
+    try:
+        assert _oracle_reads("oracle://system@h/F", "C##RIVETCDC") == {
+            "oracle_logical_reads@3/abc/0": 10, "oracle_disk_reads@3/abc/0": 2, "oracle_rows_processed@3/abc/0": 7}
+        assert _oracle_reads("oracle://system@h/F", "") is None, "no login is no scope"
+    finally:
+        _vd._oracle_cursor = real_cursor
+    assert asked[-1][1] == {"u": "C##RIVETCDC"} and "like" not in asked[-1][0].lower(), asked[-1]
     assert measured_harm(None, None, None, {"clickhouse_rows": 3}) == {"clickhouse_rows": 3}, "an engine with no counter keeps rivet's report"
     mongo_p = Probe("mongo", "mongodb://h")
     assert measured_harm(mongo_p, {"mongo_docs_scanned": 5, "mongo_keys_scanned": 1}, {"mongo_docs_scanned": 9, "mongo_keys_scanned": 1},
@@ -1616,6 +1654,10 @@ def _self_test() -> int:
     dropped = Ledger(colour=False)
     dropped._buf = []
     assert list(_cells(dropped, "cdc-spill", without_mongo)) == [] and any(c.status is Status.NA for c in dropped.cells)
+    absent = Ledger(colour=False)
+    absent._buf = []
+    list(_cells(absent, "harm", without_mongo))
+    assert absent.red and [(c.engine, c.detail) for c in absent.cells if c.status is Status.FAIL] == [("mongo", perf_matrix.MISSING)], "an engine a row lacks fails its own stage"
     # A path graded without its wall still fails on CPU, and passes a slower wall alone.
     from .perf import _grade
     slow_wall = Ledger(colour=False)

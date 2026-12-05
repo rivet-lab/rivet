@@ -31,6 +31,8 @@ class NotApplicable:
 
 Cell = None | Gap | NotApplicable
 
+MISSING = "no cell in PERF_MATRIX"
+
 GROUPS: dict[str, tuple[str, ...]] = {
     "batch": ("batch",),
     "batch-conns": ("batch-conns",),
@@ -83,7 +85,7 @@ def problems(matrix: dict[str, dict[str, Cell]] = PERF_MATRIX, engines: tuple[st
     out += [("-", s, "no row in PERF_MATRIX") for s in sorted(stages - set(matrix))]
     out += [("-", s, "PERF_MATRIX row that no loop runs (GROUPS)") for s in sorted(set(matrix) - stages)]
     for stage, row in matrix.items():
-        out += [(e, stage, "no cell in PERF_MATRIX") for e in engines if e not in row]
+        out += [(e, stage, MISSING) for e in engines if e not in row]
         out += [(e, stage, "not a source engine of the gate") for e in row if e not in engines]
     return out
 

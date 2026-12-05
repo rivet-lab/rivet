@@ -84,6 +84,7 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
+LOW_FLOOR = 10
 # What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
@@ -171,20 +172,21 @@ def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
     return {c[1]: int(c[2]) for c in cells if len(c) == 3 and c[2].isdigit()}
 
 
-def _oracle_reads(url: str, own: str) -> dict[str, int] | None:
-    """Logical reads, disk reads and rows of each cursor whose text names `own`, as the server's V$SQL holds them in CDB$ROOT (LogMiner's queries run there); None when the view did not answer."""
+def _oracle_reads(url: str, user: str) -> dict[str, int] | None:
+    """Logical reads, disk reads and rows of every cursor `user` parsed, in any container, as CDB$ROOT's V$SQL holds them (LogMiner's queries run there); None when the view did not answer."""
     from .value_diff import _oracle_cursor
 
+    if not user:
+        return None
     try:
         with _oracle_cursor(url) as cur:
             cur.execute("ALTER SESSION SET CONTAINER = CDB$ROOT")
-            cur.execute("SELECT sql_id, child_number, buffer_gets, disk_reads, rows_processed FROM v$sql "
-                        "WHERE UPPER(sql_text) LIKE :own AND UPPER(sql_text) NOT LIKE '%V$SQL%'",
-                        own=f"%{own.upper()}%")
+            cur.execute("SELECT con_id, sql_id, child_number, buffer_gets, disk_reads, rows_processed FROM v$sql "
+                        "WHERE parsing_schema_name = :u", u=user)
             fetched = cur.fetchall()
     except Exception:
         return None
-    return {f"{metric}@{sql_id}/{child}": int(v) for sql_id, child, *vals in fetched
+    return {f"{metric}@{con_id}/{sql_id}/{child}": int(v) for con_id, sql_id, child, *vals in fetched
             for metric, v in zip(ORACLE_METRICS, vals)}
 
 
@@ -202,7 +204,7 @@ def _mssql_delta(before: dict[str, int], after: dict[str, int], reported: dict[s
 
 
 def _oracle_delta(before: dict[str, int], after: dict[str, int], reported: dict[str, int]) -> dict[str, int]:
-    """The V$SQL growth of every cursor naming the probe table, summed per metric."""
+    """The V$SQL growth of every cursor the login parsed, summed per metric."""
     out = dict.fromkeys(ORACLE_METRICS, 0)
     for k, g in _grown(before, after):
         out[k.split("@", 1)[0]] += g
@@ -211,41 +213,56 @@ def _oracle_delta(before: dict[str, int], after: dict[str, int], reported: dict[
 
 @dataclass(frozen=True)
 class Counter:
-    """How the harness reads one engine's own count of rivet's reads: where, what, and how two readings become a harm."""
+    """How the harness reads one engine's own count of rivet's reads: where, what, and how two readings become a harm.
+
+    `cached` metrics come from a server cache that evicts, so a reading can lose a run's growth;
+    `worked` are the cached metrics a run that read the source must raise (not disk reads: a warm
+    buffer cache reads none); `user` is the login rivet connects as, for a counter scoped by it.
+    """
 
     url: Callable[[str], str]
-    read: Callable[[str, str], dict[str, int] | None]
+    read: Callable[[str, str, str], dict[str, int] | None]
     delta: Callable[[dict[str, int], dict[str, int], dict[str, int]], dict[str, int]]
     metrics: tuple[str, ...]
     cached: frozenset[str] = frozenset()
+    worked: tuple[str, ...] = ()
+    user: Callable[[str], str] = lambda url: ""
+
+
+def _login(url: str) -> str:
+    """The upper-cased login of a database URL, as Oracle names a parsing schema."""
+    from urllib.parse import unquote, urlparse
+
+    return unquote(urlparse(url).username or "").upper()
 
 
 COUNTERS: dict[str, Counter] = {
-    "postgres": Counter(lambda url: upstream_url(url), lambda url, own: _pg_counters(url),
+    "postgres": Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
                         lambda before, after, reported: {k: after[k] - before[k] for k in after},
                         HARM_GRADED["postgres"]),
-    "mysql": Counter(lambda url: url, lambda url, own: _mysql_counters(url),
+    "mysql": Counter(lambda url: url, lambda url, own, user: _mysql_counters(url),
                      lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mysql"]),
-    "mongo": Counter(lambda url: url, lambda url, own: _mongo_counters(url),
+    "mongo": Counter(lambda url: url, lambda url, own, user: _mongo_counters(url),
                      lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mongo"]),
-    "mssql": Counter(lambda url: upstream_url(url), _mssql_reads, _mssql_delta,
-                     ("mssql_logical_reads",), frozenset({"mssql_logical_reads"})),
-    "oracle": Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), _oracle_reads, _oracle_delta,
-                      HARM_GRADED["oracle"], frozenset(ORACLE_METRICS)),
+    "mssql": Counter(lambda url: upstream_url(url), lambda url, own, user: _mssql_reads(url, own), _mssql_delta,
+                     ("mssql_logical_reads",), frozenset({"mssql_logical_reads"}), ("mssql_logical_reads",)),
+    "oracle": Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), lambda url, own, user: _oracle_reads(url, user),
+                      _oracle_delta, HARM_GRADED["oracle"], frozenset(ORACLE_METRICS), HARM_GRADED["oracle"], _login),
 }
 
 
 class Probe(NamedTuple):
-    """The engine whose counter the harness reads and the URL it reads it at."""
+    """The engine whose counter the harness reads, the URL it reads it at and the login rivet connects as."""
 
     engine: str
     url: str
+    user: str = ""
 
 
 def harness_read(engine: str, url: str) -> Probe | None:
     """The probe that reads this engine's harm counters, None when rivet's own report grades (an engine with no `COUNTERS` entry)."""
     counter = COUNTERS.get(engine)
-    return Probe(engine, counter.url(url)) if counter else None
+    return Probe(engine, counter.url(url), counter.user(url)) if counter else None
 
 
 def upstream_url(url: str) -> str:
@@ -258,18 +275,20 @@ def upstream_url(url: str) -> str:
 
 
 def source_counters(probe: Probe | None, own: str) -> dict[str, int] | None:
-    """The source's own harm counters behind `probe`, scoped by `own` where the counter is; None when it did not answer or there is no probe."""
-    return COUNTERS[probe.engine].read(probe.url, own) if probe and probe.url else None
+    """The source's own harm counters behind `probe`, scoped by `own` or the probe's login where the counter is; None when it did not answer or there is no probe."""
+    return COUNTERS[probe.engine].read(probe.url, own, probe.user) if probe and probe.url else None
 
 
 def measured_harm(probe: Probe | None, before: dict[str, int] | None, after: dict[str, int] | None,
                   reported: dict[str, int]) -> dict[str, int] | None:
-    """The run's harm from two `source_counters` readings; rivet's own report only without a probe, and None when a reading did not answer or saw nothing."""
+    """The run's harm from two `source_counters` readings; rivet's own report only without a probe, and None when a reading did not answer, saw nothing, or counted no work on a `worked` metric."""
     if probe is None:
         return reported
     if before is None or not after:
         return None
-    return COUNTERS[probe.engine].delta(before, after, reported)
+    counter = COUNTERS[probe.engine]
+    harm = counter.delta(before, after, reported)
+    return None if any(harm.get(m, 0) <= 0 for m in counter.worked) else harm
 
 
 CACHED_HARM = frozenset().union(*(c.cached for c in COUNTERS.values()))
@@ -335,10 +354,17 @@ def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
     return worse
 
 
+def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int]) -> list[str]:
+    """The `worked` metrics on which `cur` is under 1/LOW_FLOOR of `prev`: a cache that lost the run's cursors, never an improvement a cell may pass."""
+    return [f"{m} {cur[m]} < {prev[m]}/{LOW_FLOOR}: the counter lost the run's cursors, not measured"
+            for m in (COUNTERS[engine].worked if engine in COUNTERS else ())
+            if m in prev and m in cur and cur[m] * LOW_FLOOR < prev[m]]
+
+
 def unmeasured(engine: str, prev: Sample, cur: Sample) -> list[str]:
-    """The metrics of the engine's harness counter that a side did not carry: a counter that read nothing is no measurement, never a pass."""
+    """What the engine's harness counter did not carry: a metric a side lacks, or a worked one far under the previous release's, is no measurement, never a pass."""
     return [f"{m} not measured on {side}" for m in (COUNTERS[engine].metrics if engine in COUNTERS else ())
-            for side, s in (("prev", prev), ("this", cur)) if m not in s.harm]
+            for side, s in (("prev", prev), ("this", cur)) if m not in s.harm] + implausibly_low(engine, prev.harm, cur.harm)
 
 
 def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample | None,
@@ -423,11 +449,12 @@ def _grow_sql(engine: str, table: str, lo: int, hi: int) -> str:
 
 
 def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell]] | None = None):
-    """The (engine, url) cells of `stage` to measure; every other cell is recorded: a gap or an unset URL as an env skip, a declared N/A as N/A."""
+    """The (engine, url) cells of `stage` to measure; every other cell is recorded: a gap or an unset URL as an env skip, a declared N/A as N/A, an engine the matrix lacks as a failure."""
     matrix = perf_matrix.PERF_MATRIX if matrix is None else matrix
     scen, store = perf_matrix.key(stage)
     for engine in SOURCE_ENGINES:
         if engine not in matrix.get(stage, {}):
+            led.failed(engine, "-", scen, store, f"perf[{engine}/{stage}]: {perf_matrix.MISSING}", perf_matrix.MISSING)
             continue
         cell = matrix[stage][engine]
         if isinstance(cell, perf_matrix.NotApplicable):
@@ -1104,7 +1131,8 @@ def verify_perf_regression(led: Ledger) -> None:
     led.phase("Perf regression vs prev — batch paths and CDC drains: wall, CPU, RSS, source harm")
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-perf-"))
     for engine, stage, what in perf_matrix.problems():
-        led.failed(engine, "-", SCEN, stage, f"perf[{engine}/{stage}]: {what}", what)
+        if what != perf_matrix.MISSING:
+            led.failed(engine, "-", SCEN, stage, f"perf[{engine}/{stage}]: {what}", what)
     sections = {
         "aa": lambda: _aa(led, prev, root), "batch": lambda: _batch(led, prev, root),
         "off happy path": lambda: _off_happy_path(led, prev, root), "cdc": lambda: _cdc(led, prev),
