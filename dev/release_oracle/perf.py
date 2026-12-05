@@ -18,7 +18,7 @@ release's MEDIAN run did not reach its floor, and is not a regression.
   rss    peak resident bytes      ≤ prev × RIVET_PERF_RSS_TOL (1.3) + 16 MiB
   harm   the engine's graded      ≤ prev × RIVET_HARM_TOL (1.25) + RIVET_HARM_SLACK (200)
          source counters
-  loss   a worked harm metric      ≥ prev / RIVET_LOSS_RATIO (4), else the counter is read as having lost the run
+  loss   a worked harm metric      ≥ prev / RIVET_LOSS_RATIO (4; 10 on a LOSS_RATIO_CELL cell), else the counter is read as having lost the run
 
 `batch-conns-full` / `batch-conns-chunked` do the same for one batch run on the previous
 release's init config (ceiling 2 / 3: one metadata connection, the data read, chunked's plan
@@ -236,9 +236,9 @@ def _login(url: str) -> str:
     return unquote(urlparse(url).username or "").upper()
 
 
-LOSS_EXEMPT: dict[tuple[str, str], str] = {
-    ("mssql", "cdc-snapshot"): "2026-12-05: its plan-cache reads span 34 to 320 on one binary (10 live runs), 5 of 100 pairings fall "
-                               "under 1/4; the 1.25x+200 grade still bounds a rise; closes when the snapshot read has a counter that holds within 4x",
+LOSS_RATIO_CELL: dict[tuple[str, str], tuple[float, str]] = {
+    ("mssql", "cdc-snapshot"): (10.0, "2026-12-05: its plan-cache reads span 34 to 320 on one binary (10 live runs, 9.4x), 5 of 100 pairings "
+                                      "fall under 1/4; closes when the snapshot read has a counter that holds within 4x"),
 }
 COUNTERS: dict[str, Counter] = {
     "postgres": Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
@@ -358,20 +358,24 @@ def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
     return worse
 
 
-def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int]) -> list[str]:
-    """The `worked` metrics on which `cur` is under 1/RIVET_LOSS_RATIO of `prev`: no measurement, never a pass."""
-    ratio = _tolerance(os.environ.get("RIVET_LOSS_RATIO") or "4")
+def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int], floor: float = 0.0) -> list[str]:
+    """The `worked` metrics on which `cur` is under 1/max(RIVET_LOSS_RATIO, floor) of `prev`: no measurement, never a pass."""
+    raw = os.environ.get("RIVET_LOSS_RATIO") or "4"
+    knob = _tolerance(raw)
+    if not knob > 0 or knob == float("inf"):
+        return [f"RIVET_LOSS_RATIO {raw!r} does not parse as a finite ratio above 0"]
+    ratio = max(knob, floor)
     return [f"{m} {cur[m]} < {prev[m]}/{ratio:g}: either the counter lost the run's cursors or the run improved more than {ratio:g}x; "
             f"run again, and when the reading holds raise RIVET_LOSS_RATIO above {ratio:g}"
             for m in (COUNTERS[engine].worked if engine in COUNTERS else ())
             if m in prev and m in cur and cur[m] * ratio < prev[m]]
 
 
-def unmeasured(engine: str, prev: Sample, cur: Sample, loss: bool = True) -> list[str]:
-    """What the engine's harness counter did not carry: a metric a side lacks, or (when `loss`) a worked one far under the previous release's, is no measurement, never a pass."""
+def unmeasured(engine: str, prev: Sample, cur: Sample, floor: float = 0.0) -> list[str]:
+    """What the engine's harness counter did not carry: a metric a side lacks, or a worked one far under the previous release's, is no measurement, never a pass."""
     return [f"{m} not measured on {side}" for m in (COUNTERS[engine].metrics if engine in COUNTERS else ())
             for side, s in (("prev", prev), ("this", cur)) if m not in s.harm] + (
-        implausibly_low(engine, prev.harm, cur.harm) if loss else [])
+        implausibly_low(engine, prev.harm, cur.harm, floor))
 
 
 def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample | None,
@@ -384,7 +388,7 @@ def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample
                    ", ".join(why))
         return
     worse = [w for w in perf_verdict(engine, prev, cur) if wall or not w.startswith("wall")] + unmeasured(
-        engine, prev, cur, (engine, path) not in LOSS_EXEMPT)
+        engine, prev, cur, LOSS_RATIO_CELL.get((engine, path), (0.0, ""))[0])
     harm = " ".join(f"{m} {cur.harm[m]}/{prev.harm[m]}" for m in HARM_GRADED.get(engine, ())
                     if m in cur.harm and m in prev.harm)
     shown = (f"wall {cur.wall:.2f}/{prev.wall:.2f}s cpu {cur.cpu:.2f}/{prev.cpu:.2f}s "
