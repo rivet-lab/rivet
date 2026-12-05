@@ -240,7 +240,8 @@ pub fn create_destination_for_probe(config: &DestinationConfig) -> Result<Box<dy
             config,
             PROBE_MAX_RETRIES,
         )?)),
-        DestinationType::Local | DestinationType::Stdout => create_destination(config),
+        DestinationType::Local => Ok(Box::new(local::LocalDestination::new(config)?)),
+        DestinationType::Stdout => create_destination(config),
     }
 }
 
