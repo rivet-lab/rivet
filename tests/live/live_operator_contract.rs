@@ -6544,6 +6544,39 @@ fn rewind_first_page_mongo() {
     rewind_over_a_first_pass_first_page(rig, || m.append_objectid("t", 5));
 }
 
+/// An interrupted keyset run would be continued from its own pages, not the stored cursor: `state rewind` abandons it with the move, so the next plain run reads the gone range again and every row is delivered.
+fn rewind_beside_an_interrupted_run(rig: Rig, grow: impl FnOnce()) {
+    let rig = rig.a_failed_run_may_leave(
+        &[
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::ChunkCheckpoint,
+        ],
+        "the killed run keeps its committed pages and its checkpoint to resume",
+    );
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    grow();
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_keyset_page:1")]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the run dies: {}",
+        text(&killed)
+    );
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivered part");
+    let export = rig.export_name().to_string();
+    let rewound = rig.cli(&["state", "rewind", "--export", &export]);
+    assert!(rewound.status.success(), "{}", text(&rewound));
+    assert!(text(&rewound).contains("abandoned"), "{}", text(&rewound));
+    rig.run_ok();
+}
+
+fn rewind_interrupted_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_pinter", ROWS);
+    let rig = cursor_rigs(engine, &table).into_iter().nth(1).unwrap();
+    rewind_beside_an_interrupted_run(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 30));
+}
+
 /// An export whose stored cursor is cleared reads every row on its next plain run: `state rewind` over its gone part moves no cursor and marks no run.
 fn rewind_with_no_stored_cursor(rig: Rig, grow: impl FnOnce()) {
     rig.run_ok();
@@ -7051,4 +7084,29 @@ fn a_plain_cursor_run_by_a_role_that_may_not_read_or_list_postgres() {
         text(&refused)
     );
     assert_refused(&rig.run_args_env(&[], &admin), PART_GONE);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn state_rewind_abandons_an_interrupted_keyset_run_postgres() {
+    rewind_interrupted_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn state_rewind_abandons_an_interrupted_keyset_run_mysql() {
+    rewind_interrupted_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn state_rewind_abandons_an_interrupted_keyset_run_mssql() {
+    rewind_interrupted_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn state_rewind_abandons_an_interrupted_keyset_run_oracle() {
+    rewind_interrupted_sql(SqlEngine::Oracle);
 }
