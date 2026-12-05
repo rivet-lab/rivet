@@ -81,7 +81,7 @@ pub fn rewind_state(
                 return Ok(());
             };
             if let Some(b) = bound.as_deref()
-                && super::single::cursor_is_past(held, b) != Some(true)
+                && !below(b, held)
             {
                 return Err(not_below(export_name, &last.run_id, held, b));
             }
@@ -135,6 +135,11 @@ fn unrecorded(export: &str, run: &str, declared: &str) -> anyhow::Error {
              {declared}`: that exports every row again."
         ),
     ))
+}
+
+/// Whether `bound` is known to sort strictly below the stored cursor `held`.
+fn below(bound: &str, held: &str) -> bool {
+    super::single::cursor_is_past(held, bound) == Some(true)
 }
 
 /// The refusal for a gone range whose low bound is not below the stored cursor: moving there would skip rows, never read them again.
@@ -218,5 +223,15 @@ mod tests {
             "UPDATE export_state SET last_cursor_value = '45' WHERE export_name = 'o''rders' AND prefix = 'pg'; UPDATE run_status SET status = 'success' WHERE run_id = 'r1';"
         );
         assert!(undo_sql("o", "pg", "r1", &None).contains("= NULL WHERE"));
+    }
+
+    /// A rewind only goes down: a bound above, equal to or not comparable with the stored cursor is not below it.
+    #[test]
+    fn a_rewind_bound_must_sort_below_the_stored_cursor() {
+        assert!(below("40", "45"));
+        assert!(below("9", "10"));
+        assert!(!below("45", "45"));
+        assert!(!below("50", "45"));
+        assert!(!below("2026-01-01", "2026-01-01T00:00:00"));
     }
 }
