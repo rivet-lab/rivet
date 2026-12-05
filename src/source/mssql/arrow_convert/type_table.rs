@@ -21,6 +21,7 @@ fn of(ty: ColumnType, hints: Option<&CatalogHints>) -> TypeMapping {
 fn decimal(precision: u8, scale: i8) -> CatalogHints {
     CatalogHints {
         decimals: HashMap::from([("c".to_string(), (precision, scale))]),
+        described: HashMap::new(),
         fine_timestamps: HashSet::new(),
         fine_times: HashSet::new(),
     }
@@ -30,6 +31,7 @@ fn decimal(precision: u8, scale: i8) -> CatalogHints {
 fn fine() -> CatalogHints {
     CatalogHints {
         decimals: HashMap::new(),
+        described: HashMap::new(),
         fine_timestamps: HashSet::from(["c".to_string()]),
         fine_times: HashSet::new(),
     }
@@ -39,6 +41,7 @@ fn fine() -> CatalogHints {
 fn fine_time() -> CatalogHints {
     CatalogHints {
         decimals: HashMap::new(),
+        described: HashMap::new(),
         fine_timestamps: HashSet::new(),
         fine_times: HashSet::from(["c".to_string()]),
     }
@@ -230,7 +233,7 @@ fn table() -> Vec<Case> {
         case(
             "decimaln(38,10) (catalog hint)",
             of(ColumnType::Decimaln, Some(&decimal(38, 10))),
-            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads string",
+            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads decimal(18,2),string",
         ),
         case(
             "numericn(10,0) (catalog hint)",

@@ -347,16 +347,25 @@ impl MssqlSource {
     /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<arrow_convert::CatalogHints> {
         let (schema, table) = parse_mssql_simple_from_table(query)?;
-        let decimals = match self.fetch_mssql_described_decimals(query) {
+        let decimals = match self.fetch_mssql_decimal_catalog_hints(&schema, &table) {
+            Ok(m) => m.unwrap_or_default(),
+            Err(e) => {
+                log::warn!(
+                    "mssql decimal catalog lookup failed for {schema}.{table} — decimal scale \
+                     will fall back to first-batch inference (declare it with a `columns:` \
+                     override if an all-NULL first batch truncates it): {e}"
+                );
+                HashMap::new()
+            }
+        };
+        let described = match self.fetch_mssql_described_decimals(query) {
             Ok(described) => described,
             Err(e) => {
                 log::warn!(
                     "mssql could not describe the result of the export's query ({e:#}) — a decimal is read per value, and a `columns:` override over it is judged on the rows"
                 );
                 if selects_every_column(query) {
-                    self.fetch_mssql_decimal_catalog_hints(&schema, &table)
-                        .unwrap_or_default()
-                        .unwrap_or_default()
+                    decimals.clone()
                 } else {
                     HashMap::new()
                 }
@@ -388,6 +397,7 @@ impl MssqlSource {
         };
         Some(arrow_convert::CatalogHints {
             decimals,
+            described,
             fine_timestamps,
             fine_times,
         })
@@ -396,9 +406,9 @@ impl MssqlSource {
     /// The server's own description of the query's result: each `decimal` / `numeric` column's `(precision, scale)` as the query returns it (a re-cast column is described as cast).
     fn fetch_mssql_described_decimals(&mut self, query: &str) -> Result<HashMap<String, (u8, i8)>> {
         let sql = format!(
-            "SELECT name, system_type_name, precision, scale \
+            "SELECT name, system_type_name, precision, scale, error_number \
              FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) \
-             WHERE name IS NOT NULL AND is_hidden = 0",
+             WHERE is_hidden = 0",
             query.replace('\'', "''")
         );
         let Self { rt, client, .. } = self;
@@ -425,6 +435,13 @@ impl MssqlSource {
         })?;
         let mut decimals = HashMap::new();
         for row in &rows {
+            let error: Option<i32> = row.try_get(4)?;
+            if let Some(number) = error {
+                return Err(crate::error::coded(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    format!("mssql: the server cannot describe the query (error {number})"),
+                ));
+            }
             let name: Option<&str> = row.try_get(0)?;
             let ty: Option<&str> = row.try_get(1)?;
             let precision: Option<u8> = row.try_get(2)?;
