@@ -183,8 +183,8 @@ Server a value whose wire type the declared type cannot read is refused at the
 first batch with the same code.
 
 A value of a readable wire type that the declared type cannot hold (an Oracle `RAW` of the wrong length or SQL Server
-text that is not a uuid under `uuid`, a SQL Server decimal of a `query:` the catalog cannot describe that a narrower scale would
-round (on a CDC stream as on batch), a MySQL text cell that is not a whole integer under an integer override (`1.0` and
+text that is not a uuid under `uuid`, a SQL Server decimal of a batch `query:` the catalog cannot describe that a narrower scale would
+round (a `mode: cdc` export has no `query:`), a MySQL text cell that is not a whole integer under an integer override (`1.0` and
 `1 ` are not), a microsecond date-time past 1677 to 2262 under a nanosecond timestamp) is refused
 `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, on a
 batch run and on a CDC snapshot or stream alike. A refusal decided by the column's
@@ -208,16 +208,25 @@ form. **Text that does not parse emits `NULL`, never silent garbage.** Same
 convention as `decimal` overrides whose values do not parse cleanly. A value
 the declared type cannot read at all is a different case and is never `NULL`:
 
-- **MySQL integer under `float4`/`float8`** is delivered as the same number
-  while the float holds it exactly (up to 2^24 for `float4`, 2^53 for
-  `float8`). Past that the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE`
-  (exit 5) naming the column and the value; the remedy is `decimal(20,0)` or
-  `float8`, or removing the override.
+- **MySQL integer under `float4`/`float8`** is decided by the column's type: it is
+  delivered when every value of the type fits the float exactly (up to 2^24 for
+  `float4`, 2^53 for `float8`): `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT` and
+  `INT UNSIGNED` under `float8`; `TINYINT`, `SMALLINT`, `SMALLINT UNSIGNED`,
+  `MEDIUMINT` and `MEDIUMINT UNSIGNED` under `float4`. Any other pair is refused
+  before any row with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1), whatever the
+  rows hold (`BIGINT` under `float8` even when it holds `1`, `INT` under `float4`);
+  the remedy is `decimal(20,0)`, or removing the override.
 - **A decimal under `float8`** (MySQL `DECIMAL`, SQL Server `money`, Oracle `NUMBER`,
-  batch and CDC) is delivered as the same number while the double prints back the
-  same digits (always for up to 15 significant digits, and for the integers up to
-  2^53). Past that the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5)
-  naming the column and the value; the remedy is `decimal(p,s)`, or removing the
+  batch and CDC): a whole-number column (MySQL `DECIMAL(p,0)`, Oracle `NUMBER(p,0)`,
+  `INTEGER` included) is decided by its type, delivered for p up to 15 and refused
+  past that (`DECIMAL(20,0)`, `NUMBER(18,0)`, `INTEGER`) before any row with
+  `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1). A decimal with a scale above zero,
+  SQL Server `money` and a bare Oracle `NUMBER` are read value by value: delivered as
+  the same number while the double prints back the same digits (always for up to 15
+  significant digits); past that the run stops with
+  `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value. A
+  SQL Server `decimal` or `numeric` under `float8`, and any decimal under `float4`,
+  is refused by type (exit 1). The remedy is `decimal(p,s)`, or removing the
   override. `rivet check` reports a `float8` over a source decimal of precision
   above 15 as `lossy`, never `exact`.
 - **MySQL value of a kind the declared type does not read** (a `DOUBLE`
@@ -438,7 +447,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `bigint` | `int64` | `Int64` | integer text | | live matrix |
 | `bit` | `bool` | `Boolean` | 0/1 | | live matrix |
 | `decimal(p,s)` / `numeric(p,s)` | `decimal(p,s)` | `DECIMAL(p,s)` | exact decimal text | scale recovered from the data (tiberius drops declared scale) | live matrix |
-| `money` | `decimal(19,4)` | `DECIMAL(19,4)` | exact decimal text | fixed scale; the whole range (±922337203685477.5807) is exact on batch and CDC; a `float64` override is delivered while the double prints back the same digits and refused `RIVET_SOURCE_VALUE_UNREPRESENTABLE` for a value it would round, a narrower `decimal(p,s)` override refuses a value it would round (`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`) | live matrix |
+| `money` | `decimal(19,4)` | `DECIMAL(19,4)` | exact decimal text | fixed scale; the whole range (±922337203685477.5807) is exact on batch and CDC; a `float64` override is delivered while the double prints back the same digits and refused `RIVET_SOURCE_VALUE_UNREPRESENTABLE` for a value it would round, a `decimal(p,s)` override with fewer digits before or after the point than `decimal(19,4)` is refused by type before any row, whatever the values (`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`, exit 1) | live matrix |
 | `smallmoney` | `decimal(10,4)` | `DECIMAL(10,4)` | exact decimal text | fixed scale; exact over the whole range on batch and CDC | type_roundtrip |
 | `real` | `float32` | `Float32` | float text | | live matrix |
 | `float` | `float64` | `Float64` | float text | | live matrix |
@@ -481,7 +490,7 @@ and scale.
 | `DATE` | `timestamp(µs, none)` | `Timestamp(µs, None)` | datetime text | an Oracle `DATE` holds a time of day | type table |
 | `TIMESTAMP(0..6)` | `timestamp(µs, none)` | `Timestamp(µs, None)` | datetime text | naive | type table |
 | `TIMESTAMP(7..9)` | `timestamp(µs, none)` | `Utf8` (`text:iso_timestamp_nanos`) | datetime text | undeclared, delivered as nanosecond text (`Utf8`, `logical_string`); declared `timestamp` it is `Timestamp(µs, None)` and labelled `lossy`; declared `timestamp_ns` it is a native nanosecond timestamp | type table |
-| `TIMESTAMP WITH TIME ZONE` / `WITH LOCAL TIME ZONE` | `timestamp_tz(µs, UTC)` | `Timestamp(µs, UTC)` | datetime text | normalised to UTC; a `WITH LOCAL TIME ZONE` value Oracle stored outside 4712 BC to 9999 is refused with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) under every mapping, and so is any timestamp or date value read past 9999 outside the 1 January 10000 window whatever produced it or stored it (a stored `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE` value past the window, a `CAST` to `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` or `DATE`, a view, `TRUNC`, `ADD_MONTHS` including `ADD_MONTHS(l, -11)` over a shifted row, `FROM_TZ`, `COALESCE`, `UNION ALL`, the `text`, `json`, `timestamp_ns` and `date` overrides, and a value Oracle computes in a `query:` from a real year-10000 instant), except a real instant on 1 January 10000 before 16:00, which is delivered as a `TIMESTAMP WITH TIME ZONE` column delivers it; limit: `TRUNC(l, 'YYYY')` over a shifted row lands inside that window and is delivered a year off, exactly as on main, because it cannot be told apart from `TRUNC` of a real instant; an undeclared `(7..9)` is `Utf8` nanosecond text (`logical_string`) with a trailing `Z`; declared `timestamp_tz` it is `lossy` | type table |
+| `TIMESTAMP WITH TIME ZONE` / `WITH LOCAL TIME ZONE` | `timestamp_tz(µs, UTC)` | `Timestamp(µs, UTC)` | datetime text | normalised to UTC; a `WITH LOCAL TIME ZONE` value Oracle stored outside 4712 BC to 9999 is refused with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) under every mapping, and so is any timestamp or date value read past 9999 outside the 1 January 10000 window whatever produced it or stored it (a stored `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE` value past the window, a `CAST` to `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` or `DATE`, a view, `TRUNC`, `ADD_MONTHS` including `ADD_MONTHS(l, -11)` over a shifted row, `FROM_TZ`, `COALESCE`, `UNION ALL`, the `text` and `timestamp_ns` overrides (a `date` or `json` override over these columns is refused by type, `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`, exit 1, before any row), and a value Oracle computes in a `query:` from a real year-10000 instant), except a real instant on 1 January 10000 before 16:00, which is delivered as a `TIMESTAMP WITH TIME ZONE` column delivers it; limit: `TRUNC(l, 'YYYY')` over a shifted row lands inside that window and is delivered a year off, exactly as on main, because it cannot be told apart from `TRUNC` of a real instant; an undeclared `(7..9)` is `Utf8` nanosecond text (`logical_string`) with a trailing `Z`; declared `timestamp_tz` it is `lossy` | type table |
 | `INTERVAL DAY TO SECOND`, `INTERVAL YEAR TO MONTH` | `interval` | `Utf8` labelled `rivet.text_form = iso8601_duration` | ISO 8601 duration text | a day-to-second value with a sub-microsecond fraction is refused (`RIVET_SOURCE_VALUE_UNREPRESENTABLE`) | type table |
 | `VARCHAR2` / `NVARCHAR2` / `CHAR` / `NCHAR` / `LONG` / `CLOB` / `NCLOB` | `string` | `Utf8` | escaped UTF-8 | | type table |
 | `JSON` | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | labelled `logical_string` | type table |

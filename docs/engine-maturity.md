@@ -24,12 +24,13 @@ code does not count.
 
 - **Met:**
   - M1 (the type matrix and every `columns:` override decoder — `int2`, `float4`,
-    `float8` from BINARY_FLOAT, `date`, `timestamp_ns`, `timestamp_tz(_ns)`, `uuid`,
+    `float8` from BINARY_FLOAT, `timestamp_ns`, `timestamp_tz(_ns)`, `uuid`,
     `text` from every type — compared with Oracle's own rendering; a WE8ISO8859P1
     database's character types compared byte for byte with `UTL_I18N.STRING_TO_RAW`);
-  - M2 (a `date` override on a value with a time of day, a `uuid` override on a RAW
-    that is not 16 bytes and a `timestamp_ns` value past Arrow's range fail the run
-    by code with the column named: `RIVET_SOURCE_VALUE_UNREPRESENTABLE`, exit 5);
+  - M2 (a `uuid` override on a RAW that is not 16 bytes and a `timestamp_ns` value
+    past Arrow's range fail the run by code with the column named:
+    `RIVET_SOURCE_VALUE_UNREPRESENTABLE`, exit 5; a `date` override over a `DATE` or
+    `TIMESTAMP` is refused by type before any row: `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`, exit 1);
   - M3 (every batch runner hook — single, incremental, chunked range with and
     without the checkpoint, sequential and parallel, keyset sequential and parallel —
     faulted on Oracle, then recovered, with every declared row compared with the
