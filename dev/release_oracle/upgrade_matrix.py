@@ -54,7 +54,9 @@ INIT_REFUSES = (
 #: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
 UNIT_ENGINES = ("mssql",)
 UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
-UNIT_REFUSAL = re.compile(r"export '([^']+)':.*?declare under the export's `columns:` (`[^`]+`(?:, `[^`]+`)*)", re.S)
+UNIT_REFUSAL = re.compile(
+    r"export '([^']+)': an earlier run recorded(?:(?!an earlier run recorded).)*?declare under the export's `columns:` "
+    r"(`[^`]+`(?:, `[^`]+`)*)", re.S)
 
 
 def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
@@ -377,7 +379,7 @@ def _self_test() -> None:
     assert opt_in("x:\n    # keyset_incremental: true  # why\n", "keyset_incremental: true") == \
         "x:\n    keyset_incremental: true  # why\n"
     assert opt_in("x: 1\n", "keyset_incremental: true") is None
-    one = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export '{}': ... To keep microseconds, declare under the "
+    one = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export '{}': an earlier run recorded ... To keep microseconds, declare under the "
            "export's `columns:` {} (the 100 ns digit is dropped, as in the recorded runs); a sealed plan is made again "
            "after the declaration. `time_ns` / `timestamp_ns` declares nanoseconds instead.")
     refusal = one.format("x", "`updated_at: timestamp`")
@@ -385,6 +387,8 @@ def _self_test() -> None:
     assert unit_remedy(5, one.format("x", "`a.t: time`, `updated_at: timestamp`")) == {"x": {"a.t": "time", "updated_at": "timestamp"}}
     many = f"Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] 2 export(s) failed (also: {one.format('s_0', '`created_at: timestamp_tz`')[7:]}): {one.format('s_2', '`created_at: timestamp_tz`')[7:]}"
     assert unit_remedy(5, many) == {"s_0": UNIT_REMEDY["stream"], "s_2": UNIT_REMEDY["stream"]}, unit_remedy(5, many)
+    warned = "[WARN rivet::types::policy] export 'x_cdc__snapshot_dbo.x': column 'created_at': fidelity=lossy\n" + one.format("x_cdc", "`created_at: timestamp_tz`")
+    assert unit_remedy(5, warned) == {"x_cdc": UNIT_REMEDY["stream"]}, unit_remedy(5, warned)
     assert unit_remedy(1, refusal) == {} and unit_remedy(5, refusal.replace("UNIT_CHANGED", "OTHER")) == {}
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "c.yaml"
