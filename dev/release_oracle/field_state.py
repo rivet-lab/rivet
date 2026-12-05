@@ -918,11 +918,11 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
             unit = UNIT_REMEDY["stream"] if engine in UNIT_ENGINES else None
-            declared: dict[str, str] = {}
+            remedied: dict[str, str] = {}
 
             def this(verb: str) -> Proc:
                 p, got = settle_unit(lambda: e.rivet(rivet_bin(), verb, "-c", "c.yaml"), cfg, unit)
-                declared.update(got)
+                remedied.update(got)
                 return p
 
             config_row(led, row, name, e, *olds[-1], unasked=down if re.search(r"(?m)^load:", cfg.read_text()) else "", this=this)
@@ -935,7 +935,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
                 p = this("run")
                 if not p.ok:
                     return fail("refuses its own old state", f"run {n} of this build: {p.why}")
-                if unit and not declared:
+                if unit and not remedied:
                     return fail("unit", f"run {n} of this build met the recorded {engine} columns without RIVET_LOAD_COLUMN_UNIT_CHANGED: "
                                         "the unit refusal this cell grades is gone")
                 now = _objects(pfx)
@@ -971,7 +971,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
             took = (f"the baseline was killed in {big} after {len(tables) - 1} tables; " if kill == "baseline" else
                     f"{tables[1]} left `tables:` after its baseline; "
                     + ("the bucket was emptied as a `cleanup_source` load leaves it; " if how == "cleaned" else ""))
-            took += f"after RIVET_LOAD_COLUMN_UNIT_CHANGED and its `columns:` {declared}, " * bool(declared)
+            took += f"after RIVET_LOAD_COLUMN_UNIT_CHANGED and its `columns:` {remedied}, " * bool(remedied)
             led.passed(*row, f"{name}: the old release wrote {wrote}, checkpoint {ckpt or 'in the source'}; {took}this build (now schema "
                              f"v{ver1}) wrote nothing under a finished `snapshot/`; {'; '.join(said)}; each table's latest image "
                              "equals the source", variant)
