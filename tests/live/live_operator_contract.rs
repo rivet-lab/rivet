@@ -6271,6 +6271,7 @@ fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
         text(&plain)
     );
     let export = rig.export_name().to_string();
+    let reset_of = export.clone();
     let argv = ["state", "rewind", "--export", export.as_str()];
     let before = rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'");
     let refused = rig.cli(&argv);
@@ -6292,7 +6293,7 @@ fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
                 "`rivet state reset -c <config> --export",
                 Then::DeliversTheSource,
                 move |r| {
-                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    let reset = r.cli(&["state", "reset", "--export", &reset_of]);
                     assert!(reset.status.success(), "{}", text(&reset));
                     r.resume_into_fresh_dest();
                 },
