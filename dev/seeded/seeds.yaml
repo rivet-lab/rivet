@@ -6757,8 +6757,8 @@ seeds:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
   - name: pg-cdc-session-reads-whole-type-catalog
-    class: "the PostgreSQL CDC reader reads every array type of pg_type, built-in ones included, when a session opens, whatever the captured tables hold, so each reader session costs about 1800 more source tuples than the tables it reads need"
-    history: "found 2026-11-24 by the Nightly Gate perf probe (postgres/cdc pg_tup_returned 6905 over its 5077 baseline, first red b04f2301, since #1145); RED on main: one session open returned 3135 tuples over the 2000 ceiling"
+    class: "the PostgreSQL CDC reader reads every array type of pg_type, built-in ones included, when a session opens, whatever the captured tables hold, so each reader session costs about 400 more source tuples than the tables it reads need"
+    history: "found 2026-11-24 by the Nightly Gate perf probe (postgres/cdc pg_tup_returned 6905 over its 5077 baseline, first red b04f2301, since #1145); re-cut 2026-12-04 when the open folded its three catalog reads into one: the ceiling is 1000 tuples, a plain open reads 825"
     scope: source
     switch: pg-cdc-session-reads-whole-type-catalog
     engines:
@@ -6772,6 +6772,40 @@ seeds:
         na: "a MongoDB change stream reads no type catalog"
       oracle:
         na: "the Oracle reader reads all_tab_cols for the one owner and table it mines, never the whole catalog"
+
+  - name: pg-cdc-open-reads-type-catalog-per-decision
+    class: "the PostgreSQL CDC reader puts one catalog statement to the server for each decision a session open makes (domains, the array types, whether a user type takes a built-in name), so every reader session scans pg_type again for each of them, twice per run since the anchor opens a session of its own"
+    history: "found 2026-12-04 by the release gate (postgres/cdc-20-tables pg_tup_returned 12432 over v0.33.0's 9364, since #1145, which split the one domain read of v0.33.0 into three); RED on main: one open with a built-in name taken read 2529 pg_type tuples over the 1500 ceiling, 1215 on the fold"
+    scope: source
+    switch: pg-cdc-open-reads-type-catalog-per-decision
+    engines:
+      postgres:
+        cells: ["lib:live_a_session_that_reads_every_array_type_reads_the_type_catalog_once", "lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog"]
+      mysql:
+        na: "the MySQL reader asks information_schema.TABLES for each configured table by name at open and holds no whole-catalog read"
+      mssql:
+        na: "the SQL Server reader joins sys.tables and sys.columns on the one capture instance it reads, never the whole catalog"
+      mongo:
+        na: "a MongoDB change stream reads no type catalog"
+      oracle:
+        na: "the Oracle reader reads all_tab_cols for the one owner and table it mines, never the whole catalog"
+
+  - name: pg-cdc-open-casts-unqualified
+    class: "a PostgreSQL CDC catalog statement casts to a built-in type by its bare name, so a user type or domain of that name (oid, bool, text, regnamespace) first on the search path takes the cast and the session open or the read fails with a type error the wal_level hint wraps"
+    history: "found 2026-12-05 by rivet-verifier on #1379 head ca3c892d: with search_path public, pg_catalog and a public.oid domain the one-statement open failed with operator does not exist: pg_catalog.oid >= oid, where main and v0.33.0 opened"
+    scope: source
+    switch: pg-cdc-open-casts-unqualified
+    engines:
+      postgres:
+        cells: ["lib:live_a_user_type_named_like_a_cast_target_leaves_the_open_and_the_read_unchanged"]
+      mysql:
+        na: "MySQL has no user types and no search path a cast name resolves through"
+      mssql:
+        na: "SQL Server resolves a type name by schema and owns no search path a user type takes first"
+      mongo:
+        na: "a MongoDB change stream issues no SQL cast"
+      oracle:
+        na: "Oracle resolves a type name by schema and owns no search path a user type takes first"
 
   - name: pg-cdc-array-map-decided-at-read-time
     class: "the PostgreSQL CDC reader decides which array types deliver as the server's text when it reads a row, not when the session opens, so a type renamed, moved to another schema or dropped between the open and the read, or a search_path with one name in two schemas, is delivered as a list where the open-time map delivers the server's text"

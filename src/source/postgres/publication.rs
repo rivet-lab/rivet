@@ -196,16 +196,16 @@ fn observe(client: &mut Client, name: &str, version: i32) -> Result<Option<Obser
     };
     let (columns_sql, schemas_sql) = if version >= COLUMN_LISTS_FROM {
         (
-            "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::text FROM pg_attribute a \
-              WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::int2[]) ORDER BY a.attnum) END",
-            "(SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::int4",
+            "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::pg_catalog.text FROM pg_attribute a \
+              WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::pg_catalog.int2[]) ORDER BY a.attnum) END",
+            "(SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::pg_catalog.int4",
         )
     } else {
-        ("NULL::text[]", "0::int4")
+        ("NULL::pg_catalog.text[]", "0::pg_catalog.int4")
     };
     let rows = client.query(
         &format!(
-            "SELECT n.nspname::text, c.relname::text, {columns_sql} \
+            "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, {columns_sql} \
                FROM pg_publication_rel r \
                JOIN pg_publication p ON p.oid = r.prpubid \
                JOIN pg_class c ON c.oid = r.prrelid \
