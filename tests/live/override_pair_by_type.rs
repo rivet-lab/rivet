@@ -1211,6 +1211,63 @@ fn a_decimal_declared_float4_is_refused_alike_on_every_leg_postgres() {
     );
 }
 
+/// A `numeric(20,2)` declared `float8`, which the batch refuses before any row, is refused alike on the baseline leg and the stream of a PostgreSQL export.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_numeric_declared_float8_is_refused_alike_on_every_leg_postgres() {
+    let make = |snap: bool| {
+        CdcScenario::pg_with(
+            "opt_cdc_pn",
+            "id BIGINT PRIMARY KEY, v NUMERIC(20,2)",
+            move |r, _| {
+                if snap {
+                    declared_as(r.cdc_line("initial: snapshot"), "v", "float8")
+                } else {
+                    readback_only(r)
+                }
+            },
+        )
+    };
+    refused_alike_saying(
+        make(true),
+        make(false),
+        ("v", "float8"),
+        ("1.5", "1.50"),
+        "Remove the override, or CAST the column",
+        str::to_string,
+    );
+}
+
+/// A PostgreSQL `numeric(10,2)` declared `json` on a stream-only export is read per value as the batch reads it, so a value that is JSON is delivered, and an export with no override delivers the number as before.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_pair_the_batch_reads_per_value_is_delivered_on_the_stream_postgres() {
+    for (tag, declared) in [("pv", true), ("pn", false)] {
+        let mut scn = CdcScenario::pg_with(
+            &format!("opt_cdc_{tag}"),
+            "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
+            |r, _| r,
+        );
+        scn.rig.run_ok();
+        let t = scn.table.clone();
+        scn.sql(&format!("INSERT INTO {t} (id, v) VALUES (1, 12.5)"));
+        scn.settle();
+        if declared {
+            scn.rig.amend_export_lines(&["columns:", "  v: \"json\""]);
+        }
+        let rig = readback_only(scn.rig);
+        let checked = rig.cli(&["check"]);
+        assert_eq!(checked.status.code(), Some(0), "{tag}: {checked:?}");
+        let ran = rig.run();
+        assert_eq!(ran.status.code(), Some(0), "{tag}: {ran:?}");
+        let got: Vec<_> = dir_parquet_display(&rig.out_dir(), "v")
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(got, ["12.50"], "{tag}");
+    }
+}
+
 /// An integer under `bool` is refused alike on the baseline leg and the stream of an Oracle export.
 #[cfg(feature = "oracle")]
 #[test]
