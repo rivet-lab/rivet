@@ -6381,6 +6381,104 @@ fn plain_run_gone_part_mongo() {
     plain_run_refuses_the_last_runs_gone_part(rig, || m.append_objectid("t", 5), "..");
 }
 
+/// A sealed plan of a cursor export whose last delivering run lost a part is refused at `rivet apply <plan.json>` before it extracts, like a plain run of the config.
+fn sealed_plan_refuses_the_last_runs_gone_part(rig: Rig, grow: impl FnOnce(), url: &str) {
+    let env = [("RIVET_OC_SOURCE_URL", url)];
+    let delivered = rig.run_args_env(&[], &env);
+    assert!(delivered.status.success(), "fixture: {}", text(&delivered));
+    grow();
+    let delivered = rig.run_args_env(&[], &env);
+    assert!(delivered.status.success(), "fixture: {}", text(&delivered));
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    let sealed = tempfile::tempdir().expect("a plan directory");
+    let plan = sealed.path().join("plan.json");
+    let planned = rig.plan_json_env(&plan, &[], &env);
+    assert!(
+        planned.status.success(),
+        "fixture: the plan seals: {}",
+        text(&planned)
+    );
+    for _ in 0..2 {
+        assert_refused(&rig.apply_env(&plan, &[], &env), PART_GONE);
+    }
+}
+
+fn sealed_plan_gone_part_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_psealed", ROWS);
+    let rig = engine
+        .rig(&table)
+        .source_url_env("RIVET_OC_SOURCE_URL")
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    sealed_plan_refuses_the_last_runs_gone_part(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        engine.url(),
+    );
+}
+
+fn sealed_plan_gone_part_mongo() {
+    let (url, m, _guard) = mongo_db("oc_psealed", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url_env("RIVET_OC_SOURCE_URL")
+        .mongo("page_size: 10, resume: true");
+    sealed_plan_refuses_the_last_runs_gone_part(rig, || m.append_objectid("t", 5), &url);
+}
+
+/// An export whose stored cursor is cleared reads every row on its next plain run: `state rewind` over its gone part moves no cursor and marks no run.
+fn rewind_with_no_stored_cursor(rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    grow();
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    rig.edit_state(
+        "UPDATE export_state SET last_cursor_value = NULL WHERE export_name = '{export}'",
+        1,
+    );
+    let export = rig.export_name().to_string();
+    let rewind = rig.cli(&["state", "rewind", "--export", &export]);
+    assert!(rewind.status.success(), "{}", text(&rewind));
+    assert!(
+        text(&rewind).contains("no stored cursor"),
+        "says there is no cursor to move: {}",
+        text(&rewind)
+    );
+    assert_eq!(
+        rig.state_count(
+            "SELECT COUNT(*) FROM export_state WHERE export_name = '{export}' \
+             AND last_cursor_value IS NOT NULL"
+        ),
+        0,
+        "no cursor is stored"
+    );
+    assert_eq!(
+        rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'"),
+        0,
+        "no run is marked"
+    );
+}
+
+fn rewind_no_cursor_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_pnocur", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    rewind_with_no_stored_cursor(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 5));
+}
+
+fn rewind_no_cursor_mongo() {
+    let (url, m, _guard) = mongo_db("oc_pnocur", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    rewind_with_no_stored_cursor(rig, || m.append_objectid("t", 5));
+}
+
 /// A manifest that records no cursor bounds: the gone part's range is unrecorded, so `state rewind` refuses by code, names `state reset` and a fresh prefix, and changes nothing.
 fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce(), unlog: impl FnOnce(&Rig)) {
     rig.run_ok();
@@ -6594,4 +6692,66 @@ fn state_rewind_beside_a_live_run_is_refused_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn state_rewind_beside_a_live_run_is_refused_oracle() {
     rewind_beside_a_live_run(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn state_rewind_with_no_stored_cursor_moves_nothing_postgres() {
+    rewind_no_cursor_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn state_rewind_with_no_stored_cursor_moves_nothing_mysql() {
+    rewind_no_cursor_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn state_rewind_with_no_stored_cursor_moves_nothing_mssql() {
+    rewind_no_cursor_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn state_rewind_with_no_stored_cursor_moves_nothing_oracle() {
+    rewind_no_cursor_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn state_rewind_with_no_stored_cursor_moves_nothing_mongo() {
+    rewind_no_cursor_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_postgres() {
+    sealed_plan_gone_part_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_mysql() {
+    sealed_plan_gone_part_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_mssql() {
+    sealed_plan_gone_part_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_oracle() {
+    sealed_plan_gone_part_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_mongo() {
+    sealed_plan_gone_part_mongo();
 }
