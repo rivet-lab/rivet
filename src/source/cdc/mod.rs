@@ -1404,8 +1404,7 @@ pub(crate) fn stream_override_refusal(
 fn override_engine(
     src: &dyn crate::source::Source,
 ) -> Option<crate::types::override_table::Engine> {
-    src.source_type()
-        .map(crate::types::override_table::Engine::from)
+    src.source_type().map(crate::source::override_engine_of)
 }
 
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
@@ -1426,7 +1425,7 @@ pub(crate) fn refuse_stream_text_declaration(
     table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
-/// An integer override over a numeric, float or text column, a pair that some value of the column does not fit (a SQL Server decimal under a decimal included, judged at the precision the server describes), a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a pair that some value of the column does not fit (a SQL Server decimal under any declaration but text, judged at the precision the server describes, and a decimal or double under a 32-bit float included), a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1452,9 +1451,11 @@ pub(crate) fn refuse_by_override_table(
                     &m.rivet_type,
                     target,
                 )
+            }) || engine.is_some_and(|e| {
+                crate::types::override_table::is_refused_by_shape(e, &m.rivet_type, target)
             }) || engine == Some(crate::types::override_table::Engine::Mssql)
                 && crate::types::override_table::is_unsized_decimal(&m.source_native_type)
-                && matches!(target, T::Decimal { .. })
+                && !matches!(target, T::Text | T::String)
                 || matches!(target, T::Json)
                     && (crate::types::override_table::is_never_json_mapping(engine, m)
                         && seeded!("json-override-skips-cdc-routing", false, true)
@@ -3849,12 +3850,84 @@ mod override_table_tests {
             assert!(routed_on(S::Mssql, native, narrow.clone()), "{native}");
             assert!(!routed_on(S::Mssql, native, RivetType::Text), "{native}");
             assert!(!routed_on(S::Postgres, native, narrow.clone()), "{native}");
+            for target in [RivetType::Float64, RivetType::Float32, RivetType::Bool] {
+                assert!(
+                    routed_on(S::Mssql, native, target.clone()),
+                    "{native} {target:?}"
+                );
+            }
+            for target in [RivetType::Float64, RivetType::Bool] {
+                assert!(
+                    !routed_on(S::Postgres, native, target.clone()),
+                    "{native} {target:?}"
+                );
+            }
+            assert!(!routed_on(S::Mssql, native, RivetType::String), "{native}");
         }
         let same = RivetType::Decimal {
             precision: 38,
             scale: 0,
         };
         assert!(!routed_on(S::Mssql, "decimal", same));
+    }
+
+    /// A decimal or a double declared `float4` is the batch table's narrowing on every engine, so the stream refuses it as the batch does; a `float8` over a decimal is admitted.
+    #[test]
+    fn a_float4_override_over_a_decimal_or_a_double_is_the_batch_tables_pair() {
+        use crate::config::SourceType as S;
+        let refused_on = |engine: S, native: &str, src: RivetType, target: RivetType| {
+            let m = column(native, src);
+            let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
+            super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+        };
+        let dec = RivetType::Decimal {
+            precision: 10,
+            scale: 2,
+        };
+        for (engine, native) in [
+            (S::Postgres, "numeric"),
+            (S::Mysql, "decimal"),
+            (S::Oracle, "number"),
+            (S::Mssql, "decimal"),
+        ] {
+            assert!(
+                refused_on(engine, native, dec.clone(), RivetType::Float32),
+                "{engine:?}"
+            );
+            assert!(
+                !refused_on(engine, native, dec.clone(), RivetType::Float64),
+                "{engine:?}"
+            );
+        }
+        assert!(refused_on(
+            S::Postgres,
+            "float8",
+            RivetType::Float64,
+            RivetType::Float32
+        ));
+    }
+
+    /// A decimal declaration the engine cannot carry, past 38 digits on SQL Server and Oracle or below a zero scale, is the batch table's refusal on the stream too.
+    #[test]
+    fn a_decimal_declaration_the_engine_cannot_carry_is_the_batch_tables_pair() {
+        use crate::config::SourceType as S;
+        let refused_on = |engine: S, target: RivetType| {
+            let m = column(
+                "numeric",
+                RivetType::Decimal {
+                    precision: 10,
+                    scale: 2,
+                },
+            );
+            let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
+            super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+        };
+        let dec = |precision, scale| RivetType::Decimal { precision, scale };
+        assert!(refused_on(S::Mssql, dec(39, 2)));
+        assert!(refused_on(S::Oracle, dec(39, 2)));
+        assert!(refused_on(S::Postgres, dec(10, -1)));
+        assert!(!refused_on(S::Mssql, dec(38, 2)));
+        assert!(!refused_on(S::Postgres, dec(39, 2)));
     }
 
     /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.

@@ -985,20 +985,45 @@ fn the_ordered_probe_gives_one_verdict_for_a_raw_under_a_uuid_oracle() {
 
 /// The run and both `check` spellings refuse `rig` by the table's code, and the refusal names the remedy that keeps the type.
 fn refused_by_type(rig: &Rig, what: &str) {
-    let said = check_and_run_refuse_alike_of(rig, rig.export_name(), WIRE);
-    assert!(
-        said.contains("keep the source's own type (remove the override)"),
-        "{what}: {said}"
+    refused_saying(
+        rig,
+        what,
+        "keep the source's own type (remove the override)",
     );
+}
+
+/// The run and both `check` spellings refuse `rig` by the table's code, and the refusal says `remedy`.
+fn refused_saying(rig: &Rig, what: &str, remedy: &str) {
+    let said = check_and_run_refuse_alike_of(rig, rig.export_name(), WIRE);
+    assert!(said.contains(remedy), "{what}: {said}");
 }
 
 /// A CDC export refuses the pair on the baseline leg and on a stream-only export alike: the run and both `check` spellings, with the remedy.
 fn refused_alike_on_every_leg(
     baseline: CdcScenario,
     stream: CdcScenario,
-    (column, declared): (&str, &str),
+    declaration: (&str, &str),
     literal: &str,
     delivered: &str,
+    qualified: impl Fn(&str) -> String,
+) {
+    refused_alike_saying(
+        baseline,
+        stream,
+        declaration,
+        (literal, delivered),
+        "keep the source's own type (remove the override)",
+        qualified,
+    );
+}
+
+/// A CDC export refuses the pair on the baseline leg and on a stream-only export alike, each refusal saying `remedy`.
+fn refused_alike_saying(
+    baseline: CdcScenario,
+    stream: CdcScenario,
+    (column, declared): (&str, &str),
+    (literal, delivered): (&str, &str),
+    remedy: &str,
     qualified: impl Fn(&str) -> String,
 ) {
     for (mut scn, anchored) in [(baseline, false), (stream, true)] {
@@ -1016,7 +1041,7 @@ fn refused_alike_on_every_leg(
             crate::check_override_wire_cdc::a_refused_baseline_may_leave_its_schema_and_checkpoint(
                 scn.rig,
             );
-        refused_by_type(&rig, "cdc");
+        refused_saying(&rig, "cdc", remedy);
         let mut rig = rig;
         rig.set_export_lines(&[]);
         rig.amend_export_lines(&[]);
@@ -1132,6 +1157,57 @@ fn a_decimal_declared_narrower_is_refused_alike_on_every_leg_mssql() {
         "1.5",
         "1.5000000000",
         |t| format!("dbo.{t}"),
+    );
+}
+
+/// A SQL Server decimal declared `float8`, a type that cannot hold every `decimal(20,0)`, is refused alike on the baseline leg and the stream of a SQL Server export.
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_decimal_declared_float8_is_refused_alike_on_every_leg_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let make = |snap: bool| {
+        CdcScenario::mssql_with(
+            "opt_cdc_df",
+            "id BIGINT PRIMARY KEY, v DECIMAL(20,0)",
+            move |r, t| {
+                let r = r.repoint(&format!("dbo.{t}"));
+                if snap {
+                    declared_as(r.cdc_line("initial: snapshot"), "v", "float8")
+                } else {
+                    readback_only(r)
+                }
+            },
+        )
+    };
+    refused_alike_on_every_leg(make(true), make(false), ("v", "float8"), "1", "1", |t| {
+        format!("dbo.{t}")
+    });
+}
+
+/// A decimal declared `float4`, which narrows it, is refused alike on the baseline leg and the stream of a PostgreSQL export.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_decimal_declared_float4_is_refused_alike_on_every_leg_postgres() {
+    let make = |snap: bool| {
+        CdcScenario::pg_with(
+            "opt_cdc_pf",
+            "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
+            move |r, _| {
+                if snap {
+                    declared_as(r.cdc_line("initial: snapshot"), "v", "float4")
+                } else {
+                    readback_only(r)
+                }
+            },
+        )
+    };
+    refused_alike_saying(
+        make(true),
+        make(false),
+        ("v", "float4"),
+        ("1.5", "1.50"),
+        "Remove the override, or CAST the column",
+        str::to_string,
     );
 }
 
