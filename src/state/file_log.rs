@@ -149,6 +149,22 @@ impl StateStore {
         )
     }
 
+    /// Whether a page of `export` logged by a run other than `run_id` reached `cursor_high`.
+    pub fn another_run_reached(
+        &self,
+        export: &str,
+        run_id: &str,
+        cursor_high: &str,
+    ) -> Result<bool> {
+        let rows = self.query(
+            "SELECT 1 FROM file_log WHERE export_name = ?1 AND run_id <> ?2 \
+             AND cursor_high = ?3 LIMIT 1",
+            &[export.into(), run_id.into(), cursor_high.into()],
+            |_| (),
+        )?;
+        Ok(!rows.is_empty())
+    }
+
     /// v25: the high-water key of the LAST committed keyset page for `run_id`.
     pub fn last_committed_cursor_high(&self, run_id: &str) -> Result<Option<String>> {
         let rows = self.query(

@@ -374,7 +374,7 @@ fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
     Ok(newest.first().is_some_and(|m| m.status == "failed"))
 }
 
-/// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
+/// The key range of each keyset page the manifest's run logged: from the previous page's high to its own; the first page's low is the run's low only when an earlier run's page reached it, since a first pass records its first row's own key there.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
     let pages = state.page_cursor_highs(&m.run_id).unwrap_or_default();
     if pages.iter().all(|(_, hi)| hi.is_none()) {
@@ -384,7 +384,12 @@ fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRang
         .source
         .extraction
         .as_ref()
-        .and_then(|x| x.cursor_low.clone());
+        .and_then(|x| x.cursor_low.clone())
+        .filter(|low| {
+            state
+                .another_run_reached(&m.export_name, &m.run_id, low)
+                .unwrap_or(false)
+        });
     pages
         .into_iter()
         .map(|(file, hi)| {
@@ -436,10 +441,10 @@ fn lead(gate: Gate) -> &'static str {
     }
 }
 
-/// The remedy for gone parts: a cursor export whose gone ranges are recorded rewinds its cursor; any other resets and re-exports.
-fn parts_gone_remedy(gate: Gate, declared: &str, parts: &[GonePart]) -> String {
+/// The remedy for gone parts: a declared cursor export whose gone ranges are recorded rewinds its cursor; any other, a `partition_by` child among them, resets and re-exports.
+fn parts_gone_remedy(gate: Gate, declared: &str, parts: &[GonePart], own: bool) -> String {
     match rewind_bound(parts) {
-        Some(lo) if gate.class == ModeClass::Cursor => format!(
+        Some(lo) if gate.class == ModeClass::Cursor && own => format!(
             "Run `rivet state rewind -c <config> --export {declared}`: it moves the stored cursor \
              back to {} so that the next plain run (`rivet run -c <config> --export {declared}`) \
              reads the gone range again. Parts of the same run that are still at the prefix are \
@@ -473,7 +478,7 @@ pub(crate) fn refusal_error(
              delivered, but {} part(s) its manifest names are gone or changed: {}. {}",
             parts.len(),
             describe_gone(parts),
-            parts_gone_remedy(gate, declared, parts)
+            parts_gone_remedy(gate, declared, parts, name == declared)
         ),
         (Refusal::DeliveryLost, _) => format!(
             "export '{name}': {lead}: the state records a successful run of this export \
