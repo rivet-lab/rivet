@@ -35,6 +35,23 @@ seeds:
       mongo:
         na: "a MongoDB export has no range-chunked checkpoint run (chunk_task rows), so no chunk is re-claimed"
 
+  - name: marker-read-back-fails-the-run
+    class: "a passing `--validate` whose `_SUCCESS` is written but cannot be read back fails the run as `_SUCCESS could not be written` (exit 1), although the marker is at the destination"
+    history: "release gate `Gate hosted half` on main 078ddf02 2026-12-05: live_partition_cloud::partition_to_gcs_with_reconcile, the fake GCS store keeps `=` in a partition key escaped so the read-back by key is a 404; the read-back came with #1341; RED on release/0.34.1 2026-12-05"
+    scope: destination
+    switch: marker-read-back-fails-the-run
+    engines:
+      postgres:
+        cells: [partition_to_gcs_with_reconcile, "lib:a_marker_that_cannot_be_read_back_is_unchecked_not_unwritten"]
+      mysql:
+        na: "the read-back is destination code, engine-independent; graded by the PostgreSQL cell and the lib cell"
+      mssql:
+        na: "the read-back is destination code, engine-independent; graded by the PostgreSQL cell and the lib cell"
+      oracle:
+        na: "the read-back is destination code, engine-independent; graded by the PostgreSQL cell and the lib cell"
+      mongo:
+        na: "the read-back is destination code, engine-independent; graded by the PostgreSQL cell and the lib cell"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"

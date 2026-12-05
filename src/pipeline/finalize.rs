@@ -411,7 +411,7 @@ fn write_manifest_as_planned(
     Ok(outcome)
 }
 
-/// Write `_SUCCESS` with `body` and read it back.
+/// Write `_SUCCESS` with `body`.
 fn put_success_marker(
     dest: &dyn crate::destination::Destination,
     body: &str,
@@ -420,6 +420,25 @@ fn put_success_marker(
     std::fs::write(tmp.path(), body.as_bytes())?;
     dest.write(tmp.path(), crate::manifest::SUCCESS_FILENAME)?;
     Ok(())
+}
+
+/// Whether the `_SUCCESS` just written reads back as `body`; a read that fails is a warning and `false`, never a write failure.
+fn marker_reads_back(
+    dest: &dyn crate::destination::Destination,
+    body: &str,
+    kind: &str,
+    export: &str,
+) -> bool {
+    match dest.read(crate::manifest::SUCCESS_FILENAME) {
+        Ok(read) => read == body.as_bytes(),
+        Err(e) => {
+            log::warn!(
+                "{kind} '{export}': _SUCCESS was written but could not be read back, so it is not \
+                 checked against the manifest: {e:#}"
+            );
+            false
+        }
+    }
 }
 
 /// Publish the `_SUCCESS` a passing `--validate` earned; `Some(why)` when the prefix is left without it.
@@ -431,12 +450,16 @@ pub(super) fn publish_success_marker(
 ) -> Option<String> {
     let written = crate::destination::create_destination(&plan.destination).and_then(|dest| {
         put_success_marker(&*dest, body)?;
-        Ok(dest.read(crate::manifest::SUCCESS_FILENAME)? == body.as_bytes())
+        Ok(dest)
     });
     match written {
-        Ok(read_back) => {
+        Ok(dest) => {
+            let consistent = marker_reads_back(&*dest, body, kind, &summary.export_name);
+            if seeded!("marker-read-back-fails-the-run", !consistent, false) {
+                return Some("--validate passed but _SUCCESS could not be written".into());
+            }
             if let Some(v) = summary.manifest_verification.as_mut() {
-                v.success_marker_consistent = read_back;
+                v.success_marker_consistent = consistent;
             }
             log::info!(
                 "{kind} '{}': --validate passed, _SUCCESS written",
@@ -848,6 +871,64 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 #[cfg(test)]
 mod tests {
     use crate::plan::test_support::test_plan;
+
+    /// A local destination whose `_SUCCESS` cannot be read back.
+    struct MarkerUnreadable(crate::destination::local::LocalDestination);
+    impl crate::destination::Destination for MarkerUnreadable {
+        fn write(
+            &self,
+            p: &std::path::Path,
+            k: &str,
+        ) -> crate::error::Result<crate::destination::WriteOutcome> {
+            self.0.write(p, k)
+        }
+        fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+            self.0.capabilities()
+        }
+        fn read(&self, k: &str) -> crate::error::Result<Vec<u8>> {
+            anyhow::bail!("404 reading {k} (simulated)")
+        }
+    }
+
+    /// A marker that reads back as written is consistent; one that reads back otherwise, or not at all, is not, and neither is a write failure.
+    #[test]
+    fn a_marker_that_cannot_be_read_back_is_unchecked_not_unwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let local =
+            crate::destination::local::LocalDestination::new(&crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(dir.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        super::put_success_marker(&local, "body").unwrap();
+        assert!(super::marker_reads_back(&local, "body", "export", "e"));
+        assert!(!super::marker_reads_back(&local, "other", "export", "e"));
+        let unreadable = MarkerUnreadable(local);
+        assert!(!super::marker_reads_back(
+            &unreadable,
+            "body",
+            "export",
+            "e"
+        ));
+    }
+
+    /// A passing `--validate` whose marker is written publishes it with no gap.
+    #[test]
+    fn a_published_marker_reports_no_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(dir.path().display().to_string());
+        let mut summary = super::RunSummary::new(&plan);
+        assert_eq!(
+            super::publish_success_marker(&plan, &mut summary, "body", "export"),
+            None
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("_SUCCESS")).unwrap(),
+            "body"
+        );
+    }
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
     #[test]
