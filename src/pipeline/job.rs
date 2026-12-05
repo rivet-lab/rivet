@@ -238,7 +238,18 @@ pub(super) fn settle_columns_are_temporal(
     Ok(())
 }
 
-/// The warning for an incremental date/time cursor that has no `settle` window, or None.
+/// Print the unsettled-cursor warning once, then apply the settle-column gate.
+fn warn_then_check_settle(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+        log::warn!("{w}");
+    }
+    settle_columns_are_temporal(plan, mappings)
+}
+
+/// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
 pub(super) fn unsettled_timestamp_cursor_warning(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
@@ -249,16 +260,22 @@ pub(super) fn unsettled_timestamp_cursor_warning(
         .filter(|p| p.settle.is_none())?;
     let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
     let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
-    let native = mappings?.iter().find_map(|m| {
-        let temporal = matches!(
-            m.rivet_type,
-            crate::types::RivetType::Date | crate::types::RivetType::Timestamp { .. }
-        );
-        let named = std::iter::once(inc.primary_column.as_str())
-            .chain(fallback)
-            .any(|c| c.eq_ignore_ascii_case(&m.column_name));
-        (temporal && named).then_some(m.source_native_type.as_str())
-    })?;
+    let mappings = mappings?;
+    let native = std::iter::once(inc.primary_column.as_str())
+        .chain(fallback)
+        .map(|c| {
+            mappings
+                .iter()
+                .find(|m| m.column_name.eq_ignore_ascii_case(c))
+                .filter(|m| {
+                    matches!(
+                        m.rivet_type,
+                        crate::types::RivetType::Date | crate::types::RivetType::Timestamp { .. }
+                    )
+                })
+                .map(|m| m.source_native_type.as_str())
+        })
+        .collect::<Option<Vec<_>>>()?[0];
     Some(format!(
         "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
          row committed late, or re-stamped with a value equal to or older than the stored cursor, \
@@ -1308,10 +1325,7 @@ fn execute_resolved_plan(
         });
     }
 
-    if let Some(w) = unsettled_timestamp_cursor_warning(plan, summary.open_mappings.as_deref()) {
-        log::warn!("{w}");
-    }
-    let gate = settle_columns_are_temporal(plan, summary.open_mappings.as_deref())
+    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
@@ -3578,7 +3592,7 @@ mod tests {
 
     /// The no-settle warning names a date/time cursor in its pinned text and stays silent for an integer cursor or a set `settle`.
     #[test]
-    fn a_date_time_cursor_without_settle_warns_once_in_pinned_text() {
+    fn a_date_time_cursor_without_settle_warns_in_pinned_text() {
         use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
         use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
         use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
@@ -3615,8 +3629,10 @@ mod tests {
             after_secs: 2,
         });
         assert!(with("updated_at", None, SingleColumn, settle).is_none());
-        let coalesce = with("id", Some("created_at"), Coalesce, None).unwrap();
-        assert!(coalesce.contains("cursor `coalesce(id,created_at)` is a date column"));
+        let coalesce = with("updated_at", Some("created_at"), Coalesce, None).unwrap();
+        assert!(coalesce.contains("cursor `coalesce(updated_at,created_at)` is a timestamp"));
+        assert!(with("id", Some("created_at"), Coalesce, None).is_none());
+        assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
         assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
         assert!(
             unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
