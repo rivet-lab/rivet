@@ -53,37 +53,37 @@ fn table() -> Vec<Case> {
         case(
             "smallint unsigned",
             of(MYSQL_TYPE_SHORT, UTF8, 5, UNSIGNED, 0),
-            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "mediumint",
             of(MYSQL_TYPE_INT24, UTF8, 9, none, 0),
-            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "mediumint unsigned",
             of(MYSQL_TYPE_INT24, UTF8, 8, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string,json",
         ),
         case(
             "int",
             of(MYSQL_TYPE_LONG, UTF8, 11, none, 0),
-            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "int unsigned",
             of(MYSQL_TYPE_LONG, UTF8, 10, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string,json",
         ),
         case(
             "bigint",
             of(MYSQL_TYPE_LONGLONG, UTF8, 20, none, 0),
-            "int64 | Int64 | native | exact | reads int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string,json",
         ),
         case(
             "bigint unsigned",
             of(MYSQL_TYPE_LONGLONG, UTF8, 20, UNSIGNED, 0),
-            "uint64 | UInt64 | native | exact | reads uint64,float32,float64,decimal(18,2),decimal(50,2),string,json",
+            "uint64 | UInt64 | native | exact | reads uint64,decimal(50,2),string,json",
         ),
         case(
             "year",
@@ -113,27 +113,27 @@ fn table() -> Vec<Case> {
         case(
             "decimal(10,0)",
             of(MYSQL_TYPE_NEWDECIMAL, UTF8, 11, none, 0),
-            "decimal(10,0) | Decimal128(10, 0) | native | exact | reads int16,int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
+            "decimal(10,0) | Decimal128(10, 0) | native | exact | reads int64,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "decimal old wire (10,0)",
             of(MYSQL_TYPE_DECIMAL, UTF8, 11, none, 0),
-            "decimal(10,0) | Decimal128(10, 0) | native | exact | reads int16,int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
+            "decimal(10,0) | Decimal128(10, 0) | native | exact | reads int64,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "decimal(38,10)",
             of(MYSQL_TYPE_NEWDECIMAL, UTF8, 40, none, 10),
-            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads float64,decimal(18,2),decimal(50,2),string,json",
+            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads float64,string,json",
         ),
         case(
             "decimal(39,0)",
             of(MYSQL_TYPE_NEWDECIMAL, UTF8, 40, none, 0),
-            "decimal(39,0) | Decimal256(39, 0) | native | exact | reads int16,int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
+            "decimal(39,0) | Decimal256(39, 0) | native | exact | reads decimal(50,2),string,json",
         ),
         case(
             "decimal(65,30)",
             of(MYSQL_TYPE_NEWDECIMAL, UTF8, 67, none, 30),
-            "decimal(65,30) | Decimal256(65, 30) | native | exact | reads float64,decimal(18,2),decimal(50,2),string,json",
+            "decimal(65,30) | Decimal256(65, 30) | native | exact | reads float64,string,json",
         ),
         case(
             "decimal(66,0) (no derivable precision)",

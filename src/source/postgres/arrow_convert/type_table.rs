@@ -72,12 +72,12 @@ fn table() -> Vec<Case> {
         case(
             "int8",
             of(&Type::INT8),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2),decimal(50,2),string",
+            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string",
         ),
         case(
             "oid",
             of(&Type::OID),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2),decimal(50,2),string",
+            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string",
         ),
         case(
             "float4",
@@ -167,12 +167,12 @@ fn table() -> Vec<Case> {
         case(
             "numeric(38,0) (catalog hint)",
             hinted(38, 0),
-            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads decimal(18,2),decimal(50,2),string,json",
+            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads decimal(50,2),string,json",
         ),
         case(
             "numeric(40,10) (catalog hint)",
             hinted(40, 10),
-            "decimal(40,10) | Decimal256(40, 10) | native | exact | reads decimal(18,2),decimal(50,2),string,json",
+            "decimal(40,10) | Decimal256(40, 10) | native | exact | reads string,json",
         ),
         case(
             "enum rivet_status",

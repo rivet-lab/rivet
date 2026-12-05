@@ -28,7 +28,7 @@ fn table() -> Vec<Case> {
         case(
             "number(1,0)",
             of(OraKind::Number, "number", 1, 0),
-            "int32 | Int32 | native | exact | reads int32,int64,float64,decimal(18,2),string,json",
+            "int32 | Int32 | native | exact | reads int16,int32,int64,float64,decimal(18,2),string,json",
         ),
         case(
             "number(9,0)",
@@ -43,17 +43,17 @@ fn table() -> Vec<Case> {
         case(
             "number(18,0)",
             of(OraKind::Number, "number", 18, 0),
-            "int64 | Int64 | native | exact | reads int64,float64,decimal(18,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,string,json",
         ),
         case(
             "number(19,0)",
             of(OraKind::Number, "number", 19, 0),
-            "decimal(19,0) | Decimal128(19, 0) | native | exact | reads int16,int32,int64,float64,decimal(18,2),string,json",
+            "decimal(19,0) | Decimal128(19, 0) | native | exact | reads string,json",
         ),
         case(
             "number(38,0)",
             of(OraKind::Number, "number", 38, 0),
-            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads int16,int32,int64,float64,decimal(18,2),string,json",
+            "decimal(38,0) | Decimal128(38, 0) | native | exact | reads string,json",
         ),
         case(
             "number(12,2)",
@@ -63,12 +63,12 @@ fn table() -> Vec<Case> {
         case(
             "number(38,10)",
             of(OraKind::Number, "number", 38, 10),
-            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads float64,decimal(18,2),string,json",
+            "decimal(38,10) | Decimal128(38, 10) | native | exact | reads float64,string,json",
         ),
         case(
             "number(5,-2)",
             of(OraKind::Number, "number", 5, -2),
-            "decimal(7,0) | Decimal128(7, 0) | native | exact | reads int16,int32,int64,float64,decimal(18,2),string,json",
+            "decimal(7,0) | Decimal128(7, 0) | native | exact | reads int32,int64,float64,decimal(18,2),string,json",
         ),
         case(
             "number(38,-5) (beyond 38 digits)",

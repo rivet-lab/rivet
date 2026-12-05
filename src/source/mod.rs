@@ -614,32 +614,85 @@ fn is_probe_refusal(err: &anyhow::Error) -> bool {
     })
 }
 
-/// The overridden columns the probe can order by whose pair the table admits yet still reads the value of, sorted by name.
-fn value_read_columns<'a>(
+/// What orders the one-row probe: a key that is the table's whole order, else the columns to order by, and the columns the source cannot order whose value the probe reads without ordering by.
+#[derive(Debug, Default, PartialEq)]
+struct ProbeOrder<'a> {
+    key: Vec<&'a str>,
+    columns: Vec<&'a str>,
+    unorderable: Vec<&'a str>,
+}
+
+/// The probe's order for the overridden columns of `detected` whose pair the table admits yet still reads the value of, `None` when no pair does.
+fn probe_order<'a>(
     source_type: crate::config::SourceType,
     detected: &'a [crate::types::TypeMapping],
     overrides: &ColumnOverrides,
-) -> Vec<&'a str> {
-    let mut columns: Vec<&str> = detected
-        .iter()
-        .filter(|m| {
-            query::is_sortable(source_type, &m.source_native_type)
-                && overrides.get(&m.column_name).is_some_and(|target| {
-                    crate::types::override_table::reads_values(&m.rivet_type, target)
-                })
+    key: &'a [String],
+) -> Option<ProbeOrder<'a>> {
+    let orderable =
+        |m: &&crate::types::TypeMapping| query::is_sortable(source_type, &m.source_native_type);
+    let reads = |m: &&crate::types::TypeMapping| {
+        overrides.get(&m.column_name).is_some_and(|t| {
+            crate::types::override_table::reads_values(&m.source_native_type, &m.rivet_type, t)
         })
+    };
+    let (mut read, mut unorderable): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    for m in detected.iter().filter(reads) {
+        if orderable(&m) {
+            read.push(m.column_name.as_str());
+        } else {
+            unorderable.push(m.column_name.as_str());
+        }
+    }
+    if read.is_empty() && unorderable.is_empty() {
+        return None;
+    }
+    read.sort_unstable();
+    unorderable.sort_unstable();
+    let has = |k: &String| detected.iter().any(|m| m.column_name == *k);
+    if !key.is_empty() && key.iter().all(has) {
+        let key = key.iter().map(String::as_str).collect();
+        return Some(ProbeOrder {
+            key,
+            columns: Vec::new(),
+            unorderable,
+        });
+    }
+    let rest = detected
+        .iter()
+        .filter(orderable)
         .map(|m| m.column_name.as_str())
-        .collect();
-    columns.sort_unstable();
-    columns
+        .filter(|c| !read.contains(c));
+    let columns = read.iter().copied().chain(rest).collect();
+    Some(ProbeOrder {
+        key: Vec::new(),
+        columns,
+        unorderable,
+    })
 }
 
-/// Returns the run's refusal for a `columns:` override.
+/// Names on the log the columns a probe read a value of without ordering by them.
+fn warn_unorderable(order: &ProbeOrder<'_>) {
+    if !order.unorderable.is_empty() {
+        log::warn!(
+            "override check: column(s) {} cannot be ordered by the source, so `check` reads their value only on the first row in the order of {}; a later row that no override accepts is refused by the run alone",
+            order.unorderable.join(", "),
+            if order.key.is_empty() {
+                "the other columns"
+            } else {
+                "the table's key"
+            }
+        );
+    }
+}
+
+/// Returns the run's refusal for a `columns:` override; `table` is the relation the query reads whole, whose key orders the probe.
 pub(crate) fn refuse_override_wire_mismatch(
     src: &mut dyn Source,
     source_type: crate::config::SourceType,
     base_query: &str,
     column_overrides: &ColumnOverrides,
+    table: Option<&str>,
 ) -> Result<()> {
     if column_overrides.is_empty() {
         return Ok(());
@@ -656,15 +709,15 @@ pub(crate) fn refuse_override_wire_mismatch(
     let Ok(detected) = src.type_mappings(base_query, &ColumnOverrides::new()) else {
         return Ok(());
     };
-    let read = value_read_columns(source_type, &detected, column_overrides);
-    if read.is_empty() {
+    let key = match table {
+        Some(t) => src.primary_key(t).ok().flatten().unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let Some(order) = probe_order(source_type, &detected, column_overrides, &key) else {
         return Ok(());
-    }
-    let probe = query::first_row_probe_sql(
-        crate::sql::dialect::SqlEngine::try_from(source_type)?,
-        base_query,
-        &read,
-    );
+    };
+    warn_unorderable(&order);
+    let probe = query::first_row_probe_sql(crate::sql::dialect::SqlEngine::try_from(source_type)?, base_query, &order.key, &order.columns);
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {
@@ -1171,6 +1224,8 @@ mod override_probe_tests {
         table_fail: Option<crate::error::Code>,
         seen: Vec<(String, Option<String>)>,
         sink_stopped: Option<bool>,
+        key: Vec<String>,
+        native: &'static str,
     }
 
     impl Source for Scripted {
@@ -1192,13 +1247,25 @@ mod override_probe_tests {
             Ok(None)
         }
 
+        fn primary_key(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
+            Ok((!self.key.is_empty()).then(|| self.key.clone()))
+        }
+
         fn type_mappings(&mut self, _q: &str, o: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
             match self.table_fail {
                 Some(code) if !o.is_empty() => {
                     Err(anyhow::Error::new(CodedError::new(code, "table")))
                 }
                 _ => Ok(vec![TypeMapping::from_source(
-                    &crate::types::SourceColumn::simple("a", "text", true),
+                    &crate::types::SourceColumn::simple(
+                        "a",
+                        if self.native.is_empty() {
+                            "text"
+                        } else {
+                            self.native
+                        },
+                        true,
+                    ),
                     RivetType::Text,
                 )]),
             }
@@ -1215,9 +1282,14 @@ mod override_probe_tests {
             fail: Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH),
             ..Default::default()
         };
-        let err =
-            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-                .unwrap_err();
+        let err = refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            "SELECT 1",
+            &overrides(),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
@@ -1230,9 +1302,14 @@ mod override_probe_tests {
             fail: Some(codes::SOURCE_VALUE_UNREPRESENTABLE),
             ..Default::default()
         };
-        let err =
-            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-                .unwrap_err();
+        let err = refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            "SELECT 1",
+            &overrides(),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some(codes::SOURCE_VALUE_UNREPRESENTABLE.id)
@@ -1245,23 +1322,31 @@ mod override_probe_tests {
             fail: Some(codes::SOURCE_QUERY_FAILED),
             ..Default::default()
         };
-        refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            "SELECT 1",
+            &overrides(),
+            None,
+        )
+        .unwrap();
     }
 
     #[test]
     fn the_probe_reads_one_row_of_the_export_query_and_stops_after_the_first_batch() {
         let mut src = Scripted::default();
-        refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            "SELECT 1",
+            &overrides(),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             src.seen,
             vec![(
-                query::first_row_probe_sql(
-                    crate::sql::dialect::SqlEngine::Postgres,
-                    "SELECT 1",
-                    &["a"],
-                ),
+                query::first_row_probe_sql(crate::sql::dialect::SqlEngine::Postgres, "SELECT 1", &[], &["a"]),
                 Some("SELECT 1".to_string())
             )]
         );
@@ -1289,9 +1374,11 @@ mod override_probe_tests {
             SourceType::Postgres,
             "SELECT 1",
             &ColumnOverrides::new(),
+            None,
         )
         .unwrap();
-        refuse_override_wire_mismatch(&mut src, SourceType::Mongo, "{}", &overrides()).unwrap();
+        refuse_override_wire_mismatch(&mut src, SourceType::Mongo, "{}", &overrides(), None)
+            .unwrap();
         assert_eq!(src.seen.len(), 0);
     }
 
@@ -1302,8 +1389,9 @@ mod override_probe_tests {
                 table_fail: Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH),
                 ..Default::default()
             };
-            let err = refuse_override_wire_mismatch(&mut src, engine, "SELECT 1", &overrides())
-                .unwrap_err();
+            let err =
+                refuse_override_wire_mismatch(&mut src, engine, "SELECT 1", &overrides(), None)
+                    .unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
                 Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
@@ -1318,8 +1406,14 @@ mod override_probe_tests {
             table_fail: Some(codes::SOURCE_QUERY_FAILED),
             ..Default::default()
         };
-        refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            "SELECT 1",
+            &overrides(),
+            None,
+        )
+        .unwrap();
         assert_eq!(src.seen.len(), 1);
     }
 
@@ -1329,46 +1423,117 @@ mod override_probe_tests {
         for declared in [RivetType::Text, RivetType::Json] {
             let mut src = Scripted::default();
             let same = ColumnOverrides::from([("a".to_string(), declared.clone())]);
-            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &same)
+            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &same, None)
                 .unwrap();
             assert_eq!(src.seen.len(), usize::from(declared == RivetType::Json));
         }
     }
 
-    /// The columns a probe orders by are the overridden ones whose pair still reads the value, sorted by name.
+    fn text_column(c: &str, native: &str) -> TypeMapping {
+        TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(c, native, true),
+            RivetType::Text,
+        )
+    }
+
+    /// With no key the probe orders by the overridden columns that read a value, sorted by name, then every other orderable column; a column the source cannot order is named apart.
     #[test]
-    fn the_probe_orders_by_the_overridden_columns_that_read_a_value_sorted() {
-        let text = |c: &str| {
-            TypeMapping::from_source(
-                &crate::types::SourceColumn::simple(c, "text", true),
-                RivetType::Text,
-            )
-        };
+    fn the_probe_orders_by_the_read_columns_sorted_then_the_rest() {
         let int = TypeMapping::from_source(
             &crate::types::SourceColumn::simple("i", "int", true),
             RivetType::Int64,
         );
-        let detected = [text("z"), int, text("b"), text("untouched")];
+        let detected = [
+            text_column("z", "varchar"),
+            int,
+            text_column("b", "varchar"),
+            text_column("untouched", "varchar"),
+            text_column("l", "ntext"),
+        ];
         let declared = ColumnOverrides::from([
             ("z".to_string(), RivetType::Int64),
             ("b".to_string(), RivetType::Json),
             ("i".to_string(), RivetType::Int32),
+            ("l".to_string(), RivetType::Json),
         ]);
-        let pg = SourceType::Postgres;
-        assert_eq!(value_read_columns(pg, &detected, &declared), vec!["b", "z"]);
-        assert!(value_read_columns(pg, &detected, &ColumnOverrides::new()).is_empty());
-        let lob = TypeMapping::from_source(
-            &crate::types::SourceColumn::simple("l", "ntext", true),
-            RivetType::Text,
-        );
-        let both = ColumnOverrides::from([("l".to_string(), RivetType::Json)]);
-        assert!(
-            value_read_columns(SourceType::Mssql, std::slice::from_ref(&lob), &both).is_empty()
-        );
+        let order = probe_order(SourceType::Mssql, &detected, &declared, &[]).unwrap();
+        assert_eq!(order.columns, vec!["b", "z", "i", "untouched"]);
+        assert_eq!(order.unorderable, vec!["l"]);
+        assert!(order.key.is_empty());
+        let mysql = probe_order(SourceType::Mysql, &detected, &declared, &[]).unwrap();
+        assert_eq!(mysql.columns, vec!["b", "l", "z", "i", "untouched"]);
+        assert!(mysql.unorderable.is_empty());
         assert_eq!(
-            value_read_columns(SourceType::Mysql, std::slice::from_ref(&lob), &both),
-            vec!["l"]
+            probe_order(
+                SourceType::Postgres,
+                &detected,
+                &ColumnOverrides::new(),
+                &[]
+            ),
+            None
         );
+    }
+
+    /// A table's key whole in the output is the probe's only order; a key some column of is missing is not used.
+    #[test]
+    fn the_probe_orders_by_the_tables_key_when_the_query_returns_it() {
+        let detected = [text_column("id", "varchar"), text_column("c", "varchar")];
+        let declared = ColumnOverrides::from([("c".to_string(), RivetType::Int64)]);
+        let key = vec!["id".to_string()];
+        let order = probe_order(SourceType::Postgres, &detected, &declared, &key).unwrap();
+        assert_eq!(order.key, vec!["id"]);
+        assert!(order.columns.is_empty());
+        let missing = vec!["id".to_string(), "gone".to_string()];
+        let order = probe_order(SourceType::Postgres, &detected, &declared, &missing).unwrap();
+        assert!(order.key.is_empty());
+        assert_eq!(order.columns, vec!["c", "id"]);
+    }
+
+    /// The probe of a table with a key orders by that key alone; with no key it orders by the columns.
+    #[test]
+    fn the_probe_reads_the_first_row_in_key_order_of_a_whole_table() {
+        let mut src = Scripted {
+            key: vec!["a".to_string()],
+            ..Default::default()
+        };
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            "SELECT * FROM t",
+            &overrides(),
+            Some("t"),
+        )
+        .unwrap();
+        assert_eq!(
+            src.seen[0].0,
+            query::first_row_probe_sql(crate::sql::dialect::SqlEngine::Postgres, "SELECT * FROM t", &["a"], &[])
+        );
+        let mut keyless = Scripted::default();
+        refuse_override_wire_mismatch(
+            &mut keyless,
+            SourceType::Postgres,
+            "SELECT * FROM t",
+            &overrides(),
+            Some("t"),
+        )
+        .unwrap();
+        assert_eq!(
+            keyless.seen[0].0,
+            query::first_row_probe_sql(crate::sql::dialect::SqlEngine::Postgres, "SELECT * FROM t", &[], &["a"])
+        );
+    }
+
+    /// A column the source cannot order is still read on the probe row, and the probe says so.
+    #[test]
+    fn an_unorderable_column_alone_is_still_probed_on_the_first_row() {
+        let mut src = Scripted {
+            native: "long_raw",
+            ..Default::default()
+        };
+        refuse_override_wire_mismatch(&mut src, SourceType::Oracle, "SELECT 1", &overrides(), None)
+            .unwrap();
+        assert_eq!(src.seen.len(), 1);
+        assert!(!src.seen[0].0.contains("ORDER BY"), "{}", src.seen[0].0);
     }
 
     #[test]

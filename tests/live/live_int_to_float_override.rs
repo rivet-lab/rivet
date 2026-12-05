@@ -52,12 +52,12 @@ fn mysql_rig(table: &str, columns: &str) -> Rig {
     readback_only(Rig::mysql_batch(table)).export_line(&format!("columns: {{{columns}}}"))
 }
 
-/// MySQL INT columns, the primary key among them, under float4/float8 are delivered as the inserted numbers, NULL only where the source is NULL.
+/// MySQL INT and SMALLINT columns, the primary key among them, under float8 and float4 are delivered as the inserted numbers, NULL only where the source is NULL.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn an_int_column_declared_float_is_delivered_with_its_values_mysql() {
     require_alive(LiveService::Mysql);
-    let (table, _guard) = mysql_table("INT", &VALUES);
+    let (table, _guard) = mysql_table("SMALLINT", &VALUES);
     let rig = mysql_rig(&table, "id: float8, i: float8, j: float4");
     rig.run_ok();
     let out = rig.out_dir();
@@ -70,54 +70,55 @@ fn an_int_column_declared_float_is_delivered_with_its_values_mysql() {
     );
 }
 
-/// One integer type under a float override: the largest value the float holds is delivered, the next one up is refused by code before any part is written.
+/// An integer type the float cannot hold whole is refused by type before any part is written, whatever the rows hold, and the decimal the refusal names delivers every value.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn an_integer_past_the_floats_integer_range_is_refused_never_rounded_mysql() {
+fn an_integer_the_float_cannot_hold_whole_is_refused_by_type_never_rounded_mysql() {
     require_alive(LiveService::Mysql);
-    let cases: [(&str, &str, &[&str], &[&str]); 4] = [
-        (
-            "INT",
-            "float4",
-            &["16777216", "-16777216"],
-            &["1", "16777217"],
-        ),
-        ("INT", "float4", &["16777216"], &["-16777217"]),
+    let cases: [(&str, &str, &[&str], &str); 4] = [
+        ("INT", "float4", &["1", "16777217"], "decimal(10,0)"),
+        ("INT", "float4", &["16777216"], "decimal(10,0)"),
         (
             "BIGINT",
             "float8",
-            &["9007199254740992", "-9007199254740992"],
             &["1", "9007199254740993"],
+            "decimal(19,0)",
         ),
         (
             "BIGINT UNSIGNED",
             "float8",
             &["9007199254740992"],
-            &["18446744073709551615"],
+            "decimal(20,0)",
         ),
     ];
-    for (ty, ovr, holds, past) in cases {
-        let (table, _guard) = mysql_table(ty, holds);
-        let rig = mysql_rig(&table, &format!("i: {ovr}, j: {ovr}"));
-        rig.run_ok();
-        assert_eq!(
-            dir_parquet_floats(&rig.out_dir(), "i"),
-            floats(holds),
-            "{ty} as {ovr}"
-        );
-        let (table, _guard) = mysql_table(ty, past);
+    for (ty, ovr, values, declare) in cases {
+        let (table, _guard) = mysql_table(ty, values);
         let rig = mysql_rig(&table, &format!("i: {ovr}, j: {ovr}"));
         let out = rig.run();
-        assert_refused(&out, Refused::by_code(NOT_EXACT, 5));
+        assert_refused(
+            &out,
+            Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
+        );
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(
-            said.contains("Declare `"),
+            said.contains(&format!("declare `{declare}`")),
             "{ty} as {ovr} names a remedy: {said}"
         );
         assert_eq!(
             files_with_extension(&rig.out_dir(), "parquet").len(),
             0,
             "{ty} as {ovr}: nothing written before the refusal"
+        );
+        let rig = mysql_rig(&table, &format!("i: \"{declare}\", j: \"{declare}\""));
+        rig.run_ok();
+        let got: Vec<_> = dir_parquet_display(&rig.out_dir(), "i");
+        assert_eq!(
+            got,
+            values
+                .iter()
+                .map(|v| Some(v.to_string()))
+                .collect::<Vec<_>>(),
+            "{ty} as {declare}"
         );
     }
 }
@@ -239,7 +240,7 @@ fn an_int_column_declared_float8_is_refused_by_check_and_run_postgres() {
 #[ignore = "live: requires docker compose oracle"]
 fn an_integer_column_declared_float_is_delivered_with_its_values_oracle() {
     require_alive(LiveService::Oracle);
-    let t = OracleTable::create("ovf_or", "id INTEGER PRIMARY KEY, i INTEGER, j INTEGER");
+    let t = OracleTable::create("ovf_or", "id INTEGER PRIMARY KEY, i NUMBER(9), j NUMBER(9)");
     ora_exec(&insert_rows(t.name(), &VALUES));
     let rig =
         readback_only(Rig::oracle_batch(t.name())).export_line("columns: {I: float8, J: float8}");
@@ -525,10 +526,10 @@ const R: &str = "refused";
 /// Pinned outcome per case in `CASES` order: MySQL, PostgreSQL, SQL Server, Oracle.
 const EXPECTED: [[&str; 4]; 14] = [
     [D, W, R, D],
+    [W, W, R, W],
+    [D, W, R, D],
+    [W, W, R, W],
     [D, W, R, W],
-    [D, W, R, D],
-    [D, W, R, D],
-    [D, W, R, D],
     [D, D, R, D],
     [W, W, R, W],
     [D, D, R, D],

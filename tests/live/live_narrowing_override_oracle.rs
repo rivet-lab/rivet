@@ -3,7 +3,7 @@
 use crate::common::*;
 use crate::live_narrowing_override::*;
 
-/// A time of day under a `date` override is a value the declared type cannot hold: refused by the value code.
+/// A `date` override over a `TIMESTAMP` is a pair the declared type cannot hold whatever the rows: refused by the table's code.
 const TYPE_REFUSAL: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
 
 /// `id NUMBER(10) PK, ts9 TIMESTAMP(9), ts3 TIMESTAMP(3)`, one row.

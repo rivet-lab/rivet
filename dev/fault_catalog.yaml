@@ -365,9 +365,6 @@
   new: |2-
             true,
   detectors:
-    - test: a_date_override_refuses_a_value_with_a_time_of_day
-      suite: live_suite
-      needs: oracle
     - test: a_date_is_whole_days_and_a_time_of_day_is_refused_by_name
       suite: lib
       needs: none

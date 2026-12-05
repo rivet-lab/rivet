@@ -1452,11 +1452,17 @@ pub(crate) fn refuse_by_override_table(
                     T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
-            ) || crate::types::override_table::is_decided_by_type(&m.rivet_type, target)
-                || matches!(target, T::Json)
-                    && (crate::types::override_table::is_never_json_mapping(engine, m)
-                        && seeded!("json-override-skips-cdc-routing", false, true)
-                        || seeded!("json-override-routes-json-text-columns", true, false))
+            ) || engine.is_some_and(|e| {
+                crate::types::override_table::is_decided_by_type(
+                    e,
+                    &m.source_native_type,
+                    &m.rivet_type,
+                    target,
+                )
+            }) || matches!(target, T::Json)
+                && (crate::types::override_table::is_never_json_mapping(engine, m)
+                    && seeded!("json-override-skips-cdc-routing", false, true)
+                    || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true)
                 || m.delivery
