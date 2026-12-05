@@ -219,7 +219,10 @@ fn read_delivery(
     cause: &mut Option<RetryClass>,
 ) -> bool {
     ev.marker = Read::Done(true);
-    let manifest = read_run_manifest(dest, run);
+    let manifest = read_run_manifest(dest, run).and_then(|m| match m {
+        Some(m) => Ok(Some(m)),
+        None => logged_without_copy(dest, state, run),
+    });
     let denied = manifest
         .as_ref()
         .is_err_and(crate::error::retry::is_permission_denied);
@@ -229,6 +232,21 @@ fn read_delivery(
         ev.listing = read(head_parts(dest, m), cause);
     }
     denied
+}
+
+/// The parts `run` logged in the state, when neither `manifest.json` nor its copy is that run's (a release before run-unique copies, or a removed copy); the cursor bounds of another run's manifest are not taken for its own.
+fn logged_without_copy(
+    dest: &dyn crate::destination::Destination,
+    state: &StateStore,
+    run: &str,
+) -> Result<Option<RunManifest>> {
+    let Some(canonical) = read_manifest(dest)? else {
+        return Ok(None);
+    };
+    Ok(logged_delivery(state, &canonical, run)?.map(|mut m| {
+        m.source.extraction = None;
+        m
+    }))
 }
 
 /// The manifest of `run`: the canonical `manifest.json` when it is that run's success, else the run's own copy.
