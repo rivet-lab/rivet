@@ -232,11 +232,7 @@ pub fn run_apply_command(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
     let config = admitted_config(&artifact, &state, plan_dir, &plan)?;
-    if let Some(cfg) = &config
-        && let Some(export) = cfg.exports.iter().find(|e| e.name == artifact.export_name)
-    {
-        super::finalize::check_prefix_before_a_run(cfg, &plan, export, &state, (false, false))?;
-    }
+    check_sealed_plan_prefix(config.as_ref(), &artifact.export_name, &plan, &state)?;
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,
@@ -277,6 +273,24 @@ pub fn run_apply_command(
         json_output,
     );
     result
+}
+
+/// A sealed plan of a cursor export makes the same check of its last delivery a plain run of its config makes; without its config there is no class to check by.
+fn check_sealed_plan_prefix(
+    config: Option<&crate::config::Config>,
+    export_name: &str,
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+) -> Result<()> {
+    let Some(cfg) = config else {
+        return Ok(());
+    };
+    match cfg.exports.iter().find(|e| e.name == export_name) {
+        Some(export) => {
+            super::finalize::check_prefix_before_a_run(cfg, plan, export, state, (false, false))
+        }
+        None => Ok(()),
+    }
 }
 
 /// The plan's config, once the units recorded for its export still match what the source delivers.

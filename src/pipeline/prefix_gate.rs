@@ -191,22 +191,7 @@ fn delivery_of(
         Ok(dest) if !dest.capabilities().commit_protocol.leaves_objects_at_rest() => {
             return Ok(None);
         }
-        Ok(dest) => {
-            ev.marker = Read::Done(true);
-            let manifest = read_run_manifest(dest.as_ref(), &run_id);
-            denied |= manifest
-                .as_ref()
-                .is_err_and(crate::error::retry::is_permission_denied);
-            ev.manifest = read(manifest, &mut cause);
-            if let Read::Done(Some(m)) = &ev.manifest {
-                ev.part_ranges = page_ranges(state, m);
-                let heads = head_parts(dest.as_ref(), m);
-                denied |= heads
-                    .as_ref()
-                    .is_err_and(crate::error::retry::is_permission_denied);
-                ev.listing = read(heads, &mut cause);
-            }
-        }
+        Ok(dest) => denied = read_delivery(dest.as_ref(), state, &run_id, &mut ev, &mut cause),
     }
     let inspection = inspect(&ev);
     let action = resume_action(inspection.verdict.kind(), mode_class(config, export), false);
@@ -226,6 +211,27 @@ fn delivery_of(
         read_cause: cause,
         denied,
     }))
+}
+
+/// Read `run`'s manifest and HEAD each part it names into `ev`; whether the manifest read was refused for lack of permission (a HEAD refused on a part is not: S3 answers a missing key that way to a role without `ListBucket`).
+fn read_delivery(
+    dest: &dyn crate::destination::Destination,
+    state: &StateStore,
+    run: &str,
+    ev: &mut PrefixEvidence,
+    cause: &mut Option<RetryClass>,
+) -> bool {
+    ev.marker = Read::Done(true);
+    let manifest = read_run_manifest(dest, run);
+    let denied = manifest
+        .as_ref()
+        .is_err_and(crate::error::retry::is_permission_denied);
+    ev.manifest = read(manifest, cause);
+    if let Read::Done(Some(m)) = &ev.manifest {
+        ev.part_ranges = page_ranges(state, m);
+        ev.listing = read(head_parts(dest, m), cause);
+    }
+    denied
 }
 
 /// The manifest of `run`: the canonical `manifest.json` when it is that run's success, else the run's own copy.
@@ -674,5 +680,82 @@ mod tests {
         assert!(!snapshot.contains("state rewind"));
         let unrecorded = said(ModeClass::Cursor, false, PartRange::Unrecorded);
         assert!(unrecorded.contains("state reset") && !unrecorded.contains("state rewind"));
+    }
+
+    /// Wraps a local destination and refuses `refused` keys for lack of permission, as S3 does a missing key to a role without `ListBucket`.
+    struct Refuses(crate::destination::local::LocalDestination, &'static str);
+    impl crate::destination::Destination for Refuses {
+        fn write(&self, p: &std::path::Path, k: &str) -> Result<crate::destination::WriteOutcome> {
+            self.0.write(p, k)
+        }
+        fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+            self.0.capabilities()
+        }
+        fn head(&self, k: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            if k.ends_with(self.1) {
+                return Err(
+                    opendal::Error::new(opendal::ErrorKind::PermissionDenied, "403").into(),
+                );
+            }
+            self.0.head(k)
+        }
+        fn read(&self, k: &str) -> Result<Vec<u8>> {
+            self.0.read(k)
+        }
+        fn list_prefix(&self, p: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            self.0.list_prefix(p)
+        }
+    }
+
+    /// Only a refused manifest read lets a plain run warn and go on; a part HEAD refused after the manifest was read is unreadable, so the run is refused.
+    #[test]
+    fn only_a_refused_manifest_read_counts_as_a_role_that_may_not_read() {
+        use crate::manifest::ManifestStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let m = crate::pipeline::prefix_verdict::tests::manifest(
+            ManifestStatus::Success,
+            &[("a.parquet", 10)],
+        );
+        std::fs::write(
+            dir.path().join(MANIFEST_FILENAME),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+        let local = || {
+            crate::destination::local::LocalDestination::new(&DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let export: ExportConfig = serde_yaml_ng::from_str(
+            "name: orders\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: /unused\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut cause = None;
+        let mut ev = base_evidence(&export);
+        let denied = read_delivery(
+            &Refuses(local(), "a.parquet"),
+            &state,
+            "r1",
+            &mut ev,
+            &mut cause,
+        );
+        assert!(
+            !denied,
+            "a refused part HEAD is not a role that may not read"
+        );
+        assert!(matches!(ev.listing, Read::Failed(_)), "{:?}", ev.listing);
+        let mut ev = base_evidence(&export);
+        let denied = read_delivery(
+            &Refuses(local(), MANIFEST_FILENAME),
+            &state,
+            "r1",
+            &mut ev,
+            &mut cause,
+        );
+        assert!(denied, "a refused manifest read is");
     }
 }
