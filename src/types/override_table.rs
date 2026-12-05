@@ -15,6 +15,20 @@ pub(crate) enum Engine {
     Mongo,
 }
 
+impl From<crate::config::SourceType> for Engine {
+    /// The engine of a configured source type.
+    fn from(t: crate::config::SourceType) -> Self {
+        use crate::config::SourceType as S;
+        match t {
+            S::Postgres => Self::Postgres,
+            S::Mysql => Self::Mysql,
+            S::Mssql => Self::Mssql,
+            S::Oracle => Self::Oracle,
+            S::Mongo => Self::Mongo,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Bool,
@@ -355,10 +369,10 @@ pub(crate) fn is_unsized_integer(native: &str) -> bool {
     native.eq_ignore_ascii_case("intn")
 }
 
-/// Whether a pair the table admits still reads the value: any column declared `json` (a native `json` column too, which holds text the sink refuses), a text or binary column parsed to another kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
-pub(crate) fn reads_values(native: &str, src: &RivetType, tgt: &RivetType) -> bool {
+/// Whether a pair the table admits still reads the value: any column declared `json` (a PostgreSQL `json` column too, which holds text the sink refuses), a text or binary column parsed to another kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
+pub(crate) fn reads_values(engine: Engine, native: &str, src: &RivetType, tgt: &RivetType) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
-    t == Json && native.eq_ignore_ascii_case("json")
+    t == Json && engine == Engine::Postgres && native.eq_ignore_ascii_case("json")
         || src != tgt
             && (t == Json && s != Json
                 || match s {
@@ -2609,15 +2623,55 @@ mod tests {
     /// A text or binary column retyped to another kind, a decimal read as a float and a microsecond date-time under a nanosecond one still read the value; every other pair and a decimal pair decided by digits do not.
     #[test]
     fn reads_values_is_a_parse_of_text_or_binary_or_a_decimal_read_as_a_float() {
-        assert!(reads_values("n", &RivetType::String, &RivetType::Int64));
-        assert!(reads_values("n", &RivetType::Text, &RivetType::Json));
-        assert!(reads_values("n", &RivetType::Binary, &RivetType::Uuid));
-        assert!(reads_values("n", &dec(19, 4), &RivetType::Float64));
-        assert!(!reads_values("n", &dec(2, 0), &dec(4, 0)));
-        assert!(!reads_values("n", &dec(2, 0), &RivetType::Int64));
-        assert!(reads_values("decimaln", &dec(38, 0), &RivetType::Int64));
-        assert!(reads_values("Numericn", &dec(38, 0), &dec(10, 2)));
-        assert!(!reads_values("decimaln", &dec(38, 0), &RivetType::Text));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::String,
+            &RivetType::Int64
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::Text,
+            &RivetType::Json
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::Binary,
+            &RivetType::Uuid
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &dec(19, 4),
+            &RivetType::Float64
+        ));
+        assert!(!reads_values(Engine::Postgres, "n", &dec(2, 0), &dec(4, 0)));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &dec(2, 0),
+            &RivetType::Int64
+        ));
+        assert!(reads_values(
+            Engine::Mssql,
+            "decimaln",
+            &dec(38, 0),
+            &RivetType::Int64
+        ));
+        assert!(reads_values(
+            Engine::Mssql,
+            "Numericn",
+            &dec(38, 0),
+            &dec(10, 2)
+        ));
+        assert!(!reads_values(
+            Engine::Mssql,
+            "decimaln",
+            &dec(38, 0),
+            &RivetType::Text
+        ));
         assert!(!decided(
             Engine::Mssql,
             "decimaln",
@@ -2631,16 +2685,36 @@ mod tests {
             &RivetType::Int32
         ));
         assert!(decided(Engine::Mssql, "decimal", &dec(38, 0), &dec(10, 2)));
-        assert!(!reads_values("n", &dec(2, 2), &dec(2, 2)));
-        assert!(!reads_values("n", &dec(2, 2), &RivetType::Text));
-        assert!(!reads_values("n", &RivetType::String, &RivetType::Text));
-        assert!(!reads_values("n", &RivetType::Int64, &RivetType::Int32));
-        assert!(!reads_values("n", &micros(), &RivetType::Date));
-        assert!(reads_values("n", &micros(), &nanos()));
-        assert!(!reads_values("n", &nanos(), &nanos()));
+        assert!(!reads_values(Engine::Postgres, "n", &dec(2, 2), &dec(2, 2)));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &dec(2, 2),
+            &RivetType::Text
+        ));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::String,
+            &RivetType::Text
+        ));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::Int64,
+            &RivetType::Int32
+        ));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &micros(),
+            &RivetType::Date
+        ));
+        assert!(reads_values(Engine::Postgres, "n", &micros(), &nanos()));
+        assert!(!reads_values(Engine::Postgres, "n", &nanos(), &nanos()));
     }
 
-    /// A column of any kind but `json` declared `json` is read per value, the pair of a PostgreSQL enum or unmapped type, a MySQL enum and an Oracle double; a `json` column declared `json` is not.
+    /// A column of any kind but `json` declared `json` is read per value, the pair of a PostgreSQL enum or unmapped type, a MySQL enum and an Oracle double; a PostgreSQL `json` column declared `json` is too, a MySQL or Oracle one, which validate on write, is not.
     #[test]
     fn every_column_declared_json_but_a_json_one_is_read_per_value() {
         let unmapped = RivetType::Unsupported {
@@ -2648,13 +2722,37 @@ mod tests {
             reason: "no mapping".into(),
         };
         let json = RivetType::Json;
-        assert!(reads_values("enum", &RivetType::Enum, &json));
-        assert!(reads_values("tsrange", &unmapped, &json));
-        assert!(reads_values("binary_double", &RivetType::Float64, &json));
-        assert!(reads_values("numeric", &dec(38, 0), &json));
-        assert!(!reads_values("jsonb", &json, &json));
-        assert!(reads_values("json", &json, &json));
-        assert!(!reads_values("enum", &RivetType::Enum, &RivetType::Text));
+        assert!(reads_values(
+            Engine::Postgres,
+            "enum",
+            &RivetType::Enum,
+            &json
+        ));
+        assert!(reads_values(Engine::Postgres, "tsrange", &unmapped, &json));
+        assert!(reads_values(
+            Engine::Postgres,
+            "binary_double",
+            &RivetType::Float64,
+            &json
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "numeric",
+            &dec(38, 0),
+            &json
+        ));
+        assert!(!reads_values(Engine::Postgres, "jsonb", &json, &json));
+        assert!(reads_values(Engine::Postgres, "json", &json, &json));
+        for engine in [Engine::Mysql, Engine::Oracle, Engine::Mssql, Engine::Mongo] {
+            assert!(!reads_values(engine, "json", &json, &json), "{engine:?}");
+            assert!(!reads_values(engine, "JSON", &json, &json), "{engine:?}");
+        }
+        assert!(!reads_values(
+            Engine::Postgres,
+            "enum",
+            &RivetType::Enum,
+            &RivetType::Text
+        ));
     }
 
     /// A SQL Server integer is judged by its own size: a nullable one (read at 64 bits) too when the catalog named it, and per value when it did not.
@@ -2671,9 +2769,24 @@ mod tests {
         assert!(own("bigint", dec(18, 0)));
         assert!(!own("bigint", dec(19, 0)));
         assert!(!own("intn", dec(2, 0)));
-        assert!(reads_values("intn", &RivetType::Int64, &dec(2, 0)));
-        assert!(!reads_values("int", &RivetType::Int64, &dec(2, 0)));
-        assert!(!reads_values("intn", &RivetType::Int64, &RivetType::Text));
+        assert!(reads_values(
+            Engine::Mssql,
+            "intn",
+            &RivetType::Int64,
+            &dec(2, 0)
+        ));
+        assert!(!reads_values(
+            Engine::Mssql,
+            "int",
+            &RivetType::Int64,
+            &dec(2, 0)
+        ));
+        assert!(!reads_values(
+            Engine::Mssql,
+            "intn",
+            &RivetType::Int64,
+            &RivetType::Text
+        ));
         for tgt in [
             RivetType::Bool,
             RivetType::Int16,
@@ -2681,7 +2794,10 @@ mod tests {
             RivetType::Float64,
         ] {
             assert!(!decided(Engine::Mssql, "intn", &RivetType::Int64, &tgt));
-            assert!(reads_values("intn", &RivetType::Int64, &tgt), "{tgt:?}");
+            assert!(
+                reads_values(Engine::Mssql, "intn", &RivetType::Int64, &tgt),
+                "{tgt:?}"
+            );
         }
         let tiny = decided(Engine::Mssql, "int1", &RivetType::Int16, &dec(3, 0));
         assert!(!tiny);
