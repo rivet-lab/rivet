@@ -74,7 +74,8 @@ pub(crate) fn run_chunked_sequential(
 
         let mut sink = ExportSink::new(plan)?
             .with_row_progress(pb.handle(), std::sync::Arc::clone(&streamed_rows));
-        src.export(
+        source::read_export(
+            src,
             &source::ExportRequest::wrapped(
                 &chunk_query,
                 &plan.base_query,
@@ -83,6 +84,9 @@ pub(crate) fn run_chunked_sequential(
             )
             .with_catalog_hint_query(plan.catalog_query.as_deref()),
             &mut sink,
+            &plan.export_name,
+            plan.source_table.as_deref(),
+            &plan.base_query,
         )?;
         sink.finish_writer()?;
         if let Some(s) = sink.dest_schema.as_deref() {
@@ -234,7 +238,8 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                         pb_thread.clone(),
                         std::sync::Arc::clone(&streamed_rows),
                     );
-                    thread_src.export(
+                    source::read_export(
+                        thread_src.as_mut(),
                         &source::ExportRequest::wrapped(
                             &chunk_query,
                             &plan_for_worker.base_query,
@@ -243,6 +248,9 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                         )
                         .with_catalog_hint_query(plan_for_worker.catalog_query.as_deref()),
                         &mut sink,
+                        &plan_for_worker.export_name,
+                        plan_for_worker.source_table.as_deref(),
+                        &plan_for_worker.base_query,
                     )?;
                     idle_sources.give(thread_src);
                     sink.finish_writer()?;

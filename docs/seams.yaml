@@ -112,3 +112,19 @@ seams:
       - "\"REDACTED\""
       - "\"***\""
     exceptions: []
+  - id: source-read-code
+    owner: src/source/mod.rs::read_export
+    reads: "the code a failed export read carries: the one `rivet check` gives the same cause, a failure the sink raised left as it is"
+    scope: [src/pipeline/]
+    bypass:
+      - ". export ("
+    exceptions: []
+  - id: destination-write-code
+    owner: src/destination/mod.rs::create_destination
+    reads: "the prefix destination a run writes through, whose failed write carries RIVET_DEST_MANIFEST_NOT_WRITTEN when the backend gave it no code"
+    bypass:
+      - "LocalDestination :: new ("
+      - "S3Destination :: new ("
+      - "GcsDestination :: new ("
+      - "AzureDestination :: new ("
+    exceptions: []

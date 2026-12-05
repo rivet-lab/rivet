@@ -162,7 +162,8 @@ fn fill_keyset_page(
         _ => (&[][..], false),
     };
     let mut sink = ExportSink::new(plan)?;
-    src.export(
+    source::read_export(
+        src,
         &source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
             .with_catalog_hint_query(plan.catalog_query.as_deref())
             .with_incremental(Some(key_plan))
@@ -172,6 +173,9 @@ fn fill_keyset_page(
             .with_key_range(key_range)
             .with_page_limit(page_size),
         &mut sink,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        &plan.base_query,
     )?;
     sink.finish_writer()?;
     if sink.total_rows == 0 {

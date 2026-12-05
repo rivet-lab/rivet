@@ -376,13 +376,27 @@ pub(super) fn run_single_export(
     let refuse = |e| refuse_an_incomparable_cursor(e, cursor, plan);
     let mut sink = if super::sink::PipelinedSink::enabled() {
         let mut psink = super::sink::PipelinedSink::spawn(plan)?;
-        let export_result = src.export(&request, &mut psink);
+        let export_result = source::read_export(
+            src,
+            &request,
+            &mut psink,
+            &plan.export_name,
+            plan.source_table.as_deref(),
+            &plan.base_query,
+        );
         let sink = psink.finish()?;
         export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
         sink
     } else {
         let mut sink = ExportSink::new(plan)?;
-        let export_result = src.export(&request, &mut sink);
+        let export_result = source::read_export(
+            src,
+            &request,
+            &mut sink,
+            &plan.export_name,
+            plan.source_table.as_deref(),
+            &plan.base_query,
+        );
         export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
         sink
     };
