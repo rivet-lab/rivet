@@ -8358,7 +8358,7 @@ seeds:
       oracle:
         na: "a VARCHAR2 column under an integer override is refused at plan time on the baseline leg and on a stream-only export alike (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle), so no text cell is read as an integer"
   - name: cdc-integer-override-skips-table
-    class: "a numeric, float or text column under an integer `columns:` override on a stream-only CDC export is graded by the cell builder by its first value and not by the override table the batch and snapshot legs read, so the same config is refused at plan on one leg, delivered on another and refused by a value on a third, with `check` saying exact"
+    class: "a column under any `columns:` override on a stream-only CDC export (an integer override over a numeric, float or text column among them) is graded by the cell builder by its first value and not by the override table the batch and snapshot legs read, so the same config is refused at plan on one leg, delivered on another and refused by a value on a third, with `check` saying exact"
     history: "2026-11-22: PR #1148 verifier finding, a PostgreSQL numeric(10,2) declared int8 delivered 43 on main and stopped with a false `is not an exact integer` on the branch while the snapshot leg stopped RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; the stream, the baseline and `check` now share one decision"
     scope: source
     switch: cdc-integer-override-skips-table
