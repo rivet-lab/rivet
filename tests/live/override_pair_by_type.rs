@@ -794,6 +794,35 @@ fn a_decimal_with_no_override_keeps_its_delivered_type_mssql() {
     );
 }
 
+/// The server is asked to describe an export's query only when the export has a `columns:` override: a run with none sends no `dm_exec_describe_first_result_set`.
+#[test]
+#[ignore = "live: mssql"]
+fn an_export_with_no_override_is_not_described_mssql() {
+    require_alive(LiveService::Mssql);
+    let Fixture {
+        rig,
+        column,
+        from,
+        _guard,
+    } = mssql_fx("DECIMAL(12,2)", &[(1, "1.5")]);
+    let described = || {
+        mssql_query_i64_on(
+            1433,
+            &format!(
+                "SELECT COUNT(*) FROM sys.dm_exec_query_stats s CROSS APPLY \
+                 sys.dm_exec_sql_text(s.sql_handle) t WHERE t.text LIKE \
+                 '%dm_exec_describe_first_result_set%{from}%' AND t.text NOT LIKE \
+                 '%dm_exec_sql_text%'"
+            ),
+        )
+    };
+    rig.run_ok();
+    assert_eq!(described(), 0, "a run with no override described its query");
+    let rig = rig.export_line(&format!("columns: {{{column}: \"decimal(12,2)\"}}"));
+    rig.run_ok();
+    assert!(described() > 0, "control: a run with an override describes");
+}
+
 /// A column a query re-casts is judged as the query returns it, not as its table declares it: the override is delivered when it holds the cast type, and refused when it does not.
 #[test]
 #[ignore = "live: mssql"]
@@ -967,7 +996,7 @@ fn refused_by_type(rig: &Rig, what: &str) {
 fn refused_alike_on_every_leg(
     baseline: CdcScenario,
     stream: CdcScenario,
-    column: &str,
+    (column, declared): (&str, &str),
     literal: &str,
     delivered: &str,
     qualified: impl Fn(&str) -> String,
@@ -981,7 +1010,7 @@ fn refused_alike_on_every_leg(
         scn.settle();
         if anchored {
             scn.rig
-                .amend_export_lines(&["columns:", &format!("  {column}: \"bool\"")]);
+                .amend_export_lines(&["columns:", &format!("  {column}: \"{declared}\"")]);
         }
         let rig =
             crate::check_override_wire_cdc::a_refused_baseline_may_leave_its_schema_and_checkpoint(
@@ -1001,10 +1030,10 @@ fn refused_alike_on_every_leg(
     }
 }
 
-fn declared_bool(r: Rig, column: &str) -> Rig {
+fn declared_as(r: Rig, column: &str, declared: &str) -> Rig {
     readback_only(r)
         .export_line("columns:")
-        .export_line(&format!("  {column}: \"bool\""))
+        .export_line(&format!("  {column}: \"{declared}\""))
 }
 
 /// An integer under `bool` is refused alike on the baseline leg and the stream of a MySQL export.
@@ -1017,14 +1046,21 @@ fn an_integer_under_bool_is_refused_alike_on_every_leg_mysql() {
             "id INT PRIMARY KEY, v BIGINT UNSIGNED NULL",
             move |r, _| {
                 if snap {
-                    declared_bool(r.cdc_line("initial: snapshot"), "v")
+                    declared_as(r.cdc_line("initial: snapshot"), "v", "bool")
                 } else {
                     readback_only(r)
                 }
             },
         )
     };
-    refused_alike_on_every_leg(make(true), make(false), "v", "1", "1", str::to_string);
+    refused_alike_on_every_leg(
+        make(true),
+        make(false),
+        ("v", "bool"),
+        "1",
+        "1",
+        str::to_string,
+    );
 }
 
 /// An integer under `bool` is refused alike on the baseline leg and the stream of a PostgreSQL export.
@@ -1034,13 +1070,20 @@ fn an_integer_under_bool_is_refused_alike_on_every_leg_postgres() {
     let make = |snap: bool| {
         CdcScenario::pg_with("opt_cdc_pg", "id BIGINT PRIMARY KEY, v INT", move |r, _| {
             if snap {
-                declared_bool(r.cdc_line("initial: snapshot"), "v")
+                declared_as(r.cdc_line("initial: snapshot"), "v", "bool")
             } else {
                 readback_only(r)
             }
         })
     };
-    refused_alike_on_every_leg(make(true), make(false), "v", "1", "1", str::to_string);
+    refused_alike_on_every_leg(
+        make(true),
+        make(false),
+        ("v", "bool"),
+        "1",
+        "1",
+        str::to_string,
+    );
 }
 
 /// An integer under `bool` is refused alike on the baseline leg and the stream of a SQL Server export.
@@ -1052,15 +1095,44 @@ fn an_integer_under_bool_is_refused_alike_on_every_leg_mssql() {
         CdcScenario::mssql_with("opt_cdc_ms", "id BIGINT PRIMARY KEY, v INT", move |r, t| {
             let r = r.repoint(&format!("dbo.{t}"));
             if snap {
-                declared_bool(r.cdc_line("initial: snapshot"), "v")
+                declared_as(r.cdc_line("initial: snapshot"), "v", "bool")
             } else {
                 readback_only(r)
             }
         })
     };
-    refused_alike_on_every_leg(make(true), make(false), "v", "1", "1", |t| {
+    refused_alike_on_every_leg(make(true), make(false), ("v", "bool"), "1", "1", |t| {
         format!("dbo.{t}")
     });
+}
+
+/// A SQL Server decimal declared narrower than its catalog precision is refused alike on the baseline leg and the stream, by `check` and the run, before any row.
+#[test]
+#[ignore = "live: requires docker compose mssql (CDC)"]
+fn a_decimal_declared_narrower_is_refused_alike_on_every_leg_mssql() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let make = |snap: bool| {
+        CdcScenario::mssql_with(
+            "opt_cdc_dm",
+            "id BIGINT PRIMARY KEY, v DECIMAL(38,10)",
+            move |r, t| {
+                let r = r.repoint(&format!("dbo.{t}"));
+                if snap {
+                    declared_as(r.cdc_line("initial: snapshot"), "v", "decimal(18,2)")
+                } else {
+                    readback_only(r)
+                }
+            },
+        )
+    };
+    refused_alike_on_every_leg(
+        make(true),
+        make(false),
+        ("v", "decimal(18,2)"),
+        "1.5",
+        "1.5000000000",
+        |t| format!("dbo.{t}"),
+    );
 }
 
 /// An integer under `bool` is refused alike on the baseline leg and the stream of an Oracle export.
@@ -1072,11 +1144,18 @@ fn an_integer_under_bool_is_refused_alike_on_every_leg_oracle() {
     let make = |snap: bool| {
         CdcScenario::oracle_with("opt_cdc_or", move |r, _| {
             if snap {
-                declared_bool(r.cdc_line("initial: snapshot"), "V")
+                declared_as(r.cdc_line("initial: snapshot"), "V", "bool")
             } else {
                 readback_only(r)
             }
         })
     };
-    refused_alike_on_every_leg(make(true), make(false), "V", "1", "1", str::to_string);
+    refused_alike_on_every_leg(
+        make(true),
+        make(false),
+        ("V", "bool"),
+        "1",
+        "1",
+        str::to_string,
+    );
 }

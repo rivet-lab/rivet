@@ -1397,15 +1397,8 @@ pub(crate) fn stream_override_refusal(
 fn override_engine(
     src: &dyn crate::source::Source,
 ) -> Option<crate::types::override_table::Engine> {
-    use crate::config::SourceType as S;
-    use crate::types::override_table::Engine as E;
-    src.source_type().map(|t| match t {
-        S::Postgres => E::Postgres,
-        S::Mysql => E::Mysql,
-        S::Mssql => E::Mssql,
-        S::Oracle => E::Oracle,
-        S::Mongo => E::Mongo,
-    })
+    src.source_type()
+        .map(crate::types::override_table::Engine::from)
 }
 
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
@@ -1426,7 +1419,7 @@ pub(crate) fn refuse_stream_text_declaration(
     table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
-/// An integer override over a numeric, float or text column, a pair that some value of the column does not fit, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a pair that some value of the column does not fit (a SQL Server decimal under a decimal included, judged at the precision the server describes), a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
@@ -1452,10 +1445,13 @@ pub(crate) fn refuse_by_override_table(
                     &m.rivet_type,
                     target,
                 )
-            }) || matches!(target, T::Json)
-                && (crate::types::override_table::is_never_json_mapping(engine, m)
-                    && seeded!("json-override-skips-cdc-routing", false, true)
-                    || seeded!("json-override-routes-json-text-columns", true, false))
+            }) || engine == Some(crate::types::override_table::Engine::Mssql)
+                && crate::types::override_table::is_unsized_decimal(&m.source_native_type)
+                && matches!(target, T::Decimal { .. })
+                || matches!(target, T::Json)
+                    && (crate::types::override_table::is_never_json_mapping(engine, m)
+                        && seeded!("json-override-skips-cdc-routing", false, true)
+                        || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true)
                 || m.delivery
@@ -3821,6 +3817,37 @@ mod override_table_tests {
                 "{engine:?} {native}"
             );
         }
+    }
+
+    /// A decimal override over a SQL Server decimal read off the wire, whose precision only the server's description gives, goes to the batch table on a SQL Server source only; a text one and another engine's decimal do not.
+    #[test]
+    fn a_decimal_override_over_a_sql_server_wire_decimal_is_the_batch_tables_pair() {
+        use crate::config::SourceType as S;
+        let routed_on = |engine: S, native: &str, target: RivetType| {
+            let m = column(
+                native,
+                RivetType::Decimal {
+                    precision: 38,
+                    scale: 0,
+                },
+            );
+            let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
+            super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+        };
+        let narrow = RivetType::Decimal {
+            precision: 18,
+            scale: 2,
+        };
+        for native in ["decimaln", "numericn"] {
+            assert!(routed_on(S::Mssql, native, narrow.clone()), "{native}");
+            assert!(!routed_on(S::Mssql, native, RivetType::Text), "{native}");
+            assert!(!routed_on(S::Postgres, native, narrow.clone()), "{native}");
+        }
+        let same = RivetType::Decimal {
+            precision: 38,
+            scale: 0,
+        };
+        assert!(!routed_on(S::Mssql, "decimal", same));
     }
 
     /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.

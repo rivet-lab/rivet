@@ -344,8 +344,12 @@ impl MssqlSource {
         }
     }
 
-    /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
-    fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<arrow_convert::CatalogHints> {
+    /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`, described only for an overridden export: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
+    fn mssql_catalog_hints_opt(
+        &mut self,
+        query: &str,
+        overridden: bool,
+    ) -> Option<arrow_convert::CatalogHints> {
         let (schema, table) = parse_mssql_simple_from_table(query)?;
         let decimals = match self.fetch_mssql_decimal_catalog_hints(&schema, &table) {
             Ok(m) => m.unwrap_or_default(),
@@ -358,8 +362,11 @@ impl MssqlSource {
                 HashMap::new()
             }
         };
-        let described = match self.fetch_mssql_described_decimals(query) {
-            Ok(described) => described,
+        let described = match overridden
+            .then(|| self.fetch_mssql_described_decimals(query))
+            .transpose()
+        {
+            Ok(described) => described.unwrap_or_default(),
             Err(e) => {
                 log::warn!(
                     "mssql could not describe the result of the export's query ({e:#}) — a decimal is read per value, and a `columns:` override over it is judged on the rows"
@@ -408,7 +415,7 @@ impl MssqlSource {
         let sql = format!(
             "SELECT name, system_type_name, precision, scale, error_number \
              FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) \
-             WHERE is_hidden = 0",
+             WHERE is_hidden = 0 OR error_number IS NOT NULL",
             query.replace('\'', "''")
         );
         let Self { rt, client, .. } = self;
@@ -622,7 +629,7 @@ impl Source for MssqlSource {
             .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
-        let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
+        let catalog_hints = self.mssql_catalog_hints_opt(hint_query, !overrides.is_empty());
 
         if lock_timeout_ms > 0 {
             self.lock_timeout_applied = true;
@@ -797,7 +804,7 @@ impl Source for MssqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query);
+        let catalog_hints = self.mssql_catalog_hints_opt(query, !column_overrides.is_empty());
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
         let Self { rt, client, .. } = self;

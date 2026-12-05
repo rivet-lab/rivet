@@ -679,7 +679,12 @@ fn probe_order<'a>(
         |m: &&crate::types::TypeMapping| query::is_sortable(source_type, &m.source_native_type);
     let reads = |m: &&crate::types::TypeMapping| {
         overrides.get(&m.column_name).is_some_and(|t| {
-            crate::types::override_table::reads_values(&m.source_native_type, &m.rivet_type, t)
+            crate::types::override_table::reads_values(
+                source_type.into(),
+                &m.source_native_type,
+                &m.rivet_type,
+                t,
+            )
         })
     };
     let (mut read, mut unorderable): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
