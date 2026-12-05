@@ -40,9 +40,13 @@ outcomes:
   doctor_preflight_failed: {exit: 1, code: RIVET_CLI_PREFLIGHT_FAILED, at: "docs/reference/errors.md:208", has: "RIVET_CLI_PREFLIGHT_FAILED"}
   doctor_auth_only: {exit: 0, code: null, at: "docs/reference/cli.md:605", has: "Verify source, state and destination connectivity/auth"}
   ok_reexport: {exit: 0, code: null, at: "docs/modes/chunked.md:141", has: "Clean re-runs are NOT idempotent", dups: true}
+  stdout_paged_rejected: {exit: 1, code: RIVET_PLAN_REJECTED, at: "docs/semantics.md:213", has: "plan validation rejects `stdout + chunked`"}
+  stdout_partition_rejected: {exit: 1, code: RIVET_CONFIG_MODE_SETTING_INVALID, at: "src/config/mod.rs:1005", has: "partition_by requires a '{{partition}}' token"}
   ok_skipped_completed: {exit: 0, code: null, at: "docs/reference/cli.md:379", has: "are **skipped**"}
   dest_already_complete: {exit: 5, code: RIVET_DEST_ALREADY_COMPLETE, at: "docs/reference/errors.md:101", has: "RIVET_DEST_ALREADY_COMPLETE"}
   verify_run_not_successful: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL"}
+  verify_run_partial_refused: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL", known_red: "2026-12-05: a killed first run leaves no manifest, so validate takes the legacy-prefix path and exits 0; ADR-0041 owner decision 5 refuses a run the state records as Partial; closed by W1's validate caller"}
+  repair_not_chunked: {exit: 1, code: RIVET_CLI_OPTION_UNSUPPORTED, at: "docs/reference/cli.md:498", has: "must be `mode: chunked`"}
   resume_refused_no_checkpoint: {undefined: "docs/reference/cli.md:52 says --resume exits non-zero when no in-progress checkpoint exists; no exit code or RIVET_ code is named"}
   observed_prefix_policy: {undefined: "docs/modes/full.md calls each run a complete snapshot and does not say whether a re-run replaces or adds parts; the product warns at src/pipeline/finalize.rs:680 that a re-run without --resume appends parts alongside the old ones and a glob reader double-counts"}
   observed_no_doc: {undefined: "no document says what this run shape does in this damage or crash situation"}
@@ -86,6 +90,8 @@ situations:
     what: "mode: chunked with chunk_by_key (keyset) or range chunks"
     phases: [pre_run, execute, destination, reconcile]
     run: ok
+    target_overrides:
+      stdout: stdout_paged_rejected
 
   - id: mode_time_window
     what: "mode: time_window over a date column"
@@ -107,6 +113,8 @@ situations:
       validate_sample: validate_part_missing
       validate_full: validate_part_missing
       load: load_source_file_mismatch
+    target_overrides:
+      stdout: {na: "stdout keeps no part, manifest or _SUCCESS a run could find damaged: the bytes go to the pipe"}
 
   - id: destination_part_renamed
     what: "a committed part file is renamed in the destination after the run"
@@ -117,6 +125,8 @@ situations:
       validate_sample: validate_part_missing
       validate_full: validate_part_missing
       load: load_source_file_mismatch
+    target_overrides:
+      stdout: {na: "stdout keeps no part, manifest or _SUCCESS a run could find damaged: the bytes go to the pipe"}
 
   - id: destination_part_corrupted
     what: "a committed part's bytes differ from the manifest after the run (content changed at rest)"
@@ -127,6 +137,8 @@ situations:
       validate_sample: ok_unverified
       validate_full: validate_content_mismatch
       run_validate: validate_failed
+    target_overrides:
+      stdout: {na: "stdout keeps no part, manifest or _SUCCESS a run could find damaged: the bytes go to the pipe"}
 
   - id: manifest_missing
     what: "manifest.json absent from the destination prefix"
@@ -134,11 +146,15 @@ situations:
     run: undefined_no_doc
     overrides:
       repair: manifest_missing
+    target_overrides:
+      stdout: {na: "stdout keeps no part, manifest or _SUCCESS a run could find damaged: the bytes go to the pipe"}
 
   - id: success_marker_missing
     what: "_SUCCESS absent from the destination prefix of a finished run"
     phases: [execute, destination]
     run: undefined_no_doc
+    target_overrides:
+      stdout: {na: "stdout keeps no part, manifest or _SUCCESS a run could find damaged: the bytes go to the pipe"}
 
   - id: crash_mid_run_resume
     what: "process killed mid-run; the next run or apply --resume continues from the checkpoint"
@@ -159,6 +175,9 @@ situations:
     phases: [pre_run, execute, destination]
     run: schema_drift_fail
     overrides:
+      validate_light: undefined_no_doc
+      validate_sample: undefined_no_doc
+      validate_full: undefined_no_doc
       check: undefined_no_doc
       check_strict: undefined_no_doc
       doctor: undefined_no_doc
@@ -197,6 +216,14 @@ situations:
     what: "destination directory or prefix refuses writes"
     phases: [pre_run, execute, destination]
     run: output_unwritable
+    overrides:
+      check: undefined_no_doc
+      check_strict: undefined_no_doc
+      plan: undefined_no_doc
+      validate_light: undefined_no_doc
+      validate_sample: undefined_no_doc
+      validate_full: undefined_no_doc
+      doctor: doctor_preflight_failed
     target_overrides:
       local: output_unwritable
       s3: dest_credentials_invalid
@@ -264,6 +291,9 @@ commands:
       clean_first_run: ok
       crash_mid_run_resume: ok_resumed
       destination_part_removed: committed_part_gone
+      new_rows_since_last_run: ok_skipped_completed
+      mode_incremental: ok_skipped_completed
+      schema_change: ok_skipped_completed
 
   - id: run_resume
     argv: "run --config {config} --resume"
@@ -289,7 +319,10 @@ commands:
     phases: [pre_run]
     targets: [local, s3, gcs, azure]
     overrides:
-      missing_table: doctor_auth_only
+      missing_table: undefined_no_doc
+      missing_column: doctor_auth_only
+      failing_query: doctor_auth_only
+      unreadable_source: doctor_preflight_failed
       bad_or_missing_secret: doctor_preflight_failed
 
   - id: plan
@@ -299,6 +332,10 @@ commands:
     overrides:
       rerun_nothing_new: undefined_no_doc
       missing_table: plan_source_unreadable
+      missing_column: plan_source_unreadable
+      failing_query: plan_source_unreadable
+      unreadable_source: plan_source_unreadable
+      bad_or_missing_secret: plan_source_unreadable
 
   - id: validate_light
     argv: "validate --config {config} --depth light"
@@ -341,14 +378,21 @@ commands:
     phases: [reconcile]
     targets: [local, s3, gcs, azure]
     default: undefined_no_doc
+    overrides:
+      mode_chunked_keyset: keyset_reconcile_doc_conflict
 
   - id: repair
     argv: "repair --config {config} --export {export}"
     phases: [destination]
     targets: [local, s3, gcs, azure]
-    default: undefined_no_doc
+    every: repair_not_chunked
     overrides:
       manifest_missing: manifest_missing
+      mode_chunked_keyset: keyset_reconcile_doc_conflict
+      destination_part_removed: keyset_reconcile_doc_conflict
+      destination_part_renamed: keyset_reconcile_doc_conflict
+      destination_part_corrupted: keyset_reconcile_doc_conflict
+      success_marker_missing: keyset_reconcile_doc_conflict
 
   - id: repair_execute
     argv: "repair --config {config} --export {export} --execute"
@@ -404,7 +448,7 @@ commands:
       bad_or_missing_secret: secret_unset
 
   - id: state_show
-    argv: "state show --config {config} --export {export}"
+    argv: "state show --config {config}"
     phases: [state]
     targets: [none]
     default: undefined_no_doc
@@ -526,13 +570,13 @@ chunked_overrides: &chunked
   apply: {rerun_nothing_new: ok_reexport, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok_reexport}
   apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
   run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
-  validate_full: {crash_mid_run_resume: verify_run_not_successful}
+  validate_full: {crash_mid_run_resume: verify_run_partial_refused}
 
 nonchunked_overrides: &nonchunk
   run: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
   apply: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
   apply_resume: {new_rows_since_last_run: ok_skipped_completed}
-  validate_full: {crash_mid_run_resume: verify_run_not_successful}
+  validate_full: {crash_mid_run_resume: verify_run_partial_refused}
 
 run_shapes:
   - id: full
@@ -548,17 +592,20 @@ run_shapes:
       run: {rerun_nothing_new: ok, new_rows_since_last_run: ok}
       apply: {rerun_nothing_new: ok, new_rows_since_last_run: ok}
       apply_resume: {new_rows_since_last_run: ok_skipped_completed}
-      validate_full: {crash_mid_run_resume: verify_run_not_successful}
+      validate_full: {crash_mid_run_resume: verify_run_partial_refused}
     undocumented_situations: *undoc
   - id: range_chunked
+    target_outcomes: {stdout: stdout_paged_rejected}
     config: {mode: chunked, chunk_column: id, chunk_size: 20000, chunk_checkpoint: true}
     na: {mongo: *na_mongo}
     overrides: *chunked
   - id: chunk_by_days
+    target_outcomes: {stdout: stdout_paged_rejected}
     config: {mode: chunked, chunk_column: created_at, chunk_by_days: 7, chunk_checkpoint: true}
     na: {mongo: *na_mongo}
     overrides: *chunked
   - id: keyset
+    target_outcomes: {stdout: stdout_paged_rejected}
     config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true}
     command_outcomes: {reconcile: keyset_reconcile_doc_conflict, repair_execute: keyset_reconcile_doc_conflict}
     overrides: *chunked
@@ -568,6 +615,7 @@ run_shapes:
       overrides: *nonchunk
       undocumented_situations: *undoc
   - id: keyset_incremental
+    target_outcomes: {stdout: stdout_paged_rejected}
     config: {mode: chunked, chunk_by_key: id, chunk_size: 20000, chunk_checkpoint: true, keyset_incremental: true}
     command_outcomes: {reconcile: keyset_reconcile_doc_conflict, repair_execute: keyset_reconcile_doc_conflict}
     overrides:
@@ -575,7 +623,7 @@ run_shapes:
       apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
       apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
       run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
-      validate_full: {crash_mid_run_resume: verify_run_not_successful}
+      validate_full: {crash_mid_run_resume: verify_run_partial_refused}
     mongo:
       config: {mode: full}
       source: {mongo: {page_size: 20000, resume: true}}
@@ -584,9 +632,10 @@ run_shapes:
         apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
         apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
         run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
-        validate_full: {crash_mid_run_resume: verify_run_not_successful}
+        validate_full: {crash_mid_run_resume: verify_run_partial_refused}
       undocumented_situations: *undoc
   - id: parallel
+    target_outcomes: {stdout: stdout_paged_rejected}
     config: {mode: chunked, chunk_column: id, chunk_size: 20000, chunk_checkpoint: true, parallel: 4}
     overrides: *chunked
     mongo:
@@ -602,13 +651,18 @@ run_shapes:
       run: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
       apply: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
       apply_resume: {new_rows_since_last_run: ok_skipped_completed}
-      validate_full: {crash_mid_run_resume: verify_run_not_successful}
+      validate_full: {crash_mid_run_resume: verify_run_partial_refused}
     undocumented_situations: *undoc
   - id: partition_by
+    target_outcomes: {stdout: stdout_partition_rejected}
     config: {mode: full, partition_by: created_at}
     na: {mongo: *na_mongo}
     command_na: {apply: *na_partition_apply, reconcile: *na_rc, repair_execute: *na_rp}
-    overrides: *nonchunk
+    overrides:
+      run: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
+      apply: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
+      apply_resume: {new_rows_since_last_run: ok_skipped_completed}
+      validate_full: {crash_mid_run_resume: undefined_no_doc}
     undocumented_situations: *undoc
   - id: cdc
     config: {mode: cdc}
