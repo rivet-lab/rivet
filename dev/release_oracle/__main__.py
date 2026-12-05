@@ -1577,6 +1577,19 @@ def _self_test() -> int:
         assert implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100}) == [], "the knob widens the ratio"
     finally:
         del os.environ["RIVET_LOSS_RATIO"]
+    from .perf import LOSS_EXEMPT
+    from .perf_matrix import PERF_MATRIX
+    assert all(e in PERF_MATRIX[stage] and "2026-" in why for (e, stage), why in LOSS_EXEMPT.items()), "an exemption names a cell and carries a dated reason"
+    wide_prev = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 165})
+    wide_cur = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 34})
+    spread = Ledger(colour=False)
+    spread._buf = []
+    _grade(spread, "mssql", "cdc-snapshot", wide_prev, wide_cur)
+    assert not spread.red, f"the exempt cell is graded by tolerance only: {spread._buf}"
+    other = Ledger(colour=False)
+    other._buf = []
+    _grade(other, "mssql", "cdc", wide_prev, wide_cur)
+    assert other.red and "lost the run's cursors" in other._buf[-1], "every other mssql cell keeps the loss rule"
     assert _login("oracle://c%23%23rivetcdc:rivet@h:1521/FREEPDB1") == "C##RIVETCDC" and COUNTERS["oracle"].user("oracle://rivet:x@h/F") == "RIVET"
     asked: list = []
     loads = [2]

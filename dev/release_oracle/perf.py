@@ -236,6 +236,10 @@ def _login(url: str) -> str:
     return unquote(urlparse(url).username or "").upper()
 
 
+LOSS_EXEMPT: dict[tuple[str, str], str] = {
+    ("mssql", "cdc-snapshot"): "2026-12-05: its plan-cache reads span 34 to 320 on one binary (10 live runs), 5 of 100 pairings fall "
+                               "under 1/4; the 1.25x+200 grade still bounds a rise; closes when the snapshot read has a counter that holds within 4x",
+}
 COUNTERS: dict[str, Counter] = {
     "postgres": Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
                         lambda before, after, reported: {k: after[k] - before[k] for k in after},
@@ -363,10 +367,11 @@ def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int]) -> l
             if m in prev and m in cur and cur[m] * ratio < prev[m]]
 
 
-def unmeasured(engine: str, prev: Sample, cur: Sample) -> list[str]:
-    """What the engine's harness counter did not carry: a metric a side lacks, or a worked one far under the previous release's, is no measurement, never a pass."""
+def unmeasured(engine: str, prev: Sample, cur: Sample, loss: bool = True) -> list[str]:
+    """What the engine's harness counter did not carry: a metric a side lacks, or (when `loss`) a worked one far under the previous release's, is no measurement, never a pass."""
     return [f"{m} not measured on {side}" for m in (COUNTERS[engine].metrics if engine in COUNTERS else ())
-            for side, s in (("prev", prev), ("this", cur)) if m not in s.harm] + implausibly_low(engine, prev.harm, cur.harm)
+            for side, s in (("prev", prev), ("this", cur)) if m not in s.harm] + (
+        implausibly_low(engine, prev.harm, cur.harm) if loss else [])
 
 
 def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample | None,
@@ -378,7 +383,8 @@ def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample
         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: a run failed ({', '.join(why)})",
                    ", ".join(why))
         return
-    worse = [w for w in perf_verdict(engine, prev, cur) if wall or not w.startswith("wall")] + unmeasured(engine, prev, cur)
+    worse = [w for w in perf_verdict(engine, prev, cur) if wall or not w.startswith("wall")] + unmeasured(
+        engine, prev, cur, (engine, path) not in LOSS_EXEMPT)
     harm = " ".join(f"{m} {cur.harm[m]}/{prev.harm[m]}" for m in HARM_GRADED.get(engine, ())
                     if m in cur.harm and m in prev.harm)
     shown = (f"wall {cur.wall:.2f}/{prev.wall:.2f}s cpu {cur.cpu:.2f}/{prev.cpu:.2f}s "
