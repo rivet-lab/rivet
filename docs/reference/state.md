@@ -129,20 +129,38 @@ rivet never deletes a copy. Delete it yourself once the upgrade is accepted.
 
 ### SQLite
 
-In the directory that holds the config and its `.rivet_state.db`:
+In the directory that holds the config, with `RIVET_STATE_URL` as the config's runs have it. The
+state file is `.rivet_state.db` there, or the file a `RIVET_STATE_URL=sqlite:<path>` names (a
+relative path is taken from the config's directory). Its copies are
+`<state file>.v<old version>.<UTC time>.bak` beside it; the newest UTC time is the state as it was
+before the last migration.
 
 ```sh
-COPY="$(ls -1 .rivet_state.db.v*.bak | tail -n 1)"   # the newest copy: the state as it was before the last migration
-cp -p "$COPY" .rivet_state.db
-rm -f .rivet_state.db-wal .rivet_state.db-shm
+case "${RIVET_STATE_URL:-}" in
+  "")       STATE=.rivet_state.db ;;
+  sqlite:*) P="${RIVET_STATE_URL#sqlite:}"; P="${P#//}"; STATE="$P" ;;
+  *)        echo "RIVET_STATE_URL is not a SQLite state: use the PostgreSQL block" >&2; exit 1 ;;
+esac
+COPY="$({ ls -1 "$STATE".v*.bak 2>/dev/null || true; } | awk -F. '{ print $(NF-1) "\t" $0 }' | sort | tail -n 1 | cut -f2-)"
+[ -n "$COPY" ] || { echo "no copy of $STATE: nothing to roll back to" >&2; exit 1; }
+cp -p "$COPY" "$STATE"
+rm -f "$STATE-wal" "$STATE-shm"
 ```
 
 ### PostgreSQL
 
+A database holds one copy per old version: the schema `rivet_state_backup_v<old version>`. When
+one database holds more than one rivet state (schemas reached through `search_path`), the first
+state migrated writes the copy and every other state's migration keeps it, so those states have no
+copy of their own. Before upgrading such a database, dump each state schema yourself
+(`pg_dump -n <schema>`) and roll back from that dump; the block below refuses that database.
+
 Connect exactly as rivet does (`psql "$RIVET_STATE_URL" -v ON_ERROR_STOP=1`): the same database
 and the same `search_path`, so that `current_schema()` below is the schema rivet's tables live in.
 The block drops every table the newer release migrated and moves the copies back; the newest
-`rivet_state_backup_v*` schema is the one the last migration wrote.
+`rivet_state_backup_v*` schema is the one the last migration wrote. It stops without changing
+anything when `current_schema()` holds no rivet state, or when another schema of the database holds
+one too, because the copy then cannot be told to be this state's.
 
 ```sql
 BEGIN;
@@ -150,11 +168,22 @@ DO $$
 DECLARE
   copy text := (SELECT nspname FROM pg_namespace WHERE nspname LIKE 'rivet_state_backup_v%'
                 ORDER BY substr(nspname, 21)::int DESC LIMIT 1);
+  states text := (SELECT string_agg(schemaname, ', ' ORDER BY schemaname) FROM pg_tables
+                  WHERE tablename = 'export_state' AND schemaname NOT LIKE 'rivet_state_backup_v%');
   t text;
   n int := 0;
 BEGIN
   IF copy IS NULL THEN
     RAISE EXCEPTION 'no rivet_state_backup_v* schema in this database: nothing to roll back to';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = current_schema()
+                 AND tablename = 'export_state') THEN
+    RAISE EXCEPTION 'schema % holds no rivet state: connect with the search_path rivet uses',
+      current_schema();
+  END IF;
+  IF states <> current_schema() THEN
+    RAISE EXCEPTION 'schemas % each hold a rivet state, and % holds one copy for this database: it is not known to be this state''s. Restore from your own dump of %',
+      states, copy, current_schema();
   END IF;
   FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = copy ORDER BY 1 LOOP
     EXECUTE format('DROP TABLE IF EXISTS %I.%I CASCADE', current_schema(), t);
@@ -183,11 +212,16 @@ upgrade and the rollback are delivered again: at least once, never lost. Per mod
 - **full**, **chunked**: a run that finished after the upgrade is forgotten and the next run is a
   full pass again. A checkpointed run the newer release left unfinished is not resumed by the
   previous release: it starts over.
-- **cdc**: the checkpoint returns to the previous release's. MySQL, SQL Server, MongoDB and Oracle
-  capture again the changes made since it, as long as the server still holds them (a purged
-  position is refused as a log gap, see [Failure modes & recovery](cdc-failure-modes.md)).
-  PostgreSQL continues from the replication slot, whose position is the server's and does not move
-  back: nothing is captured twice.
+- **cdc**: the restore puts back the state's CDC rows (which tables' snapshots are done), not the
+  stream's position. Per engine:
+  - **PostgreSQL**: the position is the replication slot's, on the server; it does not move back,
+    and nothing is captured twice.
+  - **MySQL, SQL Server, MongoDB, Oracle**: the position is the file `cdc.checkpoint` names, which
+    the restore does not touch: it stays where the newer release left it. To return the stream to
+    where it was before the upgrade, copy each `cdc.checkpoint` file aside before upgrading and put
+    it back with the state; the previous release then captures again the changes made since, as
+    long as the server still holds them (a purged position is refused as a log gap, see
+    [Failure modes & recovery](cdc-failure-modes.md)).
 - **`rivet load`**: the parts loaded after the upgrade are no longer in the load ledger, and the next
   load loads them again. A table the newer release created is unknown to the restored ledger and
   is refused until step 5 drops it. Into a table rivet appends to (an incremental or continued-key export)
