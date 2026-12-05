@@ -8,12 +8,15 @@ const MARKER: &str = "xe_marker";
 const MARKER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const SPLITS: [i64; 2] = [2, 10];
 
-/// The text of a catalog-hint lookup, quotes removed: decimal, finer timestamp and finer time.
+/// The text of each catalog-hint lookup, quotes removed: decimal, finer timestamp, finer time.
 const HINT_PATTERNS: [&str; 3] = [
     "t.name IN (decimal, numeric)",
     "IN (datetime2, datetimeoffset)",
     "= time AND c.scale",
 ];
+
+/// The hint statements of each pattern a request adds beyond a whole read: the chunk planner reads one `datetime2` scale.
+const PLAN_READS: [i64; 3] = [0, 1, 0];
 
 /// A table with a decimal, a datetime2(7), a time(7) and a datetimeoffset(7) column, seeded with `ROWS` rows.
 fn seed_typed_table() -> MssqlTable {
@@ -86,35 +89,48 @@ impl StatementLog {
         format!("%{}''%", self.bare)
     }
 
-    /// How many times the ring buffer holds any of `patterns`, read from its text with the quotes removed.
-    fn occurrences(&self, patterns: &[&str]) -> i64 {
-        let values = patterns
-            .iter()
-            .map(|p| format!("(N'{p}')"))
-            .collect::<Vec<_>>()
-            .join(", ");
+    /// The ring buffer's row of this session: the `FROM` clause every read of it shares.
+    fn buffer(&self) -> String {
+        format!(
+            "FROM sys.dm_xe_session_targets t JOIN sys.dm_xe_sessions s ON s.address = t.event_session_address \
+             WHERE s.name = N'{}' AND t.target_name = N'ring_buffer'",
+            self.session
+        )
+    }
+
+    /// How many times the ring buffer holds `pattern`, read from its text with the quotes removed.
+    fn occurrences(&self, pattern: &str) -> i64 {
         mssql_query_i64_on(
             PORT,
             &format!(
-                "SELECT CAST(COALESCE(SUM((DATALENGTH(d.x) - DATALENGTH(REPLACE(d.x, p.pat, N''))) \
-                 / DATALENGTH(p.pat)), 0) AS BIGINT) \
-                 FROM (SELECT REPLACE(t.target_data, N'''', N'') AS x FROM sys.dm_xe_session_targets t \
-                 JOIN sys.dm_xe_sessions s ON s.address = t.event_session_address \
-                 WHERE s.name = N'{}' AND t.target_name = N'ring_buffer') d \
-                 CROSS APPLY (VALUES {values}) p(pat)",
-                self.session
+                "SELECT CAST(COALESCE(SUM((DATALENGTH(d.x) - DATALENGTH(REPLACE(d.x, N'{pattern}', N''))) \
+                 / DATALENGTH(N'{pattern}')), 0) AS BIGINT) \
+                 FROM (SELECT REPLACE(t.target_data, N'''', N'') AS x {}) d",
+                self.buffer()
             ),
         )
     }
 
-    /// The catalog-hint statements the server ran over the table, read once the session holds a marker sent after them.
-    fn hint_statements(&self) -> i64 {
+    /// 1 when the ring buffer reports no truncation and no dropped event, 0 when it lost any.
+    fn intact(&self) -> i64 {
+        mssql_query_i64_on(
+            PORT,
+            &format!(
+                "SELECT CAST(COUNT(*) AS BIGINT) {} AND t.target_data LIKE N'%truncated=\"0\"%' \
+                 AND t.target_data LIKE N'%droppedCount=\"0\"%'",
+                self.buffer()
+            ),
+        )
+    }
+
+    /// The statements of each catalog-hint pattern the server ran over the table, read once the session holds a marker sent after them.
+    fn hint_statements(&self) -> [i64; 3] {
         mssql_exec_on(
             PORT,
             &format!("SELECT 1 /* o.name = N'{}' {MARKER} */", self.bare),
         );
         let deadline = std::time::Instant::now() + MARKER_WAIT;
-        while self.occurrences(&[MARKER]) == 0 {
+        while self.occurrences(MARKER) == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the event session {} never recorded its marker",
@@ -122,7 +138,13 @@ impl StatementLog {
             );
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        self.occurrences(&HINT_PATTERNS)
+        assert_eq!(
+            self.intact(),
+            1,
+            "the event session {} lost events: its ring buffer reports truncation or dropped events",
+            self.session
+        );
+        HINT_PATTERNS.map(|p| self.occurrences(p))
     }
 }
 
@@ -140,8 +162,14 @@ impl Drop for StatementLog {
     }
 }
 
-/// Run an export of `table` as the login of `url` with `lines` and return the hint statements the server received.
-fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &[&str]) -> i64 {
+/// Run an export of `table` as the login of `url` with `lines` and return the hint statements of each pattern the server received.
+fn run_and_count(
+    table: &MssqlTable,
+    url: &str,
+    name: &str,
+    mode: &str,
+    lines: &[&str],
+) -> [i64; 3] {
     let log = StatementLog::start(table.name());
     let tmp = tempfile::tempdir().expect("tmpdir");
     let out_dir = tmp.path().join("out");
@@ -159,13 +187,10 @@ fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &
     log.hint_statements()
 }
 
-/// The one `datetime2` scale read the chunk planner adds to a run, over what a whole read sends.
-const PLAN_READS: i64 = 1;
-
 /// The hint statements a whole read of a fresh table sends, then a 2-piece and a 10-piece split of another, as `url`'s login.
-fn whole_and_split_counts(url: &str, mode_lines: &[&str]) -> (i64, [i64; 2]) {
+fn whole_and_split_counts(url: &str, mode_lines: &[&str]) -> ([i64; 3], [[i64; 3]; 2]) {
     let whole = run_and_count(&seed_typed_table(), url, "hints_whole", "full", &[]);
-    let mut counts = [0; 2];
+    let mut counts = [[0; 3]; 2];
     for (slot, pieces) in counts.iter_mut().zip(SPLITS) {
         let size = format!("chunk_size: {}", ROWS / pieces);
         let mut lines = mode_lines.to_vec();
@@ -180,20 +205,27 @@ fn admin_url() -> String {
     MSSQL_URL.replace(":1433/", &format!(":{PORT}/"))
 }
 
-/// A table read in 2 and in 10 chunks or pages sends exactly the hint statements of a whole read plus the plan's.
+/// A table read in 2 and in 10 chunks or pages sends, per hint statement, exactly what a whole read plus the plan sends.
 fn assert_flat(mode_lines: &[&str], what: &str) {
     let (whole, counts) = whole_and_split_counts(&admin_url(), mode_lines);
-    assert_eq!(
-        counts[0], counts[1],
-        "catalog-hint statements must not grow with the {what} count: 2 {what}s ran {}, 10 ran {}",
-        counts[0], counts[1]
-    );
-    assert_eq!(
-        counts[1],
-        whole + PLAN_READS,
-        "a whole read ran {whole} hint statements, 10 {what}s ran {}",
-        counts[1]
-    );
+    for (i, pattern) in HINT_PATTERNS.iter().enumerate() {
+        assert!(
+            whole[i] >= 1,
+            "a whole read sent no `{pattern}` statement: the pattern no longer names the hint it grades"
+        );
+        assert_eq!(
+            counts[0][i], counts[1][i],
+            "catalog-hint statements must not grow with the {what} count: `{pattern}` ran {} for 2 {what}s, {} for 10",
+            counts[0][i], counts[1][i]
+        );
+        assert_eq!(
+            counts[1][i],
+            whole[i] + PLAN_READS[i],
+            "`{pattern}`: a whole read ran {}, 10 {what}s ran {}",
+            whole[i],
+            counts[1][i]
+        );
+    }
 }
 
 /// A login that reads every table of `rivet` but is denied `sys.types`, dropped with the guard.
@@ -260,10 +292,11 @@ fn mssql_a_failed_catalog_lookup_is_retried_by_every_chunk() {
     require_alive(LiveService::Mssql);
     let login = DeniedTypesLogin::create();
     let (_, counts) = whole_and_split_counts(&login.url(), &["chunk_column: id"]);
+    let totals = counts.map(|c| c.iter().sum::<i64>());
     assert!(
-        counts[1] - counts[0] >= SPLITS[1] - SPLITS[0],
+        totals[1] - totals[0] >= SPLITS[1] - SPLITS[0],
         "a lookup the server refused must be retried by each chunk: 2 chunks ran {}, 10 ran {}",
-        counts[0],
-        counts[1]
+        totals[0],
+        totals[1]
     );
 }
