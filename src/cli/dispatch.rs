@@ -964,6 +964,15 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             let p = if p.is_empty() { None } else { Some(p) };
             pipeline::accept_state(&config, &export, p.as_ref())
         }
+        StateAction::Rewind {
+            config,
+            export,
+            params,
+        } => {
+            let p = parse_params(&params)?;
+            let p = if p.is_empty() { None } else { Some(p) };
+            pipeline::rewind_state(&config, &export, p.as_ref())
+        }
         StateAction::Files {
             config,
             export,

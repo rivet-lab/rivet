@@ -17,7 +17,7 @@ Rivet treats writes and reads asymmetrically:
 
 | Operation | What it touches | Why the permission split matters |
 |---|---|---|
-| `rivet run` | `PUT` parts, `manifest.json`, `_SUCCESS`. May `LIST`/`HEAD` on resume to detect orphan or quarantined parts. | A write-only role is safe for a happy-path job runner that never resumes; add list+head if you ever expect resume. |
+| `rivet run` | `PUT` parts, `manifest.json`, `_SUCCESS`. On `--resume`: `HEAD _SUCCESS`, `HEAD`+`GET manifest.json` and one `LIST` of the prefix per export, to tell what the prefix holds. | A write-only role is safe for a happy-path job runner that never resumes; add list, head and get if you ever expect resume (without them `--resume` is refused with `RIVET_DEST_PREFIX_UNLISTABLE`). A plain run of a cursor export (`incremental`, `keyset_incremental`, MongoDB `resume: true`) also makes `HEAD`+`GET` of its last delivery's manifest and one `HEAD` per part; a role that may not read them runs with a warning and without that check. |
 | `rivet validate` | `HEAD _SUCCESS`, `GET manifest.json`, `HEAD` each listed part. | Pure read role.  Run from a separate principal in CI / monitoring. |
 | `rivet reconcile` | Same as `validate` plus *source* read for `COUNT(*)`. | Destination read remains pure-read.  Source needs the SELECT grants from your normal extraction role. |
 | `rivet repair --execute` | Same as `run`, plus `COPY` + `DELETE` if quarantining stale objects (M9). | Adds delete; required for the quarantine path. |
