@@ -97,7 +97,7 @@ fn report_units(
     }
 }
 
-/// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit.
+/// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit, on a connection it opens.
 pub(crate) fn refuse_override_wire_mismatch(
     config: &Config,
     export: &ExportConfig,
@@ -111,23 +111,40 @@ pub(crate) fn refuse_override_wire_mismatch(
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let mut src = connect_source(config, url, config.source.tls.as_ref())?;
+    refuse_override_wire_mismatch_on(
+        src.as_mut(),
+        config,
+        export,
+        column_overrides,
+        config_dir,
+        params,
+    )
+}
+
+/// [`refuse_override_wire_mismatch`] on the caller's open source connection.
+pub(crate) fn refuse_override_wire_mismatch_on(
+    src: &mut dyn source::Source,
+    config: &Config,
+    export: &ExportConfig,
+    column_overrides: &ColumnOverrides,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+) -> Result<()> {
+    if column_overrides.is_empty() {
+        return Ok(());
+    }
     for (table, query) in report_units(export, config_dir, params)? {
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
             source::cdc::stream_override_refusal(
                 config.source.source_type.into(),
-                src.as_mut(),
+                src,
                 &query,
                 &overrides,
             )?;
             continue;
         }
-        source::refuse_override_wire_mismatch(
-            src.as_mut(),
-            config.source.source_type,
-            &query,
-            &overrides,
-        )?;
+        source::refuse_override_wire_mismatch(src, config.source.source_type, &query, &overrides)?;
     }
     Ok(())
 }
@@ -1302,6 +1319,58 @@ exports:
             probe(&config, &config.exports[1], &with).is_err(),
             "a CDC export with overrides opens the source too, so the stream builder grades its pairs"
         );
+    }
+
+    /// The probe on a held connection returns the refusal the source gives and nothing else.
+    #[test]
+    fn the_override_probe_on_a_held_connection_returns_the_sources_refusal() {
+        struct Source(bool);
+        impl crate::source::Source for Source {
+            fn export(
+                &mut self,
+                _request: &crate::source::ExportRequest<'_>,
+                _sink: &mut dyn crate::source::BatchSink,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+                Ok(None)
+            }
+            fn type_mappings(
+                &mut self,
+                _query: &str,
+                _overrides: &ColumnOverrides,
+            ) -> Result<Vec<crate::types::TypeMapping>> {
+                match self.0 {
+                    true => Err(crate::error::coded(
+                        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+                        "pg: column `a` is declared string",
+                    )),
+                    false => Ok(vec![]),
+                }
+            }
+        }
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let with =
+            crate::plan::parse_column_overrides_pub(&config.exports[0].columns, "batch").unwrap();
+        let on = |src: &mut Source, overrides: &ColumnOverrides| {
+            refuse_override_wire_mismatch_on(
+                src,
+                &config,
+                &config.exports[0],
+                overrides,
+                std::path::Path::new("."),
+                None,
+            )
+        };
+        let refused = on(&mut Source(true), &with).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&refused).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
+            "{refused:#}"
+        );
+        assert!(on(&mut Source(false), &with).is_ok());
+        assert!(on(&mut Source(true), &ColumnOverrides::new()).is_ok());
     }
 
     /// A multiplex `tables:` CDC export must resolve ONE unit per captured table.

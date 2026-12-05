@@ -46,6 +46,8 @@ pub struct MssqlSource {
     locking_read_warned: bool,
     /// Whether this login may read the server's DMVs, asked once; see [`MssqlSource::server_counters_readable`].
     server_counters: Option<bool>,
+    /// Catalog hints read once per relation on this connection, kept only when every lookup succeeded.
+    catalog_hints: HashMap<(String, String), Arc<arrow_convert::CatalogHints>>,
 }
 
 /// How an incremental read can see one transaction-consistent state on this database.
@@ -275,6 +277,7 @@ impl MssqlSource {
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
+            catalog_hints: HashMap::new(),
         };
         src.query_scalar("SELECT 1")?;
         let kind = detect_mssql_proxy_kind(&src.rt, &mut src.client);
@@ -345,11 +348,22 @@ impl MssqlSource {
     }
 
     /// The catalog facts of a simple single-table `SELECT … FROM [schema.]table`: declared decimal `(precision, scale)` and the `datetime2` / `datetimeoffset` columns finer than a microsecond.
-    fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<arrow_convert::CatalogHints> {
+    fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
         let (schema, table) = parse_mssql_simple_from_table(query)?;
+        let key = (schema.clone(), table.clone());
+        let cached = seeded!(
+            "mssql-catalog-hints-per-chunk",
+            None,
+            self.catalog_hints.get(&key)
+        );
+        if let Some(hints) = cached {
+            return Some(Arc::clone(hints));
+        }
+        let mut complete = true;
         let decimals = match self.fetch_mssql_decimal_catalog_hints(&schema, &table) {
             Ok(m) => m.unwrap_or_default(),
             Err(e) => {
+                complete = false;
                 log::warn!(
                     "mssql decimal catalog lookup failed for {schema}.{table} — decimal scale \
                      will fall back to first-batch inference (declare it with a `columns:` \
@@ -361,6 +375,7 @@ impl MssqlSource {
         let fine_timestamps = match finer_than_microsecond_columns(self, &schema, &table) {
             Ok(v) => v.into_iter().map(|(name, _)| name).collect(),
             Err(e) => {
+                complete = false;
                 log::warn!(
                     "mssql timestamp-scale catalog lookup failed for {schema}.{table} — a \
                      datetime2(7) column is read from its first batch instead: {e}"
@@ -375,6 +390,7 @@ impl MssqlSource {
                 .into_iter()
                 .collect(),
             Err(e) => {
+                complete = false;
                 log::warn!(
                     "mssql time-scale catalog lookup failed for {schema}.{table} — a time(7) \
                      column is read from its first batch instead: {e}"
@@ -382,11 +398,15 @@ impl MssqlSource {
                 std::collections::HashSet::new()
             }
         };
-        Some(arrow_convert::CatalogHints {
+        let hints = Arc::new(arrow_convert::CatalogHints {
             decimals,
             fine_timestamps,
             fine_times,
-        })
+        });
+        if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
+            self.catalog_hints.insert(key, Arc::clone(&hints));
+        }
+        Some(hints)
     }
 
     /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
@@ -601,7 +621,7 @@ impl Source for MssqlSource {
                             &columns,
                             &overrides,
                             &[],
-                            catalog_hints.as_ref(),
+                            catalog_hints.as_deref(),
                         ) {
                             let eff = request
                                 .tuning
@@ -616,7 +636,7 @@ impl Source for MssqlSource {
                             let arrow_bytes = emit_mssql_batch(
                                 &columns,
                                 &overrides,
-                                catalog_hints.as_ref(),
+                                catalog_hints.as_deref(),
                                 &mut schema,
                                 &buf,
                                 sink,
@@ -653,7 +673,7 @@ impl Source for MssqlSource {
                 emit_mssql_batch(
                     &columns,
                     &overrides,
-                    catalog_hints.as_ref(),
+                    catalog_hints.as_deref(),
                     &mut schema,
                     &buf,
                     sink,
@@ -746,7 +766,7 @@ impl Source for MssqlSource {
                 .map(<[_]>::to_vec)
                 .unwrap_or_default();
             let _ = stream.into_first_result().await;
-            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_ref())
+            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
         })
     }
 
