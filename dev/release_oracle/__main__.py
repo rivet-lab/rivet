@@ -1568,23 +1568,38 @@ def _self_test() -> int:
     lost = Ledger(colour=False)
     lost._buf = []
     _grade(lost, "oracle", "cdc", whole, purged)
-    assert lost.red and "lost the run's cursors, not measured" in lost._buf[-1], lost._buf
+    assert lost.red and "lost the run's cursors" in lost._buf[-1], lost._buf
+    from .perf import implausibly_low
+    better = implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100})
+    assert len(better) == 1 and "improved more than 4x" in better[0] and "RIVET_LOSS_RATIO" in better[0], better
+    os.environ["RIVET_LOSS_RATIO"] = "5"
+    try:
+        assert implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100}) == [], "the knob widens the ratio"
+    finally:
+        del os.environ["RIVET_LOSS_RATIO"]
     assert _login("oracle://c%23%23rivetcdc:rivet@h:1521/FREEPDB1") == "C##RIVETCDC" and COUNTERS["oracle"].user("oracle://rivet:x@h/F") == "RIVET"
     asked: list = []
+    loads = [2]
 
     class _Cur:
         def execute(self, text, **binds):
             asked.append((text, binds))
 
         def fetchall(self):
-            return [(3, "abc", 0, 10, 2, 7)]
+            return [(3, "abc", 0, loads[0], f"t{loads[0]}", 10, 2, 7)]
 
     real_cursor = _vd._oracle_cursor
     _vd._oracle_cursor = lambda url: nullcontext(_Cur())
     try:
         assert _oracle_reads("oracle://system@h/F", "C##RIVETCDC") == {
-            "oracle_logical_reads@3/abc/0": 10, "oracle_disk_reads@3/abc/0": 2, "oracle_rows_processed@3/abc/0": 7}
+            "oracle_logical_reads@3/abc/0/2/t2": 10, "oracle_disk_reads@3/abc/0/2/t2": 2,
+            "oracle_rows_processed@3/abc/0/2/t2": 7}
         assert _oracle_reads("oracle://system@h/F", "") is None, "no login is no scope"
+        first = _oracle_reads("oracle://system@h/F", "C##RIVETCDC")
+        assert measured_harm(ora_p, first, first, {}) is None, "the same load with the same totals read nothing"
+        loads[0] = 3
+        assert measured_harm(ora_p, first, _oracle_reads("oracle://system@h/F", "C##RIVETCDC"), {}) == {
+            "oracle_logical_reads": 10, "oracle_disk_reads": 2, "oracle_rows_processed": 7}, "a cursor reloaded to the same totals is a run's reads"
     finally:
         _vd._oracle_cursor = real_cursor
     assert asked[-1][1] == {"u": "C##RIVETCDC"} and "like" not in asked[-1][0].lower(), asked[-1]

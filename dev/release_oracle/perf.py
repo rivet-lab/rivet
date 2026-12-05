@@ -18,6 +18,7 @@ release's MEDIAN run did not reach its floor, and is not a regression.
   rss    peak resident bytes      ≤ prev × RIVET_PERF_RSS_TOL (1.3) + 16 MiB
   harm   the engine's graded      ≤ prev × RIVET_HARM_TOL (1.25) + RIVET_HARM_SLACK (200)
          source counters
+  loss   a worked harm metric      ≥ prev / RIVET_LOSS_RATIO (4), else the counter is read as having lost the run
 
 `batch-conns-full` / `batch-conns-chunked` do the same for one batch run on the previous
 release's init config (ceiling 2 / 3: one metadata connection, the data read, chunked's plan
@@ -84,7 +85,6 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
-LOSS_RATIO = 4
 # What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
@@ -173,7 +173,7 @@ def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
 
 
 def _oracle_reads(url: str, user: str) -> dict[str, int] | None:
-    """Logical reads, disk reads and rows of every cursor `user` parsed, in any container, as CDB$ROOT's V$SQL holds them (LogMiner's queries run there); None when the view did not answer."""
+    """Logical reads, disk reads and rows of every cursor `user` parsed, in any container, as CDB$ROOT's V$SQL holds them (LogMiner's queries run there), keyed by cursor and load; None when the view did not answer."""
     from .value_diff import _oracle_cursor
 
     if not user:
@@ -181,13 +181,13 @@ def _oracle_reads(url: str, user: str) -> dict[str, int] | None:
     try:
         with _oracle_cursor(url) as cur:
             cur.execute("ALTER SESSION SET CONTAINER = CDB$ROOT")
-            cur.execute("SELECT con_id, sql_id, child_number, buffer_gets, disk_reads, rows_processed FROM v$sql "
+            cur.execute("SELECT con_id, sql_id, child_number, loads, last_load_time, buffer_gets, disk_reads, rows_processed FROM v$sql "
                         "WHERE parsing_schema_name = :u", u=user)
             fetched = cur.fetchall()
     except Exception:
         return None
-    return {f"{metric}@{con_id}/{sql_id}/{child}": int(v) for con_id, sql_id, child, *vals in fetched
-            for metric, v in zip(ORACLE_METRICS, vals)}
+    return {f"{metric}@{con_id}/{sql_id}/{child}/{loads}/{loaded}": int(v)
+            for con_id, sql_id, child, loads, loaded, *vals in fetched for metric, v in zip(ORACLE_METRICS, vals)}
 
 
 ORACLE_METRICS = ("oracle_logical_reads", "oracle_disk_reads", "oracle_rows_processed")
@@ -355,10 +355,12 @@ def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
 
 
 def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int]) -> list[str]:
-    """The `worked` metrics on which `cur` is under 1/LOSS_RATIO of `prev`: a cache that lost the run's cursors, never an improvement a cell may pass."""
-    return [f"{m} {cur[m]} < {prev[m]}/{LOSS_RATIO}: the counter lost the run's cursors, not measured"
+    """The `worked` metrics on which `cur` is under 1/RIVET_LOSS_RATIO of `prev`: no measurement, never a pass."""
+    ratio = _tolerance(os.environ.get("RIVET_LOSS_RATIO") or "4")
+    return [f"{m} {cur[m]} < {prev[m]}/{ratio:g}: either the counter lost the run's cursors or the run improved more than {ratio:g}x; "
+            f"run again, and when the reading holds raise RIVET_LOSS_RATIO above {ratio:g}"
             for m in (COUNTERS[engine].worked if engine in COUNTERS else ())
-            if m in prev and m in cur and cur[m] * LOSS_RATIO < prev[m]]
+            if m in prev and m in cur and cur[m] * ratio < prev[m]]
 
 
 def unmeasured(engine: str, prev: Sample, cur: Sample) -> list[str]:
