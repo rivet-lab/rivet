@@ -570,6 +570,48 @@ mod tests {
         );
     }
 
+    /// A run range needs at least one recorded bound; either bound alone is enough.
+    #[test]
+    fn a_run_range_needs_a_recorded_bound() {
+        let cases = [
+            (None, None, PartRange::Unrecorded),
+            (
+                Some("100"),
+                None,
+                PartRange::RunOnly {
+                    lo: Some("100".into()),
+                    hi: None,
+                },
+            ),
+            (
+                None,
+                Some("200"),
+                PartRange::RunOnly {
+                    lo: None,
+                    hi: Some("200".into()),
+                },
+            ),
+        ];
+        for (lo, hi, want) in cases {
+            let mut ev = complete_prefix();
+            ev.listing = Read::Done(vec![]);
+            let mut m = manifest(ManifestStatus::Success, &[("a.parquet", 10)]);
+            m.source.extraction = Some(ExtractionMetadata {
+                strategy: "incremental".into(),
+                cursor_column: Some("id".into()),
+                cursor_type: None,
+                cursor_low: lo.map(Into::into),
+                cursor_high: hi.map(Into::into),
+                source_row_count: None,
+            });
+            ev.manifest = Read::Done(Some(m));
+            let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+                panic!("the part is gone");
+            };
+            assert_eq!(parts[0].range, want, "lo={lo:?} hi={hi:?}");
+        }
+    }
+
     /// Each failed read is Unreadable, never Absent.
     #[test]
     fn every_failed_read_is_unreadable_and_never_absent() {
