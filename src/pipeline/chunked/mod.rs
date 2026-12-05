@@ -25,13 +25,13 @@ pub(crate) use exec::run_chunked_sequential;
 pub use math::generate_chunks;
 pub(crate) use math::{build_chunk_query_sql, chunk_plan_fingerprint, strip_select_star_from};
 pub(in crate::pipeline) use parallel_checkpoint::run_chunked_parallel_checkpoint;
-pub(crate) use resume_m8::Listed;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use resume_m8::M8Stats;
 pub(crate) use resume_m8::apply_m8_resume_decisions;
 use resume_m8::prune_superseded_attempts;
 pub(crate) use resume_m8::rehydrate_manifest_parts_probed;
+pub(crate) use resume_m8::{Listed, listing_basenames};
 pub(crate) use sequential_checkpoint::run_chunked_sequential_checkpoint;
 
 /// Build a chunk output filename that is **collision-proof**.
