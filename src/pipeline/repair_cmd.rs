@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::manifest::{MANIFEST_FILENAME, ManifestPart, PartStatus, RunManifest};
 use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
-    ResolvedRunPlan, build_plan,
+    ResolvedRunPlan,
 };
 use crate::source;
 use crate::state::StateStore;
@@ -49,8 +49,7 @@ pub fn run_repair_command(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
 
-    let mut plan = build_plan(&config, export, config_dir, false, false, false, params)
-        .map_err(super::planning::missing_relation_of(export))?;
+    let mut plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
         crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,

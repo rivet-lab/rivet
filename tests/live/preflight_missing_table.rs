@@ -154,3 +154,33 @@ fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
     require_alive(LiveService::Oracle);
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_column: id"));
 }
+
+/// A table the search_path reaches but the catalog probe's `public.` lookup does not still plans on its explicit `chunk_column:` and delivers.
+#[test]
+#[ignore = "live: postgres"]
+fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
+    require_alive(LiveService::Postgres);
+    let table = unique_name("kmt_sp").to_lowercase();
+    let mut c = pg_connect();
+    c.batch_execute(&format!(
+        "CREATE SCHEMA IF NOT EXISTS rivet; DROP TABLE IF EXISTS rivet.{table}; \
+         CREATE TABLE rivet.{table} (id INT NOT NULL, v TEXT); \
+         INSERT INTO rivet.{table} VALUES (1,'a'),(2,'b'),(3,'c')"
+    ))
+    .unwrap();
+    let rig = Rig::pg_batch(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .with_format("csv");
+    let check = rig.cli(&["check"]);
+    let out = rig.run_args(&[]);
+    c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
+        .unwrap();
+    assert!(
+        check.status.success() && out.status.success(),
+        "check:\n{}\nrun:\n{}",
+        String::from_utf8_lossy(&check.stderr),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(manifest_rows(&rig.out_dir()), 3);
+}

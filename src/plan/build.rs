@@ -485,7 +485,7 @@ fn introspect_table(
 ) -> Result<crate::source::TableIntrospection> {
     let mut introspection = src
         .introspect_for_chunking(tbl)
-        .map_err(|e| absent_or(src, e, export, tbl))?;
+        .map_err(|e| absent_or(src, source_type, e, export, tbl))?;
     confirm_relation_exists(src, source_type, tbl, &introspection)
         .map_err(|e| missing_relation_refusal(e, &export.name, Some(tbl), None))?;
     confirm_one_chunk_estimate(src, source_type, tbl, export, &mut introspection)?;
@@ -515,17 +515,47 @@ fn introspect_table(
     Ok(introspection)
 }
 
-/// `err` coded SOURCE_TABLE_NOT_FOUND when `src` names it a missing relation; any other error unchanged.
+/// `err` coded SOURCE_TABLE_NOT_FOUND when the source names it a missing relation and a one-row read of `tbl` says so too; any other error unchanged.
 fn absent_or(
-    src: &dyn crate::source::Source,
+    src: &mut dyn crate::source::Source,
+    source_type: crate::config::SourceType,
     err: anyhow::Error,
     export: &ExportConfig,
     tbl: &str,
 ) -> anyhow::Error {
-    match src.names_a_missing_relation(&err) {
-        true => missing_relation_refusal(err, &export.name, Some(tbl), None),
-        false => err,
+    if !src.names_a_missing_relation(&err) {
+        return err;
     }
+    match src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1)) {
+        Err(read) if src.names_a_missing_relation(&read) => {
+            missing_relation_refusal(err, &export.name, Some(tbl), None)
+        }
+        _ => err,
+    }
+}
+
+/// Whether a failed introspection still lets an explicit `chunk_column:` plan on the column it names.
+fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
+    export.chunk_column.is_some()
+        && export.chunk_size_memory_mb.is_none()
+        && export.chunk_by_key.is_none()
+        && crate::error::code_of(err) != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
+}
+
+/// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
+fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow::Error {
+    let code = crate::error::code_of(&err);
+    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+        return err;
+    }
+    err.context(crate::error::CodedError::new(
+        code.unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE),
+        format!(
+            "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
+             (and `chunk_size:`) explicitly or check connectivity",
+            export.name
+        ),
+    ))
 }
 
 /// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
@@ -732,13 +762,7 @@ fn resolve_chunked_strategy(
     };
     let introspection = match introspection_result {
         Ok(i) => i,
-        Err(e)
-            if export.chunk_column.is_some()
-                && export.chunk_size_memory_mb.is_none()
-                && export.chunk_by_key.is_none()
-                && crate::error::code_of(&e)
-                    != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) =>
-        {
+        Err(e) if plans_on_the_column(export, &e) => {
             log::warn!(
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
                  chunk_column '{}' is integer-family. Proceeding on the explicit column; if it is \
@@ -757,18 +781,7 @@ fn resolve_chunked_strategy(
                 None,
             ));
         }
-        Err(e) => {
-            let code =
-                crate::error::code_of(&e).unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE);
-            return Err(e.context(crate::error::CodedError::new(
-                code,
-                format!(
-                    "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
-                     (and `chunk_size:`) explicitly or check connectivity",
-                    export.name
-                ),
-            )));
-        }
+        Err(e) => return Err(unreadable_introspection(e, export)),
     };
 
     chunked_strategy_from_introspection(
@@ -1521,12 +1534,16 @@ mod tests {
     struct EmptyCatalog {
         missing: bool,
         probed: bool,
+        readable: bool,
     }
 
     impl crate::source::Source for EmptyCatalog {
         fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
             self.probed = true;
-            Err(anyhow::anyhow!("the read failed"))
+            match self.readable {
+                true => Ok(Some("1".into())),
+                false => Err(anyhow::anyhow!("the read failed")),
+            }
         }
         fn names_a_missing_relation(&self, _err: &anyhow::Error) -> bool {
             self.missing
@@ -1547,20 +1564,33 @@ mod tests {
         }
     }
 
-    /// An introspection error the source names a missing relation is the SOURCE_TABLE_NOT_FOUND refusal; any other error is unchanged.
+    /// An introspection error is SOURCE_TABLE_NOT_FOUND only when the source names it missing and the one-row read of the table fails the same way; a table the read reaches keeps the error.
     #[test]
     fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
         let export = minimal_export();
-        let code = |missing: bool| {
-            let src = EmptyCatalog {
+        let code = |missing: bool, readable: bool| {
+            let mut src = EmptyCatalog {
                 missing,
                 probed: false,
+                readable,
             };
-            let err = absent_or(&src, anyhow::anyhow!("the read failed"), &export, "t");
+            let pg = crate::config::SourceType::Postgres;
+            let err = absent_or(
+                &mut src,
+                pg,
+                anyhow::anyhow!("the read failed"),
+                &export,
+                "t",
+            );
             crate::error::code_of(&err).map(|c| c.id)
         };
-        assert_eq!(code(true), Some("RIVET_SOURCE_TABLE_NOT_FOUND"));
-        assert_eq!(code(false), None);
+        assert_eq!(code(true, false), Some("RIVET_SOURCE_TABLE_NOT_FOUND"));
+        assert_eq!(
+            code(true, true),
+            None,
+            "a table the search_path reaches is not missing"
+        );
+        assert_eq!(code(false, false), None);
     }
 
     /// An empty catalog over an absent relation fails with the engine's error; any other failure of the read, or a catalog that shows a key, keeps the plan's verdict.
@@ -1571,11 +1601,13 @@ mod tests {
         let mut absent = EmptyCatalog {
             missing: true,
             probed: false,
+            readable: false,
         };
         assert!(confirm_relation_exists(&mut absent, pg, "t", &empty).is_err());
         let mut flaky = EmptyCatalog {
             missing: false,
             probed: false,
+            readable: false,
         };
         assert!(confirm_relation_exists(&mut flaky, pg, "t", &empty).is_ok());
         assert!(flaky.probed);
@@ -1586,6 +1618,7 @@ mod tests {
         let mut untouched = EmptyCatalog {
             missing: true,
             probed: false,
+            readable: false,
         };
         assert!(confirm_relation_exists(&mut untouched, pg, "t", &keyed).is_ok());
         assert!(
