@@ -1065,6 +1065,7 @@ def _stages_self_test() -> None:
     property_no_silent_null_load.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
+    gifs.self_test()
     _matrix_exit_code_self_test()
     doc = {
         "preflights": [{"id": "a", "status": "test"}, {"id": "off", "status": "gap"}],
