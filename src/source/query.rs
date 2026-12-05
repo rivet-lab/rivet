@@ -434,7 +434,7 @@ pub(crate) fn first_row_probe_sql(
             })
             .collect()
     } else {
-        key.iter().map(|c| quoted(c)).collect()
+        key.iter().map(quoted).collect()
     };
     let order = if keys.is_empty() {
         String::new()
