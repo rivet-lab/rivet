@@ -601,10 +601,16 @@ fn parse_cli_target(s: &str) -> Result<crate::types::target::ExportTarget> {
     })
 }
 
-/// The strategy of each plan that built, for the preflight to describe.
+/// The strategy of each export name whose every plan built, for the preflight to describe and to skip probing.
 fn planned_strategies(plans: &[BatchPlan]) -> preflight::PlannedStrategies {
+    let refused: std::collections::HashSet<&str> = plans
+        .iter()
+        .filter(|(_, plan)| plan.is_err())
+        .map(|(name, _)| name.as_str())
+        .collect();
     plans
         .iter()
+        .filter(|(name, _)| !refused.contains(name.as_str()))
         .filter_map(|(name, plan)| Some((name.clone(), plan.as_ref().ok()?.plan.strategy.clone())))
         .collect()
 }
@@ -1475,6 +1481,41 @@ mod subcommand_error_tests {
         let one = super::batch_plans(path, Some("whole"), None, false).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].0, "whole");
+    }
+
+    /// A name two plans share (a declared export and a partition child) is planned only when both built, in either order.
+    #[test]
+    fn a_name_a_refused_plan_shares_is_not_planned() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("rivet.yaml");
+        std::fs::write(
+            &cfg,
+            "source:\n  type: postgres\n  url: postgresql://u:p@127.0.0.1:1/db\n\
+             exports:\n\
+             \x20 - name: kept\n    query: SELECT * FROM t\n    mode: full\n\
+             \x20   format: parquet\n    destination: { type: local, path: ./out/a }\n\
+             \x20 - name: shared\n    query: SELECT * FROM t\n    mode: full\n\
+             \x20   format: parquet\n    destination: { type: local, path: ./out/b }\n",
+        )
+        .unwrap();
+        let built = |name: &str| {
+            let plans = super::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
+            plans.into_iter().next().unwrap()
+        };
+        let refusal = || {
+            (
+                "shared".to_string(),
+                Err(anyhow::anyhow!("override refused")),
+            )
+        };
+        let both = [built("kept"), built("shared"), refusal()];
+        let both_reversed = [refusal(), built("shared"), built("kept")];
+        for plans in [&both[..], &both_reversed[..]] {
+            let strategies = super::planned_strategies(plans);
+            assert!(strategies.contains_key("kept"), "{strategies:?}");
+            assert!(!strategies.contains_key("shared"), "{strategies:?}");
+        }
+        assert!(super::planned_strategies(&[built("shared")]).contains_key("shared"));
     }
 
     /// A whole-config `check` plans the exports a run runs and asks a CDC export its prerequisites, and leaves a backfill recipe out.

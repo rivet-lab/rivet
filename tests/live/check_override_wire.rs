@@ -704,26 +704,53 @@ fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_
 
 const FIRST_ROW_PROBE: &str = ") rivet_probe";
 
-/// What one `rivet check --export name` cost the source through `forward`: connections opened, first-row probes sent.
+/// What one `rivet check --export name` cost the source: connections opened, first-row probes sent.
 struct CheckCost {
     connections: usize,
     probes: usize,
 }
 
-/// Runs `check` on `rig` with the source respelled through a counting forwarder; asserts it exits 0.
-fn check_cost_through_forward(rig: Rig, name: &str, url: &str) -> CheckCost {
+/// Rows of every `.parquet` the run delivered under `out`.
+fn delivered_rows(out: &std::path::Path) -> usize {
+    files_under(out)
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .map(|p| parquet_rows(p))
+        .sum()
+}
+
+/// Runs `check` on `rig` through a counting forwarder and returns what it cost, `probes_of` read before anything else runs; then holds the same check to its run, which delivers one row under `out`.
+fn check_cost_through_forward(
+    rig: Rig,
+    name: &str,
+    url: &str,
+    out: &std::path::Path,
+    probes_of: &dyn Fn(&TcpForward) -> usize,
+) -> CheckCost {
     let (forward, respelled) = respelled_source(url);
     let rig = rig.source_url(&respelled);
-    let out = rig.cli(&["check", "--export", name]);
+    let checked = rig.cli(&["check", "--export", name]);
     assert!(
-        out.status.success(),
+        checked.status.success(),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&checked.stderr)
     );
-    CheckCost {
+    let cost = CheckCost {
         connections: forward.accepted(),
-        probes: forward.sent_count(FIRST_ROW_PROBE),
-    }
+        probes: probes_of(&forward),
+    };
+    let after = rig.run_after(
+        &["check", "--export", name],
+        &["--export", name],
+        Pairing::SameRefusal,
+    );
+    assert!(after.green, "the check the run is held to vouches for it");
+    assert_eq!(
+        delivered_rows(out),
+        1,
+        "the run the check vouched for delivered the one source row"
+    );
+    cost
 }
 
 /// One export, with or without a `columns:` override, as `rig_of` builds it.
@@ -737,7 +764,7 @@ fn overridden_or_plain(rig: Rig, declared: Option<(&str, &str)>, out: &std::path
     }
 }
 
-/// `check` reads the first row of an overridden export once, on the plan's own connection; the plan and the preflight are the only two connections; the driver puts one probe on the wire `texts` times.
+/// `check` reads the first row of an overridden export once, on the plan's own connection; the plan and the preflight are the only two connections; the driver puts one probe on the wire `texts` times; the run after it delivers.
 fn check_probes_an_override_once(
     rig_of: impl Fn(&str) -> Rig,
     url: &str,
@@ -746,12 +773,15 @@ fn check_probes_an_override_once(
     tag: &str,
     texts: usize,
 ) {
+    let probes_of = |forward: &TcpForward| forward.sent_count(FIRST_ROW_PROBE);
     let out = tempfile::tempdir().unwrap();
     let name = unique_name(tag);
     let with = check_cost_through_forward(
         overridden_or_plain(rig_of(&name), Some((column, ty)), out.path()),
         &name,
         url,
+        out.path(),
+        &probes_of,
     );
     assert_eq!(
         with.probes, texts,
@@ -761,11 +791,14 @@ fn check_probes_an_override_once(
         with.connections, 2,
         "the plan's connection and the preflight's, nothing else"
     );
+    let out = tempfile::tempdir().unwrap();
     let name = unique_name(tag);
     let without = check_cost_through_forward(
         overridden_or_plain(rig_of(&name), None, out.path()),
         &name,
         url,
+        out.path(),
+        &probes_of,
     );
     assert_eq!(without.probes, 0, "no override, no first-row probe");
     assert_eq!(
@@ -838,14 +871,102 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
         Some((&marker, "decimal(12,2)")),
         out.path(),
     );
-    let cost = check_cost_through_forward(rig, &name, MSSQL_URL);
+    let cost = check_cost_through_forward(rig, &name, MSSQL_URL, out.path(), &|_| {
+        mssql_first_row_probes_of(&marker) as usize
+    });
     assert_eq!(
-        mssql_first_row_probes_of(&marker),
-        1,
+        cost.probes, 1,
         "the server executed the first-row probe of one overridden export once"
     );
     assert_eq!(
         cost.connections, 2,
         "the plan's connection and the preflight's, nothing else"
     );
+}
+
+/// A partitioned export `p` with a valid override and a declared export named like its child with a refused one, in the order `child_first` says.
+fn partition_child_collision_rig(
+    table: &str,
+    name: &str,
+    child_first: bool,
+    root: &std::path::Path,
+) -> Rig {
+    let child = format!("{name}__2024-01-01");
+    let partitioned_query = format!("SELECT d, CAST(n AS BIGINT) AS n FROM {table}");
+    let refused_query = format!("SELECT d, n FROM {table}");
+    let (first, second) = if child_first {
+        (child.as_str(), name)
+    } else {
+        (name, child.as_str())
+    };
+    let rig = |export: &str| match export == name {
+        true => (partitioned_query.clone(), "n: \"int64\""),
+        false => (refused_query.clone(), "n: \"string\""),
+    };
+    let (first_query, first_override) = rig(first);
+    let (second_query, second_override) = rig(second);
+    let mut out = Rig::pg_batch(first)
+        .query(&first_query)
+        .mode("full")
+        .export_line("columns:")
+        .export_line(&format!("  {first_override}"));
+    if first == name {
+        out = out
+            .export_line("partition_by: d")
+            .export_line("partition_granularity: day")
+            .dest_path(root.join("{partition}"));
+    }
+    out = out
+        .also_export(second, &second_query)
+        .also_export_line("columns:")
+        .also_export_line(&format!("  {second_override}"));
+    match second == name {
+        true => out
+            .also_export_line("partition_by: d")
+            .also_export_line("partition_granularity: day")
+            .also_export_dest_suffix("{partition}"),
+        false => out,
+    }
+}
+
+/// `check` of a config whose declared export is named like a partition child refuses it by the run's code and exit, and says nothing the run would not.
+fn check_probes_a_declared_export_named_like_a_partition_child(child_first: bool) {
+    require_alive(LiveService::Postgres);
+    let name = unique_name("ovw_pchild_pg");
+    let table = unique_name("ovw_pchild_tbl");
+    pg_connect()
+        .batch_execute(&format!(
+            "CREATE TABLE {table} (d DATE, n DOUBLE PRECISION); INSERT INTO {table} VALUES ('2024-01-01', 1.5)"
+        ))
+        .unwrap();
+    let _drop = PgTable::adopt(table.clone());
+    let out = tempfile::tempdir().unwrap();
+    let rig = partition_child_collision_rig(&table, &name, child_first, out.path());
+    let child = format!("{name}__2024-01-01");
+    let after = rig.run_after(&["check"], &["--export", &child], Pairing::SameRefusal);
+    assert_refused(&after.preflight, Refused::by_code(CODE, 1));
+    assert_refused(&after.run, Refused::by_code(CODE, 1));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&after.preflight.stdout),
+        String::from_utf8_lossy(&after.preflight.stderr)
+    );
+    for advisory in ["Rejected:", "note[values-unread]", "Verdicts"] {
+        assert!(
+            !said.contains(advisory),
+            "check refused after printing `{advisory}`:\n{said}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_declared_export_named_like_a_partition_child_postgres() {
+    check_probes_a_declared_export_named_like_a_partition_child(false);
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_postgres() {
+    check_probes_a_declared_export_named_like_a_partition_child(true);
 }
