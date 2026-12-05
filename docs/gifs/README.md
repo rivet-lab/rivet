@@ -165,12 +165,14 @@ If you update a tape, re-render, and commit **both** the `.tape` and the
 
 `docs/gifs/surface.lock.json` holds a digest of the `--help` of every command a tape shows, taken when the GIF was
 rendered. The release gate compares it with the binary and reports a changed surface as a **non-blocking** line
-(`gifs: NON-BLOCKING — N GIF(s) STALE ...`) in the full gate, both halves and the Nightly Gate table; it never makes the
+(`gifs: NON-BLOCKING — N GIF(s) STALE ...`) in the full gate, the hosted half and the Nightly Gate table; it never makes the
 gate red. A tape that shows a command the binary rejects is still a FAIL: re-rendering would only record the error, so
 the tape has to change.
 
 `release.py` refuses the tag while a GIF is stale or has no recorded surface, and prints the commands. Render and bless
-the named tapes in a PR before the tag (a docs-only change does not void the gate records):
+the named tapes in a PR and run the gate on that commit. A GIF-only PR keeps the records of an earlier commit only on a
+single `release-oracle-full` record with `--graded-sha`; `--halves` refuses `--graded-sha`, so a re-render commit needs
+both halves run again. `python3 -m dev.release_oracle.gifs` exits 1 while a GIF is stale, unrecorded or broken.
 
 ```bash
 python3 -m dev.pytools.render_gifs basic cdc

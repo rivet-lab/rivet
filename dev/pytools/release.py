@@ -40,10 +40,7 @@ Preconditions the script enforces, in order (1-5 unchanged from the bash):
    green run of `gate-hosted.yml` on main of this repository, each built from HEAD by its own binary, together running every
    stage of the gate once. 7-9 are unchanged; `--graded-sha` is refused beside it.
 
-12. Every docs/gifs tape's GIF shows the output of the release binary (`dev/release_oracle/gifs.py`). A stale or unrecorded
-   GIF refuses the tag with the commands that re-render and bless it; they are not run here, because rendering needs
-   vhs/ttyd/ffmpeg and a live stand, and its output reaches the tag only as a commit (docs/ is a harness path, so that
-   commit does not void the gate records). The gate itself reports a stale GIF as a non-blocking line.
+12. Every docs/gifs GIF shows the release binary's output (`dev/release_oracle/gifs.py`); a stale or unrecorded one refuses the tag with the re-render command.
 
 WHAT THIS SCRIPT DOES **NOT** CHECK (reported, not invented):
 
@@ -539,6 +536,38 @@ def gif_self_test() -> int:
     return len(cases)
 
 
+def gif_main_self_test() -> None:
+    """`main_cli` refuses a tag on a stale GIF through `gif_refusal` and tags (dry run) on a current one."""
+    import contextlib
+    import io
+    import tempfile
+    from unittest import mock
+
+    sha = "a" * 40
+    stale = gifs.Survey(tapes=(), fresh={}, lock={}, stale=("basic",), broken=(), unlocked=())
+    current = gifs.Survey(tapes=(), fresh={}, lock={}, stale=(), broken=(), unlocked=())
+    proc = lambda out: shell.Proc(argv=(), returncode=0, stdout=out, stderr="")  # noqa: E731
+    with tempfile.TemporaryDirectory() as d:
+        binary = Path(d) / "rivet"
+        binary.write_text(f"#!{sys.executable}\nprint('rivet 9.9.9 ({sha[:9]})')\n")
+        binary.chmod(0o755)
+        pins = dict(cargo_version=lambda: "9.9.9", changelog_has_section=lambda v: True, tag_exists=lambda t: False,
+                    worktree_dirty=lambda: False, graded_refusal=lambda *a, **k: None, _git=lambda *a: proc(sha + "\n"))
+
+        def run_main(found: gifs.Survey) -> tuple[int | None, str]:
+            out = io.StringIO()
+            with mock.patch.multiple(sys.modules[__name__], **pins), mock.patch.object(gifs, "survey", lambda b=None: found), contextlib.redirect_stdout(out):
+                try:
+                    return main_cli(["--dry-run", "--tag", "v9.9.9", "--binary", str(binary)]), out.getvalue()
+                except shell.Fail as e:
+                    return None, e.message + " | " + (e.hint or "")
+
+        code, said = run_main(stale)
+        assert code is None and f"{gifs.RENDER} basic && {gifs.BLESS} basic" in said, (code, said)
+        code, said = run_main(current)
+        assert code == 0 and "every docs/gifs GIF shows this binary's output" in said, (code, said)
+
+
 def reuse_self_test(sha: str, rec, run, write_satellites) -> int:  # noqa: ANN001
     """The reuse of a graded commit's gates on a real scratch repository and on fixture records: each guard refuses its own mutant."""
     import tempfile
@@ -871,6 +900,7 @@ def self_test() -> int:
     reuse_self_test(sha, rec, run, write_satellites)
     halves_self_test(sha, rec, run, write_satellites)
     gif_cases = gif_self_test()
+    gif_main_self_test()
     declared = set(re.findall(r'Run\("(\w+)", args\.sha', Path(satellite.__file__).read_text()))
     assert declared == set(SATELLITE_PROFILES), f"satellite.py runs profiles {sorted(declared)}, release.py requires {SATELLITE_PROFILES}"
     print(f"self-test ok: release gate record — {len(cases)} cases, only a clean green full-gate run of this commit tags; "

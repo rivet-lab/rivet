@@ -1,19 +1,4 @@
-"""GIF currency: the instructional screencasts must show what THIS binary prints.
-
-Two questions have answers (a `.gif`'s bytes change on every render, so "was it re-rendered" has none):
-
-1. Does every command a tape shows still exist? A tape naming a removed subcommand or flag documents something that
-   cannot be run; re-rendering would only record the error, so this is a FAIL.
-2. Has the output surface of those commands (their `--help`) moved since the GIFs were rendered? It is compared with
-   `docs/gifs/surface.lock.json`, captured at bless time. A moved surface is STALE: a ledger SKIP row (cause DESIGN)
-   that begins with `NOTICE`, never a FAIL and never silent. GIFs are re-rendered at the release, where
-   `release.py` refuses the tag while any is stale (`stale_refusal`).
-
-Rendering needs vhs/ttyd/ffmpeg and a live stand, so it is not done here.
-
-    python3 -m dev.release_oracle.gifs                  report the currency of every tape
-    python3 -m dev.release_oracle.gifs --bless NAME...  record the surface of the tapes just re-rendered
-"""
+"""GIF currency: a broken tape is a FAIL, a GIF whose command surface moved is a non-blocking SKIP, and `release.py` refuses the tag on it."""
 
 from __future__ import annotations
 
@@ -197,6 +182,7 @@ def not_current(s: Survey) -> list[str]:
 
 
 def _write_lock(merged: dict[str, str]) -> None:
+    """Write the recorded surface digests to the lock file."""
     LOCK.write_text(json.dumps({
         "_comment": "Surface digests captured when the GIFs were last rendered. A digest that no longer matches means the "
                     "recording and the binary have diverged: re-render that tape, then re-bless it BY NAME.",
@@ -262,18 +248,18 @@ def stale_refusal(binary: Path | None, s: Survey | None = None) -> tuple[str, st
     behind = not_current(s)
     if behind:
         return (f"{len(behind)} GIF(s) do not show this binary: {', '.join(behind)}",
-                f"re-render and bless them in a PR before the tag: {rerender_command(behind)}")
+                f"re-render and bless them in a PR, then run the gate on it: {rerender_command(behind)}")
     return None
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Print the currency of every tape; with `--bless NAME...` record the surface of the tapes just re-rendered."""
+def main(argv: list[str] | None = None, binary: Path | None = None) -> int:
+    """Print the currency of every tape (`--bless NAME...` records the tapes just re-rendered); exit 1 while one is stale, unrecorded or broken."""
     ap = argparse.ArgumentParser(prog="gifs", description=__doc__.splitlines()[0])
     ap.add_argument("--bless", nargs="+", metavar="NAME", help="tapes to record as just re-rendered")
     ns = ap.parse_args(argv)
     led = Ledger()
-    verify_gif_currency(led, bless=ns.bless or False)
-    return 1 if led.red else 0
+    verify_gif_currency(led, bless=ns.bless or False, binary=binary)
+    return 1 if led.red or any(c.status.value == "SKIP" for c in led.cells) else 0
 
 
 def self_test() -> None:
@@ -326,6 +312,9 @@ def self_test() -> None:
             assert "a, b" in why and f"{RENDER} a b && {BLESS} a b" in hint, (why, hint)
             stage(bless=["a"])
             assert survey(fake).stale == ("b",), survey(fake)
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert main([], fake) == 1, "the command exits non-zero while a GIF is stale"
+                assert main(["--bless", "b"], fake) == 0 and main([], fake) == 0, "and zero once every GIF is current"
             assert stage(bless=["missing"])[0].red, "an unknown tape name is a FAIL"
             tape("c", "rivet init --no-such-flag")
             led, said = stage()
