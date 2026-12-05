@@ -1,6 +1,40 @@
 
 seeds:
 
+  - name: validate-source-readback-ignores-columns
+    class: "`rivet validate --depth source` compares the delivered row count with the source's but not each column's non-NULL count, so a value the source holds that the files lack (a cell written NULL) is graded clean, exit 0"
+    history: "issue #914: `validate` graded an override against rivet's own fingerprints, never an independent read of the destination values; RED on main 2026-11-30 (the delivered files held NULL where the source held a value and validate exited 0)"
+    scope: source
+    switch: validate-source-readback-ignores-columns
+    engines:
+      postgres:
+        cells: [validate_source_finds_a_value_the_files_lack_postgres, "lib:a_nulled_value_is_named_with_both_counts"]
+      mysql:
+        cells: [validate_source_finds_a_value_the_files_lack_mysql, "lib:a_nulled_value_is_named_with_both_counts"]
+      mssql:
+        cells: [validate_source_finds_a_value_the_files_lack_mssql, "lib:a_nulled_value_is_named_with_both_counts"]
+      oracle:
+        cells: [validate_source_finds_a_value_the_files_lack_oracle, "lib:a_nulled_value_is_named_with_both_counts"]
+      mongo:
+        na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
+
+  - name: reclaimed-chunk-failure-fails-the-run
+    class: "a checkpointed chunk whose attempt failed and that a re-claim in the same run completed still fails the run: every chunk is completed, the exit is RIVET_RUN_UNITS_FAILED and no manifest is written"
+    history: "issue #1092: incomplete_run_check returned the failure recorded before the re-claim once no chunk was pending; RED on release/0.34.1 2026-12-04 (PostgreSQL, a connection cut at the existing pg_after_snapshot_open pause, parallel 1 and 2)"
+    scope: source
+    switch: reclaimed-chunk-failure-fails-the-run
+    engines:
+      postgres:
+        cells: [a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres, a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres, "lib:only_the_failure_of_a_chunk_completed_later_is_dropped"]
+      mysql:
+        na: "no existing pause point holds a MySQL chunk read open for an outside cut; the decision is engine-independent (chunked/mod.rs without_completed_chunks), graded by the lib cell"
+      mssql:
+        na: "no existing pause point holds a SQL Server chunk read open for an outside cut; the decision is engine-independent, graded by the lib cell"
+      oracle:
+        na: "no existing pause point holds an Oracle chunk read open for an outside cut; the decision is engine-independent, graded by the lib cell"
+      mongo:
+        na: "a MongoDB export has no range-chunked checkpoint run (chunk_task rows), so no chunk is re-claimed"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"
@@ -3979,6 +4013,7 @@ seeds:
       lib:
         cells:
         - lib:tile_rejects_one_sided_opens_and_prefers_the_newer_success
+        - lib:the_newer_copy_wins_for_every_ordinal_under_any_listing_order
   - name: split-reconstruct-underflows-at-unit-zero
     class: a resume's reconstruction reads the lower bound of unit 0 as a boundary below unit 0
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -6640,6 +6675,23 @@ seeds:
         switch: mongo-sharded-cdc-requests-pre-images-below-6-0
         cells: [a_sharded_mongo_run_delivers_every_write_committed_before_it_started, "lib:the_pre_image_request_follows_the_server_version"]
 
+  - name: mongo-cdc-tier-claims-a-refusal
+    class: "the MongoDB CDC capability line printed at every run and by `doctor` says rivet refuses an update whose document was deleted before the lookup, while the run writes that update row with a NULL document and lets the delete that follows supersede it"
+    history: "2026-12-02 - read-only verifier on origin/main bb9ab115: `tier()` promised a refusal that the code dropped after a blanket refusal wedged an insert-then-delete window (a91bca86); the live cell for an update then delete in one window is run_ok"
+    scope: source
+    engines:
+      postgres:
+        na: "a PostgreSQL capture line states no outcome for a row whose post-image cannot be read"
+      mysql:
+        na: "a MySQL capture line states no outcome for a row whose post-image cannot be read"
+      mssql:
+        na: "a SQL Server capture line states no outcome for a row whose post-image cannot be read"
+      oracle:
+        na: "an Oracle capture line states no outcome for a row whose post-image cannot be read"
+      mongo:
+        switch: mongo-cdc-tier-claims-a-refusal
+        cells: ["lib:the_tier_text_names_the_null_update_row_it_writes"]
+
   - name: state-url-query-password-unmasked
     class: "a PostgreSQL state URL is named with only its `user:password@` part masked, so a password written as a query pair (`?password=`, `?sslpassword=`, any case) is printed by `rivet doctor` and by `rivet state copy --to`"
     history: "hunt-2 F3, 2026-11-08: RED on main 10bcf9bf (doctor `[OK]  State (postgres postgresql://u@h:5433/postgres?password=Qp7ZkStateSecretX9&options=...)`; the `state copy` done note held the same URL twice)"
@@ -8188,7 +8240,7 @@ seeds:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
-    history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement and the gate grades no split by it (a column check reports exact that a run refuses by a value is a split, known-red or fixed)"
+    history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement; owner decision 2026-11-22: a value refusal belongs to run (ADR-0038 CP11, ADR-0040 I3) and the gate grades no split by it, whatever check reports for the column"
     scope: source
     switch: check-values-unread-unsaid
     engines:
@@ -8453,6 +8505,23 @@ seeds:
         na: "a MongoDB export has no PostgreSQL text projection"
       oracle:
         na: "an Oracle temporal column is not read through a server text projection"
+
+  - name: json-override-unvalidated
+    class: "a `columns: {c: json}` override over a text, blob or geometry value that is valid UTF-8 but not JSON is delivered unvalidated with exit 0 into an `arrow.json` column no JSON reader opens, and `validate --depth full` passes it"
+    history: "found 2026-11-27 by the no_silent_null[mysql] smoke cell (WRONG_VALUE + INTEGRITY_BLIND: GEOMETRYCOLLECTION, VARCHAR 'abc' and BLOB under json); RED on main 2026-11-27 (PostgreSQL, MySQL, SQL Server and Oracle deliver `abc`, trailing text and single-quoted text, exit 0)"
+    scope: source
+    switch: json-override-unvalidated
+    engines:
+      postgres:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_postgres, "lib:a_json_override_over_text_that_is_not_json_is_refused_on_every_engine", "lib:a_declared_json_column_holding_text_that_is_not_json_is_refused_by_code"]
+      mysql:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_mysql, the_remedy_of_the_json_refusal_delivers_the_text_mysql]
+      mssql:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_mssql]
+      mongo:
+        na: "a MongoDB export holds no text column a json declaration could retype: the override table reads only json to text, so a text to json declaration is refused as RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (a_json_override_on_a_mongo_export_refuses_a_pair_it_does_not_read_and_delivers_json_mongo)"
+      oracle:
+        cells: [a_json_override_delivers_json_text_or_refuses_by_code_oracle]
   - name: clickhouse-uuid-lands-as-bytes
     class: "a ClickHouse load lands a uuid column as `FixedString(16)` raw bytes where ClickHouse has a native `UUID`"
     history: "owner decision 2026-11-22 (types topic): the ledger carried clickhouse defect rows for PG UUID, PG UUID[] and MSSQL UNIQUEIDENTIFIER (ADR-0038 CP1); RED on main 2026-11-22 (the cells below)"

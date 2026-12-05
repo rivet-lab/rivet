@@ -1309,6 +1309,11 @@ pub mod codes {
         "RIVET_LOAD_COLUMN_RESPELLED",
         "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
     );
+    /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+    pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
+        "RIVET_LOAD_COLUMN_UNIT_CHANGED",
+        "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+    );
     /// The warehouse object at the target name is not what this load writes.
     pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
         "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
@@ -1419,7 +1424,7 @@ pub mod codes {
     pub const VALIDATE_UNVERIFIED: Code = environment(
         "RIVET_VALIDATE_UNVERIFIED",
         Retry::ByCause,
-        "restore read access to the destination and run `rivet validate`; if the export completed, its parts are already written",
+        "fix the cause the message names (read access to the destination, a destination rivet can read back, or rows in the source), then run `rivet validate`; if the export completed, its parts are already written",
     );
     pub const INTERNAL_VALUE_CONVERTER: Code = internal(
         "RIVET_INTERNAL_VALUE_CONVERTER",
@@ -2042,6 +2047,7 @@ pub mod codes {
         LOAD_STAGING_OBJECT_UNSAFE,
         LOAD_SOURCES_SHARED,
         LOAD_COLUMN_RESPELLED,
+        LOAD_COLUMN_UNIT_CHANGED,
         LOAD_TARGET_OBJECT_CONFLICT,
         LOAD_COMPACT_BASE_MISSING,
         LOAD_CHANGELOG_PARTITION_CHANGED,

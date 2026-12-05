@@ -31,7 +31,7 @@ pub use remedy::{Refused, Remedy, Then, Walk, assert_refused};
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
-pub use stop::{Parked, Stop, StoppedRun, graceful_is_worse};
+pub use stop::{Held, Parked, Stop, StoppedRun, graceful_is_worse};
 mod render;
 mod verify;
 

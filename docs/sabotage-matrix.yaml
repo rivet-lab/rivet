@@ -252,7 +252,7 @@ scenarios:
     oracle:   { test: validate_sees_a_part_replaced_by_its_sibling_oracle }
 
   - id: corrupt_part_removed
-    what: "a part deleted: `validate` fails naming a RIVET_VERIFY finding, the next run delivers"
+    what: "a part deleted: `validate` fails naming a RIVET_VERIFY finding; the next full or non-resume chunked run delivers it again, incremental and keyset_incremental do not (docs/semantics.md, Known non-guarantees)"
     postgres: { test: validate_sees_a_removed_part_postgres }
     mysql:    { test: validate_sees_a_removed_part_mysql }
     mssql:    { test: validate_sees_a_removed_part_mssql }
@@ -529,6 +529,14 @@ scenarios:
     mssql:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
     mongo:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
     oracle:   { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
+
+  - id: refusal_load_column_unit_changed
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    postgres: { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+    mysql:    { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+    mssql:    { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
+    mongo:    { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
+    oracle:   { na: "only the SQL Server type mapping changed the delivered unit (datetime2 / datetimeoffset); the guard reads no other source" }
 
   - id: refusal_load_column_respelled
     what: "RIVET_LOAD_COLUMN_RESPELLED: a source column renamed between runs that are still unloaded"

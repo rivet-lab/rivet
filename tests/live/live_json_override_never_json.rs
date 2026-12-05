@@ -20,7 +20,7 @@ pub(crate) enum Expect {
     Refused,
     RefusedByType,
     Json,
-    Verbatim(&'static str),
+    ValueRefused,
 }
 
 pub(crate) struct Case {
@@ -173,9 +173,9 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Mysql, "time", "TIME", "'03:04:05'", Refused),
-    c(Mysql, "enum", "ENUM('a','b')", "'a'", Verbatim("a")),
-    c(Mysql, "set", "SET('a','b')", "'a,b'", Verbatim("a,b")),
-    c(Mysql, "char", "CHAR(8)", "'abc'", Verbatim("abc")),
+    c(Mysql, "enum", "ENUM('a','b')", "'a'", ValueRefused),
+    c(Mysql, "set", "SET('a','b')", "'a,b'", ValueRefused),
+    c(Mysql, "char", "CHAR(8)", "'abc'", ValueRefused),
     c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
     c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJsonCdcSplit),
@@ -505,10 +505,7 @@ const WIRE_REFUSED: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const REFUSED: &str = "check refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); run refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1)";
 const DELIVERED: &str = "check ok; run exit 0 delivered JSON as Utf8";
 
-/// The line of a column delivered as `text`, which is not JSON, under the JSON override.
-fn verbatim(text: &str) -> String {
-    format!("check ok; run exit 0 DELIVERED non-JSON {text:?} as Utf8")
-}
+const VALUE_REFUSED: &str = "check ok; run refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5)";
 
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
@@ -523,7 +520,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         );
         let want = match case.expect {
             Json => DELIVERED.to_string(),
-            Verbatim(text) => verbatim(text),
+            ValueRefused => VALUE_REFUSED.to_string(),
             _ => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
@@ -532,7 +529,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             }
             NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused | RefusedByType => !said.contains(&remedy),
-            Json | Verbatim(_) => true,
+            Json | ValueRefused => true,
         };
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
@@ -699,7 +696,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
         eprintln!("STREAM {eng:?} | {} | {line}", case.label);
         let (want, remedy_ok) = match case.expect {
             Json => (DELIVERED.to_string(), true),
-            Verbatim(text) => (verbatim(text), true),
+            ValueRefused => (VALUE_REFUSED.to_string(), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
             NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
                 (REFUSED.to_string(), said.contains("its text is never JSON"))
