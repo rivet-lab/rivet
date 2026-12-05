@@ -110,17 +110,28 @@ def work_services() -> dict[str, str]:
     return {svc: spec.get("container_name", svc) for svc, spec in services.items() if any(binds_work(v) for v in spec.get("volumes") or [])}
 
 
+class Unreadable(str):
+    """The error text of an inspect that failed for a reason other than the container being absent."""
+
+
+ABSENT = re.compile(r"no such (container|object)", re.I)
+
+
 def work_source(container: str) -> str | None:
-    """The host directory a container mounts at `/work`, "" when it exists and mounts nothing there, None when there is no such container."""
+    """The host directory a container mounts at `/work`, "" when it mounts nothing there, None when there is no such container, an `Unreadable` when docker cannot say."""
     p = run(["docker", "container", "inspect", "-f",
              f'{{{{range .Mounts}}}}{{{{if eq .Destination "{WORK_DEST}"}}}}{{{{.Source}}}}{{{{end}}}}{{{{end}}}}', container], timeout=60)
-    if not p.ok:
-        return None if "No such" in p.stderr else ""
-    return p.out.strip()
+    if p.ok:
+        return p.out.strip()
+    text = (p.stderr or p.stdout).strip()
+    return None if ABSENT.search(text) else Unreadable(text or f"docker exited {p.returncode}")
 
 
 def work_split(sources: dict[str, str | None]) -> str:
-    """"" when every present `/work` container mounts one directory, else the sentence naming who mounts what."""
+    """"" when every present `/work` container mounts one directory, else the sentence naming who mounts what, or who cannot be read."""
+    unread = {c: d for c, d in sources.items() if isinstance(d, Unreadable)}
+    if unread:
+        return "; ".join(f"cannot learn where {c} mounts {WORK_DEST}: {d}" for c, d in sorted(unread.items()))
     seen = {c: d for c, d in sources.items() if d is not None}
     dirs = {d for d in seen.values() if d}
     if len(dirs) < 2 and all(seen.values()):
@@ -376,9 +387,16 @@ def work_self_test() -> None:
         assert binds_work(vol) is want, f"binds_work({vol!r}) must be {want}"
     from unittest import mock
 
-    for code, out, err, want in ((1, "", "Error: No such container: rivet-x", None), (1, "", "permission denied", ""), (0, "\n", "", ""), (0, "/a/tests/.live-tmp\n", "", "/a/tests/.live-tmp")):
+    for code, out, err, want in ((1, "", "Error response from daemon: No such container: rivet-x", None), (1, "", "Error: no such object: rivet-x", None),
+                                 (1, "", "permission denied", Unreadable("permission denied")),
+                                 (1, "", "Cannot connect: failed to connect to the docker API: no such file or directory", Unreadable("Cannot connect: failed to connect to the docker API: no such file or directory")),
+                                 (127, "", "[Errno 2] No such file or directory: 'docker'", Unreadable("[Errno 2] No such file or directory: 'docker'")),
+                                 (0, "\n", "", ""), (0, "/a/tests/.live-tmp\n", "", "/a/tests/.live-tmp")):
         with mock.patch.object(sys.modules[__name__], "run", lambda argv, timeout=0, c=code, o=out, e=err: Proc(argv, c, o, e)):
-            assert work_source("rivet-x") == want, f"work_source for exit {code} out {out!r} must be {want!r}"
+            got = work_source("rivet-x")
+            assert got == want and isinstance(got, Unreadable) is isinstance(want, Unreadable), f"work_source for exit {code} err {err!r} must be {want!r}, got {got!r}"
+    said = work_split({"rivet-duckdb": Unreadable("failed to connect"), "rivet-clickhouse": "/a"})
+    assert said == "cannot learn where rivet-duckdb mounts /work: failed to connect", said
     bare = work_split({"rivet-duckdb": "", "rivet-clickhouse": "/a"})
     assert "rivet-duckdb exists but mounts nothing at /work" in bare and work_split({"rivet-duckdb": "", "rivet-clickhouse": None}) != "", bare
     assert work_split({"rivet-duckdb": None, "rivet-clickhouse": "/a"}) == "", "a container that does not exist is ignored"
@@ -390,6 +408,10 @@ def work_self_test() -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         stuck = bring_up(spec, up=up, compose=lambda args: True, mounts=healthy, split=split, work=lambda: work)
     assert set(stuck) == {WORK} and "mounts nothing" in stuck[WORK], f"a /work container that still mounts nothing is refused: {stuck}"
+    mounted.update({"rivet-duckdb": Unreadable("failed to connect")})
+    with contextlib.redirect_stdout(io.StringIO()):
+        stuck = bring_up(spec, up=up, compose=lambda args: True, mounts=healthy, split=split, work=lambda: work)
+    assert set(stuck) == {WORK} and stuck[WORK].startswith("cannot learn where rivet-duckdb mounts /work: failed to connect"), f"an unreadable mount is refused with docker's text: {stuck}"
 
 
 def self_test() -> None:
