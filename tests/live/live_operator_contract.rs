@@ -6427,6 +6427,55 @@ fn sealed_plan_gone_part_mongo() {
     sealed_plan_refuses_the_last_runs_gone_part(rig, || m.append_objectid("t", 5), &url);
 }
 
+/// A first pass records its first page's own first key as the run's low, an inclusive bound: `state rewind` over that page clears the cursor instead of going back to it, so the next plain run reads that row again.
+fn rewind_over_a_first_pass_first_page(rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(rig.out_dir().join("manifest.json")).expect("the manifest"),
+    )
+    .expect("a manifest");
+    let first = manifest["parts"]
+        .as_array()
+        .expect("parts")
+        .iter()
+        .min_by_key(|p| p["part_id"].as_u64())
+        .expect("a part")["path"]
+        .as_str()
+        .expect("a path")
+        .to_string();
+    std::fs::remove_file(rig.out_dir().join(&first)).expect("remove the first page");
+    grow();
+    assert_refused(&rig.run_args(&[]), PART_GONE);
+    let export = rig.export_name().to_string();
+    let rewind = rig.cli(&["state", "rewind", "--export", &export]);
+    assert!(rewind.status.success(), "{}", text(&rewind));
+    assert_eq!(
+        rig.state_count(
+            "SELECT COUNT(*) FROM export_state WHERE export_name = '{export}' \
+             AND last_cursor_value IS NOT NULL"
+        ),
+        0,
+        "the cursor is cleared, not set to the first row's own key: {}",
+        text(&rewind)
+    );
+    rig.run_ok();
+}
+
+fn rewind_first_page_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_pfirst", ROWS);
+    let rig = cursor_rigs(engine, &table).into_iter().nth(1).unwrap();
+    rewind_over_a_first_pass_first_page(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 5));
+}
+
+fn rewind_first_page_mongo() {
+    let (url, m, _guard) = mongo_db("oc_pfirst", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    rewind_over_a_first_pass_first_page(rig, || m.append_objectid("t", 5));
+}
+
 /// An export whose stored cursor is cleared reads every row on its next plain run: `state rewind` over its gone part moves no cursor and marks no run.
 fn rewind_with_no_stored_cursor(rig: Rig, grow: impl FnOnce()) {
     rig.run_ok();
@@ -6754,4 +6803,35 @@ fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_oracle() {
 #[ignore = "live: requires docker compose mongo"]
 fn apply_of_a_sealed_plan_over_a_gone_part_is_refused_mongo() {
     sealed_plan_gone_part_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn state_rewind_over_a_first_pass_first_page_rereads_it_postgres() {
+    rewind_first_page_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn state_rewind_over_a_first_pass_first_page_rereads_it_mysql() {
+    rewind_first_page_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn state_rewind_over_a_first_pass_first_page_rereads_it_mssql() {
+    rewind_first_page_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn state_rewind_over_a_first_pass_first_page_rereads_it_oracle() {
+    rewind_first_page_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn state_rewind_over_a_first_pass_first_page_rereads_it_mongo() {
+    rewind_first_page_mongo();
 }
