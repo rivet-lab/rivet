@@ -90,6 +90,61 @@ def stale_mounts(name: str, spec: dict) -> list[str]:
     return stale
 
 
+WORK = "work-mount"
+WORK_DEST = "/work"
+
+
+def binds_work(volume: object) -> bool:
+    """Is this compose volume entry, short or long syntax, a host-directory bind mount at `/work`?"""
+    if isinstance(volume, dict):
+        return volume.get("type") == "bind" and str(volume.get("target", "")).rstrip("/") == WORK_DEST
+    src, _, rest = str(volume).partition(":")
+    return src.startswith((".", "/", "~", "$")) and rest.split(":")[0].rstrip("/") == WORK_DEST
+
+
+def work_services() -> dict[str, str]:
+    """service -> container name of every service of the stand's compose file that bind-mounts a host directory at `/work`."""
+    import yaml
+
+    services = yaml.safe_load((ROOT / "docker-compose.yaml").read_text())["services"]
+    return {svc: spec.get("container_name", svc) for svc, spec in services.items() if any(binds_work(v) for v in spec.get("volumes") or [])}
+
+
+class Unreadable(str):
+    """The error text of an inspect that failed for a reason other than the container being absent."""
+
+
+ABSENT = re.compile(r"no such (container|object)", re.I)
+
+
+def work_source(container: str) -> str | None:
+    """The host directory a container mounts at `/work`, "" when it mounts nothing there, None when there is no such container, an `Unreadable` when docker cannot say."""
+    p = run(["docker", "container", "inspect", "-f",
+             f'{{{{range .Mounts}}}}{{{{if eq .Destination "{WORK_DEST}"}}}}{{{{.Source}}}}{{{{end}}}}{{{{end}}}}', container], timeout=60)
+    if p.ok:
+        return p.out.strip()
+    text = (p.stderr or p.stdout).strip()
+    return None if ABSENT.search(text) else Unreadable(text or f"docker exited {p.returncode}")
+
+
+def work_split(sources: dict[str, str | None]) -> str:
+    """"" when every present `/work` container mounts one directory, else the sentence naming who mounts what, or who cannot be read."""
+    unread = {c: d for c, d in sources.items() if isinstance(d, Unreadable)}
+    if unread:
+        return "; ".join(f"cannot learn where {c} mounts {WORK_DEST}: {d}" for c, d in sorted(unread.items()))
+    seen = {c: d for c, d in sources.items() if d is not None}
+    dirs = {d for d in seen.values() if d}
+    if len(dirs) < 2 and all(seen.values()):
+        return ""
+    head = "the stand was started from two checkouts: " if len(dirs) > 1 else "a /work container is not mounted from the checkout: "
+    return head + ", ".join(f"{c} mounts {d} at {WORK_DEST}" if d else f"{c} exists but mounts nothing at {WORK_DEST}" for c, d in sorted(seen.items()))
+
+
+def work_problem() -> str:
+    """The split of the live `/work` mounts across the stand's containers, "" when there is none."""
+    return work_split({c: work_source(c) for c in work_services().values()})
+
+
 def seed_args(spec: dict) -> list[str]:
     """The `compose exec` arguments that run the profile's idempotent `seed_sql` on its first service."""
     return ["exec", "-T", spec["services"][0], "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", SA_PASSWORD,
@@ -123,18 +178,25 @@ def diagnose(name: str, spec: dict) -> str:
 def bring_up(profiles: dict[str, dict] | None = None, up: Callable[[str], bool] = is_up,
              compose: Callable[[list[str]], bool] = compose_logged,
              mounts: Callable[[str, dict], list[str]] = stale_mounts,
-             explain: Callable[[str, dict], str] = diagnose) -> dict[str, str]:
-    """Start each profile whose stand is down or has a stale bind mount, recreating it once if it is still down; profile -> why it is still unusable, with its containers and logs printed."""
+             explain: Callable[[str, dict], str] = diagnose,
+             split: Callable[[], str] | None = None,
+             work: Callable[[], dict[str, str]] | None = None) -> dict[str, str]:
+    """Start each profile whose stand is down or has a stale bind mount, recreating it (with every other `/work` container, so none stays on another checkout) once if it is still down; profile -> why it is still unusable, with its containers and logs printed."""
     profiles = registry.gate_profiles() if profiles is None else profiles
+    split, work = split or work_problem, work or work_services
+    mates = list(work())
     for name, spec in profiles.items():
-        recreate = bool(mounts(name, spec))
+        flags = profile_flag(name, spec)
+        together = bool(set(spec["services"]) & set(mates))
+        recreate = bool(mounts(name, spec)) or (together and bool(split()))
+        services = [*spec["services"], *(m for m in mates if m not in spec["services"] and together)]
         for attempt in range(1, UP_ATTEMPTS + 1):
             if attempt == 1 and not recreate and up(spec["url"]):
                 break
             if attempt > 1:
                 print(f"profile {name}: attempt {attempt - 1} of {UP_ATTEMPTS} left it down; recreating its containers", flush=True)
-            compose([*profile_flag(name, spec), "up", "-d", "--wait", "--wait-timeout", str(UP_WAIT_SECS),
-                     *(["--force-recreate", "--no-deps"] if recreate or attempt > 1 else []), *spec["services"]])
+            compose([*flags, "up", "-d", "--wait", "--wait-timeout", str(UP_WAIT_SECS),
+                     *(["--force-recreate", "--no-deps"] if recreate or attempt > 1 else []), *services])
             if up(spec["url"]):
                 break
     still: dict[str, str] = {}
@@ -147,6 +209,8 @@ def bring_up(profiles: dict[str, dict] | None = None, up: Callable[[str], bool] 
             print(explain(name, spec), flush=True)
         elif spec.get("seed_sql") and not compose(seed_args(spec)):
             still[name] = "its seed statement failed"
+    if mates and (why := split()):
+        still[WORK] = why
     return still
 
 
@@ -222,6 +286,8 @@ def refusal(down: dict[str, str], profiles: dict[str, dict] | None = None) -> st
         f"`docker compose {' '.join(profile_flag(n, profiles[n]))} up -d --wait --force-recreate --no-deps {' '.join(profiles[n]['services'])}` ({profiles[n]['url']})"
         for n in down if n in profiles
     )
+    if WORK in down:
+        cmds += ("; " if cmds else "") + f"`docker compose up -d --wait --force-recreate --no-deps {' '.join(work_services())}` (every container that mounts {WORK_DEST} together)"
     why = "; ".join(f"{n}: {w}" for n, w in down.items())
     return f"STAND-PROFILE-DOWN: {why}; the live cells that need it would fail unread." + (f" Start: {cmds}" if cmds else "")
 
@@ -272,6 +338,82 @@ def preflight(replica: bool, halves: Collection[str]) -> str:
     return refusal({**bring_up(profiles), **unusable(replica)}, profiles)
 
 
+def work_self_test() -> None:
+    """A stand whose `/work` containers mount two checkouts is recreated together, or refused with the one command that does it."""
+    import contextlib
+    import io
+
+    work = {"duckdb": "rivet-duckdb", "clickhouse": "rivet-clickhouse"}
+    assert work_services() == work, f"the compose file's /work services: {work_services()}"
+    assert work_split({"rivet-duckdb": "/a", "rivet-clickhouse": "/a"}) == "" and work_split({"rivet-duckdb": "/a", "rivet-clickhouse": None}) == ""
+    assert work_split({}) == "" and work_split({"rivet-duckdb": None, "rivet-clickhouse": None}) == ""
+    said = work_split({"rivet-duckdb": "/old/tests/.live-tmp", "rivet-clickhouse": "/new/tests/.live-tmp"})
+    assert "two checkouts" in said and "rivet-duckdb mounts /old/tests/.live-tmp" in said and "rivet-clickhouse mounts /new/tests/.live-tmp" in said, said
+    spec = {"clickhouse": {"services": ["clickhouse"], "url": "tcp://127.0.0.1:1", "profile": ""},
+            "pg18": {"services": ["pg"], "url": "tcp://127.0.0.1:2", "profile": "batch", "project": "stand", "file": "dev/stand/docker-compose.yaml"}}
+    up = lambda url: True  # noqa: E731
+    healthy = lambda name, s: []  # noqa: E731
+    mounted = {"rivet-duckdb": "/old", "rivet-clickhouse": "/new"}
+    calls: list[list[str]] = []
+
+    def compose(args: list[str]) -> bool:
+        calls.append(args)
+        mounted.update({c: "/new" for c in work.values()})
+        return True
+
+    split = lambda: work_split(mounted)  # noqa: E731
+    with contextlib.redirect_stdout(io.StringIO()):
+        left = bring_up(spec, up=up, compose=compose, mounts=healthy, split=split, work=lambda: work)
+    assert left == {} and calls == [["up", "-d", "--wait", "--wait-timeout", str(UP_WAIT_SECS), "--force-recreate", "--no-deps", "clickhouse", "duckdb"]], \
+        f"a split recreates every /work container in one command: {calls} {left}"
+    calls.clear()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert bring_up(spec, up=up, compose=compose, mounts=healthy, split=split, work=lambda: work) == {} and calls == [], "one checkout is left alone"
+    mounted.update({"rivet-duckdb": "/old"})
+    with contextlib.redirect_stdout(io.StringIO()):
+        stuck = bring_up(spec, up=up, compose=lambda args: True, mounts=healthy, split=split, work=lambda: work)
+    assert set(stuck) == {WORK} and "two checkouts" in stuck[WORK], f"a split that survives the recreate is refused before any cell: {stuck}"
+    text = refusal(stuck, spec)
+    assert text.startswith("STAND-PROFILE-DOWN: work-mount: the stand was started from two checkouts") and \
+        "up -d --wait --force-recreate --no-deps duckdb clickhouse" in text, text
+    mounted.update({"rivet-duckdb": "/old"})
+    with contextlib.redirect_stdout(io.StringIO()):
+        bring_up({"pg18": spec["pg18"]}, up=up, compose=compose, mounts=healthy, split=split, work=lambda: work)
+    assert all("duckdb" not in c for c in calls), "a profile that holds no /work container is not recreated with them"
+    for vol, want in (("./tests/.live-tmp:/work", True), ("/abs/dir:/work:ro", True), ("${DIR}/x:/work/", True), ("./x:/work/sub", False),
+                      ("somevol:/work", False), ("/work", False), ("./x:/other", False),
+                      ({"type": "bind", "source": "./x", "target": "/work"}, True), ({"type": "bind", "source": "./x", "target": "/work/"}, True),
+                      ({"type": "volume", "source": "somevol", "target": "/work"}, False), ({"type": "bind", "source": "./x", "target": "/other"}, False)):
+        assert binds_work(vol) is want, f"binds_work({vol!r}) must be {want}"
+    from unittest import mock
+
+    for code, out, err, want in ((1, "", "Error response from daemon: No such container: rivet-x", None), (1, "", "Error: no such object: rivet-x", None),
+                                 (1, "", "permission denied", Unreadable("permission denied")),
+                                 (1, "", "Cannot connect: failed to connect to the docker API: no such file or directory", Unreadable("Cannot connect: failed to connect to the docker API: no such file or directory")),
+                                 (127, "", "[Errno 2] No such file or directory: 'docker'", Unreadable("[Errno 2] No such file or directory: 'docker'")),
+                                 (0, "\n", "", ""), (0, "/a/tests/.live-tmp\n", "", "/a/tests/.live-tmp")):
+        with mock.patch.object(sys.modules[__name__], "run", lambda argv, timeout=0, c=code, o=out, e=err: Proc(argv, c, o, e)):
+            got = work_source("rivet-x")
+            assert got == want and isinstance(got, Unreadable) is isinstance(want, Unreadable), f"work_source for exit {code} err {err!r} must be {want!r}, got {got!r}"
+    said = work_split({"rivet-duckdb": Unreadable("failed to connect"), "rivet-clickhouse": "/a"})
+    assert said == "cannot learn where rivet-duckdb mounts /work: failed to connect", said
+    bare = work_split({"rivet-duckdb": "", "rivet-clickhouse": "/a"})
+    assert "rivet-duckdb exists but mounts nothing at /work" in bare and work_split({"rivet-duckdb": "", "rivet-clickhouse": None}) != "", bare
+    assert work_split({"rivet-duckdb": None, "rivet-clickhouse": "/a"}) == "", "a container that does not exist is ignored"
+    mounted.update({"rivet-duckdb": "", "rivet-clickhouse": "/new"})
+    calls.clear()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert bring_up(spec, up=up, compose=compose, mounts=healthy, split=split, work=lambda: work) == {} and len(calls) == 1, "a /work container with no /work mount is recreated"
+    mounted.update({"rivet-duckdb": ""})
+    with contextlib.redirect_stdout(io.StringIO()):
+        stuck = bring_up(spec, up=up, compose=lambda args: True, mounts=healthy, split=split, work=lambda: work)
+    assert set(stuck) == {WORK} and "mounts nothing" in stuck[WORK], f"a /work container that still mounts nothing is refused: {stuck}"
+    mounted.update({"rivet-duckdb": Unreadable("failed to connect")})
+    with contextlib.redirect_stdout(io.StringIO()):
+        stuck = bring_up(spec, up=up, compose=lambda args: True, mounts=healthy, split=split, work=lambda: work)
+    assert set(stuck) == {WORK} and stuck[WORK].startswith("cannot learn where rivet-duckdb mounts /work: failed to connect"), f"an unreadable mount is refused with docker's text: {stuck}"
+
+
 def self_test() -> None:
     """Bring-up starts a stand that is down or mounts a gone source (recreating it), and a stand that stays broken is named in the refusal."""
     import contextlib
@@ -282,6 +424,8 @@ def self_test() -> None:
 
     import yaml
 
+    no_docker = mock.patch.dict(globals(), {"work_problem": lambda: "", "work_services": dict})
+    no_docker.start()
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     late_port = probe.getsockname()[1]
@@ -389,6 +533,8 @@ def self_test() -> None:
     assert hints, "tests/common/env.rs names no `--profile P up -d SERVICE` hint to compare with the gate profiles"
     missing = sorted(h for h in hints if h not in owned)
     assert not missing, f"a live cell hints a stand the gate never starts (add it to dev/stand/registry.yaml gate_profiles): {missing}"
+    no_docker.stop()
+    work_self_test()
     check_self_test()
     print("stand_profiles self-test ok")
 
