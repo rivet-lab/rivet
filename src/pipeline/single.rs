@@ -1,5 +1,6 @@
 //! **Layer: Execution** (with bounded persistence writes)
 
+use crate::source::ReadExport;
 use std::time::Duration;
 
 use super::RunSummary;
@@ -376,13 +377,13 @@ pub(super) fn run_single_export(
     let refuse = |e| refuse_an_incomparable_cursor(e, cursor, plan);
     let mut sink = if super::sink::PipelinedSink::enabled() {
         let mut psink = super::sink::PipelinedSink::spawn(plan)?;
-        let export_result = src.export(&request, &mut psink);
+        let export_result = src.read_export(&request, &mut psink);
         let sink = psink.finish()?;
         export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
         sink
     } else {
         let mut sink = ExportSink::new(plan)?;
-        let export_result = src.export(&request, &mut sink);
+        let export_result = src.read_export(&request, &mut sink);
         export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
         sink
     };

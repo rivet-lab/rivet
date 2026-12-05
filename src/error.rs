@@ -1598,7 +1598,7 @@ pub mod codes {
         "RIVET_DEST_MANIFEST_MISSING",
         "finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair`",
     );
-    /// The run's parts are durable, and the manifest naming them could not be written.
+    /// A write to the destination prefix failed (a part, the manifest or `_SUCCESS`), so no manifest names the parts already there.
     pub const DEST_MANIFEST_NOT_WRITTEN: Code = environment(
         "RIVET_DEST_MANIFEST_NOT_WRITTEN",
         Retry::ByCause,

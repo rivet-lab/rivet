@@ -1,5 +1,6 @@
 //! **Layer: Execution** — stateless chunked execution paths.
 
+use crate::source::ReadExport;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -74,7 +75,7 @@ pub(crate) fn run_chunked_sequential(
 
         let mut sink = ExportSink::new(plan)?
             .with_row_progress(pb.handle(), std::sync::Arc::clone(&streamed_rows));
-        src.export(
+        src.read_export(
             &source::ExportRequest::wrapped(
                 &chunk_query,
                 &plan.base_query,
@@ -234,7 +235,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                         pb_thread.clone(),
                         std::sync::Arc::clone(&streamed_rows),
                     );
-                    thread_src.export(
+                    thread_src.read_export(
                         &source::ExportRequest::wrapped(
                             &chunk_query,
                             &plan_for_worker.base_query,

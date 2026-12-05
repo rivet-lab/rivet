@@ -24,6 +24,7 @@ use crate::config::IncrementalCursorMode;
 use crate::destination;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
+use crate::source::ReadExport;
 use crate::source::{self, Source};
 use crate::state::StateStore;
 use crate::types::CursorState;
@@ -162,7 +163,7 @@ fn fill_keyset_page(
         _ => (&[][..], false),
     };
     let mut sink = ExportSink::new(plan)?;
-    src.export(
+    src.read_export(
         &source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
             .with_catalog_hint_query(plan.catalog_query.as_deref())
             .with_incremental(Some(key_plan))

@@ -1,5 +1,6 @@
 //! Single-threaded chunk-checkpoint runner.
 
+use crate::source::ReadExport;
 use std::time::Duration;
 
 use super::super::{RunSummary, progress::ChunkProgress, sink::ExportSink};
@@ -45,7 +46,7 @@ fn export_one_chunk_range(
     if let Some((h, sr)) = row_progress {
         sink = sink.with_row_progress(h.clone(), std::sync::Arc::clone(sr));
     }
-    src.export(
+    src.read_export(
         &source::ExportRequest::wrapped(
             &chunk_query,
             base_query,
