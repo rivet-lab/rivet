@@ -66,6 +66,11 @@ def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
     return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
 
 
+def unit_refusal_owed(engine: str, target: str, load_mode: str) -> bool:
+    """Whether this build must refuse an upgraded SQL Server export: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
+    return engine in UNIT_ENGINES and (target == "bigquery" or load_mode != "Full")
+
+
 def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
     """Add each export's printed `columns:` to that export of the config, as the operator does; False when the config has no such export."""
     import yaml
@@ -264,13 +269,14 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                                    f"no `# {line}` here", "no init line", cause=SkipCause.DESIGN)
             cfg_path.write_text(text)
         declared: dict[str, str] = {}
+        owed = unit_refusal_owed(engine, target, load_mode)
         for binary, step in ((prev, "run"), (prev, "load"), (None, "change"), (rivet_bin(), "run"),
                              (rivet_bin(), "load")):
             if binary is None:
                 if not _change(engine, url, table, append_only=bool(guard)):
                     return led.failed(engine, "-", scen, store, f"{name}: the source change failed", "change")
                 continue
-            expected = UNIT_REMEDY["batch"] if engine in UNIT_ENGINES and binary != prev and step == "run" else None
+            expected = UNIT_REMEDY["batch"] if owed and binary != prev and step == "run" else None
             p, got = settle_unit(lambda: run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None), cfg_path, expected)
             declared |= got
             if not p.ok and binary == prev and own_refusal_skips and "Error: config file" in p.stderr:
@@ -280,6 +286,9 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                 who = "previous" if binary == prev else "this"
                 return led.failed(engine, "-", scen, store, f"{name}: {step} by {who} failed: "
                                   f"{p.why}", step)
+            if expected and not got:
+                return led.failed(engine, "-", scen, store, f"{name}: run of this build met the recorded {engine} columns without "
+                                  "RIVET_LOAD_COLUMN_UNIT_CHANGED: the unit refusal this cell grades is gone", "unit")
         cfg = yaml.safe_load(cfg_path.read_text())
         export = cfg["exports"][0]
         spec = {"engine": engine, "url": url, "database": url.rsplit("/", 1)[-1].split("?")[0],
@@ -415,6 +424,10 @@ def _self_test() -> None:
         p, got = settle_unit(refuses, c, None)
         assert p.returncode == 5 and got == {}, "a cell that expects no refusal must see it as one"
         assert settle_unit(lambda: Proc([], 0, "", ""), c, st)[1] == {}, "a step that was not refused declares nothing"
+    owed = {(t, m): unit_refusal_owed("mssql", t, m) for t in TARGETS for m in ("Full", "Incremental")}
+    assert owed == {("clickhouse", "Full"): False, ("clickhouse", "Incremental"): True,
+                    ("bigquery", "Full"): True, ("bigquery", "Incremental"): True}, owed
+    assert not unit_refusal_owed("postgres", "bigquery", "Incremental")
     assert verdict_status({"failures": [], "facts": {"n": 1}})[0] == "pass"
     assert verdict_status({"failures": ["COUNT: 1 vs 2"]}) == ("fail", "COUNT: 1 vs 2")
     assert verdict_status({"skip": "no table"}) == ("skip", "no table")
