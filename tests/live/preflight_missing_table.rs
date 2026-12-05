@@ -180,3 +180,31 @@ fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
     c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
         .unwrap();
 }
+
+/// A keyset export over a table the search_path reaches but the catalog probe misses is refused as unreadable (qualify it), never as a missing table.
+#[test]
+#[ignore = "live: postgres"]
+fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
+    require_alive(LiveService::Postgres);
+    let table = unique_name("kmt_spk").to_lowercase();
+    let mut c = pg_connect();
+    c.batch_execute(&format!(
+        "CREATE SCHEMA IF NOT EXISTS rivet; DROP TABLE IF EXISTS rivet.{table}; \
+         CREATE TABLE rivet.{table} (id INT PRIMARY KEY, v TEXT); \
+         INSERT INTO rivet.{table} VALUES (1,'a')"
+    ))
+    .unwrap();
+    let rig = Rig::pg_batch(&table)
+        .mode("chunked")
+        .export_line("chunk_by_key: id")
+        .with_format("csv");
+    let name = rig.export_name().to_string();
+    let want = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
+    for command in [&["plan", "--export"][..], &["reconcile", "--export"]] {
+        let mut argv = command.to_vec();
+        argv.push(&name);
+        assert_refused(&rig.cli(&argv), want);
+    }
+    c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
+        .unwrap();
+}

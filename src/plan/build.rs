@@ -515,7 +515,7 @@ fn introspect_table(
     Ok(introspection)
 }
 
-/// `err` coded SOURCE_TABLE_NOT_FOUND when the source names it a missing relation and a one-row read of `tbl` says so too; any other error unchanged.
+/// `err` coded SOURCE_TABLE_NOT_FOUND when the source names it a missing relation and a one-row read of `tbl` says so too; when the read reaches the table, the probe's miss as PLAN_SOURCE_UNREADABLE without the engine's missing-relation error; any other error unchanged.
 fn absent_or(
     src: &mut dyn crate::source::Source,
     source_type: crate::config::SourceType,
@@ -530,7 +530,16 @@ fn absent_or(
         Err(read) if src.names_a_missing_relation(&read) => {
             missing_relation_refusal(err, &export.name, Some(tbl), None)
         }
-        _ => err,
+        Ok(_) => crate::error::coded(
+            crate::error::codes::PLAN_SOURCE_UNREADABLE,
+            format!(
+                "export '{}': the chunk planner's catalog probe does not find `{tbl}`, though a \
+                 read of it succeeds (it is reached through the search_path). Qualify the table \
+                 as `schema.table` so the probe can reach it",
+                export.name
+            ),
+        ),
+        Err(_) => err,
     }
 }
 
@@ -1530,6 +1539,18 @@ mod tests {
         assert!(m.contains("chunk_column"), "{m}");
     }
 
+    /// MySQL's own "table doesn't exist" when `missing`, else an error that names no relation.
+    fn failure(missing: bool) -> anyhow::Error {
+        match missing {
+            true => anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+                state: "42S02".to_string(),
+                message: "Table 'rivet.t' doesn't exist".to_string(),
+                code: 1146,
+            })),
+            false => anyhow::anyhow!("the read failed"),
+        }
+    }
+
     /// A held connection whose catalog shows nothing and whose one-row read fails, as a missing relation or otherwise.
     struct EmptyCatalog {
         missing: bool,
@@ -1542,11 +1563,8 @@ mod tests {
             self.probed = true;
             match self.readable {
                 true => Ok(Some("1".into())),
-                false => Err(anyhow::anyhow!("the read failed")),
+                false => Err(failure(self.missing)),
             }
-        }
-        fn names_a_missing_relation(&self, _err: &anyhow::Error) -> bool {
-            self.missing
         }
         fn export(
             &mut self,
@@ -1575,19 +1593,13 @@ mod tests {
                 readable,
             };
             let pg = crate::config::SourceType::Postgres;
-            let err = absent_or(
-                &mut src,
-                pg,
-                anyhow::anyhow!("the read failed"),
-                &export,
-                "t",
-            );
+            let err = absent_or(&mut src, pg, failure(missing), &export, "t");
             crate::error::code_of(&err).map(|c| c.id)
         };
         assert_eq!(code(true, false), Some("RIVET_SOURCE_TABLE_NOT_FOUND"));
         assert_eq!(
             code(true, true),
-            None,
+            Some("RIVET_PLAN_SOURCE_UNREADABLE"),
             "a table the search_path reaches is not missing"
         );
         assert_eq!(code(false, false), None);
