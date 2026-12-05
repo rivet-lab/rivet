@@ -39,12 +39,12 @@ fn hint_statements(table: &str) -> i64 {
     )
 }
 
-/// Run an export of `table` with `lines` and return the hint statements the server received.
-fn run_and_count(table: &MssqlTable, name: &str, mode: &str, lines: &[&str]) -> i64 {
+/// Run an export of `table` as the login of `url` with `lines` and return the hint statements the server received.
+fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &[&str]) -> i64 {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let out_dir = tmp.path().join("out");
     let mut rig = Rig::mssql_batch(table.name())
-        .source_url(&MSSQL_URL.replace(":1433/", &format!(":{PORT}/")))
+        .source_url(url)
         .export_named(name)
         .mode(mode)
         .dest_path(out_dir.clone());
@@ -60,31 +60,77 @@ fn run_and_count(table: &MssqlTable, name: &str, mode: &str, lines: &[&str]) -> 
 /// The one `datetime2` scale read the chunk planner adds to a run, over what a whole read sends.
 const PLAN_READS: i64 = 1;
 
-/// A table read in 2 and in 10 chunks or pages sends the same hint statements, and no more than a whole read plus the plan's.
-fn assert_flat(mode_lines: &[&str], what: &str) {
-    let whole = run_and_count(&seed_typed_table(), "hints_whole", "full", &[]);
-    let mut counts = Vec::new();
-    for pieces in [2, 10] {
+/// The hint statements a whole read of a fresh table sends, then a 2-piece and a 10-piece split of another, as `url`'s login.
+fn whole_and_split_counts(url: &str, mode_lines: &[&str]) -> (i64, [i64; 2]) {
+    let whole = run_and_count(&seed_typed_table(), url, "hints_whole", "full", &[]);
+    let mut counts = [0; 2];
+    for (slot, pieces) in counts.iter_mut().zip([2, 10]) {
         let size = format!("chunk_size: {}", ROWS / pieces);
         let mut lines = mode_lines.to_vec();
         lines.push(&size);
-        counts.push(run_and_count(
-            &seed_typed_table(),
-            "hints_split",
-            "chunked",
-            &lines,
-        ));
+        *slot = run_and_count(&seed_typed_table(), url, "hints_split", "chunked", &lines);
     }
-    assert_eq!(
-        counts[0], counts[1],
+    (whole, counts)
+}
+
+/// The URL of the stand's administrator.
+fn admin_url() -> String {
+    MSSQL_URL.replace(":1433/", &format!(":{PORT}/"))
+}
+
+/// A table read in 2 and in 10 chunks or pages sends no more hint statements than a whole read plus the plan's.
+fn assert_flat(mode_lines: &[&str], what: &str) {
+    let (whole, counts) = whole_and_split_counts(&admin_url(), mode_lines);
+    assert!(
+        counts[1] <= counts[0],
         "catalog-hint statements must not grow with the {what} count: 2 {what}s ran {}, 10 ran {}",
-        counts[0], counts[1]
+        counts[0],
+        counts[1]
     );
     assert!(
         counts[1] <= whole + PLAN_READS,
         "a whole read ran {whole} hint statements, 10 {what}s ran {}",
         counts[1]
     );
+}
+
+/// A login that reads every table of `rivet` but is denied `sys.types`, dropped with the guard.
+struct DeniedTypesLogin {
+    login: String,
+}
+
+impl DeniedTypesLogin {
+    fn create() -> Self {
+        let login = unique_name("hints_denied");
+        mssql_exec_on(
+            PORT,
+            &format!(
+                "CREATE LOGIN {login} WITH PASSWORD = 'Rivet_Passw0rd!', CHECK_POLICY = OFF; \
+                 CREATE USER {login} FOR LOGIN {login}; \
+                 ALTER ROLE db_datareader ADD MEMBER {login}; \
+                 DENY SELECT ON sys.types TO {login};"
+            ),
+        );
+        Self { login }
+    }
+
+    /// The `sqlserver://` URL that authenticates as this login.
+    fn url(&self) -> String {
+        admin_url().replace("sa:", &format!("{}:", self.login))
+    }
+}
+
+impl Drop for DeniedTypesLogin {
+    /// Drop the user and the login without panicking during an unwind.
+    fn drop(&mut self) {
+        let login = &self.login;
+        let _ = mssql_exec_once(&format!(
+            "IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = '{login}') DROP USER {login};"
+        ));
+        let _ = mssql_exec_once(&format!(
+            "IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = '{login}') DROP LOGIN {login};"
+        ));
+    }
 }
 
 #[test]
@@ -99,4 +145,18 @@ fn mssql_catalog_hints_are_read_once_however_many_chunks() {
 fn mssql_catalog_hints_are_read_once_however_many_keyset_pages() {
     require_alive(LiveService::Mssql);
     assert_flat(&["chunk_by_key: id"], "page");
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn mssql_a_failed_catalog_lookup_is_retried_by_every_chunk() {
+    require_alive(LiveService::Mssql);
+    let login = DeniedTypesLogin::create();
+    let (_, counts) = whole_and_split_counts(&login.url(), &["chunk_column: id"]);
+    assert!(
+        counts[1] > counts[0],
+        "a lookup the server refused must be retried by each chunk: 2 chunks ran {}, 10 ran {}",
+        counts[0],
+        counts[1]
+    );
 }

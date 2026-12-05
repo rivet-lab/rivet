@@ -403,7 +403,7 @@ impl MssqlSource {
             fine_timestamps,
             fine_times,
         });
-        if complete {
+        if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
             self.catalog_hints.insert(key, Arc::clone(&hints));
         }
         Some(hints)
