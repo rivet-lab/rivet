@@ -65,6 +65,10 @@ pub fn run_repair_command(
     let reconcile_report = load_or_build_reconcile(&plan, &state, report_source, config_path)?;
     let repair_plan = RepairPlan::from_reconcile(&reconcile_report);
 
+    if !repair_plan.is_empty() {
+        require_destination_manifest(&plan.destination)?;
+    }
+
     if !execute {
         emit_plan(&repair_plan, &format)?;
         return Ok(());
@@ -80,6 +84,20 @@ pub fn run_repair_command(
 
     let report = execute_repair(&mut plan, &state, repair_plan)?;
     emit_report(&report, &format)?;
+    Ok(())
+}
+
+/// Refuse when the destination prefix holds no `manifest.json`, before any chunk is re-exported or part written.
+fn require_destination_manifest(destination: &crate::config::DestinationConfig) -> Result<()> {
+    let dest = crate::destination::create_destination(destination)?;
+    if dest.head(MANIFEST_FILENAME)?.is_none() {
+        crate::rivet_bail!(
+            crate::error::codes::DEST_MANIFEST_MISSING,
+            "no manifest.json at the destination prefix — repair re-exports chunks and records \
+             them in the manifest, so the export must be finished first (a prefix left by a \
+             crashed run: `rivet run --resume`); nothing was written"
+        );
+    }
     Ok(())
 }
 
@@ -221,20 +239,14 @@ fn execute_repair(
         }
     }
 
-    if !repaired.is_empty()
-        && let Err(e) = record_repair_parts_in_manifest(
+    if !repaired.is_empty() {
+        finish_repair_manifest(
             &plan.destination,
             &repaired,
             run_id.as_deref(),
             &summary.ledger.integrity.column_checksums,
             summary.ledger.integrity.checksum_key_column.as_deref(),
-        )
-    {
-        log::warn!(
-            "repair: re-exported parts were written but the destination manifest could not be \
-             updated (the files are durable; `rivet validate` may flag them as untracked): {:#}",
-            e
-        );
+        )?;
     }
 
     Ok(RepairReport::new(
@@ -242,6 +254,34 @@ fn execute_repair(
         format!("repair-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S")),
         results,
     ))
+}
+
+/// Record the repair parts in the manifest; a failure is a coded error, never a reported success.
+fn finish_repair_manifest(
+    destination: &crate::config::DestinationConfig,
+    repaired: &[(i64, Vec<ManifestPart>)],
+    chunk_run_id: Option<&str>,
+    repair_checksums: &std::collections::BTreeMap<String, u64>,
+    repair_key: Option<&str>,
+) -> Result<()> {
+    record_repair_parts_in_manifest(
+        destination,
+        repaired,
+        chunk_run_id,
+        repair_checksums,
+        repair_key,
+    )
+    .map_err(|e| {
+        crate::error::recoded(
+            &e,
+            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
+            format!(
+                "repair: {} chunk(s) were re-exported and their parts are durable at the \
+                 destination, but manifest.json could not be updated, so they are untracked: {e:#}",
+                repaired.len()
+            ),
+        )
+    })
 }
 
 /// Read the destination `manifest.json`, mark each repaired chunk's original parts `Superseded`, append the repair-written parts as committed, and rewrite it.
@@ -1143,5 +1183,46 @@ mod tests {
         let err = record_repair_parts_in_manifest(&dest_cfg(&prefix), &[], None, &empty, None)
             .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+    }
+
+    #[test]
+    fn repair_refuses_a_prefix_without_a_manifest_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(prefix.join("orders_chunk0.parquet"), b"part").unwrap();
+        let before = listing(&prefix);
+        let err = require_destination_manifest(&dest_cfg(&prefix)).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
+        assert_eq!(listing(&prefix), before);
+        std::fs::write(prefix.join(MANIFEST_FILENAME), b"{}").unwrap();
+        require_destination_manifest(&dest_cfg(&prefix)).unwrap();
+    }
+
+    #[test]
+    fn a_failed_manifest_update_after_the_parts_are_written_is_a_coded_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(prefix.join(MANIFEST_FILENAME), b"{not a manifest").unwrap();
+        let empty = std::collections::BTreeMap::new();
+        let parts = vec![(1, vec![mpart(0, "orders_chunk1.parquet", 3)])];
+        let err =
+            finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_DEST_CONTROL_ARTIFACT_INVALID", 5);
+        assert!(format!("{err:#}").contains("untracked"));
+        std::fs::remove_file(prefix.join(MANIFEST_FILENAME)).unwrap();
+        let err =
+            finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
+    }
+
+    fn listing(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 }
