@@ -7040,23 +7040,19 @@ seeds:
       postgres:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_under_bool_is_refused_alike_on_every_leg_postgres
           - "lib:a_bool_override_over_an_integer_that_is_not_a_flag_is_refused_on_every_engine"
       mysql:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_under_bool_is_refused_alike_on_every_leg_mysql
           - a_flag_column_outside_zero_and_one_is_refused_in_cdc_never_turned_into_true_mysql
           - "lib:a_boolean_is_a_flag_or_refused_by_code_for_signed_and_unsigned_wire_ints"
       mssql:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_under_bool_is_refused_alike_on_every_leg_mssql
           - "lib:a_bool_override_over_an_integer_that_is_not_a_flag_is_refused_on_every_engine"
       oracle:
         switch: cdc-bool-cell-any-nonzero-true
         cells:
-          - an_integer_under_bool_is_refused_alike_on_every_leg_oracle
           - "lib:a_bool_override_over_an_integer_that_is_not_a_flag_is_refused_on_every_engine"
       mongo:
         na: "a MongoDB change row is two text cells, and no integer is built as a boolean"
@@ -8007,7 +8003,7 @@ seeds:
       mongo:
         na: "a MongoDB change row is two text cells; the typed cell builder does not run"
       oracle:
-        cells: ["lib:an_override_refusal_by_value_carries_the_value_code_as_batch_does"]
+        cells: ["lib:an_override_refusal_by_value_carries_the_value_code_as_batch_does", "oracle_cdc_a_uuid_override_on_a_raw_refuses_a_short_value_by_code_and_never_checkpoints"]
   - name: integer-text-cut-to-leading-digits
     class: "a text cell under an integer override is read as its leading digits (`1.0`, `1.5` and `1 ` as 1) on one leg while another leg of the same engine refuses it, so one value is delivered changed by a run and refused by the next leg"
     history: "2026-11-22: the MySQL CDC stream read `1.0` and `1 ` under int32 through decimal_text_to_int and delivered 1 while batch, check and the snapshot refused them; one shared whole_int_text now reads the cell on every leg"

@@ -1,94 +1,247 @@
-//! A `columns:` override whose outcome could depend on the value is refused by its types alone, so `check` and the run read one table and give one answer, whatever the rows hold.
+//! A `columns:` override whose outcome could depend on the value is refused by its types alone, so `check` and the run read one table and give one answer, whatever the rows hold; the refusal's remedies are run as printed.
 
 use crate::check_override_wire::check_and_run_refuse_alike_of;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
+use arrow::datatypes::DataType;
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
 
-/// One pair: the source column's DDL type, the value it holds, the declared type, and the value the remedy delivers.
-type Pair<'a> = (&'a str, &'a str, &'a str, &'a str);
-
-/// The run and both `check` spellings refuse `rig` by the table's code, and the refusal names a remedy that keeps the type or derives it in the query.
-fn refused_by_type(rig: &Rig, what: &str) {
-    let said = check_and_run_refuse_alike_of(rig, rig.export_name(), WIRE);
-    assert!(
-        said.contains("keep the source's own type") && said.contains("in the export's `query:`"),
-        "{what}: {said}"
-    );
+/// A source table and the rig that exports it whole.
+struct Fixture {
+    rig: Rig,
+    from: String,
+    column: &'static str,
+    _guard: Box<dyn std::any::Any>,
 }
 
-/// The same rig with the override removed, run right after the refusal with nothing reset, delivers `value` as the source holds it.
-fn the_remedy_delivers(rig: &mut Rig, column: &str, value: &str, what: &str) {
-    rig.set_export_lines(&[]);
-    rig.run_ok();
-    assert_eq!(
-        dir_parquet_display(&rig.out_dir(), column),
-        vec![Some(value.to_string())],
-        "{what}: remedy"
-    );
+/// Builds a table `(id, c <ty>)` holding `rows` as `(id, literal)`.
+type Make = fn(&str, &[(u32, &str)]) -> Fixture;
+
+/// What the refusal's printed remedy does once the override is gone: the source's own type, a printed query, or a printed declaration.
+enum Then<'a> {
+    Keep(&'a [&'a str]),
+    NoQuery(&'a [&'a str]),
+    Query(DataType, &'a [&'a str]),
+    Declared(DataType, &'a [&'a str]),
 }
 
-fn mysql_pair((ty, value, declared, delivered): Pair<'_>) {
+fn rows_of<'a>(values: &'a [&'a str]) -> Vec<(u32, &'a str)> {
+    (1..).zip(values.iter().copied()).collect()
+}
+
+fn mysql_fx(ty: &str, rows: &[(u32, &str)]) -> Fixture {
     use mysql::prelude::Queryable;
     let table = unique_name("opt_my");
     let mut conn = mysql_connect();
-    conn.query_drop(format!("CREATE TABLE {table} (c {ty} NULL)"))
-        .unwrap();
-    let _guard = MysqlTable::adopt(table.clone());
-    conn.query_drop(format!("INSERT INTO {table} (c) VALUES ({value})"))
-        .unwrap();
-    let mut rig = readback_only(Rig::mysql_batch(&table).mode("full"))
-        .export_line(&format!("columns: {{c: {declared}}}"));
-    let what = format!("mysql {ty} -> {declared}");
-    refused_by_type(&rig, &what);
-    the_remedy_delivers(&mut rig, "c", delivered, &what);
+    conn.query_drop(format!(
+        "CREATE TABLE {table} (id INT PRIMARY KEY, c {ty} NULL)"
+    ))
+    .unwrap();
+    let guard = MysqlTable::adopt(table.clone());
+    for (id, v) in rows {
+        conn.query_drop(format!("INSERT INTO {table} (id, c) VALUES ({id}, {v})"))
+            .unwrap();
+    }
+    Fixture {
+        rig: readback_only(Rig::mysql_batch(&table).mode("full")),
+        from: table,
+        column: "c",
+        _guard: Box::new(guard),
+    }
 }
 
-/// A MySQL integer or bit column under a narrower integer, or a `bool`, is refused by type though the value fits; `check` and the run agree.
+fn pg_fx(ty: &str, rows: &[(u32, &str)]) -> Fixture {
+    let table = unique_name("opt_pg");
+    let mut conn = pg_connect();
+    conn.batch_execute(&format!(
+        "CREATE TABLE {table} (id INT PRIMARY KEY, c {ty})"
+    ))
+    .unwrap();
+    let guard = PgTable::adopt(table.clone());
+    for (id, v) in rows {
+        conn.batch_execute(&format!("INSERT INTO {table} (id, c) VALUES ({id}, {v})"))
+            .unwrap();
+    }
+    Fixture {
+        rig: readback_only(Rig::pg_batch(&table).mode("full")),
+        from: table,
+        column: "c",
+        _guard: Box::new(guard),
+    }
+}
+
+fn mssql_fx(ty: &str, rows: &[(u32, &str)]) -> Fixture {
+    let table = unique_name("opt_ms");
+    mssql_exec(&format!(
+        "CREATE TABLE {table} (id INT PRIMARY KEY, c {ty} NULL)"
+    ));
+    let guard = MssqlTable::adopt(table.clone());
+    for (id, v) in rows {
+        mssql_exec(&format!("INSERT INTO {table} (id, c) VALUES ({id}, {v})"));
+    }
+    Fixture {
+        rig: readback_only(Rig::mssql_batch(&table).mode("full")),
+        from: table,
+        column: "c",
+        _guard: Box::new(guard),
+    }
+}
+
+#[cfg(feature = "oracle")]
+fn oracle_fx(ty: &str, rows: &[(u32, &str)]) -> Fixture {
+    let t = OracleTable::create("opt_or", &format!("id NUMBER(10) PRIMARY KEY, c {ty}"));
+    for (id, v) in rows {
+        ora_exec(&format!(
+            "INSERT INTO {} (id, c) VALUES ({id}, {v})",
+            t.name()
+        ));
+    }
+    Fixture {
+        rig: readback_only(Rig::oracle_batch(t.name()).mode("full")),
+        from: t.name().to_string(),
+        column: "C",
+        _guard: Box::new(t),
+    }
+}
+
+/// The text between the first `after` of `said` and the next backtick.
+fn printed<'a>(said: &'a str, after: &str) -> &'a str {
+    let at = said
+        .find(after)
+        .unwrap_or_else(|| panic!("`{after}` printed in: {said}"))
+        + after.len();
+    said[at..].split('`').next().unwrap()
+}
+
+/// The run and both `check` spellings refuse `type -> declared` by the table's code, the refusal prints the remedies, and each remedy delivers `then` right after, with nothing reset.
+fn pair(make: Make, ty: &str, values: &[&str], declared: &str, then: Then<'_>) {
+    let Fixture {
+        rig,
+        from,
+        column,
+        _guard,
+    } = make(ty, &rows_of(values));
+    let mut rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
+    let what = format!("{ty} -> {declared}");
+    let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), WIRE);
+    assert!(
+        said.contains("keep the source's own type (remove the override)"),
+        "{what}: {said}"
+    );
+    rig.set_export_lines(&[]);
+    let (kind, want) = match then {
+        Then::Keep(want) => (None, want),
+        Then::NoQuery(want) => {
+            assert!(
+                said.contains("has no query expression that returns that type"),
+                "{what}: {said}"
+            );
+            (None, want)
+        }
+        Then::Query(kind, want) => {
+            let expr = printed(&said, "`query:` with `");
+            rig = rig.query(&format!("SELECT {expr} FROM {from}"));
+            (Some(kind), want)
+        }
+        Then::Declared(kind, want) => {
+            let decl = printed(&said, "declare `").to_string();
+            rig.set_export_lines(&[&format!("columns: {{{column}: \"{decl}\"}}")]);
+            (Some(kind), want)
+        }
+    };
+    rig.run_ok();
+    if let Some(kind) = kind {
+        assert_eq!(parquet_column_type(&rig.out_dir(), column), kind, "{what}");
+    }
+    let got: Vec<_> = dir_parquet_display(&rig.out_dir(), column)
+        .into_iter()
+        .map(|v| v.map(|s| s.to_lowercase()))
+        .collect();
+    let want: Vec<_> = want.iter().map(|s| Some(s.to_lowercase())).collect();
+    assert_eq!(got, want, "{what}: remedy");
+}
+
+/// A MySQL integer or bit column under a narrower integer, a flag or a float is refused by type though the value fits, and the remedy delivers; `check` and the run agree.
 #[test]
 #[ignore = "live: mysql"]
 fn an_integer_pair_that_could_lose_a_value_is_refused_by_type_mysql() {
     require_alive(LiveService::Mysql);
-    for pair in [
-        ("BIGINT UNSIGNED", "1", "bool", "1"),
+    let u64max = "18446744073709551615";
+    let dec19 = DataType::Decimal128(19, 0);
+    for (ty, value, declared, then) in [
+        ("BIGINT UNSIGNED", "1", "bool", Then::NoQuery(&["1"])),
+        ("BIGINT UNSIGNED", u64max, "bool", Then::NoQuery(&[u64max])),
+        ("BIGINT UNSIGNED", "1", "int64", Then::Keep(&["1"])),
+        ("BIGINT UNSIGNED", "1", "int32", Then::Keep(&["1"])),
+        ("BIT(64)", "b'101'", "bool", Then::Keep(&["5"])),
+        ("BIT(64)", "b'101'", "int64", Then::Keep(&["5"])),
+        ("BIT(64)", "b'101'", "int32", Then::Keep(&["5"])),
+        ("BIT(64)", "b'101'", "int16", Then::Keep(&["5"])),
+        ("INT", "1", "bool", Then::NoQuery(&["1"])),
+        ("BIGINT", "1", "bool", Then::NoQuery(&["1"])),
+        ("BIGINT", "1", "int32", Then::NoQuery(&["1"])),
+        ("INT", "1", "int16", Then::Keep(&["1"])),
+        (
+            "BIGINT",
+            "9007199254740993",
+            "float8",
+            Then::Declared(dec19.clone(), &["9007199254740993"]),
+        ),
+        (
+            "BIGINT",
+            "1",
+            "float4",
+            Then::Declared(dec19.clone(), &["1"]),
+        ),
+        (
+            "INT",
+            "16777217",
+            "float4",
+            Then::Declared(DataType::Decimal128(10, 0), &["16777217"]),
+        ),
         (
             "BIGINT UNSIGNED",
-            "18446744073709551615",
-            "bool",
-            "18446744073709551615",
+            u64max,
+            "float8",
+            Then::Declared(DataType::Decimal128(20, 0), &[u64max]),
         ),
-        ("BIGINT UNSIGNED", "1", "int64", "1"),
-        ("BIGINT UNSIGNED", "1", "int32", "1"),
-        ("BIT(64)", "b'101'", "bool", "5"),
-        ("BIT(64)", "b'101'", "int64", "5"),
-        ("BIT(64)", "b'101'", "int32", "5"),
-        ("BIT(64)", "b'101'", "int16", "5"),
-        ("INT", "1", "bool", "1"),
-        ("BIGINT", "1", "bool", "1"),
-        ("BIGINT", "1", "int32", "1"),
-        ("INT", "1", "int16", "1"),
+        (
+            "BIGINT",
+            "-9223372036854775808",
+            "decimal(18,0)",
+            Then::Declared(dec19, &["-9223372036854775808"]),
+        ),
+        ("DECIMAL(10,0)", "1", "int32", Then::Keep(&["1"])),
         (
             "TIMESTAMP NULL",
             "'2024-01-02 03:04:05'",
             "date",
-            "2024-01-02T03:04:05Z",
+            Then::Query(DataType::Date32, &["2024-01-02"]),
         ),
     ] {
-        mysql_pair(pair);
+        pair(mysql_fx, ty, &[value], declared, then);
     }
 }
 
-/// A MySQL integer pair every value of the source fits is still delivered, equal to the source.
+/// A MySQL pair every value of the source fits is still delivered, equal to the source, whatever the width of the type it is read as.
 #[test]
 #[ignore = "live: mysql"]
 fn an_integer_pair_that_holds_every_value_is_delivered_equal_mysql() {
     require_alive(LiveService::Mysql);
-    use mysql::prelude::Queryable;
     for (ty, value, declared, want) in [
         ("BIGINT", "-7", "int64", "-7"),
         ("INT", "7", "int64", "7"),
         ("SMALLINT", "7", "int32", "7"),
+        ("SMALLINT", "7", "float4", "7.0"),
+        ("INT", "2147483647", "float8", "2147483647.0"),
+        ("DECIMAL(9,0)", "999999999", "int32", "999999999"),
+        (
+            "DECIMAL(18,0)",
+            "999999999999999999",
+            "int64",
+            "999999999999999999",
+        ),
         (
             "BIGINT UNSIGNED",
             "18446744073709551615",
@@ -98,120 +251,203 @@ fn an_integer_pair_that_holds_every_value_is_delivered_equal_mysql() {
         ("BIT(16)", "b'101'", "int64", "5"),
         ("BIT(64)", "b'101'", "binary", "0000000000000005"),
     ] {
-        let table = unique_name("opt_myn");
-        let mut conn = mysql_connect();
-        conn.query_drop(format!("CREATE TABLE {table} (c {ty} NULL)"))
-            .unwrap();
-        let _guard = MysqlTable::adopt(table.clone());
-        conn.query_drop(format!("INSERT INTO {table} (c) VALUES ({value})"))
-            .unwrap();
-        let rig = readback_only(Rig::mysql_batch(&table).mode("full"))
-            .export_line(&format!("columns: {{c: \"{declared}\"}}"));
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = mysql_fx(ty, &[(1, value)]);
+        let rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
         rig.run_ok();
-        let got = dir_parquet_display(&rig.out_dir(), "c");
-        assert_eq!(got.len(), 1, "{ty} -> {declared}");
+        let got = dir_parquet_display(&rig.out_dir(), column);
         assert_eq!(
-            got[0].as_deref().map(str::to_lowercase),
-            Some(want.to_string()),
+            got.iter()
+                .map(|v| v.as_deref().map(str::to_lowercase))
+                .collect::<Vec<_>>(),
+            vec![Some(want.to_string())],
             "{ty} -> {declared}"
         );
     }
 }
 
-fn query_pair(make: fn(&str) -> Rig, sql: &str, column: &str, declared: &str, delivered: &str) {
-    let name = unique_name("opt_q");
-    let mut rig = readback_only(make(&name).query(sql).mode("full"))
-        .export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
-    let what = format!("{sql} -> {declared}");
-    refused_by_type(&rig, &what);
-    the_remedy_delivers(&mut rig, column, delivered, &what);
-}
-
-/// A PostgreSQL integer under a narrower integer is refused by type though the value fits.
+/// A PostgreSQL integer or date-time under a flag, a narrower integer, a narrow decimal or a date is refused by type; each printed remedy delivers.
 #[test]
 #[ignore = "live: postgres"]
 fn an_integer_pair_that_could_lose_a_value_is_refused_by_type_postgres() {
     require_alive(LiveService::Postgres);
-    for (sql, declared) in [
-        ("SELECT CAST(1 AS BIGINT) AS c", "int32"),
-        ("SELECT CAST(1 AS BIGINT) AS c", "int16"),
-        ("SELECT CAST(1 AS INTEGER) AS c", "int16"),
-        ("SELECT TIMESTAMP '2024-01-02 03:04:05' AS c", "date"),
+    for (ty, value, declared, then) in [
+        (
+            "INT",
+            "1",
+            "bool",
+            Then::Query(DataType::Boolean, &["true"]),
+        ),
+        ("BIGINT", "1", "int32", Then::Query(DataType::Int32, &["1"])),
+        ("BIGINT", "1", "int16", Then::Query(DataType::Int16, &["1"])),
+        ("INT", "1", "int16", Then::Query(DataType::Int16, &["1"])),
+        (
+            "BIGINT",
+            "9007199254740993",
+            "decimal(18,0)",
+            Then::Declared(DataType::Decimal128(19, 0), &["9007199254740993"]),
+        ),
+        (
+            "TIMESTAMP",
+            "'2024-01-02 03:04:05'",
+            "date",
+            Then::Query(DataType::Date32, &["2024-01-02"]),
+        ),
+        ("NUMERIC(10,0)", "1", "int16", Then::Keep(&["1"])),
     ] {
-        let delivered = if declared == "date" {
-            "2024-01-02T03:04:05"
-        } else {
-            "1"
-        };
-        query_pair(Rig::pg_batch, sql, "c", declared, delivered);
+        pair(pg_fx, ty, &[value], declared, then);
     }
 }
 
-/// A SQL Server integer or date-time under a narrower type is refused by type; `check` and the run agree.
+/// A SQL Server integer or date-time under a flag, a narrower type or a nanosecond timestamp is refused by type; each printed remedy delivers.
 #[test]
 #[ignore = "live: mssql"]
 fn an_integer_pair_that_could_lose_a_value_is_refused_by_type_mssql() {
     require_alive(LiveService::Mssql);
-    for (sql, declared, delivered) in [
-        ("SELECT CAST(1 AS BIGINT) AS c", "int32", "1"),
-        ("SELECT CAST(1 AS INT) AS c", "int16", "1"),
-        ("SELECT CAST(1 AS BIGINT) AS c", "bool", "1"),
+    for (ty, value, declared, then) in [
         (
-            "SELECT CAST('2024-01-02T00:00:00' AS DATETIME2(3)) AS c",
+            "INT",
+            "1",
+            "bool",
+            Then::Query(DataType::Boolean, &["true"]),
+        ),
+        ("BIGINT", "1", "int32", Then::Query(DataType::Int32, &["1"])),
+        ("INT", "1", "int16", Then::Query(DataType::Int16, &["1"])),
+        (
+            "BIGINT",
+            "9007199254740993",
+            "decimal(18,0)",
+            Then::Declared(DataType::Decimal128(19, 0), &["9007199254740993"]),
+        ),
+        (
+            "DATETIME2(3)",
+            "'2024-01-02T03:04:05'",
             "date",
-            "2024-01-02T00:00:00",
+            Then::Query(DataType::Date32, &["2024-01-02"]),
         ),
     ] {
-        query_pair(Rig::mssql_batch, sql, "c", declared, delivered);
+        pair(mssql_fx, ty, &[value], declared, then);
     }
 }
 
-/// An Oracle DATE or TIMESTAMP under `date` is refused by type, a midnight value included.
+/// An Oracle DATE or TIMESTAMP under `date` is refused by type, a midnight value included; Oracle has no date-only column to derive, so the remedy keeps the timestamp.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
 fn a_timestamp_under_a_date_override_is_refused_by_type_oracle() {
     require_alive(LiveService::Oracle);
-    for sql in [
-        "SELECT TIMESTAMP '2024-01-02 00:00:00' AS c FROM dual",
-        "SELECT TIMESTAMP '2024-01-02 10:30:00' AS c FROM dual",
-        "SELECT DATE '2024-01-02' AS c FROM dual",
+    for (ty, value, delivered) in [
+        (
+            "TIMESTAMP(6)",
+            "TIMESTAMP '2024-01-02 00:00:00'",
+            "2024-01-02T00:00:00",
+        ),
+        (
+            "TIMESTAMP(6)",
+            "TIMESTAMP '2024-01-02 10:30:00'",
+            "2024-01-02T10:30:00",
+        ),
+        ("DATE", "DATE '2024-01-02'", "2024-01-02T00:00:00"),
     ] {
-        let delivered = match sql {
-            s if s.contains("10:30") => "2024-01-02T10:30:00.000000000",
-            s if s.starts_with("SELECT DATE") => "2024-01-02T00:00:00",
-            _ => "2024-01-02T00:00:00.000000000",
-        };
-        query_pair(Rig::oracle_batch, sql, "C", "date", delivered);
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = oracle_fx(ty, &[(1, value)]);
+        let mut rig = rig.export_line(&format!("columns: {{{column}: \"date\"}}"));
+        let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), WIRE);
+        assert!(said.contains("Oracle has no query expression"), "{said}");
+        rig.set_export_lines(&[]);
+        rig.run_ok();
+        let got = dir_parquet_display(&rig.out_dir(), column);
+        assert!(
+            got[0].as_deref().is_some_and(|v| v.starts_with(delivered)),
+            "{ty}: {got:?}"
+        );
     }
 }
 
-/// The verdict of `check` is the run's however often it is asked: twenty checks over rows whose order the engine chooses give one answer.
+/// An Oracle NUMBER under a flag, a narrower integer, a float or a nanosecond timestamp is refused by type, a NUMBER whose digits fit is not; the printed query or declaration delivers.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
-fn twenty_checks_over_an_oracle_table_give_the_runs_one_verdict() {
+fn a_number_pair_that_could_lose_a_value_is_refused_by_type_oracle() {
     require_alive(LiveService::Oracle);
-    let name = unique_name("opt_or20");
-    let rig = readback_only(
-        Rig::oracle_batch(&name)
-            .query(
-                "SELECT TIMESTAMP '2024-01-02 00:00:00' + NUMTODSINTERVAL(LEVEL - 1, 'HOUR') AS c \
-                 FROM dual CONNECT BY LEVEL <= 3",
-            )
-            .mode("full"),
-    )
-    .export_line("columns: {C: \"date\"}");
-    let said = |text: String| {
-        text.lines()
-            .filter(|l| l.contains("column `C`"))
-            .map(|l| l.split_once("] ").map_or(l, |(_, rest)| rest).to_string())
-            .collect::<Vec<_>>()
-    };
-    let want = said(check_and_run_refuse_alike_of(&rig, &name, WIRE));
-    assert!(!want.is_empty());
-    for _ in 0..20 {
-        assert_eq!(said(check_and_run_refuse_alike_of(&rig, &name, WIRE)), want);
+    for (ty, value, declared, then) in [
+        (
+            "NUMBER(18,0)",
+            "5",
+            "int32",
+            Then::Query(DataType::Int32, &["5"]),
+        ),
+        ("NUMBER(5,0)", "5", "int16", Then::NoQuery(&["5"])),
+        (
+            "NUMBER(1,0)",
+            "1",
+            "bool",
+            Then::Query(DataType::Boolean, &["true"]),
+        ),
+        (
+            "NUMBER(18,0)",
+            "9007199254740993",
+            "float8",
+            Then::Declared(DataType::Decimal128(18, 0), &["9007199254740993"]),
+        ),
+        (
+            "NUMBER(19,0)",
+            "123456789012345678",
+            "int64",
+            Then::Query(DataType::Int64, &["123456789012345678"]),
+        ),
+    ] {
+        pair(oracle_fx, ty, &[value], declared, then);
+    }
+}
+
+/// An Oracle NUMBER(p,0) whose p digits fit the declared integer or float is delivered, as the type says, whatever width rivet reads it as.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn a_number_whose_digits_fit_the_declared_type_is_delivered_oracle() {
+    require_alive(LiveService::Oracle);
+    for (ty, value, declared, kind, want) in [
+        ("NUMBER(4,0)", "9999", "int16", DataType::Int16, "9999"),
+        ("NUMBER(1,0)", "-9", "int16", DataType::Int16, "-9"),
+        (
+            "NUMBER(9,0)",
+            "999999999",
+            "int32",
+            DataType::Int32,
+            "999999999",
+        ),
+        (
+            "NUMBER(7,0)",
+            "9999999",
+            "float8",
+            DataType::Float64,
+            "9999999",
+        ),
+    ] {
+        let Fixture {
+            rig,
+            column,
+            _guard,
+            ..
+        } = oracle_fx(ty, &[(1, value)]);
+        let rig = rig.export_line(&format!("columns: {{{column}: \"{declared}\"}}"));
+        rig.run_ok();
+        assert_eq!(parquet_column_type(&rig.out_dir(), column), kind, "{ty}");
+        let got = dir_parquet_display(&rig.out_dir(), column);
+        assert_eq!(
+            got[0].as_deref().map(|v| v.trim_end_matches(".0")),
+            Some(want),
+            "{ty} -> {declared}"
+        );
     }
 }
 
@@ -225,7 +461,7 @@ fn verdict_of(out: &std::process::Output) -> (Option<i32>, String) {
     (out.status.code(), code.to_string())
 }
 
-/// A pair that still reads a value is probed on the first row in order of the overridden column, so twenty checks give the verdict of the run, whichever row the engine would have returned first.
+/// A pair that still reads a value is probed on the first row in order, so twenty checks give the verdict of the run, whichever row the engine would have returned first.
 fn twenty_checks_give_the_runs_verdict(rig: &Rig, name: &str) {
     let run = verdict_of(&rig.run_args(&["--export", name]));
     assert_ne!(
@@ -236,6 +472,70 @@ fn twenty_checks_give_the_runs_verdict(rig: &Rig, name: &str) {
     for _ in 0..20 {
         assert_eq!(verdict_of(&rig.cli(&["check", "--export", name])), run);
     }
+}
+
+/// A RAW column of a table keyed by `id`, whose first row in key order is no 16-byte uuid though a good one was inserted before it, is refused by `check` as by the run, every time.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn the_probe_of_a_table_is_ordered_by_its_key_oracle() {
+    require_alive(LiveService::Oracle);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = oracle_fx(
+        "RAW(16)",
+        &[
+            (2, "HEXTORAW('22222222222222222222222222222222')"),
+            (1, "HEXTORAW('00')"),
+            (3, "HEXTORAW('33333333333333333333333333333333')"),
+        ],
+    );
+    let rig = rig.export_line(&format!("columns: {{{column}: uuid}}"));
+    twenty_checks_give_the_runs_verdict(&rig, rig.export_name());
+}
+
+/// A microsecond timestamp under `timestamp_ns` is still read per value: the row first in key order is probed, so twenty checks give the verdict of the run on a table whose bad row is inserted after a good one.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn a_microsecond_timestamp_under_a_nanosecond_one_is_probed_in_key_order_oracle() {
+    require_alive(LiveService::Oracle);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = oracle_fx(
+        "TIMESTAMP(6)",
+        &[
+            (2, "TIMESTAMP '2020-01-01 00:00:00'"),
+            (1, "TIMESTAMP '1500-01-01 00:00:00'"),
+        ],
+    );
+    let rig = rig.export_line(&format!("columns: {{{column}: timestamp_ns}}"));
+    twenty_checks_give_the_runs_verdict(&rig, rig.export_name());
+}
+
+/// A text column whose first value in order is no uuid is refused by `check` as by the run, every time, on a query with no key to order by.
+#[test]
+#[ignore = "live: mssql"]
+fn the_probe_of_a_query_is_ordered_by_its_columns_mssql() {
+    require_alive(LiveService::Mssql);
+    let name = unique_name("opt_prb_ms");
+    let rig = readback_only(
+        Rig::mssql_batch(&name)
+            .query(
+                "SELECT CAST('11111111-1111-1111-1111-111111111111' AS NVARCHAR(40)) AS c \
+                 UNION ALL SELECT '0 not a uuid' \
+                 UNION ALL SELECT '22222222-2222-2222-2222-222222222222'",
+            )
+            .mode("full"),
+    )
+    .export_line("columns: {c: uuid}");
+    twenty_checks_give_the_runs_verdict(&rig, &name);
 }
 
 /// A text column whose first value in order is no integer is refused by `check` as by the run, every time.
@@ -273,6 +573,15 @@ fn the_ordered_probe_gives_one_verdict_for_a_raw_under_a_uuid_oracle() {
     )
     .export_line("columns: {C: uuid}");
     twenty_checks_give_the_runs_verdict(&rig, &name);
+}
+
+/// The run and both `check` spellings refuse `rig` by the table's code, and the refusal names the remedy that keeps the type.
+fn refused_by_type(rig: &Rig, what: &str) {
+    let said = check_and_run_refuse_alike_of(rig, rig.export_name(), WIRE);
+    assert!(
+        said.contains("keep the source's own type (remove the override)"),
+        "{what}: {said}"
+    );
 }
 
 /// A CDC export refuses the pair on the baseline leg and on a stream-only export alike: the run and both `check` spellings, with the remedy.

@@ -80,12 +80,12 @@ fn table() -> Vec<Case> {
         case(
             "int8 (bigint)",
             of(ColumnType::Int8, None),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
+            "int64 | Int64 | native | exact | reads int64,string",
         ),
         case(
             "intn",
             of(ColumnType::Intn, None),
-            "int64 | Int64 | native | exact | reads int64,decimal(18,2),string",
+            "int64 | Int64 | native | exact | reads int64,string",
         ),
         case(
             "float4 (real)",
@@ -105,12 +105,12 @@ fn table() -> Vec<Case> {
         case(
             "money",
             of(ColumnType::Money, None),
-            "decimal(19,4) | Decimal128(19, 4) | native | exact | reads float64,decimal(18,2),string",
+            "decimal(19,4) | Decimal128(19, 4) | native | exact | reads float64,string",
         ),
         case(
             "money4 (smallmoney)",
             of(ColumnType::Money4, None),
-            "decimal(10,4) | Decimal128(10, 4) | native | exact | reads float64,decimal(18,2),string",
+            "decimal(10,4) | Decimal128(10, 4) | native | exact | reads float64,string",
         ),
         case(
             "guid (uniqueidentifier)",

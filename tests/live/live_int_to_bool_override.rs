@@ -270,14 +270,14 @@ fn the_refusal_remedy_delivers_the_number_in_cdc(
     );
 }
 
-/// The remedy the PostgreSQL stream refusal names works: the same column declared `int64` delivers the number.
+/// A PostgreSQL integer column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_postgres() {
     the_refusal_remedy_delivers_the_number_in_cdc(pg_flag_scenario);
 }
 
-/// The remedy the SQL Server stream refusal names works: the same column declared `int64` delivers the number.
+/// A SQL Server integer column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[test]
 #[ignore = "live: requires docker compose mssql (CDC)"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_mssql() {
@@ -285,7 +285,7 @@ fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_m
     the_refusal_remedy_delivers_the_number_in_cdc(mssql_flag_scenario);
 }
 
-/// The remedy the Oracle stream refusal names works: the same column declared `int64` delivers the number.
+/// A Oracle integer column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle (LogMiner)"]

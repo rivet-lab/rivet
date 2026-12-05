@@ -236,14 +236,10 @@ fn check_still_accepts_overrides_the_run_accepts_postgres() {
     );
 }
 
-/// The run and both `check` spellings refuse a `decimal(20,0)` override over a value with cents, exit 5.
+/// The run and both `check` spellings refuse a `decimal(20,0)` override over a column with cents by its two types, exit 1.
 fn lossy_scale_override_is_refused_like_the_run(rig: Rig, name: &str) {
-    let said = check_and_run_refuse_alike_by(
-        rig,
-        name,
-        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
-    );
-    assert!(said.contains("1.5"), "{said}");
+    let said = check_and_run_refuse_alike_by(rig, name, Refused::by_code(CODE, 1));
+    assert!(said.contains("never by the rows"), "{said}");
 }
 
 #[test]

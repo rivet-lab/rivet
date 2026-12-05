@@ -122,14 +122,21 @@ pub(crate) fn refuse_override_wire_mismatch(
             )?;
             continue;
         }
+        let whole = whole_relation(table.as_deref().or(export.table.as_deref()), &query);
         source::refuse_override_wire_mismatch(
             src.as_mut(),
             config.source.source_type,
             &query,
             &overrides,
+            whole,
         )?;
     }
     Ok(())
+}
+
+/// The relation `query` reads whole, as `SELECT * FROM <relation>`: the table whose key orders the one-row probe.
+fn whole_relation<'a>(table: Option<&'a str>, query: &str) -> Option<&'a str> {
+    table.filter(|t| query == format!("SELECT * FROM {t}"))
 }
 
 /// Whether the export's types are the CDC change-event builder's, not the batch reader's.
@@ -905,6 +912,21 @@ fn rivet_type_label(t: &crate::types::RivetType) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Only a query that reads the named table whole names it, so a filtered or joined query is ordered by its columns.
+    #[test]
+    fn a_relation_is_whole_only_when_the_query_selects_all_of_it() {
+        use super::whole_relation;
+        assert_eq!(
+            whole_relation(Some("public.t"), "SELECT * FROM public.t"),
+            Some("public.t")
+        );
+        assert_eq!(
+            whole_relation(Some("t"), "SELECT * FROM t WHERE id > 1"),
+            None
+        );
+        assert_eq!(whole_relation(Some("t"), "SELECT id FROM t"), None);
+        assert_eq!(whole_relation(None, "SELECT * FROM t"), None);
+    }
 
     /// A batch column with no Arrow type is refused under every policy, with its reason; the rest is untouched.
     #[test]

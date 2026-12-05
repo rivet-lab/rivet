@@ -77,7 +77,7 @@ scenarios:
     mysql:    { test: an_override_refusal_by_value_carries_the_value_code_as_batch_does }
     mssql:    { test: an_override_refusal_by_value_carries_the_value_code_as_batch_does }
     mongo:    { na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream" }
-    oracle:   { test: an_override_refusal_by_value_carries_the_value_code_as_batch_does }
+    oracle:   { test: oracle_cdc_a_uuid_override_on_a_raw_refuses_a_short_value_by_code_and_never_checkpoints }
 
   - id: override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline
     what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"

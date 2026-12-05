@@ -110,6 +110,42 @@ fn oracle_cdc_an_int_override_on_a_wider_number_is_refused_by_type_not_by_value(
     );
 }
 
+/// A `uuid` override on a RAW column refuses a stream row holding fewer than 16 bytes by the value code, naming the column, and never checkpoints it.
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_a_uuid_override_on_a_raw_refuses_a_short_value_by_code_and_never_checkpoints() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_craw", "id NUMBER(18) PRIMARY KEY, r RAW(16)");
+    let ckpt = d.path().join("cdc.ckpt");
+    let over = r#"columns: { R: uuid }"#;
+    rig(&t, &ckpt, &d.path().join("anchor"))
+        .export_line(over)
+        .run_ok();
+    let anchored = std::fs::read(&ckpt).unwrap();
+    ora_exec(&format!(
+        "INSERT INTO {} VALUES (1, HEXTORAW('00'))",
+        t.name()
+    ));
+    let out = rig(&t, &ckpt, &d.path().join("out"))
+        .export_line(over)
+        .run_args(&[]);
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+    );
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        err.contains("column 'R'"),
+        "CDC must refuse naming the column: {err}"
+    );
+    assert_eq!(
+        std::fs::read(&ckpt).unwrap(),
+        anchored,
+        "a refused flush must not advance the checkpoint past the row"
+    );
+}
+
 /// A `date` override on a DATE column is refused by type on the CDC run whatever it holds; the remedy delivers the time of day.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]

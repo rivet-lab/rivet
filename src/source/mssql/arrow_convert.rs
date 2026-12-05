@@ -2521,7 +2521,7 @@ mod error_code_tests {
             ),
             "{err}"
         );
-        for ok in [declared("decimal(38,2)"), ColumnOverrides::new()] {
+        for ok in [declared("decimal(38,0)"), ColumnOverrides::new()] {
             let (schema, _) = mssql_columns_to_schema(rows[0].columns(), &ok, &rows, None).unwrap();
             assert_eq!(schema.fields().len(), 1);
         }

@@ -346,15 +346,15 @@ fn an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn an_int2_override_on_an_int8_value_that_does_not_fit_is_refused_by_name() {
+fn an_int2_override_on_an_int8_column_is_refused_by_type_whatever_it_holds() {
     require_alive(LiveService::Postgres);
     let table = seed_pg_override_table("v int8", "(1, 7), (2, 40000)");
     let (code, said) = run_pg_override(&table, "  v: int2");
     assert_ne!(code, Some(101), "rivet panicked:\n{said}");
     assert_ne!(code, Some(0), "an overflowing narrowing must fail:\n{said}");
     assert!(
-        said.contains("holds 40000, which does not fit the int2"),
-        "the refusal must name the value and the declared width:\n{said}"
+        said.contains("declares it int16") && said.contains("never by the rows"),
+        "the refusal must name the declared width and decide by the types:\n{said}"
     );
 }
 
