@@ -133,10 +133,10 @@ impl Drop for GcsPrefixCleanup {
 
 /// A partitioned `--reconcile` export to signed real GCS stores `created_at=<day>` names, read back by a GCS list.
 #[test]
-#[ignore = "live: requires docker compose postgres + a Google credential (gcloud) and RIVET_TEST_GCS_BUCKET"]
+#[ignore = "live: requires docker compose postgres + the warehouse env (BIGQUERY_TEST_PROJECT, RIVET_TEST_GCS_BUCKET) and a Google credential"]
 fn partition_to_gcs_live_with_reconcile() {
     require_alive(LiveService::Postgres);
-    let Some(bucket) = staging_bucket_or_skip("part_gcs_live") else {
+    let Some((_project, bucket)) = warehouse_or_skip("part_gcs_live") else {
         return;
     };
     let (table, _guard) = seed_partition_source();
