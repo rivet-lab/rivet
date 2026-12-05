@@ -617,7 +617,9 @@ fn check_last_delivery_before_a_plain_run(
     if stored.last_cursor_value.is_none() {
         return Ok(());
     }
-    let Some(last) = last_delivery_verdict(config, &plan.destination, export, state)? else {
+    let cursor = stored.last_cursor_value.as_deref();
+    let Some(last) = last_delivery_verdict(config, &plan.destination, export, state, cursor)?
+    else {
         return Ok(());
     };
     let gate = Gate {
@@ -1992,6 +1994,13 @@ pub(crate) mod tests {
             None,
             "a snapshot is not read"
         );
+        state.update_legacy("orders", "2026-01-01").unwrap();
+        assert_eq!(
+            plain_code(&plan, &cursor, &state),
+            None,
+            "a run whose high is past the stored cursor held it: its rows are read again"
+        );
+        state.update_legacy("orders", "5").unwrap();
 
         state
             .rewind_cursor("orders", &plan.source.state_key(), "finrun", Some("0"))

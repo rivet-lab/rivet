@@ -126,22 +126,48 @@ fn base_evidence(export: &ExportConfig) -> PrefixEvidence {
 /// The verdict of the parts the last run that delivered a part left at the prefix, and what a cursor export does about it.
 pub(crate) struct LastDelivery {
     pub run_id: String,
+    pub cursor_high: Option<String>,
     pub inspection: PrefixInspection,
     pub action: ResumeAction,
     pub read_cause: Option<RetryClass>,
 }
 
-/// Check the parts of `export`'s last delivering run (the state's newest `success` run that logged a part) with one HEAD per part and no listing; `None` when there is no such run or the destination keeps no objects.
+/// How many delivering runs are looked past when each held its cursor.
+const HELD_RUNS_LOOKED_PAST: usize = 8;
+
+/// Check the parts of `export`'s last delivering run (the state's newest `success` run that logged a part and moved the stored `cursor` to its own high) with one HEAD per part and no listing; `None` when there is no such run or the destination keeps no objects. A run whose high is past the stored cursor held it (`--validate` failed), so its rows are read again and the run before it is the one checked.
 pub(crate) fn last_delivery_verdict(
     config: &Config,
     dest_config: &DestinationConfig,
     export: &ExportConfig,
     state: &StateStore,
+    cursor: Option<&str>,
 ) -> Result<Option<LastDelivery>> {
     let uri = super::finalize::destination_uri_for_manifest(dest_config);
-    let Some(run_id) = state.newest_delivering_run(&export.name, &uri)? else {
-        return Ok(None);
-    };
+    let runs = state.delivering_runs(&export.name, &uri)?;
+    for run_id in runs.into_iter().take(HELD_RUNS_LOOKED_PAST) {
+        let Some(last) = delivery_of(config, dest_config, export, state, run_id)? else {
+            return Ok(None);
+        };
+        let held = matches!(
+            (&last.cursor_high, cursor),
+            (Some(high), Some(stored)) if super::single::cursor_is_past(high, stored) == Some(true)
+        );
+        if !held {
+            return Ok(Some(last));
+        }
+    }
+    Ok(None)
+}
+
+/// The verdict of the parts `run_id` delivered; `None` when the destination keeps no objects.
+fn delivery_of(
+    config: &Config,
+    dest_config: &DestinationConfig,
+    export: &ExportConfig,
+    state: &StateStore,
+    run_id: String,
+) -> Result<Option<LastDelivery>> {
     let mut cause = None;
     let mut ev = base_evidence(export);
     ev.state.recorded_success = true;
@@ -162,8 +188,17 @@ pub(crate) fn last_delivery_verdict(
     }
     let inspection = inspect(&ev);
     let action = resume_action(inspection.verdict.kind(), mode_class(config, export), false);
+    let cursor_high = match &ev.manifest {
+        Read::Done(Some(m)) => m
+            .source
+            .extraction
+            .as_ref()
+            .and_then(|x| x.cursor_high.clone()),
+        _ => None,
+    };
     Ok(Some(LastDelivery {
         run_id,
+        cursor_high,
         inspection,
         action,
         read_cause: cause,

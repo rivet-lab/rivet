@@ -106,25 +106,25 @@ impl StateStore {
 
     /// The newest run of `export` that finished `success` at the destination `uri`.
     pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(export, uri, "")
+        Ok(self.success_runs_where(export, uri, "")?.into_iter().next())
     }
 
     /// The newest run of `export` that finished `success` at `uri` and logged at least one part.
     pub fn newest_delivering_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(
+        Ok(self.delivering_runs(export, uri)?.into_iter().next())
+    }
+
+    /// Every run of `export` that finished `success` at `uri` and logged at least one part, newest first.
+    pub fn delivering_runs(&self, export: &str, uri: &str) -> Result<Vec<String>> {
+        self.success_runs_where(
             export,
             uri,
             "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
         )
     }
 
-    /// The newest `success` run of `export` at `uri` that also meets `extra`.
-    fn newest_success_run_where(
-        &self,
-        export: &str,
-        uri: &str,
-        extra: &str,
-    ) -> Result<Option<String>> {
+    /// The `success` runs of `export` at `uri` that also meet `extra`, newest first.
+    fn success_runs_where(&self, export: &str, uri: &str, extra: &str) -> Result<Vec<String>> {
         let recorded = self.query(
             &format!(
                 "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 \
@@ -134,10 +134,13 @@ impl StateStore {
             |r| (r.text(0), r.text(1)),
         )?;
         let want = uri.trim_end_matches('/');
-        Ok(recorded.into_iter().find_map(|(run, p)| {
-            let p = p.trim_end_matches('/');
-            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
-        }))
+        Ok(recorded
+            .into_iter()
+            .filter_map(|(run, p)| {
+                let p = p.trim_end_matches('/');
+                (p == want || crate::config::destination::anchors(p, want)).then_some(run)
+            })
+            .collect())
     }
 
     /// Whether a run of `export` finished `success` at the destination `uri`.

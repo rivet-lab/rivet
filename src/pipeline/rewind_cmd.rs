@@ -46,7 +46,15 @@ pub fn rewind_state(
     let plan = crate::plan::build_plan(&config, &export, dir, false, false, false, params)?;
     let _held =
         super::chunked::claim_export_progress(&state, export_name, &source, "rewind its cursor")?;
-    let Some(last) = last_delivery_verdict(&config, &plan.destination, &export, &state)? else {
+    let stored = state.get(export_name, &source)?.last_cursor_value;
+    let Some(last) = last_delivery_verdict(
+        &config,
+        &plan.destination,
+        &export,
+        &state,
+        stored.as_deref(),
+    )?
+    else {
         println!(
             "Export '{export_name}': no run of it delivered a part to this destination, or the \
              destination keeps no objects; nothing to rewind."
