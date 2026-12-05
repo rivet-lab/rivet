@@ -6013,7 +6013,7 @@ seeds:
     switch: check-plans-a-name-a-refused-plan-shares
     engines:
       postgres:
-        cells: [check_probes_a_declared_export_named_like_a_partition_child_postgres, check_probes_a_declared_export_named_like_a_partition_child_declared_first_postgres, check_probes_a_partitioned_export_named_like_a_partition_child_postgres, check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_postgres]
+        cells: [check_probes_a_declared_export_named_like_a_baseline_leg_postgres, check_probes_a_declared_export_named_like_a_partition_child_postgres, check_probes_a_declared_export_named_like_a_partition_child_declared_first_postgres, check_probes_a_partitioned_export_named_like_a_partition_child_postgres, check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_postgres]
       mysql:
         cells: [check_probes_a_declared_export_named_like_a_partition_child_mysql, check_probes_a_declared_export_named_like_a_partition_child_declared_first_mysql, check_probes_a_partitioned_export_named_like_a_partition_child_mysql, check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mysql]
       mssql:

@@ -1074,6 +1074,7 @@ fn collision_on_mssql(shape: (bool, bool)) {
 }
 
 /// Runs one collision shape on Oracle, the table dropped after.
+#[cfg(feature = "oracle")]
 fn collision_on_oracle(shape: (bool, bool)) {
     check_probes_a_declared_export_named_like_a_partition_child(
         &ORACLE_COLLISION,
@@ -1165,26 +1166,69 @@ fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first
     collision_on_mssql((true, true));
 }
 
+#[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
 fn check_probes_a_declared_export_named_like_a_partition_child_oracle() {
     collision_on_oracle((false, false));
 }
 
+#[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
 fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_oracle() {
     collision_on_oracle((true, false));
 }
 
+#[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_oracle() {
     collision_on_oracle((false, true));
 }
 
+#[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: oracle"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_oracle() {
     collision_on_oracle((true, true));
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn check_probes_a_declared_export_named_like_a_baseline_leg_postgres() {
+    let mut scn = CdcScenario::pg_with(
+        "cdcw_leg_pg",
+        "id BIGINT PRIMARY KEY, v DOUBLE PRECISION",
+        |r, _| {
+            r.cdc_line("initial: snapshot")
+                .export_line("columns:")
+                .export_line("  v: \"float64\"")
+        },
+    );
+    scn.insert(1);
+    scn.settle();
+    let leg = format!("{}__snapshot_{}", scn.rig.export_name(), scn.table);
+    let query = format!("SELECT id, v FROM {}", scn.table);
+    let rig =
+        crate::check_override_wire_cdc::a_refused_baseline_may_leave_its_schema_and_checkpoint(
+            scn.rig
+                .also_export(&leg, &query)
+                .also_export_line("columns:")
+                .also_export_line("  v: \"string\""),
+        );
+    let after = rig.run_after(&["check"], &["--export", &leg], Pairing::SameRefusal);
+    assert_refused(&after.preflight, Refused::by_code(CODE, 1));
+    assert_refused(&after.run, Refused::by_code(CODE, 1));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&after.preflight.stdout),
+        String::from_utf8_lossy(&after.preflight.stderr)
+    );
+    for advisory in ["Rejected:", "note[values-unread]", "Verdicts"] {
+        assert!(
+            !said.contains(advisory),
+            "check refused after printing `{advisory}`:\n{said}"
+        );
+    }
 }
