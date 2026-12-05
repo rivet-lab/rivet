@@ -610,7 +610,13 @@ fn planned_strategies(plans: &[BatchPlan]) -> preflight::PlannedStrategies {
         .collect();
     plans
         .iter()
-        .filter(|(name, _)| !refused.contains(name.as_str()))
+        .filter(|(name, _)| {
+            seeded!(
+                "check-plans-a-name-a-refused-plan-shares",
+                true,
+                !refused.contains(name.as_str())
+            )
+        })
         .filter_map(|(name, plan)| Some((name.clone(), plan.as_ref().ok()?.plan.strategy.clone())))
         .collect()
 }

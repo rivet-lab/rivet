@@ -884,45 +884,105 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
     );
 }
 
-/// A partitioned export `p` with a valid override and a declared export named like its child with a refused one, in the order `child_first` says.
+/// Makes the one-row table of a collision and returns its name with the guard that drops it.
+type CollisionTable = dyn Fn(&Collision) -> (String, Box<dyn std::any::Any>);
+
+/// One engine's shape of the partition-child collision: its rig, the column, a declaration it accepts, one it refuses and how.
+struct Collision {
+    service: LiveService,
+    date_column: &'static str,
+    rig: fn(&str) -> Rig,
+    column_type: &'static str,
+    column: &'static str,
+    value: &'static str,
+    valid: &'static str,
+    refused: &'static str,
+    refusal: Refused<'static>,
+}
+
+const POSTGRES_COLLISION: Collision = Collision {
+    service: LiveService::Postgres,
+    date_column: "d",
+    rig: Rig::pg_batch,
+    column_type: "DOUBLE PRECISION",
+    column: "n",
+    value: "1.5",
+    valid: "float64",
+    refused: "string",
+    refusal: Refused::by_code(CODE, 1),
+};
+
+const MYSQL_COLLISION: Collision = Collision {
+    service: LiveService::Mysql,
+    date_column: "d",
+    rig: Rig::mysql_batch,
+    column_type: "VARCHAR(20)",
+    column: "u",
+    value: "'not-a-uuid'",
+    valid: "string",
+    refused: "uuid",
+    refusal: Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+};
+
+const MSSQL_COLLISION: Collision = Collision {
+    service: LiveService::Mssql,
+    date_column: "d",
+    rig: Rig::mssql_batch,
+    column_type: "FLOAT",
+    column: "n",
+    value: "1.5",
+    valid: "float64",
+    refused: "string",
+    refusal: Refused::by_code(CODE, 1),
+};
+
+const ORACLE_COLLISION: Collision = Collision {
+    service: LiveService::Oracle,
+    date_column: "D",
+    rig: Rig::oracle_batch,
+    column_type: "TIMESTAMP",
+    column: "N",
+    value: "TIMESTAMP '2024-01-01 10:30:00'",
+    valid: "timestamp",
+    refused: "date",
+    refusal: Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+};
+
+/// A partitioned export `name` with a valid override and a declared export named like its child with a refused one, in the order `child_first` says; `nested` makes the declared child partitioned too.
 fn partition_child_collision_rig(
+    c: &Collision,
     table: &str,
     name: &str,
-    child_first: bool,
+    shape: (bool, bool),
     root: &std::path::Path,
 ) -> Rig {
-    let child = format!("{name}__2024-01-01");
-    let partitioned_query = format!("SELECT d, CAST(n AS BIGINT) AS n FROM {table}");
-    let refused_query = format!("SELECT d, n FROM {table}");
-    let (first, second) = if child_first {
-        (child.as_str(), name)
+    let (child_first, nested) = shape;
+    let query = format!("SELECT {}, {} FROM {table}", c.date_column, c.column);
+    let parent = (name.to_string(), c.valid, true);
+    let declared = (format!("{name}__2024-01-01"), c.refused, nested);
+    let [first, second] = if child_first {
+        [declared, parent]
     } else {
-        (name, child.as_str())
+        [parent, declared]
     };
-    let rig = |export: &str| match export == name {
-        true => (partitioned_query.clone(), "n: \"int64\""),
-        false => (refused_query.clone(), "n: \"string\""),
-    };
-    let (first_query, first_override) = rig(first);
-    let (second_query, second_override) = rig(second);
-    let mut out = Rig::pg_batch(first)
-        .query(&first_query)
+    let mut out = (c.rig)(&first.0)
+        .query(&query)
         .mode("full")
         .export_line("columns:")
-        .export_line(&format!("  {first_override}"));
-    if first == name {
+        .export_line(&format!("  {}: \"{}\"", c.column, first.1));
+    if first.2 {
         out = out
-            .export_line("partition_by: d")
+            .export_line(&format!("partition_by: {}", c.date_column))
             .export_line("partition_granularity: day")
             .dest_path(root.join("{partition}"));
     }
     out = out
-        .also_export(second, &second_query)
+        .also_export(&second.0, &query)
         .also_export_line("columns:")
-        .also_export_line(&format!("  {second_override}"));
-    match second == name {
+        .also_export_line(&format!("  {}: \"{}\"", c.column, second.1));
+    match second.2 {
         true => out
-            .also_export_line("partition_by: d")
+            .also_export_line(&format!("partition_by: {}", c.date_column))
             .also_export_line("partition_granularity: day")
             .also_export_dest_suffix("{partition}"),
         false => out,
@@ -930,22 +990,20 @@ fn partition_child_collision_rig(
 }
 
 /// `check` of a config whose declared export is named like a partition child refuses it by the run's code and exit, and says nothing the run would not.
-fn check_probes_a_declared_export_named_like_a_partition_child(child_first: bool) {
-    require_alive(LiveService::Postgres);
-    let name = unique_name("ovw_pchild_pg");
-    let table = unique_name("ovw_pchild_tbl");
-    pg_connect()
-        .batch_execute(&format!(
-            "CREATE TABLE {table} (d DATE, n DOUBLE PRECISION); INSERT INTO {table} VALUES ('2024-01-01', 1.5)"
-        ))
-        .unwrap();
-    let _drop = PgTable::adopt(table.clone());
+fn check_probes_a_declared_export_named_like_a_partition_child(
+    c: &Collision,
+    create: &CollisionTable,
+    shape: (bool, bool),
+) {
+    require_alive(c.service);
+    let name = unique_name("ovw_pchild");
+    let (table, _guard) = create(c);
     let out = tempfile::tempdir().unwrap();
-    let rig = partition_child_collision_rig(&table, &name, child_first, out.path());
+    let rig = partition_child_collision_rig(c, &table, &name, shape, out.path());
     let child = format!("{name}__2024-01-01");
     let after = rig.run_after(&["check"], &["--export", &child], Pairing::SameRefusal);
-    assert_refused(&after.preflight, Refused::by_code(CODE, 1));
-    assert_refused(&after.run, Refused::by_code(CODE, 1));
+    assert_refused(&after.preflight, c.refusal);
+    assert_refused(&after.run, c.refusal);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&after.preflight.stdout),
@@ -959,14 +1017,174 @@ fn check_probes_a_declared_export_named_like_a_partition_child(child_first: bool
     }
 }
 
+/// The statements that make and fill the one-row table `table` of `c`, the date column `d` first.
+fn collision_table_sql(c: &Collision, table: &str, date: &str) -> [String; 2] {
+    [
+        format!(
+            "CREATE TABLE {table} (d DATE, {} {})",
+            c.column, c.column_type
+        ),
+        format!("INSERT INTO {table} VALUES ({date}, {})", c.value),
+    ]
+}
+
+/// Runs one collision shape on Postgres, the table dropped after.
+fn collision_on_postgres(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &POSTGRES_COLLISION,
+        &|c| {
+            let table = unique_name("ovw_pchild_tbl");
+            for sql in collision_table_sql(c, &table, "'2024-01-01'") {
+                pg_connect().batch_execute(&sql).unwrap();
+            }
+            (table.clone(), Box::new(PgTable::adopt(table)))
+        },
+        shape,
+    );
+}
+
+/// Runs one collision shape on MySQL, the table dropped after.
+fn collision_on_mysql(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &MYSQL_COLLISION,
+        &|c| {
+            let table = unique_name("ovw_pchild_tbl");
+            for sql in collision_table_sql(c, &table, "'2024-01-01'") {
+                mysql::prelude::Queryable::query_drop(&mut mysql_connect(), sql).unwrap();
+            }
+            (table.clone(), Box::new(MysqlTable::adopt(table)))
+        },
+        shape,
+    );
+}
+
+/// Runs one collision shape on SQL Server, the table dropped after.
+fn collision_on_mssql(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &MSSQL_COLLISION,
+        &|c| {
+            let table = unique_name("ovw_pchild_tbl");
+            for sql in collision_table_sql(c, &table, "'2024-01-01'") {
+                mssql_exec(&sql);
+            }
+            (table.clone(), Box::new(MssqlTable::adopt(table)))
+        },
+        shape,
+    );
+}
+
+/// Runs one collision shape on Oracle, the table dropped after.
+fn collision_on_oracle(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &ORACLE_COLLISION,
+        &|c| {
+            let table = OracleTable::create(
+                "ovw_pchild_tbl",
+                &format!("D DATE, {} {}", c.column, c.column_type),
+            );
+            ora_exec(&format!(
+                "INSERT INTO {} VALUES (DATE '2024-01-01', {})",
+                table.name(),
+                c.value
+            ));
+            (table.name().to_string(), Box::new(table))
+        },
+        shape,
+    );
+}
+
 #[test]
 #[ignore = "live: postgres"]
 fn check_probes_a_declared_export_named_like_a_partition_child_postgres() {
-    check_probes_a_declared_export_named_like_a_partition_child(false);
+    collision_on_postgres((false, false));
 }
 
 #[test]
 #[ignore = "live: postgres"]
 fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_postgres() {
-    check_probes_a_declared_export_named_like_a_partition_child(true);
+    collision_on_postgres((true, false));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_postgres() {
+    collision_on_postgres((false, true));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_postgres() {
+    collision_on_postgres((true, true));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_mysql() {
+    collision_on_mysql((false, false));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_mysql() {
+    collision_on_mysql((true, false));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_mysql() {
+    collision_on_mysql((false, true));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mysql() {
+    collision_on_mysql((true, true));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_mssql() {
+    collision_on_mssql((false, false));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_mssql() {
+    collision_on_mssql((true, false));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_mssql() {
+    collision_on_mssql((false, true));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mssql() {
+    collision_on_mssql((true, true));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_declared_export_named_like_a_partition_child_oracle() {
+    collision_on_oracle((false, false));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_oracle() {
+    collision_on_oracle((true, false));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_oracle() {
+    collision_on_oracle((false, true));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_oracle() {
+    collision_on_oracle((true, true));
 }

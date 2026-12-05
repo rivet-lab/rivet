@@ -327,7 +327,11 @@ fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bo
         && seeded!(
             "check-reprobes-an-admitted-override",
             false,
-            strategies.contains_key(&export.name)
+            seeded!(
+                "check-plans-a-name-a-refused-plan-shares",
+                strategies.contains_key(&export.name),
+                export.partition_by.is_none() && strategies.contains_key(&export.name)
+            )
         )
 }
 
@@ -2100,6 +2104,9 @@ mod tests {
         assert!(super::admitted_by_plan(&planned, &strategies));
         assert!(!super::admitted_by_plan(&unplanned, &strategies));
         assert!(!super::admitted_by_plan(&stream, &strategies));
+        let mut partitioned = crate::config::sample_export("planned");
+        partitioned.partition_by = Some("d".to_string());
+        assert!(!super::admitted_by_plan(&partitioned, &strategies));
     }
 
     /// `check` describes each export as the planner resolved it, and says when `mode: chunked` runs as one pass.
