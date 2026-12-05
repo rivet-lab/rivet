@@ -744,7 +744,16 @@ pub(crate) fn refuse_override_wire_mismatch(
         return Ok(());
     };
     let key = match table {
-        Some(t) => src.primary_key(t).ok().flatten().unwrap_or_default(),
+        Some(t) => match src.primary_key(t) {
+            Ok(Some(key)) => key,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                log::warn!(
+                    "the override probe could not read the primary key of `{t}` ({e:#}); it orders the probe row by the overridden columns instead"
+                );
+                Vec::new()
+            }
+        },
         None => Vec::new(),
     };
     let Some(order) = probe_order(source_type, &detected, column_overrides, &key) else {

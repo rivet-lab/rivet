@@ -2455,7 +2455,7 @@ mod tests {
         assert!(ora("number(7,0)", &RivetType::Int32, &RivetType::Float64));
         assert!(!ora("number(19,0)", &dec(19, 0), &RivetType::Int64));
         assert!(!ora("number(38,0)", &dec(38, 0), &RivetType::Int64));
-        assert!(!ora("number(5,0)", &RivetType::Int32, &RivetType::Float64) == false);
+        assert!(ora("number(5,0)", &RivetType::Int32, &RivetType::Float64));
         assert_eq!(oracle_number_digits("number(12,0)"), Some(12));
         assert_eq!(oracle_number_digits("number(12,2)"), None);
         assert_eq!(oracle_number_digits("number"), None);
