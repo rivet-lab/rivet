@@ -422,6 +422,23 @@ fn put_success_marker(
     Ok(())
 }
 
+/// Remove the prefix's `_SUCCESS` after a failed `--validate`; `Some(why)` when it could not be removed.
+pub(super) fn withdraw_success_marker(
+    plan: &ResolvedRunPlan,
+    kind: &str,
+    export: &str,
+) -> Option<String> {
+    let removed = crate::destination::create_destination(&plan.destination)
+        .and_then(|dest| dest.remove(crate::manifest::SUCCESS_FILENAME));
+    let e = removed.err()?;
+    let why = format!(
+        "--validate did not pass and the prefix's _SUCCESS could not be removed, so it still \
+         marks the prefix complete; delete it before a consumer reads the prefix: {e:#}"
+    );
+    log::error!("{kind} '{export}': {why}");
+    Some(why)
+}
+
 /// Publish the `_SUCCESS` a passing `--validate` earned; `Some(why)` when the prefix is left without it.
 pub(super) fn publish_success_marker(
     plan: &ResolvedRunPlan,

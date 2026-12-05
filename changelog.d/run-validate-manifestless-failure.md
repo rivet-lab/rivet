@@ -25,3 +25,4 @@
 - **A parallel chunked run that wrote no part no longer records `validated: pass` (behaviour change).** It printed
   `validated: pass` and recorded `validated = 1` with no file to check; like every other runner it now records no
   verdict. `validated = 1` rows already stored are left as they are.
+- **Fix**: a `skip_empty: true` run with nothing new whose `--validate` fails over the prefix (a part lost, `_SUCCESS` without a manifest, an unreadable manifest) now removes the prefix's `_SUCCESS`, as a run that writes rows already did, so a sensor polling the marker no longer reads a prefix that failed verification as complete. A temporary read error on an object store while checking such a run's prefix exits 1 (`RIVET_VALIDATE_UNVERIFIED`) and withdraws the marker the same way.

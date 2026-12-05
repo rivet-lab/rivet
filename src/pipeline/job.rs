@@ -615,8 +615,14 @@ fn validate_then_publish_marker(
         return None;
     }
     finalize_validate_manifest(plan, summary, kind);
+    if validate_run_gate(summary).is_err() {
+        return seeded!(
+            "failed-idle-validate-keeps-the-marker",
+            None,
+            super::finalize::withdraw_success_marker(plan, kind, &summary.export_name)
+        );
+    }
     let body = held?;
-    validate_run_gate(summary).ok()?;
     super::finalize::publish_success_marker(plan, summary, &body, kind)
 }
 
