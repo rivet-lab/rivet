@@ -1634,7 +1634,7 @@ def _self_test() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         cfgp = Path(tmp) / "c.yaml"
         cfgp.write_text("exports:\n- name: s_0\n")
-        refusal = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export 's_0': ... declare under the export's `columns:` "
+        refusal = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export 's_0': an earlier run recorded ... declare under the export's `columns:` "
                    "`created_at: timestamp_tz` (the 100 ns digit is dropped)")
 
         class _Cfg:
