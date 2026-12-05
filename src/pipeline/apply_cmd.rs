@@ -232,6 +232,11 @@ pub fn run_apply_command(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
     let config = admitted_config(&artifact, &state, plan_dir, &plan)?;
+    if let Some(cfg) = &config
+        && let Some(export) = cfg.exports.iter().find(|e| e.name == artifact.export_name)
+    {
+        super::finalize::check_prefix_before_a_run(cfg, &plan, export, &state, (false, false))?;
+    }
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
         &plan,

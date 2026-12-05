@@ -74,6 +74,17 @@ pub fn rewind_state(
                     export.declared_name(),
                 ));
             };
+            let Some(held) = stored.as_deref() else {
+                println!(
+                    "Export '{export_name}' holds no stored cursor on this source: its next plain run reads every row; nothing to rewind."
+                );
+                return Ok(());
+            };
+            if let Some(b) = bound.as_deref()
+                && super::single::cursor_is_past(held, b) != Some(true)
+            {
+                return Err(not_below(export_name, &last.run_id, held, b));
+            }
             let done = state.rewind_cursor(export_name, &source, &last.run_id, bound.as_deref())?;
             let Some(done) = done else {
                 println!(
@@ -126,7 +137,22 @@ fn unrecorded(export: &str, run: &str, declared: &str) -> anyhow::Error {
     ))
 }
 
-/// Journal the rewind and print what changed and how to undo it.
+/// The refusal for a gone range whose low bound is not below the stored cursor: moving there would skip rows, never read them again.
+fn not_below(export: &str, run: &str, held: &str, bound: &str) -> anyhow::Error {
+    anyhow::Error::new(crate::error::CodedError::new(
+        crate::error::codes::STATE_REWIND_RANGE_UNRECORDED,
+        format!(
+            "export '{export}': `state rewind` would move the cursor from `{held}` to `{bound}`, \
+             the low bound of the part run '{run}' lost, and that bound is not below the stored \
+             cursor (or the two cannot be ordered), so moving there could skip rows; nothing was \
+             changed. Run `rivet state reset -c <config> --export {export}` and point the export at \
+             a fresh destination prefix, then `rivet run -c <config> --export {export}`: that \
+             exports every row again."
+        ),
+    ))
+}
+
+/// Print what changed and how to undo it, then journal the rewind.
 fn report(
     state: &StateStore,
     export: &str,
@@ -158,12 +184,12 @@ fn report(
         error_message: None,
         duration_ms: 0,
     });
-    state.store_journal(&journal)?;
     println!(
         "Rewound export '{export}': {message}.\n  The next plain run of the export reads the rows after {} again; parts of run '{run}' that are still at the prefix are delivered a second time.\n  To undo, in the state database: {}",
         shown(&now),
         undo_sql(export, source, run, &was)
     );
+    state.store_journal(&journal)?;
     Ok(())
 }
 
