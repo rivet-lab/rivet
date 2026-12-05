@@ -142,6 +142,7 @@ pub(crate) struct LastDelivery {
     pub inspection: PrefixInspection,
     pub action: ResumeAction,
     pub read_cause: Option<RetryClass>,
+    pub denied: bool,
 }
 
 /// How many delivering runs are looked past when each held its cursor.
@@ -181,6 +182,7 @@ fn delivery_of(
     run_id: String,
 ) -> Result<Option<LastDelivery>> {
     let mut cause = None;
+    let mut denied = false;
     let mut ev = base_evidence(export);
     ev.state.recorded_success = true;
     ev.state.last_run_id = Some(run_id.clone());
@@ -191,10 +193,18 @@ fn delivery_of(
         }
         Ok(dest) => {
             ev.marker = Read::Done(true);
-            ev.manifest = read(read_run_manifest(dest.as_ref(), &run_id), &mut cause);
+            let manifest = read_run_manifest(dest.as_ref(), &run_id);
+            denied |= manifest
+                .as_ref()
+                .is_err_and(crate::error::retry::is_permission_denied);
+            ev.manifest = read(manifest, &mut cause);
             if let Read::Done(Some(m)) = &ev.manifest {
                 ev.part_ranges = page_ranges(state, m);
-                ev.listing = read(head_parts(dest.as_ref(), m), &mut cause);
+                let heads = head_parts(dest.as_ref(), m);
+                denied |= heads
+                    .as_ref()
+                    .is_err_and(crate::error::retry::is_permission_denied);
+                ev.listing = read(heads, &mut cause);
             }
         }
     }
@@ -214,6 +224,7 @@ fn delivery_of(
         inspection,
         action,
         read_cause: cause,
+        denied,
     }))
 }
 

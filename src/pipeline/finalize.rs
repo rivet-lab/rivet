@@ -627,6 +627,16 @@ fn check_last_delivery_before_a_plain_run(
         resume: false,
     };
     match last.action {
+        ResumeAction::Refuse(Refusal::Unreadable) if last.denied => {
+            log::warn!(
+                "export '{}': the parts of its last delivery (run '{}') were not checked: the \
+                 destination role may not read them (HEAD/GET denied). Grant HEAD and GET on the \
+                 prefix to have a run refuse over a gone part.",
+                export.name,
+                last.run_id
+            );
+            Ok(())
+        }
         ResumeAction::Refuse(
             why @ (Refusal::PartsGone | Refusal::DeliveryLost | Refusal::Unreadable),
         ) => Err(refusal_error(
