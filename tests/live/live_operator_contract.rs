@@ -5885,6 +5885,68 @@ fn resume_empty_then_failed_mongo() {
     });
 }
 
+/// A delivery `rivet load` recorded and `cleanup_source` removed (parts, manifests, marker) was consumed on purpose: `run --resume` and `apply --resume` deliver the rows past the cursor instead of refusing it as lost.
+fn resume_after_a_load_cleaned_the_delivery(rig: Rig, grow: impl FnOnce(), new_rows: i64) {
+    let rig = rig
+        .no_oracle("rivet load consumed the first delivery; the destination holds only the delta");
+    rig.run_ok();
+    rig.edit_state(
+        "INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at) \
+         SELECT 'w.d.t', run_id, 'load-1', '2026-12-05T00:00:00Z' FROM run_status \
+         WHERE export_name = '{export}'",
+        1,
+    );
+    for f in std::fs::read_dir(rig.out_dir())
+        .expect("the prefix")
+        .flatten()
+    {
+        std::fs::remove_file(f.path()).expect("the load's cleanup");
+    }
+    grow();
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(
+        resumed.status.success(),
+        "a consumed delivery is not lost: {}",
+        text(&resumed)
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(rig.out_dir().join("manifest.json")).expect("the delta's manifest"),
+    )
+    .expect("a manifest");
+    assert_eq!(
+        manifest["row_count"], new_rows,
+        "the delta is delivered: {manifest}"
+    );
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(
+        applied.status.success(),
+        "apply --resume over a consumed delivery runs: {}",
+        text(&applied)
+    );
+}
+
+fn resume_after_load_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vloaded", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_after_a_load_cleaned_the_delivery(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        5,
+    );
+}
+
+fn resume_after_load_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vloaded", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_after_a_load_cleaned_the_delivery(rig, || m.append_objectid("t", 5), 5);
+}
+
 fn resume_empty_run_sql(engine: SqlEngine, copy_too: bool) {
     let (table, _guard) = range_table(engine, "oc_vempty", ROWS);
     let rig = engine
@@ -6834,4 +6896,35 @@ fn state_rewind_over_a_first_pass_first_page_rereads_it_oracle() {
 #[ignore = "live: requires docker compose mongo"]
 fn state_rewind_over_a_first_pass_first_page_rereads_it_mongo() {
     rewind_first_page_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_postgres() {
+    resume_after_load_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mysql() {
+    resume_after_load_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mssql() {
+    resume_after_load_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_oracle() {
+    resume_after_load_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
+    resume_after_load_mongo();
 }

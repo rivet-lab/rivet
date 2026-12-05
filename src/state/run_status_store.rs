@@ -123,7 +123,7 @@ impl StateStore {
         )
     }
 
-    /// The `success` runs of `export` at `uri` that also meet `extra`, newest first.
+    /// The `success` runs of `export` at `uri` that also meet `extra`, newest first, up to the newest one `rivet load` consumed, since `cleanup_source` may have removed its delivery and every older one's.
     fn success_runs_where(&self, export: &str, uri: &str, extra: &str) -> Result<Vec<String>> {
         let recorded = self.query(
             &format!(
@@ -134,13 +134,29 @@ impl StateStore {
             |r| (r.text(0), r.text(1)),
         )?;
         let want = uri.trim_end_matches('/');
-        Ok(recorded
-            .into_iter()
-            .filter_map(|(run, p)| {
-                let p = p.trim_end_matches('/');
-                (p == want || crate::config::destination::anchors(p, want)).then_some(run)
-            })
-            .collect())
+        let mut runs = Vec::new();
+        for (run, p) in recorded {
+            let p = p.trim_end_matches('/');
+            if !(p == want || crate::config::destination::anchors(p, want)) {
+                continue;
+            }
+            if self.was_loaded(&run)? {
+                break;
+            }
+            runs.push(run);
+        }
+        Ok(runs)
+    }
+
+    /// Whether `rivet load` recorded `run_id` as a source run it loaded.
+    fn was_loaded(&self, run_id: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1 LIMIT 1",
+                &[run_id.into()],
+                |_| (),
+            )?
+            .is_some())
     }
 
     /// Whether a run of `export` finished `success` at the destination `uri`.
