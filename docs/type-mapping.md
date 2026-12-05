@@ -188,8 +188,8 @@ round (on a CDC stream as on batch), a MySQL text cell that is not a whole integ
 `1 ` are not), a microsecond date-time past 1677 to 2262 under a nanosecond timestamp) is refused
 `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, on a
 batch run and on a CDC snapshot or stream alike. A refusal decided by the column's
-type alone (PostgreSQL, SQL Server and Oracle numeric, float or text under an integer
-override; MySQL DECIMAL or DOUBLE under one; an integer past the declared integer width, a flag or a float that cannot hold it, a date-time under `date`, a decimal under a decimal with fewer digits) is `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`
+type alone (PostgreSQL and SQL Server numeric, float or text under an integer
+override; Oracle `BINARY_FLOAT`, `BINARY_DOUBLE` or text under one; MySQL DOUBLE under one; a MySQL `DECIMAL(p,0)` or Oracle `NUMBER(p,0)` with more digits than the declared integer holds, while `DECIMAL(9,0)` under `int32` is delivered and a bare Oracle `NUMBER` is read value by value; an integer past the declared integer width, a flag or a float that cannot hold it, a date-time under `date`, a decimal under a decimal with fewer digits) is `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`
 (exit 1) at plan time on every leg: a batch run, the baseline leg of a CDC export and a stream-only CDC export read the same table, so a `mode: cdc` export refuses the pair before it reads a change. A chunked run refused at a later chunk keeps the
 parts of the chunks it finished and a manifest whose run is marked `failed`; fix the
 value or declare a wider type, and re-run.
