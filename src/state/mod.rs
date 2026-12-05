@@ -20,6 +20,7 @@ mod metrics;
 mod migrations;
 use migrations::{migrate, migrate_pg};
 mod progression;
+mod rewind;
 mod row;
 mod run_aggregate;
 mod run_shape;
@@ -42,6 +43,7 @@ pub use metrics::ExportMetric;
 pub use metrics::MetricRow;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
+pub use rewind::{REWOUND, Rewound};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::RunShape;

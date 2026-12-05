@@ -843,6 +843,38 @@ The reset takes the run lease of the export and of each partition it clears. Whi
 
 While a checkpointed run of that export (`chunk_checkpoint: true`) is alive in another rivet process, the reset is refused with `RIVET_STATE_RUN_IN_PROGRESS` (exit 2, retryable) and removes nothing: wait for the run, or stop its process, and repeat the command. A run that was killed does not hold the reset back.
 
+### `rivet state rewind`
+
+Move a cursor export's stored cursor back to the low bound of the part its last delivering run lost, so that the next plain run reads that range again.
+
+```bash
+rivet state rewind --config <PATH> --export <NAME> [--param KEY=VALUE ...]
+```
+
+A plain `rivet run` (and `rivet apply`) of a cursor export (`incremental`, `keyset_incremental`, MongoDB `full` with `resume: true` and `page_size`) first checks the parts of the **last run that delivered at least one part**: one HEAD per part that run's manifest names, before anything is extracted and so before the cursor can move. A part that is gone or has changed refuses the run with `RIVET_DEST_COMMITTED_PART_GONE` (exit 5), naming the part and its range and printing this command. `rivet run --resume` and `rivet apply --resume` read the same verdict. Parts of earlier runs are not checked: a consumer may have loaded and deleted them. An export with no stored cursor (never run, or after `state reset`) is not checked, and neither are snapshot (`full`, `time_window`) and checkpointed (`chunk_checkpoint: true`) exports on a plain run.
+
+`state rewind` reads the same verdict and, when parts are gone:
+
+- moves the export's stored cursor to the low bound of the gone range: the part's own `lo` (a keyset page, a range chunk), else the run's `lo` when only the run's range is recorded (`incremental`, a MongoDB `resume` run). It updates the one `export_state` row of this export on the source this config names and keeps its identity columns (cursor column, stream, schema, population, destination);
+- marks the run whose parts are gone `rewound` in `run_status`, so that it no longer counts as a delivery and the next plain run does not refuse the same part again. The state keeps its schema: older releases read the row as a run that is neither `success` nor `failed`;
+- prints the export, the source, the old and new cursor, the run it marked and the two SQL statements that undo it, and records the same in the export's journal (`rivet journal --export <NAME>` shows it as `rewound:`).
+
+The next plain run then delivers the rows after the new cursor, which includes the range of the gone part. Parts of the same run that are still at the prefix cover the same range and are delivered a second time: to keep one copy of each row, give the export a fresh destination prefix instead (`rivet state reset`).
+
+- It takes the export's run lease first. While a run of the export is alive it stops with `RIVET_STATE_RUN_IN_PROGRESS` (exit 2) and changes nothing.
+- When the gone part's range is not recorded (a manifest written without cursor bounds), or the delivery is gone altogether, it stops with `RIVET_STATE_REWIND_RANGE_UNRECORDED` (exit 5), changes nothing, and names the alternative: `rivet state reset` and a fresh destination prefix.
+- An export that keeps no cursor, or a `partition_by` export, is refused with `RIVET_CLI_OPTION_UNSUPPORTED` (exit 1). When every part the last delivering run named is at the prefix, or the destination is stdout, it says so and changes nothing.
+- A destination that cannot be read is refused with `RIVET_DEST_PREFIX_UNLISTABLE`.
+- It reads the config as `rivet run` does, so pass the same `--param` values.
+
+What the plain-run check reads, per destination (one HEAD per part the last delivering run's manifest names, plus that manifest; the prefix is never listed, so the cost does not grow with the export's history):
+
+| Destination | Reads added to a plain cursor run |
+|---|---|
+| local | 1 stat + 1 read of `manifest.json`; when `manifest.json` is not that run's, 1 stat + 1 read of `manifest-<run_id>.json`; 1 stat per part |
+| s3 / gcs / azure | the same as 1 HEAD + 1 GET each, and 1 HEAD per part; the first missing object also costs one 1-key LIST of the container (the store cannot tell an absent key from an absent bucket), once per run |
+| stdout | none (nothing is left at rest to check) |
+
 ### `rivet state accept`
 
 Keep the stored progress of an export whose query or source was edited on purpose.

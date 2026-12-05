@@ -131,6 +131,14 @@ scenarios:
     mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
 
+  - id: refusal_state_rewind_range_unrecorded
+    what: "RIVET_STATE_REWIND_RANGE_UNRECORDED: `state rewind` of a cursor export whose gone part has no recorded range changes nothing and names `state reset` with a fresh destination prefix, which delivers; repeating the rewind leaves the refusal"
+    postgres: { test: state_rewind_refuses_an_unrecorded_range_postgres }
+    mysql:    { test: state_rewind_refuses_an_unrecorded_range_mysql }
+    mssql:    { test: state_rewind_refuses_an_unrecorded_range_mssql }
+    mongo:    { test: state_rewind_refuses_an_unrecorded_range_mongo }
+    oracle:   { test: state_rewind_refuses_an_unrecorded_range_oracle }
+
   - id: refusal_state_cursor_stream_mismatch
     what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
     postgres: { test: a_repointed_incremental_export_is_refused_and_walked_out_postgres }

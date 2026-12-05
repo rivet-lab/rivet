@@ -5426,12 +5426,11 @@ fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
         PART_GONE,
         vec![
             Remedy::new(
-                "point the export at a different destination prefix first",
+                "Run `rivet state rewind -c <config> --export",
                 Then::DeliversTheSource,
                 move |r| {
-                    let reset = r.cli(&["state", "reset", "--export", &export]);
-                    assert!(reset.status.success(), "{}", text(&reset));
-                    r.resume_into_fresh_dest();
+                    let rewound = r.cli(&["state", "rewind", "--export", &export]);
+                    assert!(rewound.status.success(), "{}", text(&rewound));
                 },
             )
             .rerun_as(&["run"]),
@@ -5718,21 +5717,7 @@ fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), remov
             "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
         );
     rig.run_ok();
-    match removed {
-        Removed::Nothing => {}
-        Removed::APart => {
-            let part = a_declared_part(&rig.out_dir());
-            std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivered part");
-        }
-        Removed::Everything => {
-            for f in std::fs::read_dir(rig.out_dir())
-                .expect("the prefix")
-                .flatten()
-            {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
-    }
+    let delivered = a_declared_part(&rig.out_dir());
     grow();
     let failed = rig.run_args(&[]);
     assert!(
@@ -5744,6 +5729,21 @@ fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), remov
         rig.out_dir().join("manifest.json").exists(),
         "fixture: the failed run wrote its manifest"
     );
+    match removed {
+        Removed::Nothing => {}
+        Removed::APart => {
+            std::fs::remove_file(rig.out_dir().join(&delivered))
+                .expect("remove the delivered part");
+        }
+        Removed::Everything => {
+            for f in std::fs::read_dir(rig.out_dir())
+                .expect("the prefix")
+                .flatten()
+            {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
     if let Removed::Nothing = removed {
         rig.replace_export_line("  row_count_max:", "  row_count_max: 100000");
         let resumed = rig.run_args(&["--resume"]);
@@ -6188,10 +6188,7 @@ fn plain_run_refuses_the_last_runs_gone_part(mut rig: Rig, grow: impl FnOnce(), 
     }
     assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
     for extra in [&[][..], &["--resume"][..]] {
-        assert_refused(
-            &rig.apply_env(&rig.config_path(), extra, &[]),
-            PART_GONE,
-        );
+        assert_refused(&rig.apply_env(&rig.config_path(), extra, &[]), PART_GONE);
     }
     let rewound = export.clone();
     rig.refuses_twice_and_walks_out(
@@ -6246,7 +6243,7 @@ fn plain_run_gone_part_mongo() {
 }
 
 /// A manifest that records no cursor bounds: the gone part's range is unrecorded, so `state rewind` refuses by code, names `state reset` and a fresh prefix, and changes nothing.
-fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
+fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce(), unlog: impl FnOnce(&Rig)) {
     rig.run_ok();
     grow();
     rig.run_ok();
@@ -6255,12 +6252,13 @@ fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
         let path = entry.expect("an entry").path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         if name.starts_with("manifest") && name.ends_with(".json") {
-            let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap())
-                .expect("a manifest");
+            let mut m: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("a manifest");
             m["source"].as_object_mut().unwrap().remove("extraction");
             std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
         }
     }
+    unlog(&rig);
     let part = a_declared_part(&out);
     std::fs::remove_file(out.join(&part)).expect("remove the last run's part");
     let plain = rig.run_args(&[]);
@@ -6277,7 +6275,11 @@ fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
     let refused = rig.cli(&argv);
     assert_refused(&refused, REWIND_UNRECORDED);
     for want in ["rivet state reset", "destination prefix"] {
-        assert!(text(&refused).contains(want), "names `{want}`: {}", text(&refused));
+        assert!(
+            text(&refused).contains(want),
+            "names `{want}`: {}",
+            text(&refused)
+        );
     }
     assert_eq!(
         rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'"),
@@ -6299,7 +6301,11 @@ fn rewind_refuses_an_unrecorded_range(mut rig: Rig, grow: impl FnOnce()) {
                 },
             )
             .rerun_as(&["run"]),
-            Remedy::wrong("repeats the rewind", Then::Refuses(REWIND_UNRECORDED), |_| {}),
+            Remedy::wrong(
+                "repeats the rewind",
+                Then::Refuses(REWIND_UNRECORDED),
+                |_| {},
+            ),
         ],
     );
 }
@@ -6310,7 +6316,11 @@ fn rewind_unrecorded_sql(engine: SqlEngine) {
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id");
-    rewind_refuses_an_unrecorded_range(rig, || insert_ids(engine, &table, ROWS + 1..=ROWS + 5));
+    rewind_refuses_an_unrecorded_range(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        |_| {},
+    );
 }
 
 fn rewind_unrecorded_mongo() {
@@ -6319,7 +6329,13 @@ fn rewind_unrecorded_mongo() {
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
-    rewind_refuses_an_unrecorded_range(rig, || m.append_objectid("t", 5));
+    let unlog = |r: &Rig| {
+        r.edit_state(
+            "UPDATE file_log SET cursor_high = NULL WHERE export_name = '{export}'",
+            5,
+        );
+    };
+    rewind_refuses_an_unrecorded_range(rig, || m.append_objectid("t", 5), unlog);
 }
 
 /// `state rewind` beside a live run of the export is refused by the run lease (`RIVET_STATE_RUN_IN_PROGRESS`, exit 2), also over a gone part; the run delivers, and the rewind then walks out.
@@ -6341,7 +6357,11 @@ fn rewind_beside_a_live_run(engine: SqlEngine) {
         |r| r.cli(&["state", "rewind", "--export", &export]),
     );
     let (run, rewind) = met.answered_while_alive();
-    assert!(run.status.success(), "the live run delivers: {}", text(&run));
+    assert!(
+        run.status.success(),
+        "the live run delivers: {}",
+        text(&run)
+    );
     assert_refused(&rewind, RUN_IN_PROGRESS);
     assert_eq!(
         rig.state_count("SELECT COUNT(*) FROM run_status WHERE status = 'rewound'"),

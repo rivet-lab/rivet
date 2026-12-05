@@ -713,6 +713,17 @@ pub enum StateAction {
         #[arg(short, long = "param", value_name = "KEY=VALUE")]
         params: Vec<String>,
     },
+    /// Move a cursor export's stored cursor back to the low bound of the part its last delivering run lost, so the next plain run reads that range again
+    Rewind {
+        #[arg(short, long)]
+        config: String,
+        /// Export whose cursor is moved back
+        #[arg(short, long)]
+        export: String,
+        /// Query parameter: key=value (repeatable), as passed to `rivet run`
+        #[arg(short, long = "param", value_name = "KEY=VALUE")]
+        params: Vec<String>,
+    },
     /// Show file manifest (files produced by exports)
     Files {
         #[arg(short, long)]
