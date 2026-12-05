@@ -170,15 +170,11 @@ pub fn run_validate_command(
 
     let verified_wrong = all_results
         .iter()
-        .filter(|r| {
-            verdict_fails_exit(&r.verification) && r.verification.has_verified_wrong_failure()
-        })
+        .filter(|r| r.verification.fails_the_exit() && r.verification.has_verified_wrong_failure())
         .count();
     let could_not_verify_verdicts = all_results
         .iter()
-        .filter(|r| {
-            verdict_fails_exit(&r.verification) && !r.verification.has_verified_wrong_failure()
-        })
+        .filter(|r| r.verification.fails_the_exit() && !r.verification.has_verified_wrong_failure())
         .count();
     if verified_wrong > 0 {
         return Err(crate::error::DataIntegrityError::new(format!(
@@ -344,11 +340,6 @@ fn settle_recorded_deliveries(config_path: &str, results: &mut [ExportVerdict]) 
         }
     }
     Ok(())
-}
-
-/// Exit-code predicate for one export's verdict.
-fn verdict_fails_exit(v: &ManifestVerification) -> bool {
-    !v.passed && v.has_failures()
 }
 
 /// Per-export verdict plus the resolved physical prefix the verifier looked at.
@@ -761,12 +752,12 @@ mod tests {
 
     #[test]
     fn exit_gate_counts_manifest_read_error_as_failure() {
-        assert!(verdict_fails_exit(&read_error_verdict()));
+        assert!(read_error_verdict().fails_the_exit());
     }
 
     #[test]
     fn exit_gate_keeps_legacy_run_at_zero() {
-        assert!(!verdict_fails_exit(&ManifestVerification::legacy()));
+        assert!(!ManifestVerification::legacy().fails_the_exit());
     }
 
     /// The legacy verdict says what the check ESTABLISHED.
@@ -805,7 +796,7 @@ mod tests {
             }],
             ..ManifestVerification::legacy()
         };
-        assert!(!verdict_fails_exit(&v));
+        assert!(!v.fails_the_exit());
     }
 
     #[test]
@@ -819,7 +810,7 @@ mod tests {
             }],
             ..ManifestVerification::legacy()
         };
-        assert!(verdict_fails_exit(&v));
+        assert!(v.fails_the_exit());
     }
 
     #[test]
@@ -834,7 +825,7 @@ mod tests {
             ..ManifestVerification::legacy()
         };
         assert!(
-            verdict_fails_exit(&reclassified),
+            reclassified.fails_the_exit(),
             "a value-checksum mismatch must fail the exit gate (exit 3), not pass silently"
         );
 
@@ -848,7 +839,7 @@ mod tests {
             ..ManifestVerification::legacy()
         };
         assert!(
-            !verdict_fails_exit(&not_reclassified),
+            !not_reclassified.fails_the_exit(),
             "with passed still true the gate wrongly passes — this is exactly bug #104"
         );
     }
@@ -1452,7 +1443,7 @@ mod tests {
         assert!(hard.is_empty(), "{hard:?}");
         for r in &results {
             let v = &r.verification;
-            assert!(verdict_fails_exit(v), "{}: {v:?}", r.name);
+            assert!(v.fails_the_exit(), "{}: {v:?}", r.name);
             assert!(!v.has_verified_wrong_failure(), "{}: {v:?}", r.name);
             assert!(
                 v.failures
@@ -1786,7 +1777,7 @@ mod tests {
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
         settle_recorded_deliveries(cfg.to_str().unwrap(), &mut results).unwrap();
         let v = &results[0].verification;
-        assert!(v.has_failures() && !v.legacy_run && verdict_fails_exit(v));
+        assert!(v.has_failures() && !v.legacy_run && v.fails_the_exit());
     }
 
     /// A bare verdict with no recorded success for its export at its prefix stays the legacy pass.
@@ -1800,7 +1791,7 @@ mod tests {
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
         settle_recorded_deliveries(cfg.to_str().unwrap(), &mut results).unwrap();
         let v = &results[0].verification;
-        assert!(v.is_bare_legacy() && !verdict_fails_exit(v));
+        assert!(v.is_bare_legacy() && !v.fails_the_exit());
     }
 
     /// With no state file the settle step opens nothing, creates nothing and changes no verdict.
