@@ -149,20 +149,15 @@ impl StateStore {
         )
     }
 
-    /// Whether a page of `export` logged by a run other than `run_id` reached `cursor_high`.
-    pub fn another_run_reached(
-        &self,
-        export: &str,
-        run_id: &str,
-        cursor_high: &str,
-    ) -> Result<bool> {
+    /// The high-water key of the last keyset page `export` logged before `run_id`'s first part.
+    pub fn last_page_high_before(&self, export: &str, run_id: &str) -> Result<Option<String>> {
         let rows = self.query(
-            "SELECT 1 FROM file_log WHERE export_name = ?1 AND run_id <> ?2 \
-             AND cursor_high = ?3 LIMIT 1",
-            &[export.into(), run_id.into(), cursor_high.into()],
-            |_| (),
+            "SELECT cursor_high FROM file_log WHERE export_name = ?1 AND cursor_high IS NOT NULL \
+             AND id < (SELECT MIN(id) FROM file_log WHERE run_id = ?2) ORDER BY id DESC LIMIT 1",
+            &[export.into(), run_id.into()],
+            |r| r.text(0),
         )?;
-        Ok(!rows.is_empty())
+        Ok(rows.into_iter().next())
     }
 
     /// v25: the high-water key of the LAST committed keyset page for `run_id`.
@@ -448,5 +443,35 @@ mod tests {
         }
         let files = s.get_files(Some("t"), 3).unwrap();
         assert_eq!(files.len(), 3);
+    }
+
+    /// The high before a run is the last page another run logged earlier, never a page of the run itself.
+    #[test]
+    fn the_high_before_a_run_is_the_last_earlier_page() {
+        let s = StateStore::open_in_memory().expect("in-memory state");
+        for (run, file, hi) in [
+            ("r1", "a", "10"),
+            ("r1", "b", "20"),
+            ("r2", "c", "30"),
+            ("r2", "d", "40"),
+        ] {
+            s.record_file(FilePart {
+                run_id: run,
+                export_name: "orders",
+                file_name: file,
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: Some(hi),
+            })
+            .unwrap();
+        }
+        assert_eq!(s.last_page_high_before("orders", "r1").unwrap(), None);
+        assert_eq!(
+            s.last_page_high_before("orders", "r2").unwrap().as_deref(),
+            Some("20")
+        );
+        assert_eq!(s.last_page_high_before("other", "r2").unwrap(), None);
     }
 }

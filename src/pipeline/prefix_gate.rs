@@ -391,7 +391,7 @@ fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
     Ok(newest.first().is_some_and(|m| m.status == "failed"))
 }
 
-/// The key range of each keyset page the manifest's run logged: from the previous page's high to its own; the first page's low is the run's low only when an earlier run's page reached it, since a first pass records its first row's own key there.
+/// The key range of each keyset page the manifest's run logged: from the previous page's high to its own; the first page's low is the run's low only when it is the high of the last page logged before the run, since a first pass records its first row's own key there and a crash-resumed run its own mid-run high.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
     let pages = state.page_cursor_highs(&m.run_id).unwrap_or_default();
     if pages.iter().all(|(_, hi)| hi.is_none()) {
@@ -404,8 +404,11 @@ fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRang
         .and_then(|x| x.cursor_low.clone())
         .filter(|low| {
             state
-                .another_run_reached(&m.export_name, &m.run_id, low)
-                .unwrap_or(false)
+                .last_page_high_before(&m.export_name, &m.run_id)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(low.as_str())
         });
     pages
         .into_iter()
