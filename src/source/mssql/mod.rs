@@ -629,7 +629,7 @@ impl Source for MssqlSource {
             .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
-        let catalog_hints = self.mssql_catalog_hints_opt(hint_query, !overrides.is_empty());
+        let catalog_hints = self.mssql_catalog_hints_opt(hint_query, has_overrides(&overrides));
 
         if lock_timeout_ms > 0 {
             self.lock_timeout_applied = true;
@@ -804,7 +804,7 @@ impl Source for MssqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query, !column_overrides.is_empty());
+        let catalog_hints = self.mssql_catalog_hints_opt(query, has_overrides(column_overrides));
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
         let Self { rt, client, .. } = self;
@@ -1961,12 +1961,26 @@ mod tests {
     }
 }
 
+/// Whether an export declares any `columns:` override.
+fn has_overrides(overrides: &crate::types::ColumnOverrides) -> bool {
+    !overrides.is_empty()
+}
+
 #[cfg(test)]
 mod key_probe_sql_tests {
     use super::{
         describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
         finer_than_microsecond_sql, keyset_keys_sql, single_int_pk_sql, split_char31,
     };
+
+    /// An export has overrides exactly when its `columns:` map is not empty.
+    #[test]
+    fn has_overrides_is_true_for_a_non_empty_map_only() {
+        let mut o = crate::types::ColumnOverrides::new();
+        assert!(!super::has_overrides(&o));
+        o.insert("v".into(), crate::types::RivetType::Int64);
+        assert!(super::has_overrides(&o));
+    }
 
     /// A catalog list splits on its separator and drops empty members.
     #[test]

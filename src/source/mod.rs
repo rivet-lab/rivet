@@ -668,6 +668,21 @@ struct ProbeOrder<'a> {
     unorderable: Vec<&'a str>,
 }
 
+/// The override table's engine for a configured source type.
+pub(crate) fn override_engine_of(
+    t: crate::config::SourceType,
+) -> crate::types::override_table::Engine {
+    use crate::config::SourceType as S;
+    use crate::types::override_table::Engine as E;
+    match t {
+        S::Postgres => E::Postgres,
+        S::Mysql => E::Mysql,
+        S::Mssql => E::Mssql,
+        S::Oracle => E::Oracle,
+        S::Mongo => E::Mongo,
+    }
+}
+
 /// The probe's order for the overridden columns of `detected` whose pair the table admits yet still reads the value of, `None` when no pair does; the other columns only break the ties of a read column the source cannot order.
 fn probe_order<'a>(
     source_type: crate::config::SourceType,
@@ -680,7 +695,7 @@ fn probe_order<'a>(
     let reads = |m: &&crate::types::TypeMapping| {
         overrides.get(&m.column_name).is_some_and(|t| {
             crate::types::override_table::reads_values(
-                source_type.into(),
+                override_engine_of(source_type),
                 &m.source_native_type,
                 &m.rivet_type,
                 t,

@@ -15,20 +15,6 @@ pub(crate) enum Engine {
     Mongo,
 }
 
-impl From<crate::config::SourceType> for Engine {
-    /// The engine of a configured source type.
-    fn from(t: crate::config::SourceType) -> Self {
-        use crate::config::SourceType as S;
-        match t {
-            S::Postgres => Self::Postgres,
-            S::Mysql => Self::Mysql,
-            S::Mssql => Self::Mssql,
-            S::Oracle => Self::Oracle,
-            S::Mongo => Self::Mongo,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Bool,
@@ -354,6 +340,11 @@ pub(crate) fn is_decided_by_type(
     tgt: &RivetType,
 ) -> bool {
     !holds_every_value(engine, native, src, tgt)
+}
+
+/// Whether a `src` column declared `tgt` is refused by the declaration's own shape: a decimal the engine cannot carry, or a decimal or double narrowed into a 32-bit float.
+pub(crate) fn is_refused_by_shape(engine: Engine, src: &RivetType, tgt: &RivetType) -> bool {
+    !decimal_fits(engine, tgt) || narrows(src, kind_of(tgt))
 }
 
 /// Whether `native` is a SQL Server decimal read off the wire, whose precision and scale the wire does not carry: its type claims `decimal(38,0)` whatever the column holds.
