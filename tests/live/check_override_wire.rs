@@ -936,6 +936,7 @@ const MSSQL_COLLISION: Collision = Collision {
     refusal: Refused::by_code(CODE, 1),
 };
 
+#[cfg(feature = "oracle")]
 const ORACLE_COLLISION: Collision = Collision {
     service: LiveService::Oracle,
     date_column: "D",
