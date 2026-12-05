@@ -6797,7 +6797,7 @@ seeds:
     switch: pg-cdc-session-reads-whole-type-catalog
     engines:
       postgres:
-        cells: ["lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog", "lib:live_a_session_open_does_not_read_the_types_of_uncaptured_tables"]
+        cells: ["lib:live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog", "lib:live_a_session_open_does_not_read_the_types_of_uncaptured_tables", "lib:live_a_session_naming_no_table_reads_no_types_at_its_open"]
       mysql:
         na: "the MySQL reader asks information_schema.TABLES for each configured table by name at open and holds no whole-catalog read"
       mssql:

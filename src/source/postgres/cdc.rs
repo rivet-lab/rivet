@@ -1826,7 +1826,12 @@ fn captured_relations(
         .unzip()
 }
 
-/// A session with no configured table has no captured columns to narrow to, so it reads every type.
+/// A session names the tables it captures at its open; one with none decodes nothing yet and reads its types at its first captured change.
+fn reads_types_at_open(configured: &[String]) -> bool {
+    !configured.is_empty() || seeded!("pg-cdc-session-reads-whole-type-catalog", true, false)
+}
+
+/// A session with no configured table captures every table, so when it reads it reads every type.
 fn reads_whole_catalog(configured: &[String]) -> bool {
     configured.is_empty() || seeded!("pg-cdc-session-reads-whole-type-catalog", true, false)
 }
@@ -1904,13 +1909,15 @@ fn load_domains(
     bare_schema: &HashMap<String, String>,
 ) -> Result<TypeKnowledge> {
     let mut knowledge = TypeKnowledge::default();
-    let reached = read_reached_types(client, configured, bare_schema, &knowledge.decided)?;
-    absorb_types(
-        &mut knowledge.domains,
-        &mut knowledge.known,
-        &mut knowledge.decided,
-        reached,
-    );
+    if reads_types_at_open(configured) {
+        let reached = read_reached_types(client, configured, bare_schema, &knowledge.decided)?;
+        absorb_types(
+            &mut knowledge.domains,
+            &mut knowledge.known,
+            &mut knowledge.decided,
+            reached,
+        );
+    }
     Ok(knowledge)
 }
 
@@ -2980,6 +2987,14 @@ mod tests {
         assert_eq!(k.known, labels);
         let oids: std::collections::HashSet<u32> = [900_010, 1007, 23].into();
         assert_eq!(k.decided, oids);
+    }
+
+    /// A session reads its types at the open only when it names the tables it captures.
+    #[test]
+    fn only_a_session_naming_its_tables_reads_its_types_at_open() {
+        for (configured, want) in [(vec![], false), (vec!["public.t".to_string()], true)] {
+            assert_eq!(reads_types_at_open(&configured), want, "{configured:?}");
+        }
     }
 
     /// Only a session with no configured table reads the whole type catalog.
@@ -4238,7 +4253,11 @@ mod tests {
     }
 
     /// One scratch database with `setup_statements` applied: the catalog tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics.
-    fn session_open_catalog_tuples(tag: &str, setup_statements: &[String]) -> i64 {
+    fn session_open_catalog_tuples(
+        tag: &str,
+        setup_statements: &[String],
+        configured: &[String],
+    ) -> i64 {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_scan_{tag}_{}", std::process::id());
         let slot = format!("{db}_slot");
@@ -4300,7 +4319,7 @@ mod tests {
             None,
             crate::source::cdc::PeekBound::Sized(10),
             DrainMode::Continuous,
-            &["public.t".to_string()],
+            configured,
             None,
             None,
             None,
@@ -4321,7 +4340,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog() {
-        let delta = session_open_catalog_tuples("plain", &[]);
+        let delta = session_open_catalog_tuples("plain", &[], &["public.t".to_string()]);
         eprintln!("session open read {delta} catalog tuples");
         assert!(
             delta < SESSION_OPEN_TUPLE_CEILING,
@@ -4342,11 +4361,32 @@ mod tests {
                 )
             })
             .collect();
-        let delta = session_open_catalog_tuples("thousand", &thousand);
+        let delta = session_open_catalog_tuples("thousand", &thousand, &["public.t".to_string()]);
         eprintln!("session open over 1000 uncaptured tables read {delta} catalog tuples");
         assert!(
             delta < UNCAPTURED_SESSION_OPEN_TUPLE_CEILING,
             "one session open read {delta} catalog tuples, over {UNCAPTURED_SESSION_OPEN_TUPLE_CEILING}: its cost grows with the tables it does not capture"
+        );
+    }
+
+    /// Live: a session that names no table, as the anchor's throwaway open is, reads no type of the thousand tables its database holds.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_session_naming_no_table_reads_no_types_at_its_open() {
+        let thousand: Vec<String> = (0..4)
+            .map(|q| {
+                format!(
+                    "DO $$ BEGIN FOR i IN {}..{} LOOP EXECUTE format('CREATE TABLE public.u%s (id int PRIMARY KEY, v text, a int[])', i); END LOOP; END $$",
+                    q * 250 + 1,
+                    (q + 1) * 250
+                )
+            })
+            .collect();
+        let delta = session_open_catalog_tuples("anchor", &thousand, &[]);
+        eprintln!("anchor open over 1000 tables read {delta} catalog tuples");
+        assert!(
+            delta < UNCAPTURED_SESSION_OPEN_TUPLE_CEILING,
+            "one session open read {delta} catalog tuples, over {UNCAPTURED_SESSION_OPEN_TUPLE_CEILING}: a session that names no table read the types of every table"
         );
     }
 
@@ -4357,6 +4397,7 @@ mod tests {
         let delta = session_open_catalog_tuples(
             "taken",
             &["CREATE DOMAIN public.inet AS text".to_string()],
+            &["public.t".to_string()],
         );
         eprintln!("session open with a built-in name taken read {delta} catalog tuples");
         assert!(
