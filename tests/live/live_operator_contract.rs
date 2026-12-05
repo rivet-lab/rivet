@@ -6966,31 +6966,37 @@ fn a_plain_run_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo(true);
 }
 
-/// A write-only destination role (`s3:PutObject` alone) may not read the last delivery: a plain run of a cursor export runs with a warning instead of refusing, as `docs/cloud-permissions.md` promises a job runner that never resumes.
-#[test]
-#[ignore = "live: requires docker compose postgres and minio"]
-fn a_plain_cursor_run_under_a_write_only_role_runs_with_a_warning_postgres() {
-    let bucket = "oc-wronly";
-    ensure_minio_bucket(bucket);
+/// The `mc` alias user `user` with exactly `actions` on `bucket`'s objects, made idempotently.
+fn minio_role(bucket: &str, user: &str, actions: &str) {
     let policy = format!(
         "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
-         \"Action\":[\"s3:PutObject\"],\"Resource\":[\"arn:aws:s3:::{bucket}/*\"]}}]}}"
+         \"Action\":[{actions}],\"Resource\":[\"arn:aws:s3:::{bucket}/*\"]}}]}}"
     );
     let made = minio_mc(&format!(
-        "printf '%s' '{policy}' > /tmp/oc-put-only.json && \
-         mc admin user add local ocwriteonly ocwriteonly-secret >/dev/null && \
-         mc admin policy create local oc-put-only /tmp/oc-put-only.json >/dev/null && \
-         (mc admin policy attach local oc-put-only --user ocwriteonly >/dev/null 2>&1 || true)"
+        "printf '%s' '{policy}' > /tmp/{user}.json && \
+         mc admin user add local {user} {user}-secret >/dev/null && \
+         mc admin policy create local {user}-policy /tmp/{user}.json >/dev/null && \
+         (mc admin policy attach local {user}-policy --user {user} >/dev/null 2>&1 || true)"
     ))
     .output()
     .expect("mc");
     assert!(
         made.status.success(),
-        "fixture: the write-only role: {}",
+        "fixture: the role {user}: {}",
         text(&made)
     );
-    let (table, _guard) = range_table(SqlEngine::Pg, "oc_pwronly", ROWS);
-    let prefix = unique_name("wronly");
+}
+
+/// A role that may not read the last delivery (`s3:PutObject` alone, which `docs/cloud-permissions.md` calls safe for a runner that never resumes) runs a plain cursor run with a warning; a role that reads but may not list, over a gone part, is refused (S3 answers its HEAD of a missing key with 403), never let through.
+#[test]
+#[ignore = "live: requires docker compose postgres and minio"]
+fn a_plain_cursor_run_by_a_role_that_may_not_read_or_list_postgres() {
+    let bucket = "oc-putonly";
+    ensure_minio_bucket(bucket);
+    minio_role(bucket, "ocputonly", "\"s3:PutObject\"");
+    minio_role(bucket, "ocgetput", "\"s3:PutObject\",\"s3:GetObject\"");
+    let (table, _guard) = range_table(SqlEngine::Pg, "oc_proles", ROWS);
+    let prefix = unique_name("roles");
     let rig = SqlEngine::Pg
         .rig(&table)
         .mode("incremental")
@@ -7003,11 +7009,11 @@ fn a_plain_cursor_run_under_a_write_only_role_runs_with_a_warning_postgres() {
     let first = rig.run_args_env(&[], &admin);
     assert!(first.status.success(), "fixture: {}", text(&first));
     insert_ids(SqlEngine::Pg, &table, ROWS + 1..=ROWS + 5);
-    let role = [
-        ("RIVET_TEST_MINIO_AK", "ocwriteonly"),
-        ("RIVET_TEST_MINIO_SK", "ocwriteonly-secret"),
+    let put_only = [
+        ("RIVET_TEST_MINIO_AK", "ocputonly"),
+        ("RIVET_TEST_MINIO_SK", "ocputonly-secret"),
     ];
-    let run = rig.run_args_env(&[], &role);
+    let run = rig.run_args_env(&[], &put_only);
     assert!(
         run.status.success(),
         "a write-only role still runs: {}",
@@ -7018,4 +7024,31 @@ fn a_plain_cursor_run_under_a_write_only_role_runs_with_a_warning_postgres() {
         "it warns that the last delivery was not checked: {}",
         text(&run)
     );
+    let part = minio_object_names(bucket, &prefix)
+        .into_iter()
+        .filter(|n| n.ends_with(".parquet"))
+        .max()
+        .expect("a part of the last run");
+    let removed = minio_mc(&format!("mc rm local/{bucket}/{part}"))
+        .output()
+        .expect("mc rm");
+    assert!(removed.status.success(), "fixture: {}", text(&removed));
+    insert_ids(SqlEngine::Pg, &table, ROWS + 6..=ROWS + 10);
+    let get_put = [
+        ("RIVET_TEST_MINIO_AK", "ocgetput"),
+        ("RIVET_TEST_MINIO_SK", "ocgetput-secret"),
+    ];
+    let refused = rig.run_args_env(&[], &get_put);
+    assert!(
+        !refused.status.success(),
+        "a role that cannot list is not let past a gone part: {}",
+        text(&refused)
+    );
+    assert!(
+        text(&refused).contains("RIVET_DEST_COMMITTED_PART_GONE")
+            || text(&refused).contains("RIVET_DEST_PREFIX_UNLISTABLE"),
+        "refused by code: {}",
+        text(&refused)
+    );
+    assert_refused(&rig.run_args_env(&[], &admin), PART_GONE);
 }
