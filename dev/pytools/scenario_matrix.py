@@ -28,7 +28,7 @@ PASS, FAIL, NOT_RUN, OBSERVED = "PASS", "FAIL", "NOT_RUN", "OBSERVED"
 LOCAL_TARGETS = {"local", "stdout"}
 NO_DEST_TARGETS = {"none"}
 WRITE_CMDS = {"run", "run_strict", "run_validate", "apply", "apply_resume", "run_resume", "repair_execute"}
-PRIOR_CMDS = {"apply_resume", "run_resume", "validate_full"}
+PRIOR_CMDS = {"apply_resume", "run_resume", "validate_full", "repair_execute"}
 LAST_RUN_CMDS = {"validate_light", "validate_sample", "validate_full", "reconcile", "repair", "repair_execute"}
 EXPORT = "scn_export"
 URL_ENV = "RIVET_SCENARIO_CELL_URL"
@@ -51,7 +51,7 @@ ARGV = {
     "reconcile": ["reconcile", "--config", "{cfg}", "--export", EXPORT],
     "repair": ["repair", "--config", "{cfg}", "--export", EXPORT],
     "init": ["init", "--source-env", URL_ENV, "--table", "{table}", "-o", "{init_out}"],
-    "state_show": ["state", "show", "--config", "{cfg}", "--export", EXPORT],
+    "state_show": ["state", "show", "--config", "{cfg}"],
     "state_reset": ["state", "reset", "--config", "{cfg}", "--export", EXPORT],
     "state_reset_chunks": ["state", "reset-chunks", "--config", "{cfg}", "--export", EXPORT],
     "state_accept": ["state", "accept", "--config", "{cfg}", "--export", EXPORT],
@@ -122,7 +122,7 @@ def check_ledger(ledger: dict) -> list[str]:
         refs += [v for v in sit.get("target_overrides", {}).values() if isinstance(v, str)]
         errs += [f"situation {sit['id']}: unknown outcome {r}" for r in refs if r not in outcomes]
     for cmd in ledger["commands"]:
-        refs = list(cmd.get("overrides", {}).values()) + ([cmd["default"]] if "default" in cmd else [])
+        refs = list(cmd.get("overrides", {}).values()) + [cmd[k] for k in ("default", "every") if k in cmd]
         errs += [f"command {cmd['id']}: unknown outcome {r}" for r in refs if r not in outcomes]
     cmd_ids = {c["id"] for c in ledger["commands"]}
     sit_ids = {s["id"] for s in ledger["situations"]}
@@ -132,6 +132,7 @@ def check_ledger(ledger: dict) -> list[str]:
         for ov in shape.get("overrides", {}).values():
             errs += [f"shape {shape['id']}: unknown outcome {r}" for r in ov.values() if r not in outcomes]
         errs += [f"shape {shape['id']}: unknown outcome {r}" for r in shape.get("command_outcomes", {}).values() if r not in outcomes]
+        errs += [f"shape {shape['id']}: unknown outcome {r}" for r in shape.get("target_outcomes", {}).values() if r not in outcomes]
     errs += [f"shape default: unknown outcome {r}" for r in ledger.get("shape_defaults", {}).values() if r not in outcomes]
     return errs
 
@@ -145,6 +146,8 @@ def expected_for(cmd: dict, sit: dict, engine: str, target: str) -> tuple[str, s
         return NA, tov["na"]
     if sit["id"] in cmd.get("overrides", {}):
         return cmd["overrides"][sit["id"]], None
+    if "every" in cmd:
+        return cmd["every"], None
     if cmd["id"] in sit.get("overrides", {}):
         return sit["overrides"][cmd["id"]], None
     if isinstance(tov, str):
@@ -213,6 +216,11 @@ def expected_shaped(ledger: dict, shape: dict, cmd: dict, sit: dict, engine: str
         shape = {**shape, **{k: v for k, v in shape["mongo"].items() if k != "config" and k != "source"}}
     if engine in shape.get("na", {}):
         return NA, shape["na"][engine]
+    tov = sit.get("target_overrides", {}).get(target)
+    if isinstance(tov, dict):
+        return NA, tov["na"]
+    if target in shape.get("target_outcomes", {}):
+        return shape["target_outcomes"][target], None
     if cmd["id"] in shape.get("command_na", {}):
         return NA, shape["command_na"][cmd["id"]]
     if cmd["id"] in shape.get("command_outcomes", {}):
@@ -522,10 +530,13 @@ class MongoSource(Source):
 SOURCES = {"postgres": Source, "mysql": Source, "mssql": MSSQLSource, "oracle": OracleSource, "mongo": MongoSource}
 
 
-def step(rec: dict, binary: str, argv: list[str], env: dict) -> dict:
-    """Run one rivet invocation and record its argv, exit, RIVET_ code and first output lines."""
-    proc = subprocess.run([binary, *argv], capture_output=True, text=True, env=env, timeout=900)
-    out = (proc.stdout + proc.stderr).splitlines()
+def step(rec: dict, binary: str, argv: list[str], env: dict, sink: Path | None = None) -> dict:
+    """Run one rivet invocation, keep its stdout bytes in `sink` when given, and record its argv, exit, RIVET_ code and first output lines."""
+    proc = subprocess.run([binary, *argv], capture_output=True, env=env, timeout=900)
+    if sink is not None and proc.stdout:
+        sink.write_bytes(proc.stdout)
+    shown = b"" if sink is not None else proc.stdout
+    out = (shown.decode(errors="replace") + proc.stderr.decode(errors="replace")).splitlines()
     text = "\n".join(out)
     code = next((c for c in re.findall(r"RIVET_[A-Z0-9_]+", text) if c in error_codes()), None)
     s = {"argv": argv, "exit": proc.returncode, "rivet_code": code, "first_lines": out[:3],
@@ -551,6 +562,12 @@ class Ctx:
         self.base_where = "true"
         self.prior_where = "true"
 
+    def sink(self) -> Path | None:
+        """Where a run on the stdout target leaves the bytes it printed, one file per invocation."""
+        if self.cell["target"] != "stdout":
+            return None
+        return self.out_dir / f"stdout-{len(self.rec['steps'])}.parquet"
+
     def fmt(self, argv: list[str]) -> list[str]:
         """Fill the argv placeholders for this cell."""
         return [a.format(cfg=self.cfg, table=self.table, init_out=self.init_out) for a in argv]
@@ -562,7 +579,7 @@ class Ctx:
 
 def prime(ctx: Ctx) -> None:
     """Run the export once as setup and compare what it delivered with the source."""
-    s = step(ctx.rec, ctx.binary, ctx.fmt(ARGV["run"]), ctx.env)
+    s = step(ctx.rec, ctx.binary, ctx.fmt(ARGV["run"]), ctx.env, ctx.sink())
     if s["exit"] != 0:
         raise PrimeFailed(f"setup run exit {s['exit']}: {s['error'] or s['first_lines'][:1]}")
     if ctx.cell["target"] != "local":
@@ -582,12 +599,27 @@ def manifest_parts(out_dir: Path) -> list[str] | None:
     return [str(m.parent / p["path"]) for m in manifests for p in json.loads(m.read_text())["parts"]]
 
 
+def last_printed(out_dir: Path) -> list[str]:
+    """The bytes the last invocation on the stdout target printed, as a one-file list, or none."""
+    printed = sorted(out_dir.glob("stdout-*.parquet"), key=lambda p: int(p.stem.split("-")[1]))
+    return [str(printed[-1])] if printed else []
+
+
 def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bool = False) -> dict:
     """Compare destination parquet rows with the source table in DuckDB; dedupe compares sets, not multisets."""
-    files = manifest_parts(ctx.out_dir) if scope == "manifest" else sorted(str(p) for p in ctx.out_dir.rglob("*.parquet"))
+    if scope == "manifest" and ctx.cell["target"] == "stdout":
+        files = last_printed(ctx.out_dir)
+    elif scope == "manifest":
+        files = manifest_parts(ctx.out_dir)
+    else:
+        files = sorted(str(p) for p in ctx.out_dir.rglob("*.parquet"))
     res = {"scope": scope, "where": where, "proj": proj, "files": len(files or []), "dedupe": dedupe}
     if scope == "manifest" and files is None:
         res.update(ok=False, error="manifest.json missing")
+        return res
+    gone = [f for f in files or [] if not Path(f).exists()]
+    if gone:
+        res.update(ok=False, set_ok=False, error=f"the manifest lists {len(gone)} part(s) that are not on disk: {gone[:3]}")
         return res
     cols = proj or "*"
     lst = "[" + ", ".join(sql_literal(f) for f in files or []) + "]"
@@ -618,7 +650,8 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bo
 def time_window_days(source: Source, table: str) -> tuple[int, str]:
     """Return the window size in days that keeps about half the rows, and its UTC cutoff literal."""
     rel = source.relation(table)
-    row = source.con.execute(f"SELECT created_at FROM {rel} ORDER BY created_at LIMIT 1 OFFSET 75000").fetchone()
+    total = source.con.execute(f"SELECT COUNT(*) FROM {rel}").fetchone()[0]
+    row = source.con.execute(f"SELECT created_at FROM {rel} ORDER BY created_at LIMIT 1 OFFSET {total // 2}").fetchone()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     days = max(1, (now - row[0]).days) if row else 1
     return days, (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
@@ -644,11 +677,11 @@ def h_empty(ctx: Ctx):
 
 
 def h_new_rows(ctx: Ctx):
-    """Prime a run, append rows, and observe; a shape's commands that read the last run see only its rows."""
+    """Prime a run, append rows, and observe; commands that read the last run see only its rows."""
     prime(ctx)
     ctx.append(1000000)
     if ctx.shape is None:
-        return [("dir", "true", PROJ)]
+        return [("dir", ctx.prior_where if ctx.command in PRIOR_CMDS else "true", PROJ)]
     where = ctx.prior_where if ctx.command in PRIOR_CMDS else ctx.base_where
     return [("dir", where, PROJ)]
 
@@ -659,7 +692,7 @@ def h_incremental(ctx: Ctx):
     ctx.append(1000000)
     prime(ctx)
     ctx.append(2000000)
-    return [("dir", "true", PROJ)]
+    return [("dir", "id < 2000000" if ctx.command in PRIOR_CMDS else "true", PROJ)]
 
 
 def h_keyset(ctx: Ctx):
@@ -698,7 +731,7 @@ def h_crash(ctx: Ctx):
     if proc.returncode == 0:
         raise NotInduced("the run finished before a write could be interrupted")
     ctx.oracle = False
-    return None
+    return [("manifest", ctx.base_where, PROJ)]
 
 
 class NotInduced(Exception):
@@ -785,8 +818,10 @@ def h_unreadable(ctx: Ctx):
 
 
 def h_unwritable(ctx: Ctx):
-    """Observe with the destination directory made read-only."""
+    """Observe with the destination directory made read-only; as root, made immutable, since root ignores the mode bits."""
     ctx.out_dir.chmod(0o555)
+    if os.geteuid() == 0 and subprocess.run(["chattr", "+i", str(ctx.out_dir)], capture_output=True, check=False).returncode != 0:
+        raise NotInduced("running as root and chattr +i is unavailable, so the destination cannot be made unwritable")
     return []
 
 
@@ -803,6 +838,9 @@ def h_state_corrupt(ctx: Ctx):
 
 def h_unsafe_type(ctx: Ctx):
     """Observe a table with a column whose type has no lossless mapping; compare row counts."""
+    proc = subprocess.run([ctx.binary, *ctx.fmt(ARGV["check"])], capture_output=True, env=ctx.env, timeout=300, check=False)
+    if "fidelity=" not in proc.stdout.decode(errors="replace") + proc.stderr.decode(errors="replace"):
+        raise NotInduced(f"{ctx.table} has no column without a lossless mapping on {ctx.engine}: check prints no fidelity= warning")
     return [("manifest", "true", None)]
 
 
@@ -848,14 +886,28 @@ def setup_statements(sit: str, table: str, engine: str) -> list[str]:
     return [body.format(t=table), f"ALTER TABLE {table} ADD PRIMARY KEY (id)"]
 
 
+def cell_dir_name(cell: dict) -> str:
+    """The cell's directory name under the work directory."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", cell["id"])
+
+
 def cell_setup(cell: dict, workdir: Path) -> tuple[Path, Path, dict]:
     """Create the cell's directory and return its paths and the sanitized name."""
-    cell_dir = workdir / re.sub(r"[^A-Za-z0-9_.-]", "_", cell["id"])
+    cell_dir = workdir / cell_dir_name(cell)
     if cell_dir.exists():
         shutil.rmtree(cell_dir)
     out_dir = cell_dir / "out"
     out_dir.mkdir(parents=True)
     return cell_dir, out_dir, {}
+
+
+def prime_verdict(ledger: dict, cell: dict, rec: dict, e: Exception) -> tuple[str, str]:
+    """A setup run that already ends with the cell's expected coded refusal passes the cell; any other setup failure fails it."""
+    exp = ledger["outcomes"].get(cell["expected"], {})
+    last = rec["steps"][-1] if rec["steps"] else {}
+    if exp.get("code") and (last.get("exit"), last.get("rivet_code")) == (exp.get("exit"), exp["code"]):
+        return PASS, f"the setup run already ends with the expected {exp['code']}"
+    return FAIL, str(e)
 
 
 def grade(ledger: dict, cell: dict, rec: dict) -> tuple[str, str | None]:
@@ -914,6 +966,9 @@ def run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
     except Exception as e:
         return {"id": cell["id"], "shape": cell["shape"], "expected": cell["expected"], "steps": [],
                 "status": NOT_RUN, "reason": f"harness error: {type(e).__name__}: {str(e)[:200]}"}
+    finally:
+        if not os.environ.get("RIVET_SCENARIO_KEEP_CELLS"):
+            shutil.rmtree(workdir / cell_dir_name(cell), ignore_errors=True)
 
 
 def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
@@ -966,7 +1021,7 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
         ctx.base_where = base_where
         ctx.prior_where = f"({base_where}) AND id < 1000000"
         specs = HANDLERS[sit](ctx)
-        observed = step(rec, binary, ctx.fmt(ARGV[command]), ctx.env)
+        observed = step(rec, binary, ctx.fmt(ARGV[command]), ctx.env, ctx.sink())
         if not specs and command in WRITE_CMDS:
             specs = [("dir", base_where, PROJ)] if shape_def else [("manifest", "true", PROJ)]
         expected_name = cell["expected"]
@@ -978,18 +1033,20 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
             rec["oracle"] = verify(ctx, "dir", "true", PROJ, True)
         if shape_def and command == "validate_full" and observed["exit"] == 0:
             ref = ctx.prior_where if sit == "new_rows_since_last_run" else base_where
-            rec["readback"] = verify(ctx, "dir", ref, PROJ, True)
+            if manifest_parts(ctx.out_dir) is not None:
+                rec["readback"] = verify(ctx, "manifest", ref, PROJ, True)
         rec["status"], reason = grade(ledger, cell, rec)
         if reason:
             rec["reason"] = reason
     except PrimeFailed as e:
-        rec["status"] = FAIL
-        rec["reason"] = str(e)
+        rec["status"], rec["reason"] = prime_verdict(ledger, cell, rec, e)
     except NotInduced as e:
         rec["status"] = NOT_RUN
         rec["reason"] = str(e)
     finally:
         if ctx is not None:
+            if os.geteuid() == 0:
+                subprocess.run(["chattr", "-i", str(out_dir)], capture_output=True, check=False)
             out_dir.chmod(0o755)
         if source is not None:
             try:
