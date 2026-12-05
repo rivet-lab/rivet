@@ -1601,6 +1601,24 @@ mod tests {
         }
     }
 
+    /// Only an explicit range-sliced `chunk_column:` plans past a failed introspection, and never past a missing table.
+    #[test]
+    fn only_a_range_sliced_chunk_column_plans_past_a_failed_probe() {
+        let failed = anyhow::anyhow!("the probe failed");
+        let mut sliced = minimal_export();
+        sliced.chunk_column = Some("id".into());
+        assert!(plans_on_the_column(&sliced, &failed));
+        let missing = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");
+        assert!(!plans_on_the_column(&sliced, &missing));
+        let mut keyed = sliced.clone();
+        keyed.chunk_by_key = Some("id".into());
+        assert!(!plans_on_the_column(&keyed, &failed));
+        let mut budgeted = sliced.clone();
+        budgeted.chunk_size_memory_mb = Some(64);
+        assert!(!plans_on_the_column(&budgeted, &failed));
+        assert!(!plans_on_the_column(&minimal_export(), &failed));
+    }
+
     /// An introspection error is SOURCE_TABLE_NOT_FOUND only when the source names it missing and the one-row read of the table fails the same way; a table the read reaches keeps the error.
     #[test]
     fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
