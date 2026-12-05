@@ -6965,3 +6965,57 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
 fn a_plain_run_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo(true);
 }
+
+/// A write-only destination role (`s3:PutObject` alone) may not read the last delivery: a plain run of a cursor export runs with a warning instead of refusing, as `docs/cloud-permissions.md` promises a job runner that never resumes.
+#[test]
+#[ignore = "live: requires docker compose postgres and minio"]
+fn a_plain_cursor_run_under_a_write_only_role_runs_with_a_warning_postgres() {
+    let bucket = "oc-wronly";
+    ensure_minio_bucket(bucket);
+    let policy = format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+         \"Action\":[\"s3:PutObject\"],\"Resource\":[\"arn:aws:s3:::{bucket}/*\"]}}]}}"
+    );
+    let made = minio_mc(&format!(
+        "printf '%s' '{policy}' > /tmp/oc-put-only.json && \
+         mc admin user add local ocwriteonly ocwriteonly-secret >/dev/null && \
+         mc admin policy create local oc-put-only /tmp/oc-put-only.json >/dev/null && \
+         (mc admin policy attach local oc-put-only --user ocwriteonly >/dev/null 2>&1 || true)"
+    ))
+    .output()
+    .expect("mc");
+    assert!(
+        made.status.success(),
+        "fixture: the write-only role: {}",
+        text(&made)
+    );
+    let (table, _guard) = range_table(SqlEngine::Pg, "oc_pwronly", ROWS);
+    let prefix = unique_name("wronly");
+    let rig = SqlEngine::Pg
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id")
+        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+    let admin = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+    ];
+    let first = rig.run_args_env(&[], &admin);
+    assert!(first.status.success(), "fixture: {}", text(&first));
+    insert_ids(SqlEngine::Pg, &table, ROWS + 1..=ROWS + 5);
+    let role = [
+        ("RIVET_TEST_MINIO_AK", "ocwriteonly"),
+        ("RIVET_TEST_MINIO_SK", "ocwriteonly-secret"),
+    ];
+    let run = rig.run_args_env(&[], &role);
+    assert!(
+        run.status.success(),
+        "a write-only role still runs: {}",
+        text(&run)
+    );
+    assert!(
+        text(&run).contains("were not checked"),
+        "it warns that the last delivery was not checked: {}",
+        text(&run)
+    );
+}
