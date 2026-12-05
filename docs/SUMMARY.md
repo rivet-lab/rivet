@@ -141,3 +141,4 @@
 - [ADR-0027 — Structured read relation seam](adr/0027-structured-read-relation-seam.md)
 - [ADR-0039 — The scheduler contract](adr/0039-scheduler-contract.md)
 - [ADR-0040 — Invariants by construction](adr/0040-invariants-by-construction.md)
+- [ADR-0041 — One prefix verdict and one resume table](adr/0041-one-prefix-verdict-and-one-resume-table.md)
