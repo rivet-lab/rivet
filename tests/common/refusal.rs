@@ -768,22 +768,23 @@ pub(crate) fn without_delivered_baseline_legs(
     found: Vec<Finding>,
     exports: &[(String, Result<PathBuf, String>)],
 ) -> (Vec<Finding>, BTreeSet<String>) {
-    let snapshot_dirs = |leg: &str| -> Vec<(&str, [String; 2])> {
+    let snapshot_dirs = |leg: &str| -> Vec<(PathBuf, PathBuf)> {
         if exports.iter().any(|(name, _)| name == leg) {
             return Vec::new();
         }
         exports
             .iter()
-            .filter(|(_, root)| root.is_ok())
-            .filter_map(|(name, _)| {
+            .filter_map(|(name, root)| {
                 let table = leg
                     .strip_prefix(name.as_str())?
                     .strip_prefix("__snapshot_")?;
-                Some((
-                    name.as_str(),
-                    ["snapshot/".to_string(), format!("{table}/snapshot/")],
-                ))
+                let root = root.as_ref().ok()?;
+                Some(
+                    [root.join("snapshot"), root.join(table).join("snapshot")]
+                        .map(|d| (root.clone(), d)),
+                )
             })
+            .flatten()
             .collect()
     };
     let legs: BTreeSet<String> = found
@@ -792,15 +793,23 @@ pub(crate) fn without_delivered_baseline_legs(
         .filter_map(|f| f.export.clone())
         .filter(|leg| !snapshot_dirs(leg).is_empty())
         .collect();
-    let dirs: Vec<(&str, [String; 2])> = legs.iter().flat_map(|leg| snapshot_dirs(leg)).collect();
+    let dirs: Vec<(PathBuf, PathBuf)> = legs.iter().flat_map(|leg| snapshot_dirs(leg)).collect();
+    let under = |f: &Finding, (root, dir): &(PathBuf, PathBuf)| {
+        let own = f.export.as_deref().filter(|e| {
+            exports
+                .iter()
+                .any(|(name, r)| name == e && r.as_ref().ok() == Some(root))
+        });
+        own.is_some_and(|e| {
+            f.what
+                .starts_with(&format!("{}/", in_destination(root, e, dir)))
+        }) || f.what.starts_with(&format!("{}/", dir.display()))
+    };
     let kept = found
         .into_iter()
         .filter(|f| {
             !f.export.as_ref().is_some_and(|e| legs.contains(e))
-                && !dirs.iter().any(|(owner, under)| {
-                    f.export.as_deref() == Some(owner)
-                        && under.iter().any(|d| f.what.starts_with(d.as_str()))
-                })
+                && !dirs.iter().any(|d| under(f, d))
         })
         .collect();
     (kept, legs)
@@ -1279,6 +1288,75 @@ mod tests {
         let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
         assert_eq!(legs, ["e__snapshot_t".to_string()].into());
         assert_eq!(kept, found[4..].to_vec());
+    }
+
+    #[test]
+    fn a_baseline_leg_covers_the_snapshot_directory_named_like_its_export() {
+        let exports = vec![("orders".to_string(), Ok(PathBuf::from("/out")))];
+        let f = |kind, export: &str, what: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: what.into(),
+        };
+        let found = vec![
+            f(
+                Leftover::SuccessRecord,
+                "orders__snapshot_orders",
+                "export_metrics + {}",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "orders",
+                "{export}/snapshot/part-0.parquet added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "orders",
+                "{export}/live/part-0.parquet added",
+            ),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["orders__snapshot_orders".to_string()].into());
+        assert_eq!(kept, found[2..].to_vec());
+    }
+
+    #[test]
+    fn a_baseline_leg_covers_the_snapshot_directory_of_every_export_sharing_its_root() {
+        let exports = vec![
+            ("cdc_a".to_string(), Ok(PathBuf::from("/out"))),
+            ("cdc_b".to_string(), Ok(PathBuf::from("/out"))),
+            ("other".to_string(), Ok(PathBuf::from("/elsewhere"))),
+        ];
+        let f = |kind, export: &str, what: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: what.into(),
+        };
+        let found = vec![
+            f(
+                Leftover::SuccessRecord,
+                "cdc_a__snapshot_orders",
+                "export_metrics + {}",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "cdc_b",
+                "orders/snapshot/part-0.parquet added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "cdc_b",
+                "orders/live/part-0.parquet added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "other",
+                "orders/snapshot/part-0.parquet added",
+            ),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["cdc_a__snapshot_orders".to_string()].into());
+        assert_eq!(kept, found[2..].to_vec());
     }
 
     #[test]
