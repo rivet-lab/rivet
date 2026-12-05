@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.release_oracle import known_red  # noqa: E402
 from dev.release_oracle.core import DEVBOX  # noqa: E402
+from dev.release_oracle.gifs import NOTICE  # noqa: E402
 from dev.release_oracle.halves import STAGE_HALF  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -75,13 +76,25 @@ def red_keys(text: str) -> tuple[set[str], set[str]]:
     return keys, crashes
 
 
+def notices_of(text: str) -> list[str]:
+    """The non-blocking lines a part printed (a stale GIF): shown in the table, never a red class."""
+    seen: list[str] = []
+    for line in ANSI.sub("", text).splitlines():
+        if NOTICE in line:
+            note = line.strip().lstrip("⊘ ").strip()
+            if note not in seen:
+                seen.append(note)
+    return seen
+
+
 def grade_part(code: int | None, text: str, baseline: dict[str, known_red.KnownRed], today: dt.date) -> dict:
     """The verdict of one part: LOST without a clean exit, GREEN on exit 0 with no red line, KNOWN when every red class is acknowledged and in date, else NEW."""
     if code is None or code in LOST_EXITS:
-        return {"exit": code, "verdict": LOST, "new": [f"no verdict: exit {code}"], "known": []}
+        return {"exit": code, "verdict": LOST, "new": [f"no verdict: exit {code}"], "known": [], "notices": []}
     keys, crashes = red_keys(text)
+    notices = notices_of(text)
     if code == 0 and not keys:
-        return {"exit": 0, "verdict": GREEN, "new": [], "known": []}
+        return {"exit": 0, "verdict": GREEN, "new": [], "known": [], "notices": notices}
     new = sorted(crashes)
     known = []
     for key in sorted(keys):
@@ -96,7 +109,7 @@ def grade_part(code: int | None, text: str, baseline: dict[str, known_red.KnownR
         new.append("red cells under exit 0")
     elif not keys:
         new.append(f"exit {code}: no red class explains it")
-    return {"exit": code, "verdict": NEW if new else KNOWN, "new": new, "known": known}
+    return {"exit": code, "verdict": NEW if new else KNOWN, "new": new, "known": known, "notices": notices}
 
 
 def read_part(root: Path, prefix: str, name: str) -> tuple[int | None, str]:
@@ -135,6 +148,7 @@ def render(night: dict, baseline: dict[str, known_red.KnownRed]) -> str:
     out = [f"### Nightly delta: {night['verdict']}", *rows, devbox_line()]
     for name, g in night["parts"].items():
         out += [f"- NEW {name}: {n}" for n in g["new"][:20]]
+        out += [f"- notice {name} (non-blocking): {n}" for n in g["notices"][:5]]
     seen = sorted({k for g in night["parts"].values() for k in g["known"]})
     out += [f"- known {k}: {baseline[k].reason[:160]} (until {baseline[k].expires})" for k in seen]
     return "\n".join(out)
@@ -185,6 +199,13 @@ def self_test() -> int:
     held = {"m::a": known_red.KnownRed("m::a — boom", "2026-11-16: why", "2026-11-22")}
     assert grade_part(1, live("m::a"), held, today)["verdict"] == KNOWN, "a live cell the ledger holds is KNOWN"
     assert grade_part(1, live("m::a") + live("m::b"), held, today)["new"] == ["m::b"], "a live cell the ledger does not hold is NEW by its own name"
+    stale = f"⊘ {NOTICE} 2 GIF(s) STALE (basic, cdc), 0 with no recorded surface (-); the release refuses the tag until they are re-rendered: x\n"
+    gifs_part = g(0, stale)
+    assert gifs_part["verdict"] == GREEN and len(gifs_part["notices"]) == 1 and gifs_part["notices"][0].startswith(NOTICE), "a stale GIF notice leaves the part green and is kept"
+    assert g(1, known_line + stale)["verdict"] == KNOWN and len(g(1, known_line + stale)["notices"]) == 1, "a notice beside acknowledged reds is kept"
+    assert g(0, stale.replace(NOTICE, "gifs:"))["notices"] == [], "only the notice marker is lifted"
+    shown = render({"parts": {"gifs": gifs_part}, "verdict": "green"}, base)
+    assert "- notice gifs (non-blocking): " + NOTICE in shown and "Nightly delta: green" in shown, "the table shows the notice and stays green"
     names = parts_of(ROOT / ".github" / "workflows" / "nightly-gate.yml", "part")
     assert "no-silent-null" in names and len(names) == len(set(names)), names
     with tempfile.TemporaryDirectory() as t:
