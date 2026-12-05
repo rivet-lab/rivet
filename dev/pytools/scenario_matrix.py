@@ -927,7 +927,7 @@ def grade(ledger: dict, cell: dict, rec: dict) -> tuple[str, str | None]:
     exit_ok = (exp.get("exit") == observed["exit"] and exp.get("code") in (None, observed["rivet_code"])
                and (not exp.get("finding") or exp["finding"] in observed["findings"]))
     if not exit_ok or differs:
-        return FAIL, reason
+        return FAIL, "; ".join(r for r in (reason, exp.get("known_red") and "known red " + exp["known_red"]) if r) or None
     if any(v.get("unreadable") for v in checks + rec.get("primes", []) + ([readback] if readback else [])):
         return NOT_RUN, "the data check could not run: " + str([v.get("error") for v in checks if v.get("unreadable")])[:200]
     if "primes" not in rec:

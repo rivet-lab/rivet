@@ -45,7 +45,7 @@ outcomes:
   ok_skipped_completed: {exit: 0, code: null, at: "docs/reference/cli.md:379", has: "are **skipped**"}
   dest_already_complete: {exit: 5, code: RIVET_DEST_ALREADY_COMPLETE, at: "docs/reference/errors.md:101", has: "RIVET_DEST_ALREADY_COMPLETE"}
   verify_run_not_successful: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL"}
-  validate_legacy_prefix: {exit: 0, code: null, at: "docs/reference/cli.md:408", has: "falls back to the M6 reduced-guarantee path, is labelled `legacy_run: true` and exits 0"}
+  verify_run_partial_refused: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL", known_red: "2026-12-05: a killed first run leaves no manifest, so validate takes the legacy-prefix path and exits 0; ADR-0041 owner decision 5 refuses a run the state records as Partial; closed by W1's validate caller"}
   repair_not_chunked: {exit: 1, code: RIVET_CLI_OPTION_UNSUPPORTED, at: "docs/reference/cli.md:498", has: "must be `mode: chunked`"}
   reconcile_no_partitions: {exit: 1, code: RIVET_CLI_OPTION_UNSUPPORTED, at: "docs/reference/cli.md:442", has: "no natural partitions; use `rivet run --reconcile`"}
   resume_refused_no_checkpoint: {undefined: "docs/reference/cli.md:52 says --resume exits non-zero when no in-progress checkpoint exists; no exit code or RIVET_ code is named"}
@@ -564,13 +564,13 @@ chunked_overrides: &chunked
   apply: {rerun_nothing_new: ok_reexport, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok_reexport}
   apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
   run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
-  validate_full: {crash_mid_run_resume: validate_legacy_prefix}
+  validate_full: {crash_mid_run_resume: verify_run_partial_refused}
 
 nonchunked_overrides: &nonchunk
   run: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
   apply: {rerun_nothing_new: observed_prefix_policy, new_rows_since_last_run: observed_prefix_policy}
   apply_resume: {new_rows_since_last_run: ok_skipped_completed}
-  validate_full: {crash_mid_run_resume: validate_legacy_prefix}
+  validate_full: {crash_mid_run_resume: verify_run_partial_refused}
 
 run_shapes:
   - id: full
@@ -586,7 +586,7 @@ run_shapes:
       run: {rerun_nothing_new: ok, new_rows_since_last_run: ok}
       apply: {rerun_nothing_new: ok, new_rows_since_last_run: ok}
       apply_resume: {new_rows_since_last_run: ok_skipped_completed}
-      validate_full: {crash_mid_run_resume: validate_legacy_prefix}
+      validate_full: {crash_mid_run_resume: verify_run_partial_refused}
     undocumented_situations: *undoc
   - id: range_chunked
     target_outcomes: {stdout: stdout_paged_rejected}
@@ -617,7 +617,7 @@ run_shapes:
       apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
       apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
       run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
-      validate_full: {crash_mid_run_resume: validate_legacy_prefix}
+      validate_full: {crash_mid_run_resume: verify_run_partial_refused}
     mongo:
       config: {mode: full}
       source: {mongo: {page_size: 20000, resume: true}}
@@ -626,7 +626,7 @@ run_shapes:
         apply: {rerun_nothing_new: ok, crash_mid_run_resume: ok_reexport, new_rows_since_last_run: ok}
         apply_resume: {new_rows_since_last_run: ok_skipped_completed, crash_mid_run_resume: ok_resumed}
         run_resume: {rerun_nothing_new: dest_already_complete, new_rows_since_last_run: dest_already_complete, crash_mid_run_resume: ok_resumed}
-        validate_full: {crash_mid_run_resume: validate_legacy_prefix}
+        validate_full: {crash_mid_run_resume: verify_run_partial_refused}
       undocumented_situations: *undoc
   - id: parallel
     target_outcomes: {stdout: stdout_paged_rejected}
@@ -645,7 +645,7 @@ run_shapes:
       run: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
       apply: {rerun_nothing_new: ok_reexport, new_rows_since_last_run: ok_reexport}
       apply_resume: {new_rows_since_last_run: ok_skipped_completed}
-      validate_full: {crash_mid_run_resume: validate_legacy_prefix}
+      validate_full: {crash_mid_run_resume: verify_run_partial_refused}
     undocumented_situations: *undoc
   - id: partition_by
     target_outcomes: {stdout: stdout_partition_rejected}
