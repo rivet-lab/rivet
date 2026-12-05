@@ -112,8 +112,13 @@ def ledger(root: Path, rel: str, name: str) -> list:
     """The list `name` of the ledger module `rel`, executed from its source so no stale bytecode answers."""
     path = root / rel
     mod = types.ModuleType("review_ledger")
+    mod.__package__ = ".".join(path.parent.relative_to(root).parts)
     sys.modules[mod.__name__] = mod
-    exec(compile(path.read_text(), str(path), "exec"), mod.__dict__)
+    sys.path.insert(0, str(root))
+    try:
+        exec(compile(path.read_text(), str(path), "exec"), mod.__dict__)
+    finally:
+        sys.path.remove(str(root))
     return list(getattr(mod, name))
 
 
