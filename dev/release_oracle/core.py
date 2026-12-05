@@ -775,8 +775,9 @@ HARNESS_ENV: frozenset[str] = frozenset((
 ))
 #: RIVET_* variables that move a tolerance, what a stage measures or which state DB it runs on: allowed in the shell, recorded in the gate's configuration, and any one set makes the run no full gate.
 GRADING_KNOBS: frozenset[str] = frozenset((
-    "RIVET_GATE_SHARED_STATE", "RIVET_HARM_SLACK", "RIVET_HARM_TOL", "RIVET_PERF_BQ_WALL_TOL", "RIVET_PERF_CPU_TOL",
-    "RIVET_PERF_RSS_TOL", "RIVET_PERF_WALL_TOL", "RIVET_REGRESSION_WALL_TOL", "RIVET_SCALE_CHUNK", "RIVET_SCALE_RSS_TOL",
+    "RIVET_GATE_SHARED_STATE", "RIVET_HARM_SLACK", "RIVET_HARM_TOL", "RIVET_LOSS_RATIO", "RIVET_PERF_BQ_WALL_TOL",
+    "RIVET_PERF_CPU_TOL", "RIVET_PERF_RSS_TOL", "RIVET_PERF_WALL_TOL", "RIVET_REGRESSION_WALL_TOL", "RIVET_SCALE_CHUNK",
+    "RIVET_SCALE_RSS_TOL",
 ))
 #: The per-engine URL families (`RIVET_CDC_<ENGINE>_URL`, `RIVET_ORACLE_<ENGINE>_URL`), read by name.
 HARNESS_ENV_FAMILY = re.compile(r"^RIVET_(CDC|ORACLE)_[A-Z0-9]+_URL$")
