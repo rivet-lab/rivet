@@ -614,6 +614,8 @@ pub(crate) mod tests {
 
     use super::*;
 
+    use crate::state::ChunkTaskInfo;
+
     /// A listing of `(basename, size)` with no MD5.
     fn listed(parts: &[(&str, u64)]) -> Listed {
         parts
@@ -627,7 +629,6 @@ pub(crate) mod tests {
             })
             .collect()
     }
-    use crate::state::ChunkTaskInfo;
 
     #[test]
     fn only_the_attempt_that_completed_a_chunk_survives() {

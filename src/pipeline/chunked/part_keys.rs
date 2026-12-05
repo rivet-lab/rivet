@@ -96,7 +96,7 @@ impl<'a> ContentCheck<'a> {
                 }
                 PartVerdict::Unchecked(why) => log::warn!(
                     "resume: `verify: content` cannot check committed part '{}' ({why}) — \
-                     declared by its size only",
+                     declared by its size and the MD5 the destination lists, if any",
                     f.file_name
                 ),
             }

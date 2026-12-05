@@ -1310,17 +1310,13 @@ fn md5_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
     ]
 }
 
-fn resume_md5_sql(engine: SqlEngine) {
-    for (i, point) in ["after_chunk_complete:2", "after_keyset_page:2"]
-        .into_iter()
-        .enumerate()
-    {
-        let (table, _guard) = range_table(engine, "oc_resmd5", ROWS);
-        resume_keeps_the_md5_of_parts_written_before_the_crash(
-            md5_rigs(engine, &table).into_iter().nth(i).unwrap(),
-            point,
-        );
-    }
+fn resume_md5_sql(engine: SqlEngine, i: usize) {
+    let point = ["after_chunk_complete:2", "after_keyset_page:2"][i];
+    let (table, _guard) = range_table(engine, "oc_resmd5", ROWS);
+    resume_keeps_the_md5_of_parts_written_before_the_crash(
+        md5_rigs(engine, &table).into_iter().nth(i).unwrap(),
+        point,
+    );
 }
 
 fn resume_md5_mongo() {
@@ -5338,27 +5334,52 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres and fake-gcs"]
-fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_postgres() {
-    resume_md5_sql(SqlEngine::Pg);
+fn a_resumed_range_run_keeps_the_md5_of_parts_written_before_the_crash_postgres() {
+    resume_md5_sql(SqlEngine::Pg, 0);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and fake-gcs"]
+fn a_resumed_keyset_run_keeps_the_md5_of_parts_written_before_the_crash_postgres() {
+    resume_md5_sql(SqlEngine::Pg, 1);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql and fake-gcs"]
-fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_mysql() {
-    resume_md5_sql(SqlEngine::Mysql);
+fn a_resumed_range_run_keeps_the_md5_of_parts_written_before_the_crash_mysql() {
+    resume_md5_sql(SqlEngine::Mysql, 0);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql and fake-gcs"]
+fn a_resumed_keyset_run_keeps_the_md5_of_parts_written_before_the_crash_mysql() {
+    resume_md5_sql(SqlEngine::Mysql, 1);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql and fake-gcs"]
-fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_mssql() {
-    resume_md5_sql(SqlEngine::Mssql);
+fn a_resumed_range_run_keeps_the_md5_of_parts_written_before_the_crash_mssql() {
+    resume_md5_sql(SqlEngine::Mssql, 0);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql and fake-gcs"]
+fn a_resumed_keyset_run_keeps_the_md5_of_parts_written_before_the_crash_mssql() {
+    resume_md5_sql(SqlEngine::Mssql, 1);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle and fake-gcs"]
-fn a_resumed_run_keeps_the_md5_of_parts_written_before_the_crash_oracle() {
-    resume_md5_sql(SqlEngine::Oracle);
+fn a_resumed_range_run_keeps_the_md5_of_parts_written_before_the_crash_oracle() {
+    resume_md5_sql(SqlEngine::Oracle, 0);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle and fake-gcs"]
+fn a_resumed_keyset_run_keeps_the_md5_of_parts_written_before_the_crash_oracle() {
+    resume_md5_sql(SqlEngine::Oracle, 1);
 }
 
 #[test]
