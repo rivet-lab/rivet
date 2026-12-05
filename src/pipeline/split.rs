@@ -626,11 +626,11 @@ mod tests {
         }
     }
 
-    /// A split whose plan cannot read the giant's source fails with that error rather than realizing no split.
+    /// A split over a relation the source does not hold is refused as SOURCE_TABLE_NOT_FOUND rather than realizing no split.
     #[test]
-    fn a_split_whose_plan_cannot_read_the_source_fails() {
-        use crate::connect::postgres::wire_recorder::recording_server;
-        let (url, _queries) = recording_server();
+    fn a_split_over_a_missing_relation_is_not_found() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, _queries) = answering_server(Answer::Error("42P01"));
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::from_yaml(&format!(
             "source:\n  type: postgres\n  url: {url}\nexports:\n\
@@ -638,8 +638,12 @@ mod tests {
              \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
         ))
         .unwrap();
-        let split = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2);
-        assert!(split.is_err(), "{split:?}");
+        let err = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
+            "{err:#}"
+        );
     }
 
     #[test]

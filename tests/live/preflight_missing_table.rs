@@ -48,7 +48,7 @@ fn oracle_check_rejects_missing_table() {
     check_rejects_missing_table(Rig::oracle_batch("probe"));
 }
 
-/// A keyset (`chunk_by_key`) or auto-keyed chunked export over a table the engine does not hold: `check` and `run` both refuse as `RIVET_SOURCE_TABLE_NOT_FOUND`.
+/// A keyset (`chunk_by_key`) or auto-keyed chunked export over a table the engine does not hold: `check`, `run`, `reconcile`, `repair` and `state accept` all refuse as `RIVET_SOURCE_TABLE_NOT_FOUND`.
 fn keyed_export_on_a_missing_table(base: Rig, key_line: Option<&str>) {
     let absent = unique_name("kmt_absent");
     let mut rig = base.repoint(&absent).export_named(&absent).mode("chunked");
@@ -60,6 +60,15 @@ fn keyed_export_on_a_missing_table(base: Rig, key_line: Option<&str>) {
     let want = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
     assert_refused(&said.preflight, want);
     assert_refused(&said.run, want);
+    for command in [
+        &["reconcile", "--export"][..],
+        &["repair", "--export"],
+        &["state", "accept", "--export"],
+    ] {
+        let mut argv = command.to_vec();
+        argv.push(&absent);
+        assert_refused(&rig.cli(&argv), want);
+    }
 }
 
 #[test]
