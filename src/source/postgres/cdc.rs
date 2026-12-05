@@ -4394,7 +4394,7 @@ mod tests {
         }
     }
 
-    /// Every cast in a catalog statement of the CDC path names `pg_catalog`, so a user type of the same name first on the search path cannot take it.
+    /// Every cast in a catalog statement the PostgreSQL source puts to the server names `pg_catalog`, so a user type of the same name first on the search path cannot take it.
     #[test]
     fn a_catalog_statement_casts_only_to_pg_catalog_types() {
         const BUILT_IN: &[&str] = &[
@@ -4407,15 +4407,35 @@ mod tests {
             "pg_lsn",
             "int2",
             "int4",
+            "int8",
             "bigint",
+            "smallint",
+            "integer",
+            "numeric",
+            "name",
         ];
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source");
+        let mut files = Vec::new();
+        rust_files(&root.join("postgres"), &mut files);
+        files.push(root.join("cdc/mod.rs"));
+        assert!(
+            files.len() >= 8,
+            "the scan reads the source tree: {files:?}"
+        );
         let mut bare = Vec::new();
-        for (file, text) in [
-            ("cdc.rs", include_str!("cdc.rs")),
-            ("publication.rs", include_str!("publication.rs")),
-            ("column_grants.rs", include_str!("column_grants.rs")),
-        ] {
-            let production = text.split("#[cfg(test)]").next().unwrap();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let production = text.split("#[cfg(test)]\nmod ").next().unwrap();
             for (n, line) in production.lines().enumerate() {
                 if line.trim_start().starts_with("//") {
                     continue;
@@ -4424,8 +4444,9 @@ mod tests {
                     let cast = format!("::{ty}");
                     for (at, _) in line.match_indices(&cast) {
                         let next = line[at + cast.len()..].chars().next();
-                        if !next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                            bare.push(format!("{file}:{}: {}", n + 1, line.trim()));
+                        if !next.is_some_and(|c| c.is_alphanumeric() || "_!(<".contains(c)) {
+                            let name = file.strip_prefix(&root).unwrap().display();
+                            bare.push(format!("{name}:{}: {}", n + 1, line.trim()));
                         }
                     }
                 }

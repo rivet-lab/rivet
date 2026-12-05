@@ -38,9 +38,9 @@ use from_parse::try_parse_pg_simple_from_regclass_literal;
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: &str) -> String {
     format!(
-        "SELECT string_agg(a.attname::text, chr(31) ORDER BY k.ord) \
+        "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
-         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
          WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
         table.replace('\'', "''")
@@ -324,7 +324,7 @@ fn nullable_through_views(
         return Ok(None);
     };
     let Some(row) = client.query_opt(
-        "SELECT a.attnotnull, c.relkind::text, a.attname::text, \
+        "SELECT a.attnotnull, c.relkind::pg_catalog.text, a.attname::pg_catalog.text, \
          CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
          WHERE a.attrelid = $1 AND a.attnum = $2",
@@ -369,9 +369,9 @@ fn introspect_pg_on(
     };
 
     let (row_estimate, rel_size_bytes) = match client.query_opt(
-        "SELECT c.reltuples::bigint, pg_relation_size(c.oid)::bigint \
+        "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1::text AND c.relname = $2::text",
+         WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text",
         &[&schema, &table],
     )? {
         Some(row) => {
@@ -384,11 +384,11 @@ fn introspect_pg_on(
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
     let pk_rows = client.query(
-        "SELECT a.attname::text, t.typname::text \
+        "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
          JOIN pg_type t ON t.oid = a.atttypid \
-         WHERE i.indrelid = (($1::text || '.' || $2::text)::regclass) \
+         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
            AND i.indisprimary",
         &[&schema, &table],
     )?;
@@ -408,10 +408,10 @@ fn introspect_pg_on(
     };
 
     let keyset_rows = client.query(
-        "SELECT a.attname::text, i.indisprimary \
+        "SELECT a.attname::pg_catalog.text, i.indisprimary \
          FROM pg_index i \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
-         WHERE i.indrelid = (($1::text || '.' || $2::text)::regclass) \
+         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
            AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
            AND i.indpred IS NULL AND i.indisvalid",
         &[&schema, &table],
@@ -424,9 +424,9 @@ fn introspect_pg_on(
 
     let int_columns: Vec<String> = client
         .query(
-            "SELECT a.attname::text FROM pg_attribute a \
+            "SELECT a.attname::pg_catalog.text FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
-             WHERE a.attrelid = (($1::text || '.' || $2::text)::regclass) \
+             WHERE a.attrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
                AND a.attnum > 0 AND NOT a.attisdropped \
                AND t.typname IN ('int2', 'int4', 'int8')",
             &[&schema, &table],
@@ -691,8 +691,8 @@ impl super::Source for PostgresSource {
         let client = &mut self.client;
         let row = client
             .query_one(
-                "SELECT blks_read::bigint, blks_hit::bigint, tup_returned::bigint, \
-             tup_fetched::bigint, temp_files::bigint, deadlocks::bigint, temp_bytes::bigint \
+                "SELECT blks_read::pg_catalog.int8, blks_hit::pg_catalog.int8, tup_returned::pg_catalog.int8, \
+             tup_fetched::pg_catalog.int8, temp_files::pg_catalog.int8, deadlocks::pg_catalog.int8, temp_bytes::pg_catalog.int8 \
              FROM pg_stat_database WHERE datname = current_database()",
                 &[],
             )
@@ -713,8 +713,8 @@ impl super::Source for PostgresSource {
             }
         }
         if let Ok(slots) = client.query_one(
-            "SELECT COALESCE(SUM(spill_txns), 0)::bigint, COALESCE(SUM(spill_bytes), 0)::bigint, \
-             COALESCE(SUM(total_bytes), 0)::bigint FROM pg_stat_replication_slots",
+            "SELECT COALESCE(SUM(spill_txns), 0)::pg_catalog.int8, COALESCE(SUM(spill_bytes), 0)::pg_catalog.int8, \
+             COALESCE(SUM(total_bytes), 0)::pg_catalog.int8 FROM pg_stat_replication_slots",
             &[],
         ) {
             for (i, name) in [
@@ -793,10 +793,10 @@ fn pg_fetch_numeric_catalog_hints(
     let Some(regclass_lit) = try_parse_pg_simple_from_regclass_literal(query) else {
         return Ok(None);
     };
-    let locate_sql = "SELECT n.nspname::text, c.relname::text \
+    let locate_sql = "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.oid = ($1::text)::regclass";
+         WHERE c.oid = ($1::pg_catalog.text)::pg_catalog.regclass";
     let row_opt = match client.query_opt(locate_sql, &[&regclass_lit]) {
         Ok(r) => r,
         Err(e) => {
@@ -810,7 +810,7 @@ fn pg_fetch_numeric_catalog_hints(
     let schema: String = row.get(0);
     let table: String = row.get(1);
     let rows = client.query(
-        "SELECT column_name::text, data_type::text, numeric_precision, numeric_scale \
+        "SELECT column_name::pg_catalog.text, data_type::pg_catalog.text, numeric_precision, numeric_scale \
              FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 \
              ORDER BY ordinal_position",
@@ -912,7 +912,7 @@ mod tests {
     fn the_primary_key_read_resolves_the_table_by_its_quoted_name_in_key_order() {
         let sql = super::primary_key_sql("public.o'rders");
         assert!(
-            sql.contains("string_agg(a.attname::text, chr(31) ORDER BY k.ord)"),
+            sql.contains("string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord)"),
             "{sql}"
         );
         assert!(sql.contains("i.indisprimary"), "{sql}");

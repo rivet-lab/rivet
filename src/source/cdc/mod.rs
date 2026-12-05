@@ -972,7 +972,7 @@ pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str
     let slot = slot.to_string();
     let mut out = Vec::new();
     if let Ok(Some(row)) = client.query_opt(
-        "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint \
+        "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
          FROM pg_replication_slots WHERE slot_name = $1",
         &[&slot],
     ) && let Some(w) =
@@ -982,7 +982,7 @@ pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str
     }
     let ours = vec![slot];
     if let Ok(rows) = client.query(
-        "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint, \
+        "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8, \
                 slot_type \
          FROM pg_replication_slots WHERE NOT active AND slot_name <> ALL($1)",
         &[&ours],

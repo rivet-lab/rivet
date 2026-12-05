@@ -408,10 +408,10 @@ fn pg_text_render(t: &Type, expr: &str) -> String {
     if *t == Type::INET && seeded!("pg-inet-host-text-gains-a-mask", false, true) {
         return format!(
             "CASE WHEN masklen({expr}) = CASE family({expr}) WHEN 4 THEN 32 ELSE 128 END \
-             THEN host({expr}) ELSE {expr}::text END"
+             THEN host({expr}) ELSE {expr}::pg_catalog.text END"
         );
     }
-    format!("{expr}::text")
+    format!("{expr}::pg_catalog.text")
 }
 
 /// `sql` read through a projection that renders every server-text column (name, wire type, whether it is one) as text, or `None` when no column is one.
@@ -1602,7 +1602,7 @@ mod server_text_projection_tests {
             assert_eq!(
                 pg_server_text_query("SELECT 1", &[("g", &t, true)]).as_deref(),
                 Some(
-                    "SELECT _rivet_text._c0::text AS \"g\" FROM (SELECT 1\n) AS _rivet_text (_c0)"
+                    "SELECT _rivet_text._c0::pg_catalog.text AS \"g\" FROM (SELECT 1\n) AS _rivet_text (_c0)"
                 ),
                 "{name}"
             );
@@ -1703,10 +1703,10 @@ mod server_text_projection_tests {
     fn a_cell_is_rendered_as_its_text_and_an_inet_without_a_host_mask() {
         assert_eq!(
             pg_text_render(&Type::INET, "c"),
-            "CASE WHEN masklen(c) = CASE family(c) WHEN 4 THEN 32 ELSE 128 END THEN host(c) ELSE c::text END"
+            "CASE WHEN masklen(c) = CASE family(c) WHEN 4 THEN 32 ELSE 128 END THEN host(c) ELSE c::pg_catalog.text END"
         );
-        assert_eq!(pg_text_render(&Type::MONEY, "c"), "c::text");
-        assert_eq!(pg_text_render(&Type::CIDR, "c"), "c::text");
+        assert_eq!(pg_text_render(&Type::MONEY, "c"), "c::pg_catalog.text");
+        assert_eq!(pg_text_render(&Type::CIDR, "c"), "c::pg_catalog.text");
     }
 
     /// Each declared column keeps its name and wire type, flagged as text exactly where `pg_text_projected` says so.
@@ -1748,7 +1748,7 @@ mod server_text_projection_tests {
                 &[("id", &Type::INT4, false), ("m\"x", &Type::MONEY, true)]
             ),
             Some(
-                "SELECT _rivet_text._c0 AS \"id\", _rivet_text._c1::text AS \"m\"\"x\" \
+                "SELECT _rivet_text._c0 AS \"id\", _rivet_text._c1::pg_catalog.text AS \"m\"\"x\" \
                  FROM (SELECT * FROM t\n) AS _rivet_text (_c0, _c1)"
                     .to_string()
             )
