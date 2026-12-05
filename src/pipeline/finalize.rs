@@ -163,6 +163,8 @@ pub(super) struct Finalized {
     pub left_alone: bool,
     /// The `_SUCCESS` body a `--validate` run publishes only after its verdict.
     pub held_marker: Option<String>,
+    /// The manifest the run wrote, for [`record_refused_run`].
+    pub written: Option<crate::manifest::RunManifest>,
 }
 
 /// Whether the prefix already holds a canonical manifest, an earlier run's record of what is there.
@@ -181,6 +183,7 @@ pub(super) fn finalize_manifest(
         gap: None,
         left_alone: false,
         held_marker: None,
+        written: None,
     };
     end.gap = write_run_manifest(plan, export_family, state, summary, kind, &mut end);
     end
@@ -198,6 +201,22 @@ fn record_value_checks(
         );
     }
     builder.set_nulled_cells(&summary.nulled_cells);
+}
+
+/// The cursor column and the range this run read of it, when the summary holds one.
+fn record_cursor_range(
+    builder: &mut crate::pipeline::manifest_writer::ManifestBuilder,
+    summary: &RunSummary,
+) {
+    if summary.cursor_column.is_some() || summary.cursor_high.is_some() {
+        builder.set_cursor_range(
+            summary.cursor_column.clone(),
+            None,
+            summary.cursor_low.clone(),
+            summary.cursor_high.clone(),
+            None,
+        );
+    }
 }
 
 fn write_run_manifest(
@@ -315,15 +334,7 @@ fn write_run_manifest(
         );
     }
     record_value_checks(&mut builder, summary);
-    if summary.cursor_column.is_some() || summary.cursor_high.is_some() {
-        builder.set_cursor_range(
-            summary.cursor_column.clone(),
-            None,
-            summary.cursor_low.clone(),
-            summary.cursor_high.clone(),
-            None,
-        );
-    }
+    record_cursor_range(&mut builder, summary);
     builder.set_source_row_count(summary.source_count);
     let manifest = builder.finalize(status);
 
@@ -360,6 +371,7 @@ fn write_run_manifest(
                 manifest.row_count,
                 if success_marker { " + _SUCCESS" } else { "" },
             );
+            end.written = Some(manifest);
             None
         }
         Ok(WriteOutcome::SkippedStreaming) => {
@@ -409,6 +421,30 @@ fn write_manifest_as_planned(
         *held = Some(body);
     }
     Ok(outcome)
+}
+
+/// Rewrite the manifest of a run `--reconcile` refused as `failed`, so no load selects it; `Some(why)` when it could not be written.
+pub(super) fn record_refused_run(
+    plan: &ResolvedRunPlan,
+    summary: &RunSummary,
+    written: Option<&crate::manifest::RunManifest>,
+    kind: &str,
+) -> Option<String> {
+    let mut refused = written?.clone();
+    refused.status = seeded!(
+        "failed-reconcile-stays-loadable",
+        crate::manifest::ManifestStatus::Success,
+        crate::manifest::ManifestStatus::Failed
+    );
+    let rewrite = crate::destination::create_destination(&plan.destination)
+        .and_then(|dest| write_manifest_as_planned(plan, &*dest, &refused, &mut None));
+    let e = rewrite.err()?;
+    let why = format!(
+        "the run failed `--reconcile` and its manifest could not be rewritten as failed, so \
+         `rivet load` still selects it: {e:#}"
+    );
+    log::error!("{} '{}': {}", kind, summary.export_name, why);
+    Some(why)
 }
 
 /// Write `_SUCCESS` with `body` and read it back.
