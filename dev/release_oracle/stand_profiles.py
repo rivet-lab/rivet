@@ -94,28 +94,39 @@ WORK = "work-mount"
 WORK_DEST = "/work"
 
 
+def binds_work(volume: object) -> bool:
+    """Is this compose volume entry, short or long syntax, a host-directory bind mount at `/work`?"""
+    if isinstance(volume, dict):
+        return volume.get("type") == "bind" and str(volume.get("target", "")).rstrip("/") == WORK_DEST
+    src, _, rest = str(volume).partition(":")
+    return src.startswith((".", "/", "~", "$")) and rest.split(":")[0].rstrip("/") == WORK_DEST
+
+
 def work_services() -> dict[str, str]:
-    """service -> container name of every service of the stand's compose file that mounts a host directory at `/work`."""
+    """service -> container name of every service of the stand's compose file that bind-mounts a host directory at `/work`."""
     import yaml
 
     services = yaml.safe_load((ROOT / "docker-compose.yaml").read_text())["services"]
-    return {svc: spec.get("container_name", svc) for svc, spec in services.items()
-            if any(str(v).split(":")[1:2] == [WORK_DEST] for v in spec.get("volumes") or [])}
+    return {svc: spec.get("container_name", svc) for svc, spec in services.items() if any(binds_work(v) for v in spec.get("volumes") or [])}
 
 
 def work_source(container: str) -> str | None:
-    """The host directory a running container mounts at `/work`, None when it is not there."""
+    """The host directory a container mounts at `/work`, "" when it exists and mounts nothing there, None when there is no such container."""
     p = run(["docker", "container", "inspect", "-f",
              f'{{{{range .Mounts}}}}{{{{if eq .Destination "{WORK_DEST}"}}}}{{{{.Source}}}}{{{{end}}}}{{{{end}}}}', container], timeout=60)
-    return p.out.strip() or None if p.ok else None
+    if not p.ok:
+        return None if "No such" in p.stderr else ""
+    return p.out.strip()
 
 
 def work_split(sources: dict[str, str | None]) -> str:
     """"" when every present `/work` container mounts one directory, else the sentence naming who mounts what."""
-    seen = {c: d for c, d in sources.items() if d}
-    if len(set(seen.values())) < 2:
+    seen = {c: d for c, d in sources.items() if d is not None}
+    dirs = {d for d in seen.values() if d}
+    if len(dirs) < 2 and all(seen.values()):
         return ""
-    return "the stand was started from two checkouts: " + ", ".join(f"{c} mounts {d} at {WORK_DEST}" for c, d in sorted(seen.items()))
+    head = "the stand was started from two checkouts: " if len(dirs) > 1 else "a /work container is not mounted from the checkout: "
+    return head + ", ".join(f"{c} mounts {d} at {WORK_DEST}" if d else f"{c} exists but mounts nothing at {WORK_DEST}" for c, d in sorted(seen.items()))
 
 
 def work_problem() -> str:
@@ -165,7 +176,7 @@ def bring_up(profiles: dict[str, dict] | None = None, up: Callable[[str], bool] 
     mates = list(work())
     for name, spec in profiles.items():
         flags = profile_flag(name, spec)
-        together = not spec.get("file") and bool(set(spec["services"]) & set(mates))
+        together = bool(set(spec["services"]) & set(mates))
         recreate = bool(mounts(name, spec)) or (together and bool(split()))
         services = [*spec["services"], *(m for m in mates if m not in spec["services"] and together)]
         for attempt in range(1, UP_ATTEMPTS + 1):
@@ -357,7 +368,28 @@ def work_self_test() -> None:
     mounted.update({"rivet-duckdb": "/old"})
     with contextlib.redirect_stdout(io.StringIO()):
         bring_up({"pg18": spec["pg18"]}, up=up, compose=compose, mounts=healthy, split=split, work=lambda: work)
-    assert all("duckdb" not in c for c in calls), "a profile of another compose project is not recreated with the /work containers"
+    assert all("duckdb" not in c for c in calls), "a profile that holds no /work container is not recreated with them"
+    for vol, want in (("./tests/.live-tmp:/work", True), ("/abs/dir:/work:ro", True), ("${DIR}/x:/work/", True), ("./x:/work/sub", False),
+                      ("somevol:/work", False), ("/work", False), ("./x:/other", False),
+                      ({"type": "bind", "source": "./x", "target": "/work"}, True), ({"type": "bind", "source": "./x", "target": "/work/"}, True),
+                      ({"type": "volume", "source": "somevol", "target": "/work"}, False), ({"type": "bind", "source": "./x", "target": "/other"}, False)):
+        assert binds_work(vol) is want, f"binds_work({vol!r}) must be {want}"
+    from unittest import mock
+
+    for code, out, err, want in ((1, "", "Error: No such container: rivet-x", None), (1, "", "permission denied", ""), (0, "\n", "", ""), (0, "/a/tests/.live-tmp\n", "", "/a/tests/.live-tmp")):
+        with mock.patch.object(sys.modules[__name__], "run", lambda argv, timeout=0, c=code, o=out, e=err: Proc(argv, c, o, e)):
+            assert work_source("rivet-x") == want, f"work_source for exit {code} out {out!r} must be {want!r}"
+    bare = work_split({"rivet-duckdb": "", "rivet-clickhouse": "/a"})
+    assert "rivet-duckdb exists but mounts nothing at /work" in bare and work_split({"rivet-duckdb": "", "rivet-clickhouse": None}) != "", bare
+    assert work_split({"rivet-duckdb": None, "rivet-clickhouse": "/a"}) == "", "a container that does not exist is ignored"
+    mounted.update({"rivet-duckdb": "", "rivet-clickhouse": "/new"})
+    calls.clear()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert bring_up(spec, up=up, compose=compose, mounts=healthy, split=split, work=lambda: work) == {} and len(calls) == 1, "a /work container with no /work mount is recreated"
+    mounted.update({"rivet-duckdb": ""})
+    with contextlib.redirect_stdout(io.StringIO()):
+        stuck = bring_up(spec, up=up, compose=lambda args: True, mounts=healthy, split=split, work=lambda: work)
+    assert set(stuck) == {WORK} and "mounts nothing" in stuck[WORK], f"a /work container that still mounts nothing is refused: {stuck}"
 
 
 def self_test() -> None:
