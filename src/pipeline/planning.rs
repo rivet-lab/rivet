@@ -12,7 +12,7 @@ use crate::state::StateStore;
 
 use super::job::{
     log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
-    unexpanded_partition_error,
+    unexpanded_partition_error, unsettled_timestamp_cursor_warning,
 };
 use super::run_set::RunSet;
 
@@ -267,6 +267,9 @@ pub(crate) fn admit_columns(
         }
     };
     settle_columns_are_temporal(plan, Some(&mappings))?;
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
+        log::warn!("{w}");
+    }
     plan_open_columns(plan, &mut Some(mappings), strict)
 }
 
