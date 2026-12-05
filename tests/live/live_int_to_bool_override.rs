@@ -237,7 +237,7 @@ fn pg_flag_scenario(declared: &str) -> (CdcScenario, String, &'static str) {
 }
 
 fn mssql_flag_scenario(declared: &str) -> (CdcScenario, String, &'static str) {
-    let sc = CdcScenario::mssql_with("ovb_cdc_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
+    let sc = CdcScenario::mssql_with("ovb_cdc_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
         readback_only(r.repoint(&format!("dbo.{t}")))
             .export_line(&format!("columns: {{v: {declared}}}"))
     });
@@ -277,7 +277,7 @@ fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_p
     the_refusal_remedy_delivers_the_number_in_cdc(pg_flag_scenario);
 }
 
-/// A SQL Server integer column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
+/// A SQL Server `bigint` column the stream refuses under `bool` by type is delivered as the number once it is declared `int64`: the pair the refusal's remedies leave to the user.
 #[test]
 #[ignore = "live: requires docker compose mssql (CDC)"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_mssql() {

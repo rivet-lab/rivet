@@ -342,11 +342,6 @@ pub(crate) fn is_decided_by_type(
     !holds_every_value(engine, native, src, tgt)
 }
 
-/// Whether a `src` column declared `tgt` is refused by the declaration's own shape: a decimal the engine cannot carry, or a decimal or double narrowed into a 32-bit float.
-pub(crate) fn is_refused_by_shape(engine: Engine, src: &RivetType, tgt: &RivetType) -> bool {
-    !decimal_fits(engine, tgt) || narrows(src, kind_of(tgt))
-}
-
 /// Whether `native` is a SQL Server decimal read off the wire, whose precision and scale the wire does not carry: its type claims `decimal(38,0)` whatever the column holds.
 pub(crate) fn is_unsized_decimal(native: &str) -> bool {
     matches!(
@@ -490,17 +485,6 @@ fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
         || is_opaque_text_native(native)
         || is_xml_document(engine, native)
         || is_never_json_bytes(engine, native, t)
-}
-
-/// Whether a json override over this column mapping is the table's pair on the CDC legs: a never-JSON type, an `xml`, UDT, `sql_variant` or XMLTYPE, bytes on any engine, a MySQL `bit`, or a MySQL `TIME` delivered as duration text.
-pub(crate) fn is_never_json_mapping(engine: Option<Engine>, m: &super::TypeMapping) -> bool {
-    is_never_json_type(&m.rivet_type)
-        || is_opaque_text_native(&m.source_native_type)
-        || is_xml_native(&m.source_native_type)
-        || (m.rivet_type == RivetType::Binary
-            || engine == Some(Engine::Mysql) && native_class(&m.source_native_type) == Native::Bit)
-            && seeded!("json-override-skips-bytes-routing", false, true)
-        || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
 }
 
 /// Whether `engine` converts a column it autodetects as `src` (native type `native`) to the overridden `tgt`.
@@ -1879,45 +1863,6 @@ mod tests {
     }
 
     #[test]
-    fn a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs() {
-        let mapping = |native: &str, t: RivetType| {
-            crate::types::TypeMapping::from_source(
-                &crate::types::SourceColumn::simple("v", native.to_string(), true),
-                t,
-            )
-        };
-        let unsupported = RivetType::Unsupported {
-            native_type: "xml".into(),
-            reason: "no mapping".into(),
-        };
-        for (native, t) in [
-            ("xml", unsupported.clone()),
-            ("XMLTYPE", unsupported),
-            ("bytea", RivetType::Binary),
-            ("varbinary", RivetType::Binary),
-        ] {
-            assert!(is_never_json_mapping(None, &mapping(native, t)), "{native}");
-        }
-        for (native, t) in [
-            ("text", RivetType::Text),
-            ("int4", RivetType::Int32),
-            (
-                "numeric",
-                RivetType::Decimal {
-                    precision: 10,
-                    scale: 2,
-                },
-            ),
-            ("jsonb", RivetType::Json),
-        ] {
-            assert!(
-                !is_never_json_mapping(None, &mapping(native, t)),
-                "{native}"
-            );
-        }
-    }
-
-    #[test]
     fn sql_server_refuses_json_over_xml_a_clr_udt_and_a_sql_variant_and_names_the_text_remedy() {
         for native in ["xml", "udt", "ssvariant", "XML", "Udt"] {
             let src = RivetType::String;
@@ -2131,34 +2076,6 @@ mod tests {
         assert!(remedy(Engine::Oracle, "BLOB", &RivetType::Binary));
         assert!(remedy(Engine::Oracle, "LONG RAW", &RivetType::Binary));
         assert!(remedy(Engine::Mysql, "date", &RivetType::Date));
-    }
-
-    /// The CDC routing names bytes on every engine and a bit on MySQL only.
-    #[test]
-    fn the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only() {
-        let m = |native: &str, t: RivetType| {
-            crate::types::TypeMapping::from_source(
-                &crate::types::SourceColumn::simple("v", native, true),
-                t,
-            )
-        };
-        let bytes = m("varbinary", RivetType::Binary);
-        let bit = m("bit", RivetType::Bool);
-        for engine in [
-            Some(Engine::Mysql),
-            Some(Engine::Oracle),
-            Some(Engine::Mssql),
-            Some(Engine::Postgres),
-            Some(Engine::Mongo),
-            None,
-        ] {
-            assert!(is_never_json_mapping(engine, &bytes), "{engine:?}");
-            assert_eq!(
-                is_never_json_mapping(engine, &bit),
-                engine == Some(Engine::Mysql),
-                "{engine:?} bit"
-            );
-        }
     }
 
     fn us_stamp() -> RivetType {

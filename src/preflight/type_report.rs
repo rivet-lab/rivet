@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(read(stream, None).unwrap(), 1);
     }
 
-    /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it; a text override passes.
+    /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it, a text one too, and an override of another column passes.
     #[test]
     fn the_stream_probe_refuses_an_integer_override_over_a_numeric_by_the_batch_table() {
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
@@ -1095,8 +1095,10 @@ mod tests {
         let err =
             super::probe_mappings(&mut Table, true, "q", &declared(RivetType::Int64)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::probe_mappings(&mut Table, true, "q", &declared(RivetType::String))
-            .expect("a string override is not the batch table's pair");
+        super::probe_mappings(&mut Table, true, "q", &declared(RivetType::String)).unwrap_err();
+        let other = ColumnOverrides::from([("w".to_string(), RivetType::Int64)]);
+        super::probe_mappings(&mut Table, true, "q", &other)
+            .expect("an override of another column is no pair of this one");
     }
 
     /// The two callers must DIVERGE, and only where divergence is warranted.

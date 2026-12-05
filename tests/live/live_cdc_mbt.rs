@@ -1137,7 +1137,7 @@ fn mysql_cdc_enum_set_labels_match_the_snapshot() {
     );
 }
 
-/// The stream legs of a TIME-column table against the source: a default column and a `string` column both carry MySQL's own text.
+/// The stream legs of a TIME-column table against the source: a default column carries MySQL's own text, and a `string` column is the batch table's refusal.
 fn time_stream_legs_disagree(tbl: &str, cols: &[&str], rows: &[(i64, Vec<&str>)]) -> Vec<String> {
     use arrow::array::StringArray;
     let ids: Vec<String> = rows.iter().map(|r| r.0.to_string()).collect();
@@ -1184,6 +1184,16 @@ fn time_stream_legs_disagree(tbl: &str, cols: &[&str], rows: &[(i64, Vec<&str>)]
     let mut bad = Vec::new();
     for (leg, rig) in [("string columns", &text), ("default columns", &plain)] {
         let out = rig.run();
+        if leg == "string columns" {
+            let said = String::from_utf8_lossy(&out.stderr);
+            if out.status.code() != Some(1) || !said.contains("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH")
+            {
+                bad.push(format!(
+                    "{leg}: the batch table's refusal was not the stream's: {said}"
+                ));
+            }
+            continue;
+        }
         if !out.status.success() {
             bad.push(format!(
                 "{leg}: the stream run failed: {}",
@@ -1234,7 +1244,7 @@ fn time_stream_legs_disagree(tbl: &str, cols: &[&str], rows: &[(i64, Vec<&str>)]
     bad
 }
 
-/// A negative MySQL TIME(1) or TIME(2) with a fraction is the stored duration on the stream leg, in a default column and in a `string` one.
+/// A negative MySQL TIME(1) or TIME(2) with a fraction is the stored duration on the stream leg of a default column, and a `string` column over it is refused as the batch refuses it.
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_negative_time_fraction_matches_the_snapshot() {
@@ -1262,7 +1272,7 @@ fn mysql_cdc_negative_time_fraction_matches_the_snapshot() {
     );
 }
 
-/// A MySQL TIME of 24 hours or more, or negative past a day, is delivered by the stream as the stored duration, in a default column and in a `string` one.
+/// A MySQL TIME of 24 hours or more, or negative past a day, is delivered by the stream as the stored duration in a default column, and a `string` column over it is refused as the batch refuses it.
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_time_past_a_day_matches_the_source() {

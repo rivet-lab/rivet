@@ -1330,8 +1330,8 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.source_native_type = ct.to_string();
             }
         }
-        refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
         refuse_stream_text_declaration(self.engine, &mappings, overrides)?;
+        refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1386,18 +1386,11 @@ pub(crate) fn stream_override_refusal(
     let Ok(mappings) = src.type_mappings(query, &crate::types::ColumnOverrides::new()) else {
         return Ok(());
     };
-    refuse_by_override_table(src, query, &mappings, overrides)?;
     refuse_stream_text_declaration(engine, &mappings, overrides)?;
+    refuse_by_override_table(src, query, &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
-}
-
-/// The override table's engine for `src`, `None` for a source that is no engine.
-fn override_engine(
-    src: &dyn crate::source::Source,
-) -> Option<crate::types::override_table::Engine> {
-    src.source_type().map(crate::source::override_engine_of)
 }
 
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
@@ -1418,47 +1411,20 @@ pub(crate) fn refuse_stream_text_declaration(
     table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
-/// An integer override over a numeric, float or text column, a pair that some value of the column does not fit (a SQL Server decimal under any declaration but text, judged at the precision the server describes, and a decimal or double under a 32-bit float included), a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// Every `columns:` override of a stream export goes to the batch table with the source's own description, so the stream, the baseline and `check` refuse by type the pairs the batch refuses before any row, and a pair the batch admits stays per value.
 pub(crate) fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &str,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    use crate::types::RivetType as T;
-    let engine = override_engine(src);
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
-            let target = overrides.get(&m.column_name)?;
-            (matches!(
-                (&m.rivet_type, target),
-                (
-                    T::Decimal { .. } | T::Float32 | T::Float64 | T::String | T::Text,
-                    T::Int16 | T::Int32 | T::Int64 | T::UInt64
-                )
-            ) || engine.is_some_and(|e| {
-                crate::types::override_table::is_decided_by_type(
-                    e,
-                    &m.source_native_type,
-                    &m.rivet_type,
-                    target,
-                )
-            }) || engine.is_some_and(|e| {
-                crate::types::override_table::is_refused_by_shape(e, &m.rivet_type, target)
-            }) || engine == Some(crate::types::override_table::Engine::Mssql)
-                && crate::types::override_table::is_unsized_decimal(&m.source_native_type)
-                && !matches!(target, T::Text | T::String)
-                || matches!(target, T::Json)
-                    && (crate::types::override_table::is_never_json_mapping(engine, m)
-                        && seeded!("json-override-skips-cdc-routing", false, true)
-                        || seeded!("json-override-routes-json-text-columns", true, false))
-                || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
-                    && seeded!("mysql-spatial-override-raw-bytes", false, true)
-                || m.delivery
-                    == crate::types::Delivery::Text(crate::types::TextForm::TimeBeyondDay)
-                    && matches!(target, T::Time { .. }))
-            .then(|| (m.column_name.clone(), target.clone()))
+            Some((
+                m.column_name.clone(),
+                overrides.get(&m.column_name)?.clone(),
+            ))
         })
         .collect();
     if seeded!("cdc-integer-override-skips-table", true, routed.is_empty()) {
@@ -3626,9 +3592,9 @@ mod override_table_tests {
         ColumnOverrides::from([("v".to_string(), t)])
     }
 
-    /// An integer override over a numeric column goes to the batch table and is refused there; a string override and no override are not its pair.
+    /// An override over a numeric column goes to the batch table and is refused there, an integer or a string one alike, and no override is not its pair.
     #[test]
-    fn an_integer_override_over_a_numeric_is_the_batch_tables_pair_and_nothing_else_is() {
+    fn an_override_over_a_numeric_is_the_batch_tables_pair_and_no_override_is_not() {
         use crate::error::assert_coded;
         let mut src = TableSource(vec![numeric()]);
         let detected = vec![numeric()];
@@ -3645,18 +3611,13 @@ mod override_table_tests {
         .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
-            .expect("a string override is not the table's pair");
+            .unwrap_err();
         super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
     }
 
     fn column(native: &str, t: RivetType) -> TypeMapping {
         TypeMapping::from_source(&SourceColumn::simple("v", native, true), t)
-    }
-
-    fn routed(m: TypeMapping, target: RivetType) -> bool {
-        let mut src = TableSource(vec![m.clone()]);
-        super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
     fn stream_text_refused(engine: CdcEngine, m: TypeMapping) -> Option<String> {
@@ -3756,123 +3717,85 @@ mod override_table_tests {
         );
     }
 
-    /// A json override goes to the batch table over a type whose text is never JSON, bytes and a MySQL TIME, and over nothing else.
-    #[test]
-    fn a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json() {
-        let time =
-            column("time", RivetType::String).with_text(crate::types::TextForm::TimeBeyondDay);
-        assert!(routed(column("date", RivetType::Date), RivetType::Json));
-        assert!(routed(time.clone(), RivetType::Json));
-        assert!(routed(column("bytea", RivetType::Binary), RivetType::Json));
-        assert!(!routed(column("date", RivetType::Date), RivetType::Text));
-        assert!(!routed(time, RivetType::Text));
-        for can_be_json in [
-            column("int", RivetType::Int32),
-            column("bool", RivetType::Bool),
-            column("float", RivetType::Float64),
-            column("varchar", RivetType::String),
-        ] {
-            let name = can_be_json.column_name.clone();
-            assert!(!routed(can_be_json, RivetType::Json), "{name}");
-        }
+    /// Whether the batch table refuses the override of one column of `engine` when the stream routes it.
+    fn routed_on(engine: crate::config::SourceType, m: TypeMapping, target: RivetType) -> bool {
+        let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
+        super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
-    /// A json override over a SQL Server xml, CLR UDT or sql_variant goes to the batch table, and a text override over them does not.
+    /// A column with a `columns:` override goes to the batch table whatever the pair, and a column with no override does not.
     #[test]
-    fn a_json_override_over_a_sql_server_xml_udt_or_sql_variant_is_the_batch_tables_pair() {
-        for native in ["xml", "udt", "ssvariant"] {
-            assert!(
-                routed(column(native, RivetType::String), RivetType::Json),
-                "{native}"
-            );
-            assert!(
-                !routed(column(native, RivetType::String), RivetType::Text),
-                "{native}"
-            );
-        }
-    }
-
-    /// A json override over raw bytes goes to the batch table on every source, and over a bit on a MySQL source only.
-    #[test]
-    fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_only() {
+    fn every_overridden_column_is_the_batch_tables_pair_and_a_column_without_an_override_is_not() {
         use crate::config::SourceType as S;
-        let routed_on = |engine: Option<S>, m: TypeMapping| {
-            let mut src = OfEngine(engine, TableSource(vec![m.clone()]));
-            super::refuse_by_override_table(&mut src, "q", &[m], &declared(RivetType::Json))
-                .is_err()
+        use crate::types::{TextForm, TimeUnit};
+        let us = RivetType::Time {
+            unit: TimeUnit::Microsecond,
         };
-        for (engine, native, t, want) in [
-            (Some(S::Mysql), "varbinary", RivetType::Binary, true),
-            (Some(S::Mysql), "bit", RivetType::Bool, true),
-            (Some(S::Oracle), "RAW", RivetType::Binary, true),
-            (Some(S::Mssql), "varbinary", RivetType::Binary, true),
-            (Some(S::Postgres), "bytea", RivetType::Binary, true),
-            (None, "varbinary", RivetType::Binary, true),
-            (Some(S::Mssql), "bit", RivetType::Bool, false),
-            (Some(S::Postgres), "bit", RivetType::Bool, false),
-            (None, "bit", RivetType::Bool, false),
+        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
+        for (engine, m, target) in [
+            (
+                S::Postgres,
+                column("date", RivetType::Date),
+                RivetType::Json,
+            ),
+            (
+                S::Postgres,
+                column("date", RivetType::Date),
+                RivetType::Text,
+            ),
+            (
+                S::Postgres,
+                column("int4", RivetType::Int32),
+                RivetType::Json,
+            ),
+            (
+                S::Postgres,
+                column("bool", RivetType::Bool),
+                RivetType::Json,
+            ),
+            (
+                S::Postgres,
+                column("float8", RivetType::Float64),
+                RivetType::Json,
+            ),
+            (
+                S::Postgres,
+                column("varchar", RivetType::String),
+                RivetType::Json,
+            ),
+            (
+                S::Postgres,
+                column("bytea", RivetType::Binary),
+                RivetType::Json,
+            ),
+            (
+                S::Postgres,
+                column("int4", RivetType::Int32),
+                RivetType::Float64,
+            ),
+            (S::Mysql, beyond_day(), RivetType::Json),
+            (S::Mysql, beyond_day(), RivetType::Text),
+            (S::Mysql, beyond_day(), us.clone()),
+            (S::Mysql, column("time", us.clone()), us),
+            (S::Mysql, column("bit", RivetType::Bool), RivetType::Json),
+            (S::Mssql, column("xml", RivetType::String), RivetType::Text),
+            (S::Mssql, column("udt", RivetType::String), RivetType::Json),
+            (S::Mssql, column("bit", RivetType::Bool), RivetType::Json),
+            (S::Oracle, column("RAW", RivetType::Binary), RivetType::Json),
         ] {
-            assert_eq!(
-                routed_on(engine, column(native, t)),
-                want,
-                "{engine:?} {native}"
-            );
+            let said = format!("{engine:?} {} {:?}", m.source_native_type, m.rivet_type);
+            assert!(routed_on(engine, m, target), "{said}");
         }
+        let mut src = TableSource(vec![numeric()]);
+        let others = ColumnOverrides::from([("w".to_string(), RivetType::Int64)]);
+        super::refuse_by_override_table(&mut src, "q", &[numeric()], &others)
+            .expect("an override of another column routes nothing");
     }
 
-    /// A decimal override over a SQL Server decimal read off the wire, whose precision only the server's description gives, goes to the batch table on a SQL Server source only; a text one and another engine's decimal do not.
-    #[test]
-    fn a_decimal_override_over_a_sql_server_wire_decimal_is_the_batch_tables_pair() {
-        use crate::config::SourceType as S;
-        let routed_on = |engine: S, native: &str, target: RivetType| {
-            let m = column(
-                native,
-                RivetType::Decimal {
-                    precision: 38,
-                    scale: 0,
-                },
-            );
-            let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
-            super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
-        };
-        let narrow = RivetType::Decimal {
-            precision: 18,
-            scale: 2,
-        };
-        for native in ["decimaln", "numericn"] {
-            assert!(routed_on(S::Mssql, native, narrow.clone()), "{native}");
-            assert!(!routed_on(S::Mssql, native, RivetType::Text), "{native}");
-            assert!(!routed_on(S::Postgres, native, narrow.clone()), "{native}");
-            for target in [RivetType::Float64, RivetType::Float32, RivetType::Bool] {
-                assert!(
-                    routed_on(S::Mssql, native, target.clone()),
-                    "{native} {target:?}"
-                );
-            }
-            for target in [RivetType::Float64, RivetType::Bool] {
-                assert!(
-                    !routed_on(S::Postgres, native, target.clone()),
-                    "{native} {target:?}"
-                );
-            }
-            assert!(!routed_on(S::Mssql, native, RivetType::String), "{native}");
-        }
-        let same = RivetType::Decimal {
-            precision: 38,
-            scale: 0,
-        };
-        assert!(!routed_on(S::Mssql, "decimal", same));
-    }
-
-    /// A decimal or a double declared `float4` is the batch table's narrowing on every engine, so the stream refuses it as the batch does; a `float8` over a decimal is admitted.
+    /// A decimal or a double under any declaration is the batch table's pair, SQL Server decimals of any precision and the wire's `decimaln` included.
     #[test]
     fn a_float4_override_over_a_decimal_or_a_double_is_the_batch_tables_pair() {
         use crate::config::SourceType as S;
-        let refused_on = |engine: S, native: &str, src: RivetType, target: RivetType| {
-            let m = column(native, src);
-            let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
-            super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
-        };
         let dec = RivetType::Decimal {
             precision: 10,
             scale: 2,
@@ -3882,58 +3805,46 @@ mod override_table_tests {
             (S::Mysql, "decimal"),
             (S::Oracle, "number"),
             (S::Mssql, "decimal"),
+            (S::Mssql, "decimaln"),
+            (S::Mssql, "numericn"),
         ] {
-            assert!(
-                refused_on(engine, native, dec.clone(), RivetType::Float32),
-                "{engine:?}"
-            );
-            assert!(
-                !refused_on(engine, native, dec.clone(), RivetType::Float64),
-                "{engine:?}"
-            );
+            for target in [
+                RivetType::Float32,
+                RivetType::Float64,
+                RivetType::Bool,
+                RivetType::Json,
+                RivetType::String,
+            ] {
+                assert!(
+                    routed_on(engine, column(native, dec.clone()), target.clone()),
+                    "{engine:?} {native} {target:?}"
+                );
+            }
         }
-        assert!(refused_on(
+        assert!(routed_on(
             S::Postgres,
-            "float8",
-            RivetType::Float64,
+            column("float8", RivetType::Float64),
             RivetType::Float32
         ));
     }
 
-    /// A decimal declaration the engine cannot carry, past 38 digits on SQL Server and Oracle or below a zero scale, is the batch table's refusal on the stream too.
+    /// A decimal declaration the engine cannot carry, past 38 digits on SQL Server and Oracle or below a zero scale, and one it can carry are all the batch table's pair.
     #[test]
     fn a_decimal_declaration_the_engine_cannot_carry_is_the_batch_tables_pair() {
         use crate::config::SourceType as S;
-        let refused_on = |engine: S, target: RivetType| {
-            let m = column(
-                "numeric",
-                RivetType::Decimal {
-                    precision: 10,
-                    scale: 2,
-                },
-            );
-            let mut src = OfEngine(Some(engine), TableSource(vec![m.clone()]));
-            super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
-        };
         let dec = |precision, scale| RivetType::Decimal { precision, scale };
-        assert!(refused_on(S::Mssql, dec(39, 2)));
-        assert!(refused_on(S::Oracle, dec(39, 2)));
-        assert!(refused_on(S::Postgres, dec(10, -1)));
-        assert!(!refused_on(S::Mssql, dec(38, 2)));
-        assert!(!refused_on(S::Postgres, dec(39, 2)));
-    }
-
-    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
-    #[test]
-    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
-        use crate::types::{TextForm, TimeUnit};
-        let us = RivetType::Time {
-            unit: TimeUnit::Microsecond,
-        };
-        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
-        assert!(routed(beyond_day(), us.clone()));
-        assert!(!routed(beyond_day(), RivetType::Text));
-        assert!(!routed(column("time", us.clone()), us));
+        for (engine, target) in [
+            (S::Mssql, dec(39, 2)),
+            (S::Oracle, dec(39, 2)),
+            (S::Postgres, dec(10, -1)),
+            (S::Mssql, dec(38, 2)),
+            (S::Postgres, dec(39, 2)),
+        ] {
+            assert!(
+                routed_on(engine, column("numeric", dec(10, 2)), target.clone()),
+                "{engine:?} {target:?}"
+            );
+        }
     }
 
     struct OfEngine(Option<crate::config::SourceType>, TableSource);
