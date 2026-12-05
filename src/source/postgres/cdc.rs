@@ -462,9 +462,7 @@ impl PgChangeStream {
                     &[&cfg.as_str()],
                 )
                 .map_err(|e| {
-                    if seeded!("pg-dotted-relname-catalog-error-uncoded", false, true)
-                        && e.code() == Some(&postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
-                    {
+                    if is_unresolvable_name_error(e.code()) {
                         crate::error::coded(
                             crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
                             format!(
@@ -488,16 +486,15 @@ impl PgChangeStream {
                 Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
                 None => matches,
             };
-            let mut resolved: Option<(String, String)> = None;
-            if !matches.is_empty() {
+            let resolved = if matches.is_empty() {
+                None
+            } else {
                 let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-                if let Some(note) = &elected.note
-                    && say_note
-                {
+                if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
                     log::warn!("pg cdc: {note}");
                 }
-                resolved = Some((elected.schema, elected.table));
-            }
+                Some((elected.schema, elected.table))
+            };
             let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
@@ -955,7 +952,7 @@ impl PgChangeStream {
 
     /// Advance the slot's `confirmed_flush_lsn` to `lsn`, validated to the pg_lsn charset before interpolation.
     fn advance_slot(&mut self, lsn: &str) -> Result<()> {
-        if lsn.is_empty() || !lsn.bytes().all(|b| b.is_ascii_hexdigit() || b == b'/') {
+        if is_malformed_lsn(lsn) {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                 "pg cdc: refusing to advance to a malformed LSN {lsn:?}"
@@ -968,6 +965,11 @@ impl PgChangeStream {
         self.exhausted = false;
         Ok(())
     }
+}
+
+/// Whether `lsn` falls outside the pg_lsn charset (hex digits and `/`), so it may not be interpolated into a statement.
+fn is_malformed_lsn(lsn: &str) -> bool {
+    lsn.is_empty() || !lsn.bytes().all(|b| b.is_ascii_hexdigit() || b == b'/')
 }
 
 /// The checkpoint key that says it was written by a release that saves the checkpoint before every slot advance (0.32.2 and later).
@@ -1380,16 +1382,31 @@ pub(crate) fn truncate_refusal_message(schema: &str, table: &str) -> String {
     )
 }
 
-/// The schema a BARE configured name means: the one the connection's `search_path` resolves it in (`to_regclass`), as every SQL statement of the run reads it, when that relation can carry a change event.
-fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> {
-    use anyhow::Context as _;
-    if cfg.contains('.')
+/// Whether a configured name names its schema itself, so the connection's `search_path` has nothing to decide.
+fn names_its_schema(cfg: &str) -> bool {
+    cfg.contains('.')
         || seeded!(
             "pg-cdc-bare-name-routes-every-schema",
             !cfg.is_empty(),
             false
         )
-    {
+}
+
+/// Whether a catalog-listing error is the server refusing a name that names another database or holds a dot.
+fn is_unresolvable_name_error(code: Option<&postgres::error::SqlState>) -> bool {
+    seeded!("pg-dotted-relname-catalog-error-uncoded", false, true)
+        && code == Some(&postgres::error::SqlState::FEATURE_NOT_SUPPORTED)
+}
+
+/// The election note to log: present, and asked for.
+fn election_note_to_say(note: Option<&String>, say_note: bool) -> Option<&String> {
+    note.filter(|_| say_note)
+}
+
+/// The schema a BARE configured name means: the one the connection's `search_path` resolves it in (`to_regclass`), as every SQL statement of the run reads it, when that relation can carry a change event.
+fn search_path_schema(client: &mut Client, cfg: &str) -> Result<Option<String>> {
+    use anyhow::Context as _;
+    if names_its_schema(cfg) {
         return Ok(None);
     }
     Ok(client
@@ -2970,6 +2987,57 @@ mod tests {
     fn only_a_session_with_no_configured_table_reads_the_whole_type_catalog() {
         assert!(reads_whole_catalog(&[]));
         assert!(!reads_whole_catalog(&["public.t".to_string()]));
+    }
+
+    /// A name names its schema itself only when it holds a dot.
+    #[test]
+    fn only_a_dotted_name_names_its_schema() {
+        for (cfg, want) in [
+            ("orders", false),
+            ("Cap2", false),
+            ("public.orders", true),
+            ("a.b.c", true),
+        ] {
+            assert_eq!(names_its_schema(cfg), want, "{cfg}");
+        }
+    }
+
+    /// Only the server's `feature_not_supported` code marks a name it cannot resolve.
+    #[test]
+    fn only_feature_not_supported_marks_an_unresolvable_name() {
+        use postgres::error::SqlState;
+        for (code, want) in [
+            (Some(&SqlState::FEATURE_NOT_SUPPORTED), true),
+            (Some(&SqlState::UNDEFINED_TABLE), false),
+            (None, false),
+        ] {
+            assert_eq!(is_unresolvable_name_error(code), want, "{code:?}");
+        }
+    }
+
+    /// An election note is logged only when one exists and the caller asked for it.
+    #[test]
+    fn an_election_note_is_said_only_when_present_and_asked_for() {
+        let note = "elected public.t".to_string();
+        assert_eq!(election_note_to_say(Some(&note), true), Some(&note));
+        assert_eq!(election_note_to_say(Some(&note), false), None);
+        assert_eq!(election_note_to_say(None, true), None);
+        assert_eq!(election_note_to_say(None, false), None);
+    }
+
+    /// An LSN is well formed when it is non-empty hex digits and slashes only.
+    #[test]
+    fn an_lsn_with_anything_but_hex_and_a_slash_is_malformed() {
+        for (lsn, want) in [
+            ("0/16B3748", false),
+            ("A/FF", false),
+            ("", true),
+            ("0/16B3748'; DROP", true),
+            ("0/G", true),
+            ("0 /1", true),
+        ] {
+            assert_eq!(is_malformed_lsn(lsn), want, "{lsn:?}");
+        }
     }
 
     /// A re-read holds the labels that triggered it even when the catalog returned nothing for them.
