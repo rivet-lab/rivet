@@ -768,7 +768,7 @@ pub(crate) fn without_delivered_baseline_legs(
     found: Vec<Finding>,
     exports: &[(String, Result<PathBuf, String>)],
 ) -> (Vec<Finding>, BTreeSet<String>) {
-    let snapshot_dirs = |leg: &str| -> Vec<(PathBuf, PathBuf)> {
+    let snapshot_dirs = |leg: &str| -> Vec<PathBuf> {
         if exports.iter().any(|(name, _)| name == leg) {
             return Vec::new();
         }
@@ -779,10 +779,7 @@ pub(crate) fn without_delivered_baseline_legs(
                     .strip_prefix(name.as_str())?
                     .strip_prefix("__snapshot_")?;
                 let root = root.as_ref().ok()?;
-                Some(
-                    [root.join("snapshot"), root.join(table).join("snapshot")]
-                        .map(|d| (root.clone(), d)),
-                )
+                Some([root.join("snapshot"), root.join(table).join("snapshot")])
             })
             .flatten()
             .collect()
@@ -793,23 +790,34 @@ pub(crate) fn without_delivered_baseline_legs(
         .filter_map(|f| f.export.clone())
         .filter(|leg| !snapshot_dirs(leg).is_empty())
         .collect();
-    let dirs: Vec<(PathBuf, PathBuf)> = legs.iter().flat_map(|leg| snapshot_dirs(leg)).collect();
-    let under = |f: &Finding, (root, dir): &(PathBuf, PathBuf)| {
-        let own = f.export.as_deref().filter(|e| {
-            exports
-                .iter()
-                .any(|(name, r)| name == e && r.as_ref().ok() == Some(root))
-        });
-        own.is_some_and(|e| {
-            f.what
-                .starts_with(&format!("{}/", in_destination(root, e, dir)))
-        }) || f.what.starts_with(&format!("{}/", dir.display()))
+    let dirs: Vec<PathBuf> = legs.iter().flat_map(|leg| snapshot_dirs(leg)).collect();
+    let absolute = |f: &Finding| -> PathBuf {
+        let owner = f.export.as_deref();
+        let root = exports
+            .iter()
+            .find(|(name, _)| Some(name.as_str()) == owner)
+            .and_then(|(_, root)| root.as_ref().ok());
+        let named = f
+            .what
+            .split('/')
+            .map(|c| match (c, owner) {
+                ("{export}", Some(e)) => e,
+                _ => c,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        match root {
+            Some(r) => r.join(named),
+            None => PathBuf::from(named),
+        }
     };
     let kept = found
         .into_iter()
         .filter(|f| {
             !f.export.as_ref().is_some_and(|e| legs.contains(e))
-                && !dirs.iter().any(|d| under(f, d))
+                && !dirs
+                    .iter()
+                    .any(|d| absolute(f).starts_with(d) && absolute(f) != *d)
         })
         .collect();
     (kept, legs)
@@ -1353,6 +1361,35 @@ mod tests {
                 "other",
                 "orders/snapshot/part-0.parquet added",
             ),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["cdc_a__snapshot_orders".to_string()].into());
+        assert_eq!(kept, found[2..].to_vec());
+    }
+
+    #[test]
+    fn a_baseline_leg_covers_the_snapshot_directory_of_an_export_rooted_inside_it() {
+        let exports = vec![
+            ("cdc_a".to_string(), Ok(PathBuf::from("/out"))),
+            ("cdc_n".to_string(), Ok(PathBuf::from("/out/orders"))),
+        ];
+        let f = |kind, export: &str, what: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: what.into(),
+        };
+        let found = vec![
+            f(
+                Leftover::SuccessRecord,
+                "cdc_a__snapshot_orders",
+                "export_metrics + {}",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "cdc_n",
+                "snapshot/part-0.parquet added",
+            ),
+            f(Leftover::OrphanPart, "cdc_n", "live/part-0.parquet added"),
         ];
         let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
         assert_eq!(legs, ["cdc_a__snapshot_orders".to_string()].into());
