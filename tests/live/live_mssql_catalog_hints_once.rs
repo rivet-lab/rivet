@@ -18,11 +18,11 @@ const HINT_PATTERNS: [&str; 3] = [
 /// The hint statements of each pattern a request adds beyond a whole read: the chunk planner reads one `datetime2` scale.
 const PLAN_READS: [i64; 3] = [0, 1, 0];
 
-/// What the server received over one export: each hint pattern's statements and every catalog read, whatever its wording.
+/// What the server received over one export: each hint pattern's statements and every recorded statement but the marker, whatever its wording.
 #[derive(Clone, Copy)]
 struct Reads {
     hints: [i64; 3],
-    catalog: i64,
+    statements: i64,
 }
 
 /// A table with a decimal, a datetime2(7), a time(7) and a datetimeoffset(7) column, seeded with `ROWS` rows.
@@ -118,17 +118,16 @@ impl StatementLog {
         )
     }
 
-    /// How many recorded requests read `sys.columns`, `sys.types` or `TYPE_NAME`, whatever their wording.
-    fn catalog_events(&self) -> i64 {
+    /// How many requests naming this table the session recorded, the marker excluded, whatever their wording.
+    fn statements(&self) -> i64 {
         mssql_query_i64_on(
             PORT,
             &format!(
                 "SELECT CAST(COUNT(*) AS BIGINT) FROM (SELECT CAST(t.target_data AS XML) AS x {}) d \
                  CROSS APPLY d.x.nodes('/RingBufferTarget/event') n(e) \
-                 WHERE CAST(n.e.query('.') AS NVARCHAR(MAX)) COLLATE Latin1_General_CI_AS LIKE N'%sys.columns%' \
-                    OR CAST(n.e.query('.') AS NVARCHAR(MAX)) COLLATE Latin1_General_CI_AS LIKE N'%sys.types%' \
-                    OR CAST(n.e.query('.') AS NVARCHAR(MAX)) COLLATE Latin1_General_CI_AS LIKE N'%TYPE_NAME%'",
-                self.buffer()
+                 WHERE CAST(n.e.query('.') AS NVARCHAR(MAX)) NOT LIKE N'%{}%'",
+                self.buffer(),
+                MARKER.replace('_', "[_]")
             ),
         )
     }
@@ -145,7 +144,7 @@ impl StatementLog {
         )
     }
 
-    /// The reads of the table's catalog the server ran, read once the session holds a marker sent after them.
+    /// The statements over the table the server ran, read once the session holds a marker sent after them.
     fn reads(&self) -> Reads {
         mssql_exec_on(
             PORT,
@@ -168,7 +167,7 @@ impl StatementLog {
         );
         Reads {
             hints: HINT_PATTERNS.map(|p| self.occurrences(p)),
-            catalog: self.catalog_events(),
+            statements: self.statements(),
         }
     }
 }
@@ -187,7 +186,7 @@ impl Drop for StatementLog {
     }
 }
 
-/// Run an export of `table` as the login of `url` with `lines` and return the catalog reads the server received.
+/// Run an export of `table` as the login of `url` with `lines` and return the statements the server received.
 fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &[&str]) -> Reads {
     let log = StatementLog::start(table.name());
     let tmp = tempfile::tempdir().expect("tmpdir");
@@ -224,7 +223,7 @@ fn admin_url() -> String {
     MSSQL_URL.replace(":1433/", &format!(":{PORT}/"))
 }
 
-/// A table read in 2 and in 10 chunks or pages sends, per hint statement, what a whole read plus the plan sends, and no more catalog reads of any wording than 2 do.
+/// A table read in 2 and in 10 chunks or pages sends, per hint statement, what a whole read plus the plan sends, and no more statements of any wording than 2 do.
 fn assert_flat(mode_lines: &[&str], what: &str) {
     let (whole, counts) = whole_and_split_counts(&admin_url(), mode_lines);
     for (i, pattern) in HINT_PATTERNS.iter().enumerate() {
@@ -245,16 +244,10 @@ fn assert_flat(mode_lines: &[&str], what: &str) {
             counts[1].hints[i]
         );
     }
-    assert!(
-        whole.catalog >= whole.hints.iter().sum::<i64>(),
-        "the catalog-read filter missed a hint statement: a whole read ran {} catalog reads but {:?} hint statements",
-        whole.catalog,
-        whole.hints
-    );
     assert_eq!(
-        counts[0].catalog, counts[1].catalog,
-        "catalog reads of any wording must not grow with the {what} count: {} for 2 {what}s, {} for 10",
-        counts[0].catalog, counts[1].catalog
+        counts[0].statements, counts[1].statements,
+        "statements of any wording must not grow with the {what} count: {} for 2 {what}s, {} for 10",
+        counts[0].statements, counts[1].statements
     );
 }
 
