@@ -5790,9 +5790,24 @@ fn resume_wrote_and_failed_mongo() {
 }
 
 /// Amendment to owner decision 8: a cursor run that delivered no row does not hide the last run that did; its gone part stays refused under `run --resume` and `apply --resume`.
-fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce()) {
+fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(), copy_too: bool) {
     rig.run_ok();
     let part = a_declared_part(&rig.out_dir());
+    let copies: Vec<_> = std::fs::read_dir(rig.out_dir())
+        .expect("the prefix")
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("manifest-") && n.ends_with(".json"))
+        })
+        .collect();
+    assert_eq!(
+        copies.len(),
+        1,
+        "fixture: the delivering run wrote one copy"
+    );
     let empty = rig.run_args(&[]);
     assert!(
         empty.status.success(),
@@ -5800,6 +5815,9 @@ fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce())
         text(&empty)
     );
     std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivering run's part");
+    if copy_too {
+        std::fs::remove_file(&copies[0]).expect("remove the delivering run's manifest copy");
+    }
     grow();
     for _ in 0..2 {
         assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
@@ -5867,24 +5885,26 @@ fn resume_empty_then_failed_mongo() {
     });
 }
 
-fn resume_empty_run_sql(engine: SqlEngine) {
+fn resume_empty_run_sql(engine: SqlEngine, copy_too: bool) {
     let (table, _guard) = range_table(engine, "oc_vempty", ROWS);
     let rig = engine
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id");
-    resume_refuses_a_gone_part_behind_an_empty_run(rig, || {
-        insert_ids(engine, &table, ROWS + 1..=ROWS + 5)
-    });
+    resume_refuses_a_gone_part_behind_an_empty_run(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        copy_too,
+    );
 }
 
-fn resume_empty_run_mongo() {
+fn resume_empty_run_mongo(copy_too: bool) {
     let (url, m, _guard) = mongo_db("oc_vempty", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
-    resume_refuses_a_gone_part_behind_an_empty_run(rig, || m.append_objectid("t", 5));
+    resume_refuses_a_gone_part_behind_an_empty_run(rig, || m.append_objectid("t", 5), copy_too);
 }
 
 fn resume_gone_part_sql(engine: SqlEngine) {
@@ -6197,32 +6217,63 @@ fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mongo() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_postgres() {
-    resume_empty_run_sql(SqlEngine::Pg);
+    resume_empty_run_sql(SqlEngine::Pg, false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_postgres() {
+    resume_empty_run_sql(SqlEngine::Pg, true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mysql() {
-    resume_empty_run_sql(SqlEngine::Mysql);
+    resume_empty_run_sql(SqlEngine::Mysql, false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mysql() {
+    resume_empty_run_sql(SqlEngine::Mysql, true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mssql() {
-    resume_empty_run_sql(SqlEngine::Mssql);
+    resume_empty_run_sql(SqlEngine::Mssql, false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mssql() {
+    resume_empty_run_sql(SqlEngine::Mssql, true);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_oracle() {
-    resume_empty_run_sql(SqlEngine::Oracle);
+    resume_empty_run_sql(SqlEngine::Oracle, false);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_oracle() {
+    resume_empty_run_sql(SqlEngine::Oracle, true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mongo"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mongo() {
-    resume_empty_run_mongo();
+    resume_empty_run_mongo(false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mongo() {
+    resume_empty_run_mongo(true);
 }
 
 #[test]
