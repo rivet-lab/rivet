@@ -649,13 +649,16 @@ pub(crate) fn override_engine_of(
     }
 }
 
-/// The probe's order for the overridden columns of `detected` whose pair the table admits yet still reads the value of, `None` when no pair does; the other columns only break the ties of a read column the source cannot order.
+/// The probe's order: the table's key, else the overridden columns whose pair reads the value (all the orderable overridden columns when none does), the other orderable columns only when a read column cannot be ordered or no overridden one can; `None` with no override.
 fn probe_order<'a>(
     source_type: crate::config::SourceType,
     detected: &'a [crate::types::TypeMapping],
     overrides: &ColumnOverrides,
     key: &'a [String],
 ) -> Option<ProbeOrder<'a>> {
+    if overrides.is_empty() {
+        return None;
+    }
     let orderable =
         |m: &&crate::types::TypeMapping| query::is_sortable(source_type, &m.source_native_type);
     let reads = |m: &&crate::types::TypeMapping| {
@@ -677,7 +680,12 @@ fn probe_order<'a>(
         }
     }
     if read.is_empty() && unorderable.is_empty() {
-        return None;
+        read = detected
+            .iter()
+            .filter(|m| overrides.contains_key(&m.column_name))
+            .filter(orderable)
+            .map(|m| m.column_name.as_str())
+            .collect();
     }
     read.sort_unstable();
     unorderable.sort_unstable();
@@ -694,7 +702,7 @@ fn probe_order<'a>(
         .iter()
         .filter(orderable)
         .map(|m| m.column_name.as_str())
-        .filter(|c| !read.contains(c) && !unorderable.is_empty());
+        .filter(|c| !read.contains(c) && (read.is_empty() || !unorderable.is_empty()));
     let columns = read.iter().copied().chain(rest).collect();
     Some(ProbeOrder {
         key: Vec::new(),
@@ -1478,15 +1486,22 @@ mod override_probe_tests {
         assert_eq!(src.seen.len(), 1);
     }
 
-    /// A pair the table decides by its types reads no row: no probe is sent for an integer, a date-time or a text declared text.
+    /// An override whose pair the table decides by its types still reads the first row, ordered by the overridden column, as one that reads the value does.
     #[test]
-    fn a_pair_the_table_decides_reads_no_row() {
+    fn a_pair_the_table_decides_still_reads_the_first_row_in_its_order() {
         for declared in [RivetType::Text, RivetType::Json] {
             let mut src = Scripted::default();
             let same = ColumnOverrides::from([("a".to_string(), declared.clone())]);
             refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &same, None)
                 .unwrap();
-            assert_eq!(src.seen.len(), usize::from(declared == RivetType::Json));
+            assert_eq!(
+                src.seen,
+                vec![(
+                    query::first_row_probe_sql(SourceType::Postgres, "SELECT 1", &[], &["a"]),
+                    Some("SELECT 1".to_string())
+                )],
+                "{declared:?}"
+            );
         }
     }
 
@@ -1538,6 +1553,32 @@ mod override_probe_tests {
             ),
             None
         );
+    }
+
+    /// With no read column the probe orders by the orderable overridden columns sorted by name, and by the other orderable columns only when none of those is orderable.
+    #[test]
+    fn the_probe_orders_by_the_overridden_columns_when_none_reads_a_value() {
+        let detected = [
+            text_column("z", "varchar"),
+            text_column("b", "varchar"),
+            text_column("untouched", "varchar"),
+            text_column("l", "ntext"),
+        ];
+        let text = |cs: &[&str]| -> ColumnOverrides {
+            cs.iter()
+                .map(|c| (c.to_string(), RivetType::Text))
+                .collect()
+        };
+        let order =
+            probe_order(SourceType::Mssql, &detected, &text(&["z", "b", "l"]), &[]).unwrap();
+        assert_eq!(order.columns, vec!["b", "z"]);
+        assert!(order.unorderable.is_empty());
+        let order = probe_order(SourceType::Mssql, &detected, &text(&["l"]), &[]).unwrap();
+        assert_eq!(order.columns, vec!["z", "b", "untouched"]);
+        let key = vec!["untouched".to_string()];
+        let order = probe_order(SourceType::Mssql, &detected, &text(&["b"]), &key).unwrap();
+        assert_eq!(order.key, vec!["untouched"]);
+        assert!(order.columns.is_empty());
     }
 
     /// A table's key whole in the output is the probe's only order; a key some column of is missing is not used.

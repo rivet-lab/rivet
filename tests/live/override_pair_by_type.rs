@@ -266,6 +266,7 @@ fn an_integer_pair_that_holds_every_value_is_delivered_equal_mysql() {
             "decimal(20,0)",
             "18446744073709551615",
         ),
+        ("TINYINT(1)", "-100", "decimal(3,0)", "-100"),
         ("BIT(16)", "b'101'", "int64", "5"),
         ("BIT(64)", "b'101'", "binary", "0000000000000005"),
     ] {
@@ -960,6 +961,37 @@ fn a_varbinary_declared_string_is_judged_by_the_probe_mysql() {
     let rig = rig.export_line(&format!("columns: {{{column}: string}}"));
     let said = check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
     assert!(said.contains("not valid UTF-8"), "{said}");
+}
+
+/// A MySQL `TINYINT(1)` holds a whole byte though it is read as a flag: declared `decimal(2,0)` over a row holding 100 it is refused by type, by `check` and the run alike, before any row is written.
+#[test]
+#[ignore = "live: mysql"]
+fn a_tinyint_flag_under_a_two_digit_decimal_is_refused_by_type_mysql() {
+    require_alive(LiveService::Mysql);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = mysql_fx("TINYINT(1)", &[(1, "100")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: \"decimal(2,0)\"}}"));
+    refused_by_type(&rig, "tinyint(1) -> decimal(2,0)");
+    assert!(dir_parquet_display(&rig.out_dir(), column).is_empty());
+}
+
+/// A PostgreSQL `numeric(10,2)` declared `decimal(12,2)`, a pair the table admits, whose only row is NaN is refused by `check` with the code and exit of the run: `check` reads the first row of every export that declares `columns:`.
+#[test]
+#[ignore = "live: postgres"]
+fn a_numeric_nan_under_a_wider_decimal_is_refused_by_check_as_by_the_run_postgres() {
+    require_alive(LiveService::Postgres);
+    let Fixture {
+        rig,
+        column,
+        _guard,
+        ..
+    } = pg_fx("NUMERIC(10,2)", &[(1, "'NaN'")]);
+    let rig = rig.export_line(&format!("columns: {{{column}: \"decimal(12,2)\"}}"));
+    check_and_run_refuse_alike_of(&rig, rig.export_name(), VALUE);
 }
 
 /// A text column whose first value as written is good and whose first value in order is no integer is refused by `check` as by the run, every time.
