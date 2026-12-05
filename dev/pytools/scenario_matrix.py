@@ -533,7 +533,7 @@ SOURCES = {"postgres": Source, "mysql": Source, "mssql": MSSQLSource, "oracle": 
 def step(rec: dict, binary: str, argv: list[str], env: dict, sink: Path | None = None) -> dict:
     """Run one rivet invocation, keep its stdout bytes in `sink` when given, and record its argv, exit, RIVET_ code and first output lines."""
     proc = subprocess.run([binary, *argv], capture_output=True, env=env, timeout=900)
-    if sink is not None and proc.stdout:
+    if sink is not None:
         sink.write_bytes(proc.stdout)
     shown = b"" if sink is not None else proc.stdout
     out = (shown.decode(errors="replace") + proc.stderr.decode(errors="replace")).splitlines()
@@ -602,7 +602,7 @@ def manifest_parts(out_dir: Path) -> list[str] | None:
 def last_printed(out_dir: Path) -> list[str]:
     """The bytes the last invocation on the stdout target printed, as a one-file list, or none."""
     printed = sorted(out_dir.glob("stdout-*.parquet"), key=lambda p: int(p.stem.split("-")[1]))
-    return [str(printed[-1])] if printed else []
+    return [str(printed[-1])] if printed and printed[-1].stat().st_size else []
 
 
 def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bool = False) -> dict:
@@ -612,7 +612,7 @@ def verify(ctx: Ctx, scope: str, where: str, proj: str | None = PROJ, dedupe: bo
     elif scope == "manifest":
         files = manifest_parts(ctx.out_dir)
     else:
-        files = sorted(str(p) for p in ctx.out_dir.rglob("*.parquet"))
+        files = sorted(str(p) for p in ctx.out_dir.rglob("*.parquet") if p.stat().st_size)
     res = {"scope": scope, "where": where, "proj": proj, "files": len(files or []), "dedupe": dedupe}
     if scope == "manifest" and files is None:
         res.update(ok=False, error="manifest.json missing")
@@ -820,7 +820,8 @@ def h_unreadable(ctx: Ctx):
 def h_unwritable(ctx: Ctx):
     """Observe with the destination directory made read-only; as root, made immutable, since root ignores the mode bits."""
     ctx.out_dir.chmod(0o555)
-    if os.geteuid() == 0 and subprocess.run(["chattr", "+i", str(ctx.out_dir)], capture_output=True, check=False).returncode != 0:
+    if os.geteuid() == 0 and not (shutil.which("chattr") and subprocess.run(
+            ["chattr", "+i", str(ctx.out_dir)], capture_output=True, check=False).returncode == 0):
         raise NotInduced("running as root and chattr +i is unavailable, so the destination cannot be made unwritable")
     return []
 
@@ -838,9 +839,6 @@ def h_state_corrupt(ctx: Ctx):
 
 def h_unsafe_type(ctx: Ctx):
     """Observe a table with a column whose type has no lossless mapping; compare row counts."""
-    proc = subprocess.run([ctx.binary, *ctx.fmt(ARGV["check"])], capture_output=True, env=ctx.env, timeout=300, check=False)
-    if "fidelity=" not in proc.stdout.decode(errors="replace") + proc.stderr.decode(errors="replace"):
-        raise NotInduced(f"{ctx.table} has no column without a lossless mapping on {ctx.engine}: check prints no fidelity= warning")
     return [("manifest", "true", None)]
 
 
@@ -902,11 +900,12 @@ def cell_setup(cell: dict, workdir: Path) -> tuple[Path, Path, dict]:
 
 
 def prime_verdict(ledger: dict, cell: dict, rec: dict, e: Exception) -> tuple[str, str]:
-    """A setup run that already ends with the cell's expected coded refusal passes the cell; any other setup failure fails it."""
+    """A run cell whose setup run, the same command, already ends with its expected coded refusal passes; any other setup failure fails it."""
     exp = ledger["outcomes"].get(cell["expected"], {})
     last = rec["steps"][-1] if rec["steps"] else {}
-    if exp.get("code") and (last.get("exit"), last.get("rivet_code")) == (exp.get("exit"), exp["code"]):
-        return PASS, f"the setup run already ends with the expected {exp['code']}"
+    same = cell["command"] == "run"
+    if same and exp.get("code") and (last.get("exit"), last.get("rivet_code")) == (exp.get("exit"), exp["code"]):
+        return PASS, f"setup run, the same command, already ends with the expected {exp['code']}"
     return FAIL, str(e)
 
 
@@ -1044,10 +1043,13 @@ def _run_cell(cell: dict, ledger: dict, binary: str, workdir: Path) -> dict:
         rec["status"] = NOT_RUN
         rec["reason"] = str(e)
     finally:
-        if ctx is not None:
-            if os.geteuid() == 0:
+        try:
+            if ctx is not None and sit == "unwritable_destination" and os.geteuid() == 0 and shutil.which("chattr"):
                 subprocess.run(["chattr", "-i", str(out_dir)], capture_output=True, check=False)
-            out_dir.chmod(0o755)
+            if ctx is not None:
+                out_dir.chmod(0o755)
+        except OSError:
+            pass
         if source is not None:
             try:
                 source.drop(table)

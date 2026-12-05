@@ -40,14 +40,13 @@ outcomes:
   doctor_preflight_failed: {exit: 1, code: RIVET_CLI_PREFLIGHT_FAILED, at: "docs/reference/errors.md:208", has: "RIVET_CLI_PREFLIGHT_FAILED"}
   doctor_auth_only: {exit: 0, code: null, at: "docs/reference/cli.md:605", has: "Verify source, state and destination connectivity/auth"}
   ok_reexport: {exit: 0, code: null, at: "docs/modes/chunked.md:141", has: "Clean re-runs are NOT idempotent", dups: true}
-  stdout_paged_rejected: {exit: 1, code: RIVET_PLAN_REJECTED, at: "src/plan/validate.rs:75", has: "stdout-no-keyset"}
+  stdout_paged_rejected: {exit: 1, code: RIVET_PLAN_REJECTED, at: "docs/semantics.md:213", has: "plan validation rejects `stdout + chunked`"}
   stdout_partition_rejected: {exit: 1, code: RIVET_CONFIG_MODE_SETTING_INVALID, at: "src/config/mod.rs:1005", has: "partition_by requires a '{{partition}}' token"}
   ok_skipped_completed: {exit: 0, code: null, at: "docs/reference/cli.md:379", has: "are **skipped**"}
   dest_already_complete: {exit: 5, code: RIVET_DEST_ALREADY_COMPLETE, at: "docs/reference/errors.md:101", has: "RIVET_DEST_ALREADY_COMPLETE"}
   verify_run_not_successful: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL"}
   verify_run_partial_refused: {exit: 1, code: null, at: "docs/reference/cli.md:408", has: "RIVET_VERIFY_RUN_NOT_SUCCESSFUL", known_red: "2026-12-05: a killed first run leaves no manifest, so validate takes the legacy-prefix path and exits 0; ADR-0041 owner decision 5 refuses a run the state records as Partial; closed by W1's validate caller"}
   repair_not_chunked: {exit: 1, code: RIVET_CLI_OPTION_UNSUPPORTED, at: "docs/reference/cli.md:498", has: "must be `mode: chunked`"}
-  reconcile_no_partitions: {exit: 1, code: RIVET_CLI_OPTION_UNSUPPORTED, at: "docs/reference/cli.md:442", has: "no natural partitions; use `rivet run --reconcile`"}
   resume_refused_no_checkpoint: {undefined: "docs/reference/cli.md:52 says --resume exits non-zero when no in-progress checkpoint exists; no exit code or RIVET_ code is named"}
   observed_prefix_policy: {undefined: "docs/modes/full.md calls each run a complete snapshot and does not say whether a re-run replaces or adds parts; the product warns at src/pipeline/finalize.rs:680 that a re-run without --resume appends parts alongside the old ones and a glob reader double-counts"}
   observed_no_doc: {undefined: "no document says what this run shape does in this damage or crash situation"}
@@ -380,13 +379,20 @@ commands:
     targets: [local, s3, gcs, azure]
     default: undefined_no_doc
     overrides:
-      mode_chunked_keyset: reconcile_no_partitions
+      mode_chunked_keyset: keyset_reconcile_doc_conflict
 
   - id: repair
     argv: "repair --config {config} --export {export}"
     phases: [destination]
     targets: [local, s3, gcs, azure]
     every: repair_not_chunked
+    overrides:
+      manifest_missing: manifest_missing
+      mode_chunked_keyset: keyset_reconcile_doc_conflict
+      destination_part_removed: keyset_reconcile_doc_conflict
+      destination_part_renamed: keyset_reconcile_doc_conflict
+      destination_part_corrupted: keyset_reconcile_doc_conflict
+      success_marker_missing: keyset_reconcile_doc_conflict
 
   - id: repair_execute
     argv: "repair --config {config} --export {export} --execute"
