@@ -79,7 +79,7 @@ A `columns:` override reads the Oracle column into the declared type:
 
 | Override | Oracle columns it reads |
 |---|---|
-| `int2`, `int4`, `int8`, `decimal(p ≤ 38, s)` | `NUMBER` whose every value the declared type holds (`NUMBER(4,0)` under `int2`, `NUMBER(9,0)` under `int4`, `NUMBER(18,0)` under `int8`, a decimal with at least the column's digits before and after the point); any other `NUMBER(p,s)` is refused by type with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any row (`NUMBER(10,0)` under `int4`, a scale above zero under an integer, `INTEGER` under `int8`); a bare `NUMBER` is read value by value (exit 5 for a value that does not fit) |
+| `int2`, `int4`, `int8`, `decimal(p ≤ 38, s)` | `NUMBER` whose every value the declared type holds (`NUMBER(4,0)` under `int2`, `NUMBER(9,0)` under `int4`, `NUMBER(18,0)` under `int8`, a decimal with at least the column's digits before and after the point); any other `NUMBER(p,s)` is refused by type with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any row (`NUMBER(10,0)` under `int4`, a scale above zero under an integer, `INTEGER` under `int8`); a `NUMBER` no fixed-scale decimal holds is delivered as exact text and read value by value (exit 5 for a value that does not fit): a bare `NUMBER`, a `FLOAT`, a negative scale whose precision plus that scale passes 38 (`NUMBER(38,-5)`) and a scale above 38 (`NUMBER(38,39)`) |
 | `float4` | `BINARY_FLOAT`; a `NUMBER` under `float4` is refused by type (exit 1) |
 | `float8` | `NUMBER(p,0)` with p up to 15 (`NUMBER(18,0)` and `INTEGER` are refused by type, exit 1); `NUMBER(p,s)` with a scale above zero and a bare `NUMBER`, read value by value (exit 5 for a value the double would round); `BINARY_FLOAT` (widened exactly), `BINARY_DOUBLE` |
 | `bool` | `BOOLEAN` |
@@ -91,7 +91,8 @@ A `columns:` override reads the Oracle column into the declared type:
 | `text` | any exported column: numbers as exact text, `DATE`/`TIMESTAMP` as `SYYYY-MM-DDTHH24:MI:SS.FF6` (`FF9` when a value has sub-microsecond digits), binary floats as shortest round-trip text, `BOOLEAN` as `true`/`false`, `RAW`/`BLOB` as upper-case hex (`RAWTOHEX`) |
 
 Any other pairing (a number type on a character column, `decimal(p > 38, s)`)
-fails the run with the column named; `rivet check` does not refuse it yet.
+is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1), naming the column,
+by `rivet check` and by the run alike, before any row is read.
 
 `tuning.statement_timeout_s` is enforced on the server: the driver's call timeout
 stops the query at the budget.
