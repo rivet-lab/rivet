@@ -217,7 +217,7 @@ fn decimal_fits(engine: Engine, tgt: &RivetType) -> bool {
     }
 }
 
-/// The whole numbers a column of `engine` declared `native` and read as `src` holds, as an inclusive range (an Oracle `number(p,0)` holds p digits), `None` for a column that is not whole numbers.
+/// The whole numbers a column of `engine` declared `native` and read as `src` holds, as an inclusive range (an Oracle `number(p,0)` holds p digits, a MySQL integer its own size), `None` for a column that is not whole numbers.
 fn whole_range(engine: Engine, native: &str, src: &RivetType) -> Option<(i128, i128)> {
     let nines = |digits: u32| 10_i128.checked_pow(digits).map_or(i128::MAX, |n| n - 1);
     let by_type = match src {
@@ -232,11 +232,33 @@ fn whole_range(engine: Engine, native: &str, src: &RivetType) -> Option<(i128, i
         } => (-nines(u32::from(*precision)), nines(u32::from(*precision))),
         _ => return None,
     };
-    let by_native = (engine == Engine::Oracle)
-        .then(|| oracle_number_digits(&native.to_ascii_lowercase()))
-        .flatten()
-        .map(|d| (-nines(d), nines(d)));
+    let native = native.to_ascii_lowercase();
+    let by_native = match engine {
+        Engine::Oracle => oracle_number_digits(&native).map(|d| (-nines(d), nines(d))),
+        Engine::Mysql => mysql_integer_range(&native),
+        _ => None,
+    };
     Some(by_native.unwrap_or(by_type))
+}
+
+/// The range of a MySQL integer column by its own name, `None` for any other type.
+fn mysql_integer_range(native: &str) -> Option<(i128, i128)> {
+    let (name, unsigned) = match native.strip_suffix(" unsigned") {
+        Some(name) => (name, true),
+        None => (native, false),
+    };
+    let bits: u32 = match name {
+        "tinyint" => 8,
+        "smallint" => 16,
+        "mediumint" => 24,
+        "int" => 32,
+        _ => return None,
+    };
+    Some(if unsigned {
+        (0, (1_i128 << bits) - 1)
+    } else {
+        (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+    })
 }
 
 /// The precision of an Oracle `number(p,0)` native type, `None` for any other.
@@ -776,7 +798,12 @@ fn keep_or_derive_remedy(
         });
     let derive = match derive_expression(engine, column, target) {
         Some(expr) => format!(
-            "derive it in the export's `query:` with `{expr} AS {column}` (a `mode: cdc` export has no `query:`: remove the override)"
+            "derive it in the export's `query:` with `{expr} AS {column}`{} (a `mode: cdc` export has no `query:`: remove the override)",
+            if engine == Engine::Oracle && *target == RivetType::Bool {
+                " (`AS BOOLEAN` needs Oracle 23ai or later)"
+            } else {
+                ""
+            }
         ),
         None => format!(
             "{engine:?} has no query expression that returns that type; a `mode: cdc` export has no `query:` either"
@@ -2582,6 +2609,51 @@ mod tests {
         assert!(!reads_values("n", &micros(), &RivetType::Date));
         assert!(reads_values("n", &micros(), &nanos()));
         assert!(!reads_values("n", &nanos(), &nanos()));
+    }
+
+    /// A MySQL integer is judged by its own size, not the width rivet reads it at: an unsigned or medium integer is delivered under every type that holds its range and refused under every one that does not.
+    #[test]
+    fn a_mysql_integer_is_judged_by_its_own_size() {
+        let int = |native: &str, src: RivetType, tgt: RivetType| {
+            override_is_read(Engine::Mysql, native, &src, &tgt)
+        };
+        let (i16_, i32_, i64_) = (RivetType::Int16, RivetType::Int32, RivetType::Int64);
+        assert!(int("int unsigned", i64_.clone(), RivetType::Float64));
+        assert!(!int("int unsigned", i64_.clone(), RivetType::Float32));
+        assert!(!int("int unsigned", i64_.clone(), i32_.clone()));
+        assert!(int("mediumint unsigned", i64_.clone(), i32_.clone()));
+        assert!(int("mediumint unsigned", i64_.clone(), RivetType::Float32));
+        assert!(!int("mediumint unsigned", i64_.clone(), i16_.clone()));
+        assert!(int("mediumint", i32_.clone(), RivetType::Float32));
+        assert!(!int("mediumint", i32_.clone(), i16_.clone()));
+        assert!(int("smallint unsigned", i32_.clone(), RivetType::Float32));
+        assert!(!int("smallint unsigned", i32_.clone(), i16_.clone()));
+        assert!(int("smallint", i16_.clone(), RivetType::Float32));
+        assert!(!int("int", i32_.clone(), RivetType::Float32));
+        assert!(int("int", i32_, RivetType::Float64));
+        assert!(!int("bigint", i64_, RivetType::Float64));
+    }
+
+    /// The Oracle flag remedy says which release has the type it names.
+    #[test]
+    fn the_oracle_flag_remedy_names_the_release_that_has_boolean() {
+        let said = refusal_message(
+            Engine::Oracle,
+            "c",
+            "number(1,0)",
+            &RivetType::Int32,
+            &RivetType::Bool,
+        );
+        assert!(said.contains("AS BOOLEAN"), "{said}");
+        assert!(said.contains("Oracle 23ai or later"), "{said}");
+        let pg = refusal_message(
+            Engine::Postgres,
+            "c",
+            "int4",
+            &RivetType::Int32,
+            &RivetType::Bool,
+        );
+        assert!(!pg.contains("23ai"), "{pg}");
     }
 
     /// The expression an engine derives a flag, an integer or a date with is the one its own server checks and rivet maps to the declared type.

@@ -430,7 +430,7 @@ fn page_limit_clause(source_type: SourceType, limit: usize) -> String {
     }
 }
 
-/// Whether a column declared `native` can be ordered by in `source_type`: no text or image large object, long text or binary, XML document, JSON document, vector or user-defined type can.
+/// Whether a column declared `native` can be ordered by in `source_type`: no text or image large object, long text or binary, XML or JSON document, vector, user-defined type, or PostgreSQL geometric, transaction-id or snapshot type (or array of one) can.
 pub(crate) fn is_sortable(source_type: SourceType, native: &str) -> bool {
     let n = native.to_ascii_lowercase();
     match source_type {
@@ -441,7 +441,25 @@ pub(crate) fn is_sortable(source_type: SourceType, native: &str) -> bool {
                 || n.starts_with("long")
                 || matches!(n.as_str(), "object" | "json" | "vector" | "bfile"))
         }
-        SourceType::Postgres => !matches!(n.as_str(), "xml" | "json"),
+        SourceType::Postgres => !matches!(
+            n.strip_prefix('_').unwrap_or(&n).trim_end_matches("[]"),
+            "xml"
+                | "json"
+                | "jsonpath"
+                | "point"
+                | "line"
+                | "lseg"
+                | "box"
+                | "path"
+                | "polygon"
+                | "circle"
+                | "xid"
+                | "cid"
+                | "aclitem"
+                | "int2vector"
+                | "txid_snapshot"
+                | "pg_snapshot"
+        ),
         SourceType::Mysql | SourceType::Mongo => true,
     }
 }
@@ -634,8 +652,14 @@ mod tests {
         ] {
             assert!(!is_sortable(SourceType::Oracle, native), "{native}");
         }
-        for native in ["xml", "json"] {
+        for native in [
+            "xml", "json", "_json", "jsonpath", "point", "line", "lseg", "box", "path", "polygon",
+            "circle", "xid", "_xid", "cid", "_point",
+        ] {
             assert!(!is_sortable(SourceType::Postgres, native), "{native}");
+        }
+        for native in ["jsonb", "_jsonb", "int4", "_text", "inet"] {
+            assert!(is_sortable(SourceType::Postgres, native), "{native}");
         }
         assert!(is_sortable(SourceType::Mssql, "nvarchar"));
         assert!(is_sortable(SourceType::Oracle, "varchar2"));

@@ -53,17 +53,17 @@ fn table() -> Vec<Case> {
         case(
             "smallint unsigned",
             of(MYSQL_TYPE_SHORT, UTF8, 5, UNSIGNED, 0),
-            "int32 | Int32 | native | exact | reads int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "mediumint",
             of(MYSQL_TYPE_INT24, UTF8, 9, none, 0),
-            "int32 | Int32 | native | exact | reads int32,int64,float64,decimal(18,2),decimal(50,2),string,json",
+            "int32 | Int32 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "mediumint unsigned",
             of(MYSQL_TYPE_INT24, UTF8, 8, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int32,int64,float32,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "int",
@@ -73,7 +73,7 @@ fn table() -> Vec<Case> {
         case(
             "int unsigned",
             of(MYSQL_TYPE_LONG, UTF8, 10, UNSIGNED, 0),
-            "int64 | Int64 | native | exact | reads int64,decimal(50,2),string,json",
+            "int64 | Int64 | native | exact | reads int64,float64,decimal(18,2),decimal(50,2),string,json",
         ),
         case(
             "bigint",
