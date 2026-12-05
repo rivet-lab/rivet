@@ -293,21 +293,26 @@ fn finish_repair_manifest(
     .map_err(|e| manifest_update_failure(e, repaired.len()))
 }
 
-/// The coded error for a failed manifest update: an inner code is kept, an uncoded failure becomes DEST_MANIFEST_NOT_WRITTEN, and it is never exit 2 because the parts are written and a retry finds nothing to repair.
+/// The coded error for a failed manifest update: a non-retryable inner code is kept, any other failure becomes DEST_MANIFEST_NOT_WRITTEN, so it never exits 2.
 fn manifest_update_failure(e: anyhow::Error, chunks: usize) -> anyhow::Error {
-    let code = crate::error::code_of(&e).unwrap_or(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN);
-    anyhow::Error::new(
-        crate::error::CodedError::new(
-            code,
-            format!(
-                "repair: {chunks} chunk(s) were re-exported and their parts are durable at the \
-                 destination, but manifest.json could not be updated, so they are untracked; the \
-                 chunk state was marked repaired where a chunk run is recorded, so `rivet \
-                 reconcile` may no longer flag them and only `rivet validate` will: {e:#}"
-            ),
+    let message = format!(
+        "repair: {chunks} chunk(s) were re-exported and their parts are durable at the \
+         destination, but manifest.json could not be updated, so they are untracked; the \
+         chunk state was marked repaired where a chunk run is recorded, so `rivet \
+         reconcile` may no longer flag them and only `rivet validate` will: {e:#}"
+    );
+    let coded = |code| {
+        anyhow::Error::new(
+            crate::error::CodedError::new(code, message.clone())
+                .over(crate::error::retry::RetryClass::Permanent),
         )
-        .over(crate::error::retry::RetryClass::Permanent),
-    )
+    };
+    let kept =
+        coded(crate::error::code_of(&e).unwrap_or(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN));
+    if crate::error::classify_exit(&kept) == crate::error::ExitClass::Retryable.code() {
+        return coded(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN);
+    }
+    kept
 }
 
 /// Read the destination `manifest.json`, mark each repaired chunk's original parts `Superseded`, append the repair-written parts as committed, and rewrite it.
@@ -1405,7 +1410,7 @@ mod tests {
         dry(report(Some(9))).unwrap();
     }
 
-    /// A failed manifest update keeps a coded inner error's code and gives an uncoded one DEST_MANIFEST_NOT_WRITTEN, both saying the chunk state was marked repaired where a run is recorded, and neither exiting 2.
+    /// A failed manifest update keeps a non-retryable coded inner error's code and gives an uncoded or retryable one DEST_MANIFEST_NOT_WRITTEN, all saying the chunk state was marked repaired where a run is recorded, and none exiting 2.
     #[test]
     fn a_manifest_update_failure_keeps_inner_codes_codes_the_rest_and_is_never_retryable() {
         let coded = crate::error::coded(
@@ -1413,8 +1418,18 @@ mod tests {
             "bad manifest",
         );
         let uncoded = anyhow::anyhow!("write refused");
+        let vanished = crate::error::coded(
+            crate::error::codes::DEST_OBJECT_NOT_FOUND,
+            "manifest.json vanished",
+        );
+        let token_down = crate::error::coded(
+            crate::error::codes::DEST_TOKEN_ENDPOINT_UNAVAILABLE,
+            "token endpoint down",
+        );
         for (inner, code) in [
             (coded, "RIVET_DEST_CONTROL_ARTIFACT_INVALID"),
+            (vanished, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
+            (token_down, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
             (uncoded, "RIVET_DEST_MANIFEST_NOT_WRITTEN"),
             (
                 anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)),
