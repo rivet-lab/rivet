@@ -457,24 +457,7 @@ pub(crate) fn code_a_missing_relation(
     if crate::error::code_of(&err) == Some(code) || !names_a_missing_relation(&err) {
         return err;
     }
-    let from_query = || {
-        let parts = crate::sql::first_relation(query?)?;
-        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
-        Some(names.join("."))
-    };
-    let reads = match (table, from_query()) {
-        (Some(t), _) => format!("`table: {t}`"),
-        (None, Some(t)) => format!("`{t}`, read by its `query:`"),
-        (None, None) => "a relation in its `query:`".to_string(),
-    };
-    err.context(crate::error::CodedError::new(
-        code,
-        format!(
-            "export '{export}': the table it reads does not exist ({reads}). Correct the export's \
-             `table:` or `query:`, or remove the export from `exports:` if the table was dropped \
-             on purpose"
-        ),
-    ))
+    crate::plan::build::missing_relation_refusal(err, export, table, query)
 }
 
 /// What `columns_from: grants` guarantees on `engine`, said to the operator at `rivet check` and at the start of a change-stream run.

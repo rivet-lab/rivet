@@ -304,7 +304,8 @@ fn build_plan_artifact(
     date: Option<chrono::NaiveDate>,
     sealing: bool,
 ) -> Result<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> {
-    let mut plan = build_plan(config, export, config_dir, false, false, false, params)?;
+    let mut plan = build_plan(config, export, config_dir, false, false, false, params)
+        .map_err(super::planning::missing_relation_of(export))?;
     if sealing && export.partition_by.is_some() {
         super::planning::refuse_to_seal(&plan)?;
     }

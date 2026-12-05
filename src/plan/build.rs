@@ -483,8 +483,11 @@ fn introspect_table(
     tbl: &str,
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
-    let mut introspection = src.introspect_for_chunking(tbl)?;
-    confirm_relation_exists(src, source_type, tbl, &introspection)?;
+    let mut introspection = src
+        .introspect_for_chunking(tbl)
+        .map_err(|e| absent_or(src, e, export, tbl))?;
+    confirm_relation_exists(src, source_type, tbl, &introspection)
+        .map_err(|e| missing_relation_refusal(e, &export.name, Some(tbl), None))?;
     confirm_one_chunk_estimate(src, source_type, tbl, export, &mut introspection)?;
     let composite = export
         .chunk_by_key
@@ -510,6 +513,49 @@ fn introspect_table(
         )?;
     }
     Ok(introspection)
+}
+
+/// `err` coded SOURCE_TABLE_NOT_FOUND when `src` names it a missing relation; any other error unchanged.
+fn absent_or(
+    src: &dyn crate::source::Source,
+    err: anyhow::Error,
+    export: &ExportConfig,
+    tbl: &str,
+) -> anyhow::Error {
+    match src.names_a_missing_relation(&err) {
+        true => missing_relation_refusal(err, &export.name, Some(tbl), None),
+        false => err,
+    }
+}
+
+/// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
+pub(crate) fn missing_relation_refusal(
+    err: anyhow::Error,
+    export: &str,
+    table: Option<&str>,
+    query: Option<&str>,
+) -> anyhow::Error {
+    if crate::error::code_of(&err) == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+        return err;
+    }
+    let from_query = || {
+        let parts = crate::sql::first_relation(query?)?;
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        Some(names.join("."))
+    };
+    let reads = match (table, from_query()) {
+        (Some(t), _) => format!("`table: {t}`"),
+        (None, Some(t)) => format!("`{t}`, read by its `query:`"),
+        (None, None) => "a relation in its `query:`".to_string(),
+    };
+    err.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_TABLE_NOT_FOUND,
+        format!(
+            "export '{export}': the table it reads does not exist ({reads}). Correct the export's \
+             `table:` or `query:`, or remove the export from `exports:` if the table was dropped \
+             on purpose"
+        ),
+    ))
 }
 
 /// Fail with the engine's missing-relation error when the catalog probe found nothing and `tbl` is absent; any other answer of the one-row read keeps the plan's own verdict.
@@ -689,7 +735,9 @@ fn resolve_chunked_strategy(
         Err(e)
             if export.chunk_column.is_some()
                 && export.chunk_size_memory_mb.is_none()
-                && export.chunk_by_key.is_none() =>
+                && export.chunk_by_key.is_none()
+                && crate::error::code_of(&e)
+                    != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) =>
         {
             log::warn!(
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
@@ -1497,6 +1545,22 @@ mod tests {
         ) -> Result<Vec<crate::types::TypeMapping>> {
             Ok(Vec::new())
         }
+    }
+
+    /// An introspection error the source names a missing relation is the SOURCE_TABLE_NOT_FOUND refusal; any other error is unchanged.
+    #[test]
+    fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
+        let export = minimal_export();
+        let code = |missing: bool| {
+            let src = EmptyCatalog {
+                missing,
+                probed: false,
+            };
+            let err = absent_or(&src, anyhow::anyhow!("the read failed"), &export, "t");
+            crate::error::code_of(&err).map(|c| c.id)
+        };
+        assert_eq!(code(true), Some("RIVET_SOURCE_TABLE_NOT_FOUND"));
+        assert_eq!(code(false), None);
     }
 
     /// An empty catalog over an absent relation fails with the engine's error; any other failure of the read, or a catalog that shows a key, keeps the plan's verdict.

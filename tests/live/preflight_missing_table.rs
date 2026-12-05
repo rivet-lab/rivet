@@ -126,3 +126,31 @@ fn oracle_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_ru
     require_alive(LiveService::Oracle);
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), None);
 }
+
+#[test]
+#[ignore = "live: postgres"]
+fn pg_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Postgres);
+    keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), Some("chunk_column: id"));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn mysql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mysql);
+    keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_column: id"));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn mssql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mssql);
+    keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_column: id"));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Oracle);
+    keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_column: id"));
+}
