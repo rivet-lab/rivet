@@ -456,6 +456,7 @@ exports:
 rivet validate -c rivet.yaml                       # full: manifest + parts + value-checksum re-read
 rivet validate -c rivet.yaml --depth light         # manifest + _SUCCESS only (fast poll)
 rivet validate -c rivet.yaml --depth sample        # + part reconcile + untracked surplus
+rivet validate -c rivet.yaml --depth source        # + delivered counts vs the source's own COUNT(*) / COUNT(col)
 rivet validate -c rivet.yaml -e {{NAME}} --date 2026-09-13   # a prior day's {date} prefix
 rivet validate -c rivet.yaml -e {{NAME}} --prefix exports/{{NAME}}/2026-09-13/
 rivet validate -c rivet.yaml --format json -o validate.json

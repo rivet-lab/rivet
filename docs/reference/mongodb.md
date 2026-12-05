@@ -40,7 +40,7 @@ Two run modes:
   the replica-set members by their in-container hostnames and fails with
   `ReplicaSetNoPrimary`.
 - For **CDC**, the login needs a role that can run `changeStream` (e.g. `read` on
-  the database). For **delete/update pre-images** (MongoDB 6.0+), the collection
+  the database). For **delete pre-images** (MongoDB 6.0+), the collection
   needs `changeStreamPreAndPostImages` enabled.
 
 ---
@@ -213,8 +213,14 @@ exports:
 $ rivet doctor -c cdc.yaml
 
 [OK]  CDC replica set — replica set (server 7.0.37)
-[OK]  CDC capture tier — full-image-capable (6.0+) — delete/update pre-images
-      ride when changeStreamPreAndPostImages is enabled on the collection
+[OK]  CDC capture tier — full-image-capable (6.0+) — DELETE pre-images ride when
+      changeStreamPreAndPostImages is enabled; an UPDATE's document is a
+      current-state lookup, NULL when the document is gone: that update row
+      carries a NULL `document` and a delete in the same run supersedes it (a
+      delete in a later run leaves (_id, NULL) as current state until the next
+      run; a drop or rename of a captured collection after the update stops the
+      run with RIVET_SOURCE_CDC_TRUNCATED, but a rename that moves another
+      collection onto a captured name with dropTarget is not detected)
 ```
 
 `doctor` proves the source is a replica set and reports the **capability tier**
@@ -540,8 +546,8 @@ The change-stream feature set depends on the server version — `doctor` reports
 
 | tier | versions | update/delete images |
 | ---- | -------- | -------------------- |
-| **current-state** | 4.4, 5.0 | update carries the current full document (`UpdateLookup`); delete carries `_id` only |
-| **full-image-capable** | 6.0+ | pre-images available on delete/update when `changeStreamPreAndPostImages` is enabled |
+| **current-state** | 4.4, 5.0 | update carries the current full document (`UpdateLookup`), NULL if the document is gone; delete carries `_id` only |
+| **full-image-capable** | 6.0+ | update carries the post-image looked up at read time, NULL if the document is gone; delete carries a pre-image when `changeStreamPreAndPostImages` is enabled on the collection |
 
 rivet asks for pre-images only from 6.0: on 4.4 and 5.0, replica set or sharded cluster, the stream is
 opened without the request (a sharded cluster before 6.0 refuses it with error 51771) and CDC runs in
@@ -581,8 +587,15 @@ Deliberately **N/A** (not gaps):
   document is the document as it exists *when the stream reads the event*, not at
   the moment of the update. If a document is updated then deleted before the next
   capture, the update's `document` comes back `NULL` (the doc is gone) — this is
-  at-least-once-correct (the delete is captured), not a loss. Frequent captures
-  keep the post-image fresh.
+  at-least-once-correct when the delete lands in the same run (it is captured and ordered
+  after it); a delete in a later run leaves `(_id, NULL)` as current state until the next
+  run, and a drop or rename of a captured collection after the update stops the run with
+  `RIVET_SOURCE_CDC_TRUNCATED`. A rename that moves another collection onto a captured name
+  with `dropTarget: true` is not detected: the run exits 0 and the destination can disagree
+  with the source. The cases that stop are not a loss; the
+  capture line in the run log and in `doctor` says the same. rivet does not refuse that
+  event: a refusal would stop every run that meets an update followed by a delete in one
+  window. Frequent captures keep the post-image fresh.
 - **A delete without a pre-image has `document = NULL`.** Enable
   `changeStreamPreAndPostImages` (6.0+) if you need the deleted document body.
 - **Dedup ordering.** <a id="dedup-ordering"></a>To reconstruct current state from

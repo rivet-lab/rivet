@@ -122,6 +122,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_STAGING_OBJECT_UNSAFE` | refusal | 5 | investigate the staging bucket: remove the object the message names, then re-run the export and the load |
 | `RIVET_LOAD_SOURCES_SHARED` | refusal | 5 | give each export and each source its own destination prefix and its own target table |
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
+| `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written |
 | `RIVET_LOAD_TARGET_OBJECT_CONFLICT` | refusal | 5 | drop or rename the warehouse object the message names, or align the config with it; nothing was written |
 | `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer to discard its changes |
 | `RIVET_LOAD_CHANGELOG_PARTITION_CHANGED` | refusal | 5 | keep the change log's partitioning in the config, or rebuild it as the message names (`rivet load --rebuild-changelog`, or by hand where policies must be kept) |
@@ -142,7 +143,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE` | internal | 6 | the warehouse answered in a shape rivet does not read — report it with the message |
 | `RIVET_INTERNAL_LOAD_INVARIANT` | internal | 6 | a load invariant did not hold — a bug; report it with the message |
 | `RIVET_VALIDATE_FAILED` | integrity | 3 | run `rivet validate` on the prefix and settle each failed part before loading it; the export itself completed |
-| `RIVET_VALIDATE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | restore read access to the destination and run `rivet validate`; if the export completed, its parts are already written |
+| `RIVET_VALIDATE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | fix the cause the message names (read access to the destination, a destination rivet can read back, or rows in the source), then run `rivet validate`; if the export completed, its parts are already written |
 | `RIVET_INTERNAL_VALUE_CONVERTER` | internal | 6 | a value changed between the source and the written part — a bug; report it with the column's type |
 | `RIVET_INTERNAL_SPILL` | internal | 6 | the CDC spill log is inconsistent — a bug or a damaged spill directory; report it and re-run |
 | `RIVET_INTERNAL_TYPE_BUILDER` | internal | 6 | a column builder got a type it cannot build — a bug; report it with the column's type |

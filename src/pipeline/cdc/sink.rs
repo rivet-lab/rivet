@@ -759,16 +759,30 @@ fn wire_labels<'a>(e: &'a ChangeEvent, column: &str) -> Option<&'a value::WireLa
 
 type NameMemo<'a> = Option<(&'a Arc<[String]>, Option<usize>)>;
 
+/// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
+fn cut_to_micros(v: RivetValue) -> RivetValue {
+    match v {
+        RivetValue::TimeNanos(ns) => RivetValue::TimeMicros(ns.div_euclid(1_000)),
+        other => other,
+    }
+}
+
 /// The cells of one column after the engine fix and the batch text form, or `None` when neither applies.
 fn column_cells(
     events: &[ChangeEvent],
     (i, m): (usize, &TypeMapping),
-    (engine, dt): (CdcEngine, &DataType),
+    (engine, dt, declared): (CdcEngine, &DataType, bool),
     fix: Option<&value::MysqlCellFix>,
     (schema_names, memo): (&[&str], NameMemo),
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
-    if fix.is_none()
+    let cut = declared
+        && matches!(
+            dt,
+            DataType::Time64(arrow::datatypes::TimeUnit::Microsecond)
+        );
+    if !cut
+        && fix.is_none()
         && iso.is_none()
         && !value::prints_stamp_text(engine, &m.source_native_type, dt)
     {
@@ -788,6 +802,7 @@ fn column_cells(
                     };
                     Ok(match iso {
                         Some(zoned) => value::stamp_iso_nanos(zoned, fixed),
+                        None if cut => cut_to_micros(fixed),
                         None => value::stamp_text(engine, dt, fixed),
                     })
                 })
@@ -856,7 +871,7 @@ fn flush(
         let owned = column_cells(
             events,
             (i, m),
-            (engine, dt),
+            (engine, dt, overridden.contains(&m.column_name)),
             fix.as_ref(),
             (&schema_names, memo),
         )
@@ -921,6 +936,7 @@ fn flush(
         RecordBatch::try_new(schema.clone(), arrays)?
     };
     crate::source::refuse_decimal_overflow(&batch)?;
+    crate::source::refuse_non_json(&batch, |c| overridden.contains(c))?;
 
     let slices = match partition
         .and_then(|r| crate::pipeline::batch_partition_buckets(&batch, r).map(|b| (r, b)))
@@ -1695,7 +1711,7 @@ mod tests {
             let cells = column_cells(
                 &events,
                 (0, &col(native)),
-                (CdcEngine::Oracle, &DataType::Utf8),
+                (CdcEngine::Oracle, &DataType::Utf8, false),
                 None,
                 (&["v"], None),
             )
@@ -1706,6 +1722,47 @@ mod tests {
                 "{native} {year}"
             );
         }
+    }
+
+    /// A declared microsecond `time` cuts the 100 ns digit of a stream cell; an undeclared or nanosecond one is left as read.
+    #[test]
+    fn a_declared_microsecond_time_cuts_the_stream_cell() {
+        use crate::types::TypeFidelity;
+        let col = TypeMapping {
+            column_name: "v".into(),
+            source_native_type: "time".into(),
+            rivet_type: crate::types::RivetType::Time {
+                unit: crate::types::TimeUnit::Microsecond,
+            },
+            arrow_type: None,
+            fidelity: TypeFidelity::Exact,
+            nullable: true,
+            warnings: vec![],
+            delivery: crate::types::Delivery::Native,
+            refusal: None,
+        };
+        let events = [ChangeEvent {
+            after: Some(vec![RivetValue::TimeNanos(5_100)]),
+            image_names: Some(std::sync::Arc::from(vec!["v".to_string()])),
+            ..insert(0)
+        }];
+        let cells = |dt: arrow::datatypes::TimeUnit, declared| {
+            column_cells(
+                &events,
+                (0, &col),
+                (CdcEngine::Mssql, &DataType::Time64(dt), declared),
+                None,
+                (&["v"], None),
+            )
+            .expect("no refusal")
+        };
+        use arrow::datatypes::TimeUnit::{Microsecond, Nanosecond};
+        assert_eq!(
+            cells(Microsecond, true),
+            Some(vec![Some(RivetValue::TimeMicros(5))])
+        );
+        assert_eq!(cells(Microsecond, false), None);
+        assert_eq!(cells(Nanosecond, true), None);
     }
 
     /// An Oracle date or timestamp under a text column is handed to the writer as the batch text; every other engine, native type or target is left to the default path.
@@ -1736,7 +1793,7 @@ mod tests {
             column_cells(
                 &events,
                 (0, &col(native)),
-                (engine, dt),
+                (engine, dt, false),
                 None,
                 (&["v"], None),
             )
@@ -2558,6 +2615,64 @@ mod tests {
                 ],
                 "{engine:?}"
             );
+        }
+    }
+
+    fn json_flush(engine: CdcEngine, text: &str, overridden: &[&str]) -> Result<()> {
+        let events: Vec<ChangeEvent> = [Some(text), None]
+            .into_iter()
+            .map(|t| ChangeEvent {
+                after: Some(vec![t.map_or(RivetValue::Null, |t| {
+                    RivetValue::Bytes(t.as_bytes().to_vec())
+                })]),
+                ..insert(0)
+            })
+            .collect();
+        let mut cols = vec![TypeMapping {
+            source_native_type: "varchar".into(),
+            rivet_type: crate::types::RivetType::Json,
+            arrow_type: Some(DataType::Utf8),
+            ..int_col().remove(0)
+        }];
+        let mut schema = None;
+        let sch = ensure_schema(
+            &mut schema,
+            &mut cols,
+            &events,
+            &crate::config::RowHash::default(),
+        )
+        .unwrap();
+        let set = overridden.iter().map(|s| s.to_string()).collect();
+        flush(
+            &events,
+            &sch,
+            &cols,
+            engine,
+            &crate::config::RowHash::default(),
+            None,
+            &set,
+        )
+        .map(|_| ())
+    }
+
+    /// A text cell under a `json` override that is not JSON is refused by code on every engine; JSON text, and a column no override names, are delivered as before.
+    #[test]
+    fn a_json_override_over_text_that_is_not_json_is_refused_on_every_engine() {
+        for (engine, _) in BOOL_ENGINES {
+            for ok in ["{}", "[1, 2]", "5", r#""x""#, "null"] {
+                json_flush(engine, ok, &["v"]).unwrap_or_else(|e| panic!("{engine:?} {ok}: {e:#}"));
+            }
+            for bad in ["abc", "", "{'a':1}", r#"{"a":1}x"#] {
+                let err = json_flush(engine, bad, &["v"]).unwrap_err();
+                crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+                assert!(
+                    format!("{err:#}").contains("column `v` is declared `json`"),
+                    "{engine:?} {bad:?}: {err:#}"
+                );
+                json_flush(engine, bad, &[]).unwrap_or_else(|e| {
+                    panic!("{engine:?} {bad:?}: a column no override names is not read: {e:#}")
+                });
+            }
         }
     }
 

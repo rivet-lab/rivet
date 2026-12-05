@@ -203,16 +203,6 @@ fn holder_pid(holder: &str) -> i32 {
         .unwrap_or_else(|| panic!("a holder id without a pid: {holder}"))
 }
 
-/// Send `signal` to the rivet process `pid`.
-fn signal(pid: i32, signal: i32) {
-    // SAFETY: `kill` on the pid of a child this test started.
-    assert_eq!(
-        unsafe { libc::kill(pid, signal) },
-        0,
-        "kill({pid}, {signal})"
-    );
-}
-
 /// Where a load is stopped: the moment it holds its table's lease, or the moment its ledger row says it is writing the warehouse.
 #[derive(Clone, Copy, PartialEq)]
 enum At {
@@ -251,19 +241,9 @@ fn stalled_under_its_lease<T>(
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let pid = holder_pid(&holder);
-        signal(pid, libc::SIGSTOP);
-        // SIGCONT on every exit of `act`: a panic there used to leave the holder stopped and the
-        // scope joined on it until nextest's timeout, hiding the panic behind a TIMEOUT.
-        struct Continue(i32);
-        impl Drop for Continue {
-            fn drop(&mut self) {
-                // SAFETY: `kill` on the pid of a child this test started; its exit is not asserted here, this may run while panicking.
-                unsafe { libc::kill(self.0, libc::SIGCONT) };
-            }
-        }
-        let cont = Continue(pid);
+        let held = Held::stop(pid as u32);
         let acted = act(&holder);
-        drop(cont);
+        drop(held);
         (running.join().expect("the load thread"), acted)
     })
 }
