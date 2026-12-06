@@ -446,6 +446,20 @@ guarantees:
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "gives the same prefix the same exit class" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "gives the same prefix the same exit class" }
 
+  - id: run_validate_fails_without_a_trustworthy_manifest
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "A `_SUCCESS` with no manifest is a destination found wrong; a manifest or `_SUCCESS` that cannot be read is one that could not be read back."
+    held_by:
+      all: { test: run_validate_gate_gives_the_exit_rivet_validate_gives, asserts: "pass::marker_without_a_manifest" }
+
+  - id: run_validate_checks_the_prefix_of_a_run_that_wrote_no_part
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "A finished run that wrote no part (nothing new since the cursor, an empty source) is checked over the same prefix: it fails the same way, and otherwise records no verdict."
+    held_by:
+      all: { test: a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix, asserts: "manifest_pass_over(local, status, None).validated" }
+
   - id: a_run_that_failed_validate_holds_the_cursor
     stated:
       - file: docs/reference/cli.md

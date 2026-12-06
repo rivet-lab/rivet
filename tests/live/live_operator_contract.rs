@@ -5271,3 +5271,63 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
 }
+
+/// An idle `skip_empty: true` run whose `--validate` fails over a prefix that lost a part leaves no `_SUCCESS`, an earlier run's included.
+fn idle_failed_validate_leaves_no_marker(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_vidle", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id")
+        .export_line("skip_empty: true");
+    rig.run_ok();
+    let out = rig.out_dir();
+    assert!(
+        out.join("_SUCCESS").exists(),
+        "fixture: the first run marks its prefix"
+    );
+    for part in parts_below(&out) {
+        std::fs::remove_file(part).expect("lose a delivered part");
+    }
+    let rig = rig.a_failed_run_may_leave(
+        &[Leftover::ChangedFile],
+        "a run that does not pass `--validate` withdraws the prefix's _SUCCESS",
+    );
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the idle run fails `--validate` over the prefix that lost its part\n{}",
+        text(&failed)
+    );
+    assert!(
+        !out.join("_SUCCESS").exists(),
+        "a run that does not pass `--validate` leaves no _SUCCESS, an earlier run's included\n{}",
+        text(&failed)
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_idle_run_that_fails_validate_leaves_no_marker_postgres() {
+    idle_failed_validate_leaves_no_marker(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_idle_run_that_fails_validate_leaves_no_marker_mysql() {
+    idle_failed_validate_leaves_no_marker(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_idle_run_that_fails_validate_leaves_no_marker_mssql() {
+    idle_failed_validate_leaves_no_marker(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_idle_run_that_fails_validate_leaves_no_marker_oracle() {
+    idle_failed_validate_leaves_no_marker(SqlEngine::Oracle);
+}

@@ -35,6 +35,23 @@ seeds:
       mongo:
         na: "a MongoDB export has no range-chunked checkpoint run (chunk_task rows), so no chunk is re-claimed"
 
+  - name: failed-idle-validate-keeps-the-marker
+    class: "a `skip_empty: true` run with nothing new that fails `--validate` exits 3 but leaves the earlier run's `_SUCCESS`, so the prefix still reads as complete"
+    history: "found in review of #1335 (see #1089): the idle run puts nothing at the destination, so nothing withdrew the marker; RED on the #1335 head 2247b2d 2026-12-05 (PostgreSQL, MySQL, SQL Server)"
+    scope: source
+    switch: failed-idle-validate-keeps-the-marker
+    engines:
+      postgres:
+        cells: [an_idle_run_that_fails_validate_leaves_no_marker_postgres]
+      mysql:
+        cells: [an_idle_run_that_fails_validate_leaves_no_marker_mysql]
+      mssql:
+        cells: [an_idle_run_that_fails_validate_leaves_no_marker_mssql]
+      oracle:
+        cells: [an_idle_run_that_fails_validate_leaves_no_marker_oracle]
+      mongo:
+        na: "the decision is engine-independent (job.rs validate_then_publish_marker); a MongoDB idle resume run is not exercised here"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"
@@ -7475,6 +7492,40 @@ seeds:
         cells: ["lib:a_store_error_in_a_failure_detail_never_carries_a_registered_credential"]
       azure:
         cells: ["lib:a_store_error_in_a_failure_detail_never_carries_a_registered_credential"]
+      stdout:
+        na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
+
+  - name: run-validate-passes-a-failure-without-a-manifest
+    class: "`run --validate` lets a verdict pass because no manifest was parsed: `_SUCCESS` without a manifest, or a manifest that cannot be read, prints `validated: pass` and exits 0 where `rivet validate` fails the same prefix"
+    history: "issue 1089; reproduced on main 35afed3c on 2026-12-03 (PostgreSQL, MySQL, MongoDB to a local destination: manifest.json removed or made unreadable before the manifest pass, run exit 0, `rivet validate` exit 3 and 1)"
+    scope: destination
+    switch: run-validate-passes-a-failure-without-a-manifest
+    engines:
+      local:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      s3:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      gcs:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      azure:
+        cells: ["lib:the_manifest_pass_withdraws_validated_for_a_failure_reached_without_a_manifest", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      stdout:
+        na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
+
+  - name: zero-row-run-validate-never-fails
+    class: "`run --validate` of a run that wrote no part records no verdict and exits 0 where `rivet validate` fails the same prefix: a delivered part removed or renamed, `_SUCCESS` without a manifest, a manifest that cannot be read"
+    history: "pull request 1335 review; reproduced on main 35afed3c on 2026-12-03 (PostgreSQL, MySQL incremental with nothing new over a damaged local prefix: run exit 0, `rivet validate` exit 3 or 1)"
+    scope: destination
+    switch: zero-row-run-validate-never-fails
+    engines:
+      local:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      s3:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      gcs:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
+      azure:
+        cells: ["lib:a_run_with_no_file_verdict_fails_validation_only_over_a_failing_prefix", "lib:run_validate_gate_gives_the_exit_rivet_validate_gives"]
       stdout:
         na: "stdout writes nothing a validate reads back, so no verification verdict exists for it"
 
