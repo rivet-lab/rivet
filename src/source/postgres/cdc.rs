@@ -5961,13 +5961,15 @@ mod tests {
         let dom = format!(
             "CREATE DOMAIN d_t AS text; CREATE TABLE t (id int PRIMARY KEY, m d_t[]); {RF}"
         );
+        let null = RivetValue::Null;
         let list = |xs: &[Option<&str>]| {
             RivetValue::Array(
                 xs.iter()
                     .map(|x| {
-                        x.map_or(RivetValue::Null, |v| {
-                            RivetValue::Bytes(v.as_bytes().to_vec())
-                        })
+                        x.map_or_else(
+                            || null.clone(),
+                            |v| RivetValue::Bytes(v.as_bytes().to_vec()),
+                        )
                     })
                     .collect(),
             )
