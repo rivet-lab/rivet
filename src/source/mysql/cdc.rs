@@ -74,6 +74,14 @@ pub(crate) struct MysqlChangeStream {
     captured_databases: Vec<String>,
     /// `cdc.on_table_rename`: whether a rename that moves a captured table away or another onto its name stops the stream.
     renames: RenameRule,
+    /// `columns_from: grants`: the catalog record a statement naming a captured table is compared with, never replaced inside a run.
+    record: HashMap<String, super::table_print::TablePrint>,
+    /// The tables read at open that the checkpoint holds no record of, saved once a position reaches `fresh_from`.
+    fresh: HashMap<String, super::table_print::TablePrint>,
+    /// The binlog coordinate read right after `fresh`.
+    fresh_from: Option<(String, u64)>,
+    /// The captured tables named by statements deferred to the catalog compare at the next grants re-read.
+    mention_pending: std::collections::BTreeSet<String>,
 }
 
 impl MysqlChangeStream {
@@ -585,6 +593,7 @@ impl MysqlChangeStream {
         let Some((file, log_pos)) = self.grants_pending.take() else {
             return Ok(());
         };
+        let mentioned = std::mem::take(&mut self.mention_pending);
         let (Some(before), Some((url, tls))) = (&self.readable, &self.grants_source) else {
             return Ok(());
         };
@@ -597,6 +606,7 @@ impl MysqlChangeStream {
             connect_conn(url, tls.as_ref())?
         );
         let read = Self::readable_on(&mut conn, &self.configured_tables, true)?;
+        let prints = self.prints_of(&mut conn, mentioned)?;
         seeded!(
             "column-grants-reread-on-a-cached-session",
             {
@@ -610,27 +620,76 @@ impl MysqlChangeStream {
         let columns = |r: &HashMap<_, crate::source::cdc::ReadableColumns>, t: &String| {
             r.get(t).map(|c| c.columns.clone())
         };
-        let Some(table) = self
+        if let Some(table) = self
             .configured_tables
             .iter()
             .find(|t| columns(before, t) != columns(&now, t))
-        else {
-            return Ok(());
+        {
+            crate::rivet_bail!(
+                crate::error::codes::SOURCE_CDC_GRANTS_CHANGED,
+                "mysql cdc: {} at {}:{log_pos}; nothing past it was delivered. Re-run: the run \
+                 then reads the columns as they are now",
+                grants_difference(
+                    table,
+                    before
+                        .get(table)
+                        .map(|c| c.columns.as_slice())
+                        .unwrap_or(&[]),
+                    now.get(table).map(|c| c.columns.as_slice()).unwrap_or(&[]),
+                ),
+                file
+            );
+        }
+        match super::table_print::catalog_moved(&self.record, &prints, before) {
+            Some((table, why)) => Err(crate::source::cdc::checkpoint_identity::undecodable(
+                catalog_moved_refusal_message(&table, &why, &file, log_pos),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The catalog print, read now, of every captured table a deferred statement named.
+    fn prints_of(
+        &self,
+        conn: &mut mysql::Conn,
+        mentioned: std::collections::BTreeSet<String>,
+    ) -> Result<Vec<(String, Option<super::table_print::TablePrint>)>> {
+        let readable = self.readable.as_ref();
+        mentioned
+            .into_iter()
+            .map(|cfg| {
+                let (db, table) =
+                    super::column_grants::relation_of(&cfg, &self.own_db, &self.bare_db)?;
+                let columns = readable
+                    .and_then(|r| r.get(&cfg))
+                    .map_or(&[][..], |r| r.columns.as_slice());
+                let print = super::table_print::read(conn, &db, &table, self.fold_names, columns)?;
+                Ok((cfg, print))
+            })
+            .collect()
+    }
+
+    /// The catalog print of every configured table over its readable columns, read before any binlog coordinate; empty without the grants policy.
+    fn prints_on(
+        conn: &mut mysql::Conn,
+        configured: &[String],
+        readable: Option<&HashMap<String, crate::source::cdc::ReadableColumns>>,
+    ) -> Result<HashMap<String, super::table_print::TablePrint>> {
+        let Some(readable) = readable else {
+            return Ok(HashMap::new());
         };
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_GRANTS_CHANGED,
-            "mysql cdc: {} at {}:{log_pos}; nothing past it was delivered. Re-run: the run then \
-             reads the columns as they are now",
-            grants_difference(
-                table,
-                before
-                    .get(table)
-                    .map(|c| c.columns.as_slice())
-                    .unwrap_or(&[]),
-                now.get(table).map(|c| c.columns.as_slice()).unwrap_or(&[]),
-            ),
-            file
-        );
+        let own_db = Self::own_db_on(conn);
+        let bare_db = Self::bare_name_databases(conn, &own_db, configured);
+        let fold = Self::folds_names_on(conn)?;
+        let mut out = HashMap::new();
+        for cfg in configured {
+            let (db, table) = super::column_grants::relation_of(cfg, &own_db, &bare_db)?;
+            let columns = readable.get(cfg).map_or(&[][..], |r| r.columns.as_slice());
+            if let Some(print) = super::table_print::read(conn, &db, &table, fold, columns)? {
+                out.insert(cfg.clone(), print);
+            }
+        }
+        Ok(out)
     }
 
     /// Refuse when the grants the stream opens under are not the ones this run resolved before its anchor.
@@ -753,6 +812,10 @@ impl MysqlChangeStream {
             fold_names,
             captured_databases,
             renames: RenameRule::Read,
+            record: HashMap::new(),
+            fresh: HashMap::new(),
+            fresh_from: None,
+            mention_pending: std::collections::BTreeSet::new(),
         })
     }
 
@@ -844,23 +907,27 @@ impl MysqlChangeStream {
         Ok((file, pos))
     }
 
-    /// Persist the source's CURRENT position to `ckpt`.
+    /// Persist the source's CURRENT position to `ckpt`, with the catalog record of the tables `grants` names read before it.
     pub(crate) fn pin_checkpoint_at_current(
         url: &str,
         ckpt: &Path,
         tls: Option<&TlsConfig>,
+        grants: Option<&HashMap<String, crate::source::cdc::ReadableColumns>>,
     ) -> Result<()> {
         let mut conn = connect_conn(url, tls)?;
+        let configured: Vec<String> = grants.into_iter().flat_map(|g| g.keys().cloned()).collect();
+        let record = Self::prints_on(&mut conn, &configured, grants)?;
         let (file, pos) = Self::current_coordinates(&mut conn)?;
-        Self::write_anchor(ckpt, &file, pos, &Self::server_identity(&mut conn))
+        Self::write_anchor(ckpt, &file, pos, &Self::server_identity(&mut conn), &record)
     }
 
-    /// Persist `file:pos` with the server's identity, refusing to write an anchor it cannot verify later.
+    /// Persist `file:pos` with the server's identity and the catalog `record`, refusing to write an anchor it cannot verify later.
     fn write_anchor(
         ckpt: &Path,
         file: &str,
         pos: u64,
         identity: &Result<(String, String)>,
+        record: &HashMap<String, super::table_print::TablePrint>,
     ) -> Result<()> {
         let (uuid, gtid) = identity.as_ref().map_err(|e| {
             crate::error::recoded(
@@ -874,9 +941,12 @@ impl MysqlChangeStream {
                 ),
             )
         })?;
-        Position::new(serde_json::json!({
-            "file": file, "pos": pos, "server_uuid": uuid, "gtid_executed": gtid, "commit": null
-        }))
+        super::table_print::stamp(
+            &Position::new(serde_json::json!({
+                "file": file, "pos": pos, "server_uuid": uuid, "gtid_executed": gtid, "commit": null
+            })),
+            record,
+        )
         .save(ckpt)
     }
 
@@ -915,6 +985,7 @@ impl MysqlChangeStream {
         if let (Some(read), Some(resolved)) = (&readable, &resolved_grants) {
             Self::refuse_grants_moved_since_resolved(&configured_tables, resolved, read)?;
         }
+        let opened = Self::prints_on(&mut conn, &configured_tables, readable.as_ref())?;
         let grants_source = readable.is_some().then(|| (url.to_string(), tls.cloned()));
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
@@ -953,8 +1024,19 @@ impl MysqlChangeStream {
                 .verdict()
                 .enforce()?;
             let identity = (server_uuid, server_gtid);
+            let (record, fresh) =
+                super::table_print::resumed(super::table_print::recorded(&pos.0), opened);
+            let fresh_from = (!fresh.is_empty())
+                .then(|| Self::current_coordinates(&mut conn))
+                .transpose()?;
             return Self::open_on(conn, server_id, file, p, mode, identity, configured_tables)
-                .map(with_dir);
+                .map(with_dir)
+                .map(|mut s| {
+                    s.record = record;
+                    s.fresh = fresh;
+                    s.fresh_from = fresh_from;
+                    s
+                });
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_absent_tables_on(&mut conn, &configured_tables)?;
@@ -973,7 +1055,7 @@ impl MysqlChangeStream {
                 path.display(),
                 crate::source::cdc::checkpoint_identity::RECOVER
             );
-            Self::write_anchor(path, &file, pos, &identity)?;
+            Self::write_anchor(path, &file, pos, &identity, &opened)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
             Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
@@ -991,6 +1073,10 @@ impl MysqlChangeStream {
             configured_tables,
         )
         .map(with_dir)
+        .map(|mut s| {
+            s.record = opened;
+            s
+        })
     }
 
     /// One row of a spilled tail: decode it through the general frame, stamp it, and drop the reader once the last row is out.
@@ -1050,6 +1136,20 @@ impl MysqlChangeStream {
         )
     }
 
+    /// The error a refused statement stops the stream with; a statement that only names captured tables the record holds waits for the catalog compare.
+    fn stop_for(&mut self, qe: &QueryEvent<'_>, log_pos: u64) -> Option<anyhow::Error> {
+        let refusal = self.refusal_of(qe)?;
+        match catalog_deferral(refusal, &self.record) {
+            Ok(tables) => {
+                self.mention_pending.extend(tables);
+                self.grants_pending
+                    .get_or_insert_with(|| (self.file.clone(), log_pos));
+                None
+            }
+            Err(refusal) => Some(refusal.into_error()),
+        }
+    }
+
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.past_bound {
@@ -1075,8 +1175,8 @@ impl MysqlChangeStream {
         }
         if let Some(EventData::QueryEvent(qe)) = &data {
             self.note_statement(qe.query_raw(), log_pos);
-            if let Some(refusal) = self.refusal_of(qe) {
-                return Err(refusal.into_error());
+            if let Some(e) = self.stop_for(qe, log_pos) {
+                return Err(e);
             }
         }
         match data {
@@ -1999,7 +2099,7 @@ pub(crate) enum QueryRefusal {
     DropDatabase(Option<String>),
     PartitionRows(Option<(String, String)>),
     StatementWrite(Option<(String, String)>),
-    Mention(String),
+    Mention(Vec<String>),
 }
 
 impl QueryRefusal {
@@ -2021,7 +2121,9 @@ impl QueryRefusal {
             QueryRefusal::StatementWrite(t) => {
                 undecodable(statement_dml_refusal_message(t.as_ref()))
             }
-            QueryRefusal::Mention(table) => undecodable(statement_mention_refusal_message(&table)),
+            QueryRefusal::Mention(tables) => {
+                undecodable(statement_mention_refusal_message(&tables.join("`, `")))
+            }
         }
     }
 }
@@ -2146,7 +2248,8 @@ pub(crate) fn query_refusal(
 ) -> Option<QueryRefusal> {
     use super::folded_name::{Spelling, folded, lossless_text};
     let mention = mention_under_policy(policy, fold, text.raw, configured);
-    let by_text = lexer_may_refuse(policy, mention.is_some());
+    let named = !mention.is_empty();
+    let by_text = lexer_may_refuse(policy, named);
     let spelling = Spelling::of_collation(text.collation);
     let (sql, byte_per_char) = lossless_text(text.raw, spelling);
     let (db, db_bytes) = lossless_text(text.db, Spelling::Utf8);
@@ -2171,10 +2274,10 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::Truncate(t));
     }
-    if let Some(t) = refused_column_rename(mention.is_some(), sql, event_db, mode, configured) {
+    if let Some(t) = refused_column_rename(named, sql, event_db, mode, configured) {
         return Some(QueryRefusal::ColumnRename(t));
     }
-    if let Some(t) = refused_table_rename(mention.is_some(), sql, event_db, mode, configured) {
+    if let Some(t) = refused_table_rename(named, sql, event_db, mode, configured) {
         return Some(QueryRefusal::TableRename(t));
     }
     if let Some(t) = renamed_pairs(sql, event_db, mode)
@@ -2207,7 +2310,46 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::StatementWrite(t));
     }
-    mention.map(|table| QueryRefusal::Mention(table.to_string()))
+    named.then_some(QueryRefusal::Mention(mention))
+}
+
+/// Whether a refusal waits for the catalog compare instead of stopping now: only a mention, and only when the record holds every table it names.
+pub(crate) fn defers_to_catalog(refusal: &QueryRefusal, has_record: bool) -> bool {
+    matches!(refusal, QueryRefusal::Mention(_)) && has_record
+}
+
+/// The captured tables a refusal defers to the catalog compare, or the refusal itself when it stops the stream now.
+pub(crate) fn catalog_deferral(
+    refusal: QueryRefusal,
+    record: &HashMap<String, super::table_print::TablePrint>,
+) -> std::result::Result<Vec<String>, QueryRefusal> {
+    let named = match &refusal {
+        QueryRefusal::Mention(tables) => tables.clone(),
+        _ => Vec::new(),
+    };
+    let has_record = named.iter().all(|t| record.contains_key(t));
+    if defers_to_catalog(&refusal, has_record) {
+        Ok(named)
+    } else {
+        Err(refusal)
+    }
+}
+
+/// Refuse a statement deferred to the catalog compare when a captured table it named no longer matches the record.
+pub(crate) fn catalog_moved_refusal_message(
+    table: &str,
+    why: &str,
+    file: &str,
+    pos: u64,
+) -> String {
+    format!(
+        "mysql cdc: a statement at {file}:{pos} names the captured table `{table}` under \
+         `columns_from: grants`, and the catalog no longer matches the record the stream was \
+         anchored with: {why}. A rebuild, a moved, retyped or recomputed column, a rename or a \
+         drop stops the stream, because the rows logged before it and after it could be read \
+         through different columns. Nothing past the statement was delivered. Then: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
 }
 
 /// Refuse a captured table renamed under `columns_from: grants`: privileges stay with the name the table had.
@@ -2596,22 +2738,21 @@ fn re_read_marked(policy: bool, marks: bool) -> bool {
     policy && marks
 }
 
-/// The captured table a statement names, only under the grants policy.
-fn mention_under_policy<'a>(
+/// The captured tables a statement names, only under the grants policy.
+fn mention_under_policy(
     policy: bool,
     fold: bool,
     raw: &[u8],
-    configured: &'a [String],
-) -> Option<&'a str> {
-    policy
-        .then(|| {
-            statement_mentions(
-                seeded!("cdc-policy-name-arm-ignores-the-case-fold", false, fold),
-                raw,
-                configured,
-            )
-        })
-        .flatten()
+    configured: &[String],
+) -> Vec<String> {
+    if !policy {
+        return Vec::new();
+    }
+    statement_mentions_all(
+        seeded!("cdc-policy-name-arm-ignores-the-case-fold", false, fold),
+        raw,
+        configured,
+    )
 }
 
 /// A statement the server writes to frame a transaction, in the exact form it writes it.
@@ -2636,13 +2777,25 @@ pub(crate) fn statement_mentions<'a>(
     raw: &[u8],
     configured: &'a [String],
 ) -> Option<&'a str> {
+    let first = statement_mentions_all(fold, raw, configured)
+        .into_iter()
+        .next()?;
+    configured.iter().map(String::as_str).find(|c| *c == first)
+}
+
+/// Every captured table whose bare name occurs in the statement bytes in any case, in configured order; none for a frame of a transaction.
+pub(crate) fn statement_mentions_all(fold: bool, raw: &[u8], configured: &[String]) -> Vec<String> {
     if is_transaction_control(raw) {
-        return None;
+        return Vec::new();
     }
-    configured.iter().map(String::as_str).find(|name| {
-        let bare = name.rsplit('.').next().unwrap_or(name);
-        super::folded_name::mentions_name(fold, bare, raw)
-    })
+    configured
+        .iter()
+        .filter(|name| {
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            super::folded_name::mentions_name(fold, bare, raw)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Refuse a statement that names a captured table under `columns_from.
@@ -2816,6 +2969,16 @@ impl ChangeStream for MysqlChangeStream {
 
     fn readable_columns(&self, configured: &str) -> Option<crate::source::cdc::ReadableColumns> {
         self.readable.as_ref()?.get(configured).cloned()
+    }
+
+    fn checkpoint_of(&self, position: &Position) -> Position {
+        let record = super::table_print::saved_with(
+            &self.record,
+            &self.fresh,
+            self.fresh_from.as_ref(),
+            position.json(),
+        );
+        super::table_print::stamp(position, &record)
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {
@@ -4948,7 +5111,7 @@ mod tests {
                 b"ALTER TABLE ORDERS ADD INDEX i (id)",
                 &configured
             ),
-            Some("shop.orders")
+            ["shop.orders"]
         );
         assert_eq!(
             mention_under_policy(
@@ -4957,11 +5120,11 @@ mod tests {
                 b"ALTER TABLE ORDERS ADD INDEX i (id)",
                 &configured
             ),
-            None
+            Vec::<String>::new()
         );
         assert_eq!(
             mention_under_policy(true, false, b"SELECT 1", &configured),
-            None
+            Vec::<String>::new()
         );
     }
 
@@ -5546,7 +5709,7 @@ mod tests {
         );
         assert_eq!(
             refusal(true, false, b"ALTER TABLE shop.kinds ADD INDEX i (a)"),
-            Some(QueryRefusal::Mention("shop.kinds".to_string()))
+            Some(QueryRefusal::Mention(vec!["shop.kinds".to_string()]))
         );
         for other in [
             &b"TRUNCATE TABLE shop.other"[..],
@@ -5596,11 +5759,11 @@ mod tests {
         );
         assert_eq!(
             mention_under_policy(true, true, kelvin.as_bytes(), &cfg),
-            Some("shop.kinds")
+            ["shop.kinds"]
         );
         assert_eq!(
             mention_under_policy(false, true, kelvin.as_bytes(), &cfg),
-            None
+            Vec::<String>::new()
         );
     }
 
@@ -5623,6 +5786,97 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("Re-baseline the stream"), "{msg}");
+    }
+
+    #[test]
+    fn a_statement_names_every_captured_table_it_holds_in_configured_order() {
+        let cfg = vec![
+            "shop.kinds".to_string(),
+            "shop.orders".to_string(),
+            "shop.users".to_string(),
+        ];
+        let raw = b"CREATE TABLE shop.x AS SELECT * FROM shop.orders JOIN shop.KINDS";
+        assert_eq!(
+            statement_mentions_all(false, raw, &cfg),
+            ["shop.kinds", "shop.orders"]
+        );
+        assert_eq!(statement_mentions(false, raw, &cfg), Some("shop.kinds"));
+        assert_eq!(
+            refusal(
+                true,
+                false,
+                b"ALTER TABLE shop.kinds ADD INDEX i (id) COMMENT 'like ship'"
+            ),
+            Some(QueryRefusal::Mention(vec![
+                "shop.kinds".to_string(),
+                "shop.ship".to_string()
+            ])),
+        );
+        assert_eq!(
+            statement_mentions_all(false, b"COMMIT", &cfg),
+            Vec::<String>::new()
+        );
+    }
+
+    fn print() -> super::super::table_print::TablePrint {
+        super::super::table_print::TablePrint {
+            table_id: 1,
+            columns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_mention_the_record_holds_every_table_of_waits_for_the_catalog() {
+        let mention = || QueryRefusal::Mention(vec!["a".to_string(), "b".to_string()]);
+        assert!(defers_to_catalog(&mention(), true));
+        assert!(!defers_to_catalog(&mention(), false));
+        let t = || Some(("shop".to_string(), "a".to_string()));
+        let stops = [
+            QueryRefusal::Truncate(("shop".to_string(), "a".to_string())),
+            QueryRefusal::ColumnRename(("shop".to_string(), "a".to_string())),
+            QueryRefusal::TableRename(t()),
+            QueryRefusal::TableReplaced(t()),
+            QueryRefusal::Drop(t()),
+            QueryRefusal::DropDatabase(Some("shop".to_string())),
+            QueryRefusal::PartitionRows(t()),
+            QueryRefusal::StatementWrite(t()),
+        ];
+        for refusal in &stops {
+            assert!(!defers_to_catalog(refusal, true), "{refusal:?}");
+        }
+        let both = HashMap::from([("a".to_string(), print()), ("b".to_string(), print())]);
+        let only_a = HashMap::from([("a".to_string(), print())]);
+        assert_eq!(
+            catalog_deferral(mention(), &both),
+            Ok(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(catalog_deferral(mention(), &only_a), Err(mention()));
+        assert_eq!(catalog_deferral(mention(), &HashMap::new()), Err(mention()));
+        for refusal in stops {
+            let expected = format!("{refusal:?}");
+            let got = catalog_deferral(refusal, &both).unwrap_err();
+            assert_eq!(format!("{got:?}"), expected);
+        }
+    }
+
+    #[test]
+    fn the_catalog_refusal_names_the_statement_the_table_the_change_and_the_remedy() {
+        let msg = catalog_moved_refusal_message(
+            "shop.kinds",
+            "column `name` changed type from varchar(20) to varchar(30)",
+            "binlog.000004",
+            1234,
+        );
+        for part in [
+            "binlog.000004:1234",
+            "`shop.kinds`",
+            "columns_from: grants",
+            "changed type from varchar(20) to varchar(30)",
+            "Nothing past the statement was delivered",
+            "Re-baseline the stream",
+        ] {
+            assert!(msg.contains(part), "{part}: {msg}");
+        }
     }
 }
 
@@ -6038,12 +6292,19 @@ mod error_code_tests {
             "binlog.000001",
             4,
             &Err(anyhow::anyhow!("boom")),
+            &HashMap::new(),
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let inner = crate::error::coded(crate::error::codes::SOURCE_CDC_PREREQUISITE, "x");
-        let err =
-            MysqlChangeStream::write_anchor(&ckpt, "binlog.000001", 4, &Err(inner)).unwrap_err();
+        let err = MysqlChangeStream::write_anchor(
+            &ckpt,
+            "binlog.000001",
+            4,
+            &Err(inner),
+            &HashMap::new(),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         assert!(!ckpt.exists(), "a refused anchor writes nothing");
         let err = binlog_disabled("binlog status empty");

@@ -5282,7 +5282,7 @@ seeds:
     engines:
       mysql:
         switch: column-grants-statement-name-match-dropped
-        cells: [an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql, an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql, "lib:a_statement_mentions_a_captured_table_by_its_bare_name_in_any_case_and_any_place"]
+        cells: [without_process_a_benign_ddl_stops_as_before_mysql, a_rebuilding_alter_stops_under_the_policy_mysql, "lib:a_statement_mentions_a_captured_table_by_its_bare_name_in_any_case_and_any_place"]
       postgres:
         na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)"
       mssql:

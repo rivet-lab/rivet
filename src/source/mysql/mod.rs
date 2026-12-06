@@ -15,6 +15,7 @@ mod statement;
 #[cfg(test)]
 mod statement_truth;
 mod table_map_labels;
+pub(crate) mod table_print;
 
 use std::sync::Arc;
 

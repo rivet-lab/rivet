@@ -267,12 +267,20 @@ scenarios:
     oracle: { test: an_invisible_column_is_never_delivered_by_name_or_value_in_cdc_oracle }
 
   - id: cdc_mysql_grants_statement_naming_a_captured_table_is_refused
-    what: "under `columns_from: grants` a binlog statement whose bytes contain the name of a captured table (any case, any database, `ADD INDEX` and `ADD COLUMN` included) stops the stream before it with RIVET_SOURCE_CDC_UNDECODABLE (exit 5) naming the table and the re-baseline remedy, nothing past it delivered and the checkpoint kept, and the re-baseline gets past it; a statement that names none passes, a privilege statement marks one shared re-read that stops with RIVET_SOURCE_CDC_GRANTS_CHANGED (exit 2) only when a captured table's readable columns changed. Graded on 8.0, 8.4 and 8.4 with lower_case_table_names=1"
+    what: "under `columns_from: grants`, without a catalog record of the table (an account without PROCESS, a checkpoint from an earlier release, a partitioned table), a binlog statement whose bytes contain the name of a captured table (any case, any database, `ADD INDEX` and `ADD COLUMN` included) stops the stream before it with RIVET_SOURCE_CDC_UNDECODABLE (exit 5) naming the table and the re-baseline remedy, nothing past it delivered and the checkpoint kept, and the re-baseline gets past it; a statement that names none passes, a privilege statement marks one shared re-read that stops with RIVET_SOURCE_CDC_GRANTS_CHANGED (exit 2) only when a captured table's readable columns changed. Graded on 8.0, 8.4 and 8.4 with lower_case_table_names=1"
     postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql }
+    mysql:    { test: without_process_a_benign_ddl_stops_as_before_mysql }
     mssql:    { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
     mongo:    { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
     oracle:   { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+
+  - id: cdc_mysql_grants_benign_ddl_reads_on_under_the_catalog_record
+    what: "under `columns_from: grants` with PROCESS and a checkpoint that records the captured tables (InnoDB table id, and each readable column's name, position, type and generation expression), a statement that only names captured tables waits for the grants re-read and reads on when the catalog shows every table it names unchanged (ADD INDEX, INSTANT ADD COLUMN under a column grant, a GRANT that keeps the readable set); a rebuild, a moved or retyped column, a column rename, a cut-over and a record-less checkpoint stop with RIVET_SOURCE_CDC_UNDECODABLE (exit 5). Graded on 8.0"
+    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
+    mysql:    { test: an_add_index_on_a_captured_table_reads_on_under_the_policy_mysql }
+    mssql:    { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
+    mongo:    { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
+    oracle:   { na: "a MySQL binlog statement and its InnoDB table id have no counterpart on this engine" }
 
   - id: cdc_mysql_grants_truncate_spelled_in_another_case_or_folded_character_is_refused
     what: "under columns_from: grants on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in capitals or with a character the server folds (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5), nothing delivered past it; with lower_case_table_names=0 a Kelvin or U+0130 spelling names another table and is delivered as before. Graded on 8.0 and 8.4 with lower_case_table_names=0 and 1"

@@ -37,3 +37,16 @@
   or in another database, and `ALTER TABLE ... RENAME` stop. The key is refused on other
   engines (`RIVET_CONFIG_CDC_SHAPE_INVALID`), which always stop. **Remove the key before
   rolling back:** earlier releases refuse an unknown `cdc` key at config load.
+- **MySQL under `columns_from: grants`: an `ALTER TABLE ... ADD INDEX` on a captured table
+  stopped the stream.** Every statement naming a captured table stopped it with
+  `RIVET_SOURCE_CDC_UNDECODABLE` and needed a re-baseline. **Now** ADD INDEX, INSTANT ADD
+  COLUMN and grant changes that keep the readable set no longer stop the stream: the run
+  compares each named table with a catalog record (InnoDB table id, and each readable column's
+  position, type and generation expression) kept in the checkpoint (`tables`), and reads on
+  when they match. It needs `PROCESS` and a checkpoint written by this release; rebuilds,
+  type/ordinal/expression changes, renames and drops still stop, as does the gh-ost or pt-osc
+  cut-over. **What to do:** nothing to keep the earlier behaviour. To read on past benign DDL,
+  `GRANT PROCESS ON *.* TO` the replication account (it can then read other sessions'
+  statement text in the process list, which may hold hidden values: an opt-in trade-off). A
+  checkpoint from an earlier release gets the record on the first run that saves a position
+  past its open.
