@@ -12,6 +12,7 @@ the defect's own symptom. The fix PR deletes the entry; the cell stays as the re
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -40,9 +41,12 @@ _NIGHTLY_KEY = re.compile(r"^nightly\[")
 _GATE_CLASS = re.compile(r"^(?P<matrix>[a-z_]+)\[(?P<kind>[a-z_]+)\](?: (?P<tier>[a-z]+))?: (?P<cause>[A-Z_]+) over ")
 _CELL = re.compile(r"^(?P<cell>[A-Za-z_]\w*::\w[\w:]*) — ")
 _PERF_LINE = re.compile(r"^perf\[(?P<engine>[^\]/]+)/(?P<cell>[^\]]+)\]: (?P<body>.+)$", re.S)
-_PERF_NUM = r"(?: -?[\d.]+(?:s|MB)?)?"
-_PERF_PIECE = re.compile(rf"(?P<counter>[A-Za-z]\w*){_PERF_NUM} (?P<op>[<>])(?: |$)")
-_PERF_SPLIT = re.compile(rf"; (?=[A-Za-z]\w*{_PERF_NUM} [<>](?: |$))")
+_PERF_RATIO = r"[\d.e+\-]+"
+_PERF_ITEM = re.compile(
+    rf"(?P<counter>[A-Za-z]\w*) -?\d+ (?:(?P<gt>>) -?\d+×{_PERF_RATIO}\+\d+"
+    rf"|(?P<lt><) -?\d+/{_PERF_RATIO}: either the counter lost the run's cursors or the run improved more than {_PERF_RATIO}x; "
+    rf"run again, and when the reading holds raise RIVET_LOSS_RATIO above {_PERF_RATIO})"
+)
 _PERF_RED = re.compile(r"^\s*✗ (?P<msg>perf\[.*)$")
 _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
 _ORACLE_CDC_LOAD = (
@@ -56,13 +60,20 @@ def nightly_key(matrix: str, kind: str, cause: str) -> str:
 
 
 def perf_key(msg: str) -> str | None:
-    """`perf[engine/cell]: counter op; ...` of a perf line with its numbers cut: one entry per cell, counter and direction; None when no piece reads a counter."""
+    """`perf[engine/cell]: counter op; ...` of a perf line whose every finding is a whole counter reading, numbers cut; None when any text is left over."""
     m = _PERF_LINE.match(msg)
-    pieces = _PERF_SPLIT.split(m["body"]) if m else []
-    reads = [_PERF_PIECE.match(p) for p in pieces]
-    if not any(reads):
+    if not m:
         return None
-    return f"perf[{m['engine']}/{m['cell']}]: " + "; ".join(f"{r['counter']} {r['op']}" if r else p for p, r in zip(pieces, reads))
+    body, pos, reads = m["body"], 0, []
+    while item := _PERF_ITEM.match(body, pos):
+        reads.append(f"{item['counter']} {'>' if item['gt'] else '<'}")
+        pos = item.end()
+        if pos == len(body):
+            return f"perf[{m['engine']}/{m['cell']}]: " + "; ".join(reads)
+        if not body.startswith("; ", pos):
+            return None
+        pos += 2
+    return None
 
 
 def perf_class(msg: str) -> str | None:
@@ -330,10 +341,15 @@ def _perf_entries_hold_the_stage_messages() -> None:
         def passed(self, engine, version, scenario, store, msg, detail="") -> None:
             """A passed cell prints no failure."""
 
-    def printed(engine: str, path: str, prev: dict[str, int], cur: dict[str, int], wall: float = 1.0) -> str:
+    def printed(engine: str, path: str, prev: dict[str, int], cur: dict[str, int], wall: float = 1.0, loss: str = "") -> str:
         """The failure line of one graded cell, whatever its counters."""
         led = Recorder()
-        _grade(led, engine, path, Sample(True, 1.0, 0.1, 0, prev), Sample(True, wall, 0.1, 0, cur))
+        before = os.environ.get("RIVET_LOSS_RATIO")
+        os.environ["RIVET_LOSS_RATIO"] = loss
+        try:
+            _grade(led, engine, path, Sample(True, 1.0, 0.1, 0, prev), Sample(True, wall, 0.1, 0, cur))
+        finally:
+            os.environ.pop("RIVET_LOSS_RATIO", None) if before is None else os.environ.__setitem__("RIVET_LOSS_RATIO", before)
         assert len(led.msgs) == 1, led.msgs
         return led.msgs[0]
 
@@ -357,9 +373,20 @@ def _perf_entries_hold_the_stage_messages() -> None:
     ):
         assert held(printed(engine, path, prev, cur)) is None, f"a perf line stays red: {why}"
     assert held(printed("oracle", "cdc", ora(6497), ora(8994), wall=9.0)) is None, "a second regression on the cell keeps the line red"
+    lone = {"oracle_logical_reads": 8994}
+    full = {"oracle_logical_reads": 6497, "oracle_disk_reads": 5, "oracle_rows_processed": 100}
+    for prev, cur, side in ((full, dict(full, oracle_logical_reads=8994), ""), (full, lone, "this"), (lone, dict(full, oracle_logical_reads=8994), "prev")):
+        line = printed("oracle", "cdc", prev, cur)
+        assert (f"not measured on {side}" in line) == bool(side), line
+        assert held(line) == (None if side else oracle) and (perf_key(line) is None) == bool(side), f"a counter reading beside a not-measured finding stays red: {line}"
+    bad = printed("oracle", "cdc", ora(6497), ora(8994), loss="abc")
+    assert "does not parse as a finite ratio" in bad and held(bad) is None and perf_key(bad) is None, f"a counter reading beside the loss-ratio refusal stays red: {bad}"
+    failed = "perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200; harm not measured: no counters from host"
+    assert held(failed) is None and perf_key(failed) is None, "a counter reading beside any leftover text stays red"
+    assert held(failed.replace("; harm not measured: no counters from host", "; ")) is None, "a trailing separator is leftover text"
     assert held("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None and perf_key("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None
     assert held("perf[oracle/cdc]: oracle_logical_reads") is None and perf_key("byte-identical[mysql/full]: 1 of 1 parts differ in bytes") is None
-    assert all(perf_key(k.match) == k.match and lane_of(k.match) == ISLAND for k in KNOWN_RED if k.match.startswith("perf[")), "a perf entry is its own numbers-free key, graded by the island"
+    assert all(lane_of(k.match) == ISLAND and perf_class(k.match) in nightly_classes() for k in KNOWN_RED if k.match.startswith("perf[")), "a perf entry is graded by the island and is a nightly class"
     assert held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes; oracle_logical_reads 9 > 3") is None, "a line that is no perf line keeps whole-message matching"
 
 
