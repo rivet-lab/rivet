@@ -504,6 +504,7 @@ pub(crate) fn realize(
 
 /// Drop the split units whose Success manifest copy is already in the shared prefix.
 pub(crate) fn skip_completed(
+    config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
@@ -523,7 +524,7 @@ pub(crate) fn skip_completed(
             }
             !done
         }
-        None => crate::pipeline::finalize::needs_run(e, true, "apply --pool", state),
+        None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
     });
 }
 
@@ -794,6 +795,7 @@ mod tests {
             seeds: HashMap::new(),
         };
         skip_completed(
+            &crate::pipeline::finalize::tests::pg_config(),
             Some(&realized),
             &mut effective,
             &crate::state::StateStore::open_in_memory().unwrap(),
