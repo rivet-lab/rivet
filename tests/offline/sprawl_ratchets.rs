@@ -110,7 +110,8 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/source/mssql/arrow_convert.rs::build_array#1", 220),
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
     // 2026-12-06: 253 -> 241, the QUERY-event refusal call left fill for refusal_of.
-    ("src/source/mysql/cdc.rs::fill#1", 241),
+    // 2026-12-06: 241 -> 239, the end-of-log re-read left fill for end_of_log.
+    ("src/source/mysql/cdc.rs::fill#1", 239),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
 ];
 

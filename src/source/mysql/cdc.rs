@@ -1164,12 +1164,20 @@ impl MysqlChangeStream {
         }
     }
 
-    /// Note whether the event just read, in the current file, ends at or past `fresh_from`.
-    fn note_event_end(&mut self, log_pos: u64) {
+    /// Note whether the event just read, in the current file, ends at or past `fresh_from`, and give back its end.
+    fn note_event_end(&mut self, log_pos: u64) -> u64 {
         self.last_past_fresh_from = self
             .fresh_from
             .as_ref()
             .is_some_and(|from| super::table_print::at_or_past(&self.file, log_pos, from));
+        log_pos
+    }
+
+    /// At the end of the log: re-read the grants a statement asked for, then note the stream as read through.
+    fn end_of_log(&mut self) -> Result<bool> {
+        self.refuse_changed_grants()?;
+        self.note_read_through();
+        Ok(false)
     }
 
     /// Note the stream as read through `fresh_from` once the last event it processed ends there and no re-read waits.
@@ -1190,14 +1198,9 @@ impl MysqlChangeStream {
         }
         let ev = match self.stream.next() {
             Some(ev) => ev.map_err(|e| binlog_read_error(e, &self.file))?,
-            None => {
-                self.refuse_changed_grants()?;
-                self.note_read_through();
-                return Ok(false);
-            }
+            None => return self.end_of_log(),
         };
-        let log_pos = ev.header().log_pos() as u64;
-        self.note_event_end(log_pos);
+        let log_pos = self.note_event_end(ev.header().log_pos() as u64);
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
         let data = ev.read_data()?;
         self.refuse_changed_grants_at(&data)?;
