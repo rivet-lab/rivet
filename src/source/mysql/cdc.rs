@@ -72,6 +72,8 @@ pub(crate) struct MysqlChangeStream {
     fold_names: bool,
     /// The databases the captured tables live in: what a statement dropping a database is compared with.
     captured_databases: Vec<String>,
+    /// `cdc.on_table_rename`: whether a rename that moves a captured table away or another onto its name stops the stream.
+    renames: RenameRule,
 }
 
 impl MysqlChangeStream {
@@ -758,6 +760,7 @@ impl MysqlChangeStream {
             in_transaction: false,
             fold_names,
             captured_databases,
+            renames: RenameRule::Read,
         })
     }
 
@@ -912,6 +915,7 @@ impl MysqlChangeStream {
             std::sync::Arc<HashMap<String, crate::source::cdc::ReadableColumns>>,
         >,
         spill_dir: Option<std::path::PathBuf>,
+        renames: RenameRule,
     ) -> Result<Self> {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
@@ -928,6 +932,7 @@ impl MysqlChangeStream {
             );
             s.readable = readable;
             s.grants_source = grants_source;
+            s.renames = renames;
             s
         };
         if let Some(path) = ckpt
@@ -1035,6 +1040,24 @@ impl MysqlChangeStream {
         true
     }
 
+    /// The refusal this run's reader gives a QUERY event.
+    fn refusal_of(&self, qe: &QueryEvent<'_>) -> Option<QueryRefusal> {
+        let text = QueryText {
+            raw: qe.query_raw(),
+            db: qe.schema_raw(),
+            collation: client_collation(qe.status_vars_raw()),
+        };
+        query_refusal(
+            self.readable.is_some(),
+            self.fold_names,
+            self.renames,
+            &text,
+            event_mode(qe),
+            &self.configured_tables,
+            &self.captured_databases,
+        )
+    }
+
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.past_bound {
@@ -1053,19 +1076,7 @@ impl MysqlChangeStream {
         self.refuse_changed_grants_at(&data)?;
         if let Some(EventData::QueryEvent(qe)) = &data {
             self.note_statement(qe.query_raw(), log_pos);
-            let text = QueryText {
-                raw: qe.query_raw(),
-                db: qe.schema_raw(),
-                collation: client_collation(qe.status_vars_raw()),
-            };
-            if let Some(refusal) = query_refusal(
-                self.readable.is_some(),
-                self.fold_names,
-                &text,
-                event_mode(qe),
-                &self.configured_tables,
-                &self.captured_databases,
-            ) {
+            if let Some(refusal) = self.refusal_of(qe) {
                 return Err(refusal.into_error());
             }
         }
@@ -1781,12 +1792,15 @@ pub(crate) fn column_rename_target(
         .then_some(table)
 }
 
-/// Every table a `RENAME TABLE` or an `ALTER TABLE ...
-pub(crate) fn renamed_tables(
+/// A `(schema, table)` name as a statement spells it.
+type TableName = (String, String);
+
+/// Each `(from, to)` a `RENAME TABLE` or an `ALTER TABLE ... RENAME` moves, `None` where the parser cannot finish a name.
+pub(crate) fn renamed_pairs(
     sql: &str,
     event_db: &str,
     mode: SqlMode,
-) -> Option<Vec<Option<(String, String)>>> {
+) -> Option<Vec<(Option<TableName>, Option<TableName>)>> {
     let tokens = alter_tokens(sql, mode)?;
     if alter_word(&tokens, 0, "rename")
         && (alter_word(&tokens, 1, "table") || alter_word(&tokens, 1, "tables"))
@@ -1794,19 +1808,18 @@ pub(crate) fn renamed_tables(
         let (mut out, mut at) = (Vec::new(), 2);
         loop {
             let Some((from, next)) = alter_table_name(&tokens, at, event_db) else {
-                out.push(None);
+                out.push((None, None));
                 break;
             };
-            out.push(Some(from));
             if !alter_word(&tokens, next, "to") {
-                out.push(None);
+                out.push((Some(from), None));
                 break;
             }
             let Some((to, next)) = alter_table_name(&tokens, next + 1, event_db) else {
-                out.push(None);
+                out.push((Some(from), None));
                 break;
             };
-            out.push(Some(to));
+            out.push((Some(from), Some(to)));
             if tokens.get(next) != Some(&AlterToken::Punct(',')) {
                 break;
             }
@@ -1815,7 +1828,7 @@ pub(crate) fn renamed_tables(
         return Some(out);
     }
     let (table, at) = alter_header(&tokens, event_db)?;
-    let mut out = vec![Some(table)];
+    let mut out = Vec::new();
     for start in alter_spec_starts(&tokens, at) {
         if !alter_word(&tokens, start, "rename") {
             continue;
@@ -1829,9 +1842,103 @@ pub(crate) fn renamed_tables(
         {
             continue;
         }
-        out.push(alter_table_name(&tokens, from, event_db).map(|(to, _)| to));
+        let to = alter_table_name(&tokens, from, event_db).map(|(to, _)| to);
+        out.push((Some(table.clone()), to));
     }
-    (out.len() > 1).then_some(out)
+    (!out.is_empty()).then_some(out)
+}
+
+/// Every table a `RENAME TABLE` or an `ALTER TABLE ... RENAME` names, old and new.
+pub(crate) fn renamed_tables(
+    sql: &str,
+    event_db: &str,
+    mode: SqlMode,
+) -> Option<Vec<Option<TableName>>> {
+    renamed_pairs(sql, event_db, mode).map(|pairs| {
+        pairs
+            .into_iter()
+            .flat_map(|(from, to)| match from {
+                Some(from) => vec![Some(from), to],
+                None => vec![None],
+            })
+            .collect()
+    })
+}
+
+/// How a run without `columns_from: grants` meets a rename that moves a captured table away or another onto its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RenameRule {
+    #[default]
+    Read,
+    Stop,
+}
+
+impl RenameRule {
+    /// Whether such a rename stops the stream.
+    fn stops(self) -> bool {
+        matches!(self, RenameRule::Stop)
+    }
+}
+
+/// A name as the server compares it: folded when the server folds case.
+fn compared(name: &str, fold: Option<NameFold>) -> String {
+    fold.map_or_else(|| name.to_string(), |f| f.of(name))
+}
+
+/// Whether two names are one table as the server compares them.
+fn same_table(a: &TableName, b: &TableName, fold: Option<NameFold>) -> bool {
+    compared(&a.0, fold) == compared(&b.0, fold) && compared(&a.1, fold) == compared(&b.1, fold)
+}
+
+/// Whether `from` is the copy gh-ost (`_<t>_gho`) or pt-online-schema-change (`_<t>_new`) renames onto `to`.
+fn is_cut_over_name(from: &TableName, to: &TableName, fold: Option<NameFold>) -> bool {
+    let (copy, table) = (compared(&from.1, fold), compared(&to.1, fold));
+    compared(&from.0, fold) == compared(&to.0, fold)
+        && ["_gho", "_new"]
+            .iter()
+            .any(|suffix| copy == format!("_{table}{suffix}"))
+}
+
+/// Whether pair `at` is one half of a cut-over: the table moved away before its copy comes in, in one statement.
+fn cut_over_half(
+    pairs: &[(Option<TableName>, Option<TableName>)],
+    at: usize,
+    away: bool,
+    fold: Option<NameFold>,
+) -> bool {
+    let (Some(from), Some(to)) = &pairs[at] else {
+        return false;
+    };
+    if away {
+        pairs[at + 1..].iter().any(|pair| match pair {
+            (Some(copy), Some(onto)) => {
+                same_table(onto, from, fold) && is_cut_over_name(copy, onto, fold)
+            }
+            _ => false,
+        })
+    } else {
+        is_cut_over_name(from, to, fold)
+            && pairs[..at].iter().any(|pair| match pair {
+                (Some(moved), Some(_)) => same_table(moved, to, fold),
+                _ => false,
+            })
+    }
+}
+
+/// The captured table a rename moves away or replaces outside a gh-ost or pt-osc cut-over.
+fn replaced_by_rename(
+    pairs: &[(Option<TableName>, Option<TableName>)],
+    configured: &[String],
+    fold: Option<NameFold>,
+) -> Option<Option<TableName>> {
+    pairs.iter().enumerate().find_map(|(at, (from, to))| {
+        [(from, true), (to, false)]
+            .into_iter()
+            .find_map(|(end, away)| {
+                captured_table(end.as_ref(), configured, fold)
+                    .filter(|_| !cut_over_half(pairs, at, away, fold))
+            })
+    })
 }
 
 /// The `(schema, table)` of a column rename a run that projects (`columns_from.
@@ -2022,6 +2129,7 @@ fn captured_database(
 pub(crate) fn query_refusal(
     policy: bool,
     fold: bool,
+    renames: RenameRule,
     text: &QueryText<'_>,
     mode: SqlMode,
     configured: &[String],
@@ -2060,9 +2168,9 @@ pub(crate) fn query_refusal(
     if let Some(t) = refused_table_rename(mention.is_some(), sql, event_db, mode, configured) {
         return Some(QueryRefusal::TableRename(t));
     }
-    if let Some(t) = renamed_tables(sql, event_db, mode)
-        .filter(|_| by_text)
-        .and_then(|ts| ts.into_iter().find_map(|t| ours(t.as_ref())))
+    if let Some(t) = renamed_pairs(sql, event_db, mode)
+        .filter(|_| by_text && renames.stops())
+        .and_then(|pairs| replaced_by_rename(&pairs, configured, fold))
     {
         return Some(QueryRefusal::TableReplaced(t));
     }
@@ -3352,6 +3460,184 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_is_read_as_the_pairs_it_moves() {
+        let at = |d: &str, n: &str| Some((d.to_string(), n.to_string()));
+        let p = |sql: &str| renamed_pairs(sql, "shop", SqlMode::default());
+        assert_eq!(
+            p(
+                "rename /* gh-ost */ table `shop`.`kinds` to `shop`.`_kinds_del`, `shop`.`_kinds_gho` to `shop`.`kinds`"
+            ),
+            Some(vec![
+                (at("shop", "kinds"), at("shop", "_kinds_del")),
+                (at("shop", "_kinds_gho"), at("shop", "kinds"))
+            ])
+        );
+        assert_eq!(
+            p("RENAME TABLES a.t TO b.u, \"v\" TO w"),
+            Some(vec![
+                (at("a", "t"), at("b", "u")),
+                (at("shop", "v"), at("shop", "w"))
+            ])
+        );
+        assert_eq!(
+            p("ALTER TABLE orders RENAME TO x, RENAME AS archive.y"),
+            Some(vec![
+                (at("shop", "orders"), at("shop", "x")),
+                (at("shop", "orders"), at("archive", "y"))
+            ])
+        );
+        assert_eq!(p("RENAME TABLE a TO"), Some(vec![(at("shop", "a"), None)]));
+        assert_eq!(p("RENAME TABLE a b"), Some(vec![(at("shop", "a"), None)]));
+        assert_eq!(p("RENAME TABLE"), Some(vec![(None, None)]));
+        assert_eq!(
+            p("RENAME TABLE a TO b, ."),
+            Some(vec![(at("shop", "a"), at("shop", "b")), (None, None)])
+        );
+        assert_eq!(p("ALTER TABLE orders RENAME COLUMN a TO b"), None);
+        assert_eq!(p("ALTER TABLE orders ADD COLUMN k INT"), None);
+    }
+
+    fn folding() -> Option<NameFold> {
+        Some(NameFold {
+            byte_per_char: false,
+            spelling: super::super::folded_name::Spelling::Utf8,
+        })
+    }
+
+    #[test]
+    fn only_the_copy_a_migration_tool_names_is_a_cut_over_name() {
+        let n = |d: &str, t: &str| (d.to_string(), t.to_string());
+        for (from, to, fold, want) in [
+            (n("s", "_kinds_gho"), n("s", "kinds"), None, true),
+            (n("s", "_kinds_new"), n("s", "kinds"), None, true),
+            (n("s", "_KINDS_GHO"), n("S", "Kinds"), folding(), true),
+            (n("s", "_KINDS_GHO"), n("s", "kinds"), None, false),
+            (n("s", "_kinds_gho"), n("S", "kinds"), None, false),
+            (n("o", "_kinds_gho"), n("s", "kinds"), None, false),
+            (n("o", "_kinds_gho"), n("s", "kinds"), folding(), false),
+            (n("s", "_kinds_ghost"), n("s", "kinds"), None, false),
+            (n("s", "_kinds_old"), n("s", "kinds"), None, false),
+            (n("s", "_kinds_del"), n("s", "kinds"), None, false),
+            (n("s", "kinds_new"), n("s", "kinds"), None, false),
+            (n("s", "__kinds_new"), n("s", "kinds"), None, false),
+            (n("s", "_other_gho"), n("s", "kinds"), None, false),
+            (n("s", "kinds"), n("s", "kinds"), None, false),
+        ] {
+            assert_eq!(
+                is_cut_over_name(&from, &to, fold),
+                want,
+                "{from:?} -> {to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_replaces_a_captured_table_unless_it_is_one_cut_over() {
+        let cfg = vec!["shop.kinds".to_string()];
+        let kinds = Some(("shop".to_string(), "kinds".to_string()));
+        let replaced = |sql: &str, fold: Option<NameFold>| {
+            let pairs = renamed_pairs(sql, "shop", SqlMode::default()).expect(sql);
+            replaced_by_rename(&pairs, &cfg, fold)
+        };
+        for sql in [
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds",
+            "rename /* gh-ost */ table `shop`.`kinds` to `shop`.`_kinds_20261206_del`, `shop`.`_kinds_gho` to `shop`.`kinds`",
+            "RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds",
+            "RENAME TABLE other TO other_old, swap TO other",
+            "RENAME TABLE x TO y, kinds TO _kinds_old, _kinds_new TO kinds",
+        ] {
+            assert_eq!(replaced(sql, None), None, "{sql}");
+        }
+        assert_eq!(
+            replaced(
+                "RENAME TABLE KINDS TO _kinds_del, _KINDS_GHO TO KINDS",
+                folding()
+            ),
+            None
+        );
+        assert_eq!(
+            replaced(
+                "RENAME TABLE KINDS TO _kinds_del, _KINDS_GHO TO KINDS",
+                None
+            ),
+            None
+        );
+        for sql in [
+            "RENAME TABLE kinds TO kinds_old",
+            "RENAME TABLE kinds TO kinds_old, other TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, _kinds_ghost TO kinds",
+            "RENAME TABLE kinds TO _kinds_old, kinds_new TO kinds",
+            "RENAME TABLE kinds TO _kinds_old, __kinds_new TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, _other_gho TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, other._kinds_gho TO kinds",
+            "RENAME TABLE _kinds_gho TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO other",
+            "RENAME TABLE kinds TO _kinds_del",
+            "RENAME TABLE other TO _kinds_del, _kinds_gho TO kinds",
+            "ALTER TABLE kinds RENAME TO _kinds_del",
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO",
+            "RENAME TABLE _kinds_gho TO kinds, kinds TO _kinds_del, _kinds_new TO kinds",
+        ] {
+            assert_eq!(replaced(sql, None), Some(kinds.clone()), "{sql}");
+        }
+        assert_eq!(
+            replaced(
+                "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds, kinds TO z",
+                None
+            ),
+            Some(kinds.clone())
+        );
+        assert_eq!(replaced("RENAME TABLE other TO o2, x TO", None), Some(None));
+        let both = vec!["shop.kinds".to_string(), "shop._kinds_del".to_string()];
+        let pairs = renamed_pairs(
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds",
+            "shop",
+            SqlMode::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            replaced_by_rename(&pairs, &both, None),
+            Some(Some(("shop".to_string(), "_kinds_del".to_string())))
+        );
+    }
+
+    #[test]
+    fn a_rename_stops_the_stream_only_under_the_stop_rule() {
+        for fold in [false, true] {
+            for sql in [
+                &b"RENAME TABLE shop.kinds TO shop.kinds_old, shop.other TO shop.kinds"[..],
+                b"ALTER TABLE shop.kinds RENAME TO shop.kinds_old",
+                b"RENAME TABLE shop.kinds TO shop._kinds_del, shop._kinds_ghost TO shop.kinds",
+            ] {
+                assert_eq!(refusal_under(RenameRule::Read, false, fold, sql), None);
+                assert_eq!(
+                    refusal_under(RenameRule::Stop, false, fold, sql),
+                    Some(QueryRefusal::TableReplaced(at("kinds")))
+                );
+            }
+            for sql in [
+                &b"rename /* gh-ost */ table shop.kinds to shop._kinds_del, shop._kinds_gho to shop.kinds"[..],
+                b"RENAME TABLE shop.kinds TO shop._kinds_old, shop._kinds_new TO shop.kinds",
+                b"RENAME TABLE shop.other TO shop.o2",
+            ] {
+                assert_eq!(refusal_under(RenameRule::Stop, false, fold, sql), None);
+            }
+            assert_eq!(
+                refusal_under(
+                    RenameRule::Stop,
+                    true,
+                    fold,
+                    b"RENAME TABLE shop.kinds TO shop._kinds_del, shop._kinds_gho TO shop.kinds"
+                ),
+                Some(QueryRefusal::TableRename(at("kinds")))
+            );
+        }
+        assert!(RenameRule::Stop.stops());
+        assert!(!RenameRule::Read.stops());
+        assert_eq!(RenameRule::default(), RenameRule::Read);
+    }
+
+    #[test]
     fn a_statement_that_renames_no_table_is_not_read_as_one() {
         let t = |sql: &str, mode: SqlMode| renamed_tables(sql, "shop", mode);
         for sql in [
@@ -4196,6 +4482,7 @@ mod tests {
             vec!["cdc_idle_first".to_string()],
             None,
             None,
+            RenameRule::Read,
         )
         .unwrap();
         assert!(
@@ -4223,6 +4510,7 @@ mod tests {
             vec!["cdc_idle_first".to_string()],
             None,
             None,
+            RenameRule::Read,
         )
         .unwrap();
         let got = s2
@@ -4278,6 +4566,7 @@ mod tests {
             vec!["cdc_resume".to_string()],
             None,
             None,
+            RenameRule::Read,
         )
         .unwrap();
         let b = s2
@@ -4441,6 +4730,15 @@ mod tests {
     }
 
     fn refusal(policy: bool, fold: bool, raw: &[u8]) -> Option<QueryRefusal> {
+        refusal_under(RenameRule::Read, policy, fold, raw)
+    }
+
+    fn refusal_under(
+        renames: RenameRule,
+        policy: bool,
+        fold: bool,
+        raw: &[u8],
+    ) -> Option<QueryRefusal> {
         let cfg = vec!["shop.kinds".to_string(), "shop.ship".to_string()];
         let text = QueryText {
             raw,
@@ -4450,6 +4748,7 @@ mod tests {
         query_refusal(
             policy,
             fold,
+            renames,
             &text,
             SqlMode::default(),
             &cfg,
@@ -4471,6 +4770,7 @@ mod tests {
         query_refusal(
             false,
             fold,
+            RenameRule::Read,
             &text,
             SqlMode::default(),
             &cfg,
@@ -4520,12 +4820,10 @@ mod tests {
                 &b"RENAME TABLE shop.kinds TO shop.z"[..],
                 b"RENAME TABLES shop.z TO shop.y, shop.kinds TO shop.x",
             ] {
+                assert_eq!(refusal(false, fold, rename), None);
                 assert_eq!(
-                    refusal(false, fold, rename),
-                    Some(QueryRefusal::TableReplaced(Some((
-                        "shop".to_string(),
-                        "kinds".to_string()
-                    ))))
+                    refusal_under(RenameRule::Stop, false, fold, rename),
+                    Some(QueryRefusal::TableReplaced(at("kinds")))
                 );
             }
         }
@@ -4597,6 +4895,7 @@ mod tests {
             query_refusal(
                 false,
                 fold,
+                RenameRule::Read,
                 &text,
                 SqlMode::default(),
                 &cfg,
@@ -4929,6 +5228,7 @@ mod tests {
             query_refusal(
                 false,
                 true,
+                RenameRule::Read,
                 &none,
                 SqlMode::default(),
                 &["shop.kinds".to_string()],
