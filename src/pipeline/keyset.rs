@@ -39,15 +39,7 @@ fn rehydrate_keyset_pages_probed(
         match crate::destination::create_destination(&plan.destination) {
             Ok(dest) if dest.capabilities().commit_protocol.leaves_objects_at_rest() => {
                 match dest.list_prefix("") {
-                    Ok(listing) => Some(
-                        listing
-                            .iter()
-                            .map(|m| {
-                                let base = m.key.rsplit('/').next().unwrap_or(&m.key);
-                                (base.to_string(), m.size_bytes)
-                            })
-                            .collect::<super::chunked::Listed>(),
-                    ),
+                    Ok(listing) => Some(super::chunked::listing_basenames(&listing)),
                     Err(e) => {
                         log::warn!(
                             "keyset resume: cannot list the destination to verify prior \
