@@ -281,8 +281,16 @@ scenarios:
     oracle:   { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_oracle }
 
   - id: cdc_value_under_a_type_no_catalog_bears
-    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (slot dropped, then the re-baseline) delivers the source"
+    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source"
     postgres: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
+
+  - id: cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop
+    what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source"
+    postgres: { test: a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres }
     mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
     mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
     mongo:    { na: "a MongoDB change stream carries no column types to resolve" }

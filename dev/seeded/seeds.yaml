@@ -6943,6 +6943,23 @@ seeds:
       oracle:
         na: "an Oracle mining row carries no type labels, so no label outlives its type"
 
+  - name: pg-cdc-unresolved-list-label-refused-under-a-text-list-column
+    class: "the PostgreSQL CDC reader refuses a list under a type label no catalog type bears even when its column now holds a list of text elements, so a renamed enum array, or an enum or text-domain array retyped to text[], stops the run where main and v0.33.0 delivered the elements"
+    history: "found 2026-12-06 by a verifier on #1379 head f5e12fac: n_enum_arr_renamed, n_enum_arr_dropped_textarr and n_dom_text_arr_dropped_textarr exit 5 on the branch and deliver on main"
+    scope: source
+    switch: pg-cdc-unresolved-list-label-refused-under-a-text-list-column
+    engines:
+      postgres:
+        cells: ["lib:a_list_label_no_type_bears_is_read_as_text_elements_only_under_a_text_list_column", "lib:live_a_list_under_a_label_no_type_bears_is_delivered_element_wise_under_a_text_list_column"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
   - name: pg-cdc-refusal-remedy-omits-the-slot-drop
     class: "the refusal for a value under a type label no catalog type bears prints a remedy that leaves the slot in place, so the re-baseline it names reads the same log from the same position and refuses again"
     history: "found 2026-12-06 by a verifier on #1379 head fd996358: the printed remedy (delete the checkpoint, empty the destination, cdc.initial: snapshot) re-refused from the refused state; only dropping the slot first delivers"
@@ -6951,6 +6968,23 @@ seeds:
     engines:
       postgres:
         cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
+  - name: pg-cdc-refusal-remedy-omits-the-late-drop-recovery
+    class: "the refusal for a value under a type label no catalog type bears does not say what to clear when a re-baseline already ran before the slot was dropped, so the slot dropped after it ends in RIVET_SOURCE_CDC_LOG_GAP with the tables left empty"
+    history: "found 2026-12-06 by a verifier on #1379 head f5e12fac: a re-baseline run before the slot drop wrote snapshot parts and cdc_snapshot rows and was refused; the slot dropped after it gave RIVET_SOURCE_CDC_LOG_GAP and nothing in the text said to clear them again"
+    scope: source
+    switch: pg-cdc-refusal-remedy-omits-the-late-drop-recovery
+    engines:
+      postgres:
+        cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres"]
       mysql:
         na: "MySQL binlog rows carry no type labels, so no label outlives its type"
       mssql:

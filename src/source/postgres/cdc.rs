@@ -18,12 +18,13 @@ use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
 
-/// The type a column holds now: its label, whether batch delivers it as a list, and whether it delivers it as text.
+/// The type a column holds now: its label, whether batch delivers it as a list, whether it delivers it as text, and whether it is a list of text elements.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnNow {
     label: String,
     list: bool,
     text: bool,
+    text_elems: bool,
 }
 
 /// What a session decodes a type label by: each domain at its base, each server-text array at `text`, the labels no catalog type holds, the type each column holds now, and the slot its refusals name.
@@ -1877,10 +1878,19 @@ fn unresolved_label_refusal(
             "pg-cdc-refusal-remedy-omits-the-slot-drop",
             String::new(),
             format!(
-                "drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source), \
-                 because a re-baseline that keeps the slot reads the same log from the same \
-                 position and refuses again; then "
+                "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source): \
+                 a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+                 re-baseline that keeps the slot reads the same log from the same position and \
+                 refuses again; then "
             )
+        );
+        let late = seeded!(
+            "pg-cdc-refusal-remedy-omits-the-late-drop-recovery",
+            "",
+            " If a re-baseline already ran before the slot was dropped, it wrote a snapshot into \
+             the destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
+             re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete \
+             those rows again first."
         );
         format!(
             "pg cdc: {schema}.{table}: column(s) [{}] hold a value written under a type that no \
@@ -1888,9 +1898,10 @@ fn unresolved_label_refusal(
              schema after the change was written. The log records only a type's name, never its \
              definition, so rivet cannot tell how the value is to be read, and refuses rather \
              than reading it as text, which delivers wrong bytes for a binary type. Re-baseline the \
-             stream in this order: {drop_slot}delete the checkpoint, empty the export's \
-             destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, and \
-             re-run. The new baseline reads the table as it is now, under the column's current type.",
+             stream in this order: {drop_slot}move every file out of the export's destination, \
+             delete the export's `cdc_snapshot` rows, give it `cdc.initial: snapshot`, and \
+             re-run. The new baseline reads the table as it is now, under the column's current \
+             type.{late}",
             bad.join(", ")
         )
     })
@@ -2043,7 +2054,21 @@ fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) -> ColumnNow 
     let text = elem_typtype.is_none()
         && postgres::types::Type::from_oid(oid)
             .is_none_or(|t| super::arrow_convert::pg_text_delivered(&t));
-    ColumnNow { label, list, text }
+    let text_elems = list
+        && match postgres::types::Type::from_oid(oid)
+            .as_ref()
+            .map(|t| t.kind())
+        {
+            Some(postgres::types::Kind::Array(e)) => super::arrow_convert::pg_text_delivered(e),
+            Some(_) => false,
+            None => elem_typtype == Some("e"),
+        };
+    ColumnNow {
+        label,
+        list,
+        text,
+        text_elems,
+    }
 }
 
 /// The type each live column of a relation holds now, by column name.
@@ -2184,15 +2209,27 @@ fn label_is_unresolved(domains: &Domains, c: &td_line::RawColumn, toast_unchange
         && domains.unresolved.contains(&c.typ)
 }
 
-/// The server's text of a value under a label no type bears, when its column now holds a type batch delivers as text, which the text cast prints the same.
+/// A value under a label no type bears, read as text when its column now holds a type batch delivers as text, or as a list of text elements when the label is a list and the column holds one.
 fn unresolved_as_text(c: &td_line::RawColumn, now: Option<&ColumnNow>) -> Option<RivetValue> {
-    let text = now.is_some_and(|n| n.text)
+    let now = now?;
+    if now.text
         && !seeded!(
             "pg-cdc-unresolved-label-refused-under-a-text-column",
             true,
             false
-        );
-    text.then(|| RivetValue::Bytes(c.value.as_bytes().to_vec()))
+        )
+    {
+        return Some(RivetValue::Bytes(c.value.as_bytes().to_vec()));
+    }
+    (now.text_elems
+        && c.typ.ends_with("[]")
+        && !seeded!(
+            "pg-cdc-unresolved-list-label-refused-under-a-text-list-column",
+            true,
+            false
+        ))
+    .then(|| map_pg_value(&c.typ, &c.value, c.quoted))
+    .flatten()
 }
 
 /// The element type a server-text array label decodes through when its column now holds a list of another type.
@@ -3628,6 +3665,7 @@ mod tests {
             label: label.to_string(),
             list,
             text,
+            text_elems: false,
         })
     }
 
@@ -3703,6 +3741,65 @@ mod tests {
         }
     }
 
+    /// A list label no type bears is read element-wise as text when its column now holds a list of text elements, and refused under any other column state.
+    #[test]
+    fn a_list_label_no_type_bears_is_read_as_text_elements_only_under_a_text_list_column() {
+        let line = "table public.t: INSERT: id[integer]:1 b[mood[]]:'{a,NULL,\"b c\"}'";
+        let elems = |now| {
+            let mut d = Domains::new();
+            d.unresolved.insert("mood[]".to_string());
+            d.columns.insert(
+                ("public".to_string(), "t".to_string()),
+                HashMap::from([("b".to_string(), now)]),
+            );
+            parse_test_decoding("0/1", line, &d)
+                .unwrap()
+                .expect("an insert")
+        };
+        let text_list = ColumnNow {
+            label: "text[]".to_string(),
+            list: true,
+            text: false,
+            text_elems: true,
+        };
+        let ev = elems(text_list.clone());
+        assert!(ev.poison.is_none());
+        assert_eq!(
+            ev.after.unwrap()[1],
+            RivetValue::Array(vec![
+                RivetValue::Bytes(b"a".to_vec()),
+                RivetValue::Null,
+                RivetValue::Bytes(b"b c".to_vec()),
+            ])
+        );
+        let int_list = ColumnNow {
+            label: "integer[]".to_string(),
+            text_elems: false,
+            ..text_list
+        };
+        assert!(elems(int_list).poison.is_some());
+    }
+
+    /// A column holds a list of text elements when it is a builtin array whose element batch delivers as text, or an array of an enum.
+    #[test]
+    fn column_now_marks_a_list_of_text_elements() {
+        for (label, oid, elem, want) in [
+            ("text[]", 1009, Some("b"), true),
+            ("character varying[]", 1015, Some("b"), true),
+            ("integer[]", 1007, Some("b"), false),
+            ("bytea[]", 1001, Some("b"), false),
+            ("mood2[]", 99_999_999, Some("e"), true),
+            ("d_t[]", 99_999_999, Some("d"), false),
+            ("text", 25, None, false),
+        ] {
+            assert_eq!(
+                column_now(label.to_string(), oid, elem).text_elems,
+                want,
+                "{label}"
+            );
+        }
+    }
+
     /// A value under a label no type bears is a deferred coded refusal naming the column and the label; a NULL and an unchanged-TOAST marker under it are not.
     #[test]
     fn a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not() {
@@ -3722,8 +3819,16 @@ mod tests {
         assert!(
             why.contains("public.t")
                 && why.contains("b (type d_bin)")
-                && why.contains("SELECT pg_drop_replication_slot('s1')")
-                && why.contains("`cdc.initial: snapshot`"),
+                && why.contains(
+                    "first drop its slot (`SELECT pg_drop_replication_slot('s1')` on the source)"
+                )
+                && why.contains("resumes from its slot, not from a checkpoint file")
+                && why.contains("move every file out of the export's destination")
+                && why.contains("delete the export's `cdc_snapshot` rows")
+                && why.contains("`cdc.initial: snapshot`")
+                && why.contains("If a re-baseline already ran before the slot was dropped")
+                && why.contains("RIVET_SOURCE_CDC_LOG_GAP")
+                && !why.contains("delete the checkpoint"),
             "{why}"
         );
         assert_eq!(ev.after.unwrap()[0], RivetValue::Int(1));
@@ -5838,6 +5943,68 @@ mod tests {
             {
                 diverged.push(format!(
                     "{tag}: want {want:?}, got {first:?} of {} events",
+                    got.len()
+                ));
+            }
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: a list under a label no type bears, whose column now holds a list of text elements, is delivered element-wise as it was before the session read the catalog.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_list_under_a_label_no_type_bears_is_delivered_element_wise_under_a_text_list_column()
+    {
+        let mood = format!(
+            "CREATE TYPE mood AS ENUM ('a','b','z'); CREATE TABLE t (id int PRIMARY KEY, m mood[]); {RF}"
+        );
+        let dom = format!(
+            "CREATE DOMAIN d_t AS text; CREATE TABLE t (id int PRIMARY KEY, m d_t[]); {RF}"
+        );
+        let list = |xs: &[Option<&str>]| {
+            RivetValue::Array(
+                xs.iter()
+                    .map(|x| {
+                        x.map_or(RivetValue::Null, |v| {
+                            RivetValue::Bytes(v.as_bytes().to_vec())
+                        })
+                    })
+                    .collect(),
+            )
+        };
+        let scenarios: [(&str, &String, &str, RivetValue, RivetValue); 3] = [
+            (
+                "n_enum_arr_renamed",
+                &mood,
+                "INSERT INTO t VALUES (1, '{a,NULL,b}'); ALTER TYPE mood RENAME TO mood2; INSERT INTO t VALUES (2, '{b}')",
+                list(&[Some("a"), None, Some("b")]),
+                list(&[Some("b")]),
+            ),
+            (
+                "n_enum_arr_dropped_textarr",
+                &mood,
+                "INSERT INTO t VALUES (1, '{a,b}'); ALTER TABLE t ALTER COLUMN m TYPE text[] USING m::text[]; DROP TYPE mood; INSERT INTO t VALUES (2, '{z}')",
+                list(&[Some("a"), Some("b")]),
+                list(&[Some("z")]),
+            ),
+            (
+                "n_dom_text_arr_dropped_textarr",
+                &dom,
+                "INSERT INTO t VALUES (1, ARRAY['a','b']::d_t[]); ALTER TABLE t ALTER COLUMN m TYPE text[] USING m::text[]; DROP DOMAIN d_t; INSERT INTO t VALUES (2, ARRAY['z'])",
+                list(&[Some("a"), Some("b")]),
+                list(&[Some("z")]),
+            ),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, setup, after, first, second) in scenarios {
+            let got = events_after(tag, "", setup, after);
+            let cells: Vec<_> = got.iter().map(last_cell).collect();
+            if got.len() != 2
+                || got.iter().any(|e| e.poison.is_some())
+                || cells != [first.clone(), second.clone()]
+            {
+                diverged.push(format!(
+                    "{tag}: want {first:?} then {second:?}, got {cells:?} of {} events",
                     got.len()
                 ));
             }
