@@ -105,6 +105,13 @@ impl GrantUser {
     fn url(&self) -> String {
         MYSQL_CDC_URL.replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
+
+    /// Grant `PROCESS`, which `information_schema.INNODB_TABLES` (the table id of the catalog record) needs.
+    fn may_read_table_ids(&self) {
+        root()
+            .query_drop(format!("GRANT PROCESS ON *.* TO '{}'@'%'", self.0))
+            .unwrap();
+    }
 }
 
 impl Drop for GrantUser {
@@ -2386,6 +2393,8 @@ struct Backlog {
     said: String,
     changes: Vec<(String, i64, String)>,
     rows_kept: i64,
+    names: Vec<String>,
+    source: Vec<String>,
 }
 
 impl Backlog {
@@ -2462,6 +2471,23 @@ fn statements_in_the_backlog_spelled(
     spelling: Option<Spelling>,
     steps: &[&str],
 ) -> Backlog {
+    statements_in_the_backlog_as(label, policy, false, &[], spelling, steps)
+}
+
+/// As `statements_in_the_backlog` under the policy, the account also granted `PROCESS` so the stream keeps a catalog record, `cdc_lines` added to the `cdc:` map.
+fn statements_under_the_record(label: &str, cdc_lines: &[&str], steps: &[&str]) -> Backlog {
+    statements_in_the_backlog_as(label, true, true, cdc_lines, None, steps)
+}
+
+/// As `statements_in_the_backlog_spelled`, the account granted `PROCESS` when `process`, `cdc_lines` added to the `cdc:` map.
+fn statements_in_the_backlog_as(
+    label: &str,
+    policy: bool,
+    process: bool,
+    cdc_lines: &[&str],
+    spelling: Option<Spelling>,
+    steps: &[&str],
+) -> Backlog {
     let (table, _table) = seeded(label);
     let spelled = spelling.map(|how| how.of(&table));
     let _spelled_aside = spelled.as_ref().map(|s| MysqlCdcTable(format!("`{s}`")));
@@ -2477,6 +2503,9 @@ fn statements_in_the_backlog_spelled(
         MysqlCdcTable(format!("{other}_new")),
     );
     let user = GrantUser::new(&table, "id, name");
+    if process {
+        user.may_read_table_ids();
+    }
     let mut rig = Rig::mysql_cdc(&table)
         .cdc("initial: snapshot")
         .a_failed_run_may_leave(
@@ -2488,6 +2517,9 @@ fn statements_in_the_backlog_spelled(
         rig = rig
             .source_url(&user.url())
             .source_line("columns_from: grants");
+    }
+    for line in cdc_lines {
+        rig = rig.cdc(line);
     }
     rig.run_ok();
     let before = checkpoint_at(&rig);
@@ -2517,11 +2549,18 @@ fn statements_in_the_backlog_spelled(
         moved: checkpoint_at(&rig) != before,
         said,
         changes: named_changes(&parts),
+        names: names_and_cells(&parts).0,
         rows_kept: c
             .query_first(format!("SELECT COUNT(*) FROM rivet.{table}"))
             .ok()
             .flatten()
             .unwrap_or(-1),
+        source: c
+            .query_map(
+                format!("SELECT COALESCE(name, 'NULL') FROM rivet.{table} ORDER BY id"),
+                |n: String| n,
+            )
+            .unwrap_or_default(),
     }
 }
 
@@ -2915,10 +2954,217 @@ fn a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it(
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+fn without_process_a_benign_ddl_stops_as_before_mysql() {
     a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_idx", |t| {
         vec![format!("ALTER TABLE rivet.{t} ADD INDEX ix_name (name)")]
     });
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn an_add_index_on_a_captured_table_reads_on_under_the_policy_mysql() {
+    let run = statements_under_the_record(
+        "cg_idx_on",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD INDEX ix_name (name)",
+            "ALTER TABLE rivet.{t} COMMENT = 'indexed'",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_eq!(run.line(), BOTH_DELIVERED, "{}", run.said);
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn an_instant_add_column_on_a_captured_table_reads_on_under_a_column_grant_mysql() {
+    let run = statements_under_the_record(
+        "cg_addc_on",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10), ALGORITHM=INSTANT",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_eq!(run.line(), BOTH_DELIVERED, "{}", run.said);
+    assert!(
+        run.names
+            .iter()
+            .all(|n| n.starts_with("__") || n == "id" || n == "name"),
+        "only the readable columns are delivered: {:?}",
+        run.names
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_grant_on_a_captured_table_that_keeps_the_readable_set_reads_on_mysql() {
+    let run = statements_under_the_record(
+        "cg_grant_on",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "CREATE USER IF NOT EXISTS 'cg_grant_on_u'@'%' IDENTIFIED BY 'x'",
+            "GRANT INSERT ON rivet.{t} TO 'cg_grant_on_u'@'%'",
+            "REVOKE INSERT ON rivet.{t} FROM 'cg_grant_on_u'@'%'",
+            "DROP USER 'cg_grant_on_u'@'%'",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_eq!(run.line(), BOTH_DELIVERED, "{}", run.said);
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_rebuilding_alter_stops_under_the_policy_mysql() {
+    for (i, ddl) in [
+        "ALTER TABLE rivet.{t} FORCE",
+        "ALTER TABLE rivet.{t} ADD COLUMN k INT, ALGORITHM=COPY",
+        "OPTIMIZE TABLE rivet.{t}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = statements_under_the_record(
+            &format!("cg_rebuild{i}"),
+            &[],
+            &[UPDATED_BEFORE, ddl, UPDATED_AFTER],
+        );
+        assert_eq!(run.line(), REFUSED_UNDECODABLE, "{ddl}: {}", run.said);
+        assert!(
+            run.said.contains("InnoDB table id") && run.said.contains("Re-baseline the stream"),
+            "{ddl}: the refusal names the rebuild and the remedy:\n{}",
+            run.said
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_type_change_or_a_moved_column_stops_under_the_policy_mysql() {
+    for (i, (ddl, said)) in [
+        (
+            "ALTER TABLE rivet.{t} MODIFY name VARCHAR(30), ALGORITHM=INPLACE",
+            "had a column dropped, changed or modified",
+        ),
+        (
+            "ALTER TABLE rivet.{t} ADD COLUMN z INT FIRST, ALGORITHM=INSTANT",
+            "moved from position 1 to 2",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = statements_under_the_record(
+            &format!("cg_retype{i}"),
+            &[],
+            &[UPDATED_BEFORE, ddl, UPDATED_AFTER],
+        );
+        assert_eq!(run.line(), REFUSED_UNDECODABLE, "{ddl}: {}", run.said);
+        assert!(
+            run.said.contains(said),
+            "{ddl}: lacks {said:?}:\n{}",
+            run.said
+        );
+    }
+}
+
+/// Asserts `run` stopped at a statement that dropped or changed a readable column, showing what the source holds and what was delivered.
+fn assert_stopped_at_a_column_drop(run: &Backlog, what: &str) {
+    assert_eq!(
+        run.line(),
+        REFUSED_UNDECODABLE,
+        "{what}: the source now holds name = {:?} and the run delivered {:?}:\n{}",
+        run.source,
+        run.changes,
+        run.said
+    );
+    assert!(
+        run.said.contains("dropped, changed or modified")
+            && run.said.contains("Re-baseline the stream"),
+        "{what}: the refusal names the column change and the remedy:\n{}",
+        run.said
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn an_instant_drop_and_re_add_of_a_readable_column_in_one_statement_stops_mysql() {
+    let run = statements_under_the_record(
+        "cg_dropadd1",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} DROP COLUMN name, ADD COLUMN name VARCHAR(20) AFTER id, ALGORITHM=INSTANT",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_stopped_at_a_column_drop(&run, "one statement");
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn an_instant_drop_then_re_add_of_a_readable_column_in_two_statements_stops_mysql() {
+    let run = statements_under_the_record(
+        "cg_dropadd2",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} DROP COLUMN name, ALGORITHM=INSTANT",
+            "ALTER TABLE rivet.{t} ADD COLUMN name VARCHAR(20) AFTER id, ALGORITHM=INSTANT",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_stopped_at_a_column_drop(&run, "two statements");
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_rename_the_lexer_misses_is_stopped_by_the_catalog_mysql() {
+    let version: String = root().query_first("SELECT @@version").unwrap().unwrap();
+    if !version.starts_with("8.4") {
+        skip_live(&format!(
+            "the six-digit version comment /*!080000 */ runs only on 8.4; this stand is {version}"
+        ));
+        return;
+    }
+    let run = statements_under_the_record(
+        "cg_v6",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} COMMENT = 'x' /*!080000 , RENAME TO rivet.{t}_old*/",
+            RECREATED,
+            "INSERT INTO rivet.{t} SELECT * FROM rivet.{t}_old",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_eq!(run.line(), REFUSED_UNDECODABLE, "{}", run.said);
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_gh_ost_cut_over_stops_under_the_policy_whatever_the_rename_setting_mysql() {
+    for (i, setting) in ["on_table_rename: fail", "on_table_rename: continue"]
+        .into_iter()
+        .enumerate()
+    {
+        let run = statements_under_the_record(
+            &format!("cg_ghost{i}"),
+            &[setting],
+            &[
+                UPDATED_BEFORE,
+                "CREATE TABLE rivet._{t}_gho LIKE rivet.{t}",
+                "INSERT INTO rivet._{t}_gho SELECT * FROM rivet.{t}",
+                "RENAME /* gh-ost */ TABLE rivet.{t} TO rivet._{t}_del, rivet._{t}_gho TO rivet.{t}",
+                UPDATED_AFTER,
+                "DROP TABLE rivet._{t}_del",
+            ],
+        );
+        assert_eq!(run.line(), REFUSED_UNDECODABLE, "{setting}: {}", run.said);
+    }
 }
 
 #[test]
@@ -2930,14 +3176,6 @@ fn a_statement_spelling_the_table_name_in_another_case_is_refused_mysql() {
             format!("CREATE TABLE rivet.{upper}_UP (id INT)"),
             format!("DROP TABLE rivet.{upper}_UP"),
         ]
-    });
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
-    a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_addc", |t| {
-        vec![format!("ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10)")]
     });
 }
 
@@ -3387,4 +3625,191 @@ fn a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_c
             );
         },
     );
+}
+
+/// The `tables` record of the rig's checkpoint, `Null` when it holds none.
+fn recorded_tables(rig: &Rig) -> serde_json::Value {
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.checkpoint()).expect("the checkpoint"))
+            .expect("checkpoint json");
+    json["tables"].clone()
+}
+
+/// Rewrite the rig's checkpoint without its `tables` record, as an earlier release writes it.
+fn strip_the_record(rig: &Rig) {
+    let path = rig.checkpoint();
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("tables");
+    std::fs::write(&path, json.to_string()).unwrap();
+}
+
+/// The three-row `seeded` table, an account granted `id, name` and `PROCESS`, a run that anchored and baselined.
+fn anchored_under_the_record(label: &str) -> (String, MysqlCdcTable, GrantUser, Rig) {
+    let (table, guard) = seeded(label);
+    let user = GrantUser::new(&table, "id, name");
+    user.may_read_table_ids();
+    let rig = Rig::mysql_cdc(&table)
+        .source_url(&user.url())
+        .cdc("initial: snapshot")
+        .source_line("columns_from: grants")
+        .a_failed_run_may_leave(
+            &[Leftover::ResumePoint],
+            "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+        )
+        .no_oracle("the cell grades the changes the run delivered against the statements it committed, not the final table");
+    rig.run_ok();
+    (table, guard, user, rig)
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_checkpoint_without_the_record_stops_at_a_benign_ddl_then_records_it_mysql() {
+    let (table, _guard, _user, mut rig) = anchored_under_the_record("cg_norec");
+    let record = recorded_tables(&rig);
+    assert!(
+        record[table.as_str()]["table_id"].as_u64().is_some(),
+        "the anchor records the table id: {record}"
+    );
+    strip_the_record(&rig);
+    let mut c = root();
+    let index = |n: u32| format!("ALTER TABLE rivet.{table} ADD INDEX ix{n} (name)");
+    c.query_drop(index(1)).unwrap();
+    let out = rig.run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5));
+    assert!(
+        said_by(&out).contains("a statement in the log being read names the captured table"),
+        "without the record the statement stops at once, as before:\n{}",
+        said_by(&out)
+    );
+    assert_eq!(recorded_tables(&rig), serde_json::Value::Null);
+    follow_rebaseline_remedy(&mut rig, true);
+    assert_eq!(
+        recorded_tables(&rig),
+        record,
+        "the re-baseline records the table again"
+    );
+    strip_the_record(&rig);
+    c.query_drop(UPDATED_BEFORE.replace("{t}", &table)).unwrap();
+    rig.run_ok();
+    assert_eq!(
+        recorded_tables(&rig),
+        record,
+        "a position saved past the open carries the record read at the open"
+    );
+    c.query_drop(index(2)).unwrap();
+    c.query_drop(UPDATED_AFTER.replace("{t}", &table)).unwrap();
+    rig.run_ok();
+    let (_, cells) = delivered(&rig);
+    assert!(
+        cells.iter().any(|v| v == "ann-after"),
+        "the recorded stream reads on past the index: {cells:?}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_PREV_RELEASE_BIN"]
+fn a_checkpoint_with_the_record_is_resumed_by_the_previous_release_and_back_mysql() {
+    let (table, _guard, _user, rig) = anchored_under_the_record("cg_back");
+    let Some(mut old) = rig.as_previous_release() else {
+        return;
+    };
+    assert!(
+        recorded_tables(&rig).is_object(),
+        "the anchor records the table"
+    );
+    let mut c = root();
+    c.query_drop(UPDATED_BEFORE.replace("{t}", &table)).unwrap();
+    old.run_ok();
+    assert_eq!(
+        recorded_tables(&rig),
+        serde_json::Value::Null,
+        "the previous release resumes and writes positions without the record"
+    );
+    c.query_drop(UPDATED_AFTER.replace("{t}", &table)).unwrap();
+    rig.run_ok();
+    let parts: Vec<_> = parquet_dirs(&rig.out_dir())
+        .iter()
+        .flat_map(|d| read_all_parts(d))
+        .collect();
+    let (_, cells) = names_and_cells(&parts);
+    assert!(
+        cells.iter().any(|v| v == "ann-before") && cells.iter().any(|v| v == "ann-after"),
+        "both releases deliver their span: {cells:?}"
+    );
+    old.amend_cdc_line("on_table_rename: fail");
+    let out = old.run();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the previous release refuses the key at config load:\n{}",
+        said_by(&out)
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_statement_the_reader_refuses_stops_at_once_under_the_record_mysql() {
+    let run = statements_under_the_record(
+        "cg_hidren",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} RENAME COLUMN pass TO pw, ALGORITHM=INSTANT",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_eq!(run.line(), REFUSED_UNDECODABLE, "{}", run.said);
+    assert!(
+        run.said.contains("RENAME"),
+        "the column rename is refused as one, not compared:\n{}",
+        run.said
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn every_captured_table_a_statement_names_is_compared_mysql() {
+    let (ta, _ga) = seeded("cg_set_a");
+    let (tb, _gb) = seeded("cg_set_b");
+    let user = GrantUser::new(&ta, "id, name");
+    root()
+        .query_drop(format!(
+            "GRANT SELECT (id, name) ON rivet.{tb} TO '{}'@'%'",
+            user.0
+        ))
+        .unwrap();
+    user.may_read_table_ids();
+    let rig = Rig::mysql_cdc(&ta)
+        .tables(&[&ta, &tb])
+        .source_url(&user.url())
+        .cdc("initial: snapshot")
+        .source_line("columns_from: grants")
+        .a_failed_run_may_leave(
+            &[Leftover::ResumePoint],
+            "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+        )
+        .no_oracle("the cell grades the stop, not the final tables");
+    rig.run_ok();
+    let mut c = root();
+    c.query_drop(format!("ALTER TABLE rivet.{tb} COMMENT = 'beside {ta}'"))
+        .unwrap();
+    rig.run_ok();
+    let before = checkpoint_at(&rig);
+    c.query_drop(format!(
+        "UPDATE rivet.{ta} SET name = 'ann-before' WHERE id = 1"
+    ))
+    .unwrap();
+    c.query_drop(format!(
+        "ALTER TABLE rivet.{tb} FORCE, COMMENT = 'still beside {ta}'"
+    ))
+    .unwrap();
+    let out = rig.run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5));
+    let said = said_by(&out);
+    assert!(
+        said.contains(&format!("captured table `{tb}`")) && said.contains("InnoDB table id"),
+        "the second table the statement names is compared too:\n{said}"
+    );
+    assert_eq!(checkpoint_at(&rig), before);
 }

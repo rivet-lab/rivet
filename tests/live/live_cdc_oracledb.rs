@@ -1919,3 +1919,53 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| ora_exec(&op.sql(t)),
     );
 }
+
+/// A table renamed onto a captured table's name between runs stops the next run: LogMiner names both tables' redo by their current names (#1356).
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_a_table_renamed_onto_a_captured_name_stops_the_next_run() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_rnto", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let other = cdc_table("ora_rnto_o", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let (name, old) = (t.name().to_string(), format!("{}_X", t.name()));
+    let mut r = rig(&t, &d.path().join("c.ckpt"), &d.path().join("out"));
+    ora_exec(&format!("INSERT INTO {name} VALUES (1, 10)"));
+    ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", other.name()));
+    r.run_ok();
+    ora_exec(&format!("INSERT INTO {name} VALUES (2, 20)"));
+    ora_exec(&format!("ALTER TABLE {name} RENAME TO {old}"));
+    ora_exec(&format!("ALTER TABLE {} RENAME TO {name}", other.name()));
+    ora_exec(&format!("INSERT INTO {name} VALUES (4, 40)"));
+    for _ in 0..2 {
+        let out = r.run_args(&[]);
+        assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
+    }
+    follow_rebaseline_remedy(&mut r, false);
+    ora_exec(&format!("DROP TABLE {old} PURGE"));
+}
+
+/// The previous release resumes a checkpoint holding `objects`, and this tree adopts one without it (#1356 format change).
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites + RIVET_PREV_RELEASE_BIN"]
+fn oracle_cdc_the_objects_checkpoint_rolls_back_and_forward_across_the_previous_release() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_rnup", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let name = t.name().to_string();
+    let ckpt = d.path().join("c.ckpt");
+    let r = rig(&t, &ckpt, &d.path().join("out"));
+    let Some(old) = r.as_previous_release() else {
+        return;
+    };
+    ora_exec(&format!("INSERT INTO {name} VALUES (1, 10)"));
+    old.run_ok();
+    ora_exec(&format!("INSERT INTO {name} VALUES (2, 20)"));
+    r.run_ok();
+    let written = std::fs::read_to_string(&ckpt).unwrap();
+    assert!(written.contains("\"objects\""), "{written}");
+    ora_exec(&format!("INSERT INTO {name} VALUES (3, 30)"));
+    old.run_ok();
+    ora_exec(&format!("UPDATE {name} SET v = 31 WHERE id = 3"));
+    r.run_ok();
+}

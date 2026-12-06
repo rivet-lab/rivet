@@ -72,6 +72,16 @@ pub(crate) struct MysqlChangeStream {
     fold_names: bool,
     /// The databases the captured tables live in: what a statement dropping a database is compared with.
     captured_databases: Vec<String>,
+    /// `cdc.on_table_rename`: whether a rename that moves a captured table away or another onto its name stops the stream.
+    renames: RenameRule,
+    /// `columns_from: grants`: the catalog record a statement naming a captured table is compared with, never replaced inside a run.
+    record: HashMap<String, super::table_print::TablePrint>,
+    /// The tables read at open that the checkpoint holds no record of, saved once a position reaches `fresh_from`.
+    fresh: HashMap<String, super::table_print::TablePrint>,
+    /// The binlog coordinate read right after `fresh`.
+    fresh_from: Option<(String, u64)>,
+    /// The captured tables named by statements deferred to the catalog compare at the next grants re-read.
+    mention_pending: std::collections::BTreeSet<String>,
 }
 
 impl MysqlChangeStream {
@@ -591,6 +601,7 @@ impl MysqlChangeStream {
         let Some((file, log_pos)) = self.grants_pending.take() else {
             return Ok(());
         };
+        let mentioned = std::mem::take(&mut self.mention_pending);
         let (Some(before), Some((url, tls))) = (&self.readable, &self.grants_source) else {
             return Ok(());
         };
@@ -603,6 +614,7 @@ impl MysqlChangeStream {
             connect_conn(url, tls.as_ref())?
         );
         let read = Self::readable_on(&mut conn, &self.configured_tables, true)?;
+        let prints = self.prints_of(&mut conn, mentioned)?;
         seeded!(
             "column-grants-reread-on-a-cached-session",
             {
@@ -616,27 +628,76 @@ impl MysqlChangeStream {
         let columns = |r: &HashMap<_, crate::source::cdc::ReadableColumns>, t: &String| {
             r.get(t).map(|c| c.columns.clone())
         };
-        let Some(table) = self
+        if let Some(table) = self
             .configured_tables
             .iter()
             .find(|t| columns(before, t) != columns(&now, t))
-        else {
-            return Ok(());
+        {
+            crate::rivet_bail!(
+                crate::error::codes::SOURCE_CDC_GRANTS_CHANGED,
+                "mysql cdc: {} at {}:{log_pos}; nothing past it was delivered. Re-run: the run \
+                 then reads the columns as they are now",
+                grants_difference(
+                    table,
+                    before
+                        .get(table)
+                        .map(|c| c.columns.as_slice())
+                        .unwrap_or(&[]),
+                    now.get(table).map(|c| c.columns.as_slice()).unwrap_or(&[]),
+                ),
+                file
+            );
+        }
+        match super::table_print::catalog_moved(&self.record, &prints, before) {
+            Some((table, why)) => Err(crate::source::cdc::checkpoint_identity::undecodable(
+                catalog_moved_refusal_message(&table, &why, &file, log_pos),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The catalog print, read now, of every captured table a deferred statement named.
+    fn prints_of(
+        &self,
+        conn: &mut mysql::Conn,
+        mentioned: std::collections::BTreeSet<String>,
+    ) -> Result<Vec<(String, Option<super::table_print::TablePrint>)>> {
+        let readable = self.readable.as_ref();
+        mentioned
+            .into_iter()
+            .map(|cfg| {
+                let (db, table) =
+                    super::column_grants::relation_of(&cfg, &self.own_db, &self.bare_db)?;
+                let columns = readable
+                    .and_then(|r| r.get(&cfg))
+                    .map_or(&[][..], |r| r.columns.as_slice());
+                let print = super::table_print::read(conn, &db, &table, self.fold_names, columns)?;
+                Ok((cfg, print))
+            })
+            .collect()
+    }
+
+    /// The catalog print of every configured table over its readable columns, read before any binlog coordinate; empty without the grants policy.
+    fn prints_on(
+        conn: &mut mysql::Conn,
+        configured: &[String],
+        readable: Option<&HashMap<String, crate::source::cdc::ReadableColumns>>,
+    ) -> Result<HashMap<String, super::table_print::TablePrint>> {
+        let Some(readable) = readable else {
+            return Ok(HashMap::new());
         };
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_GRANTS_CHANGED,
-            "mysql cdc: {} at {}:{log_pos}; nothing past it was delivered. Re-run: the run then \
-             reads the columns as they are now",
-            grants_difference(
-                table,
-                before
-                    .get(table)
-                    .map(|c| c.columns.as_slice())
-                    .unwrap_or(&[]),
-                now.get(table).map(|c| c.columns.as_slice()).unwrap_or(&[]),
-            ),
-            file
-        );
+        let own_db = Self::own_db_on(conn);
+        let bare_db = Self::bare_name_databases(conn, &own_db, configured);
+        let fold = Self::folds_names_on(conn)?;
+        let mut out = HashMap::new();
+        for cfg in configured {
+            let (db, table) = super::column_grants::relation_of(cfg, &own_db, &bare_db)?;
+            let columns = readable.get(cfg).map_or(&[][..], |r| r.columns.as_slice());
+            if let Some(print) = super::table_print::read(conn, &db, &table, fold, columns)? {
+                out.insert(cfg.clone(), print);
+            }
+        }
+        Ok(out)
     }
 
     /// Refuse when the grants the stream opens under are not the ones this run resolved before its anchor.
@@ -758,6 +819,11 @@ impl MysqlChangeStream {
             in_transaction: false,
             fold_names,
             captured_databases,
+            renames: RenameRule::Read,
+            record: HashMap::new(),
+            fresh: HashMap::new(),
+            fresh_from: None,
+            mention_pending: std::collections::BTreeSet::new(),
         })
     }
 
@@ -849,23 +915,27 @@ impl MysqlChangeStream {
         Ok((file, pos))
     }
 
-    /// Persist the source's CURRENT position to `ckpt`.
+    /// Persist the source's CURRENT position to `ckpt`, with the catalog record of the tables `grants` names read before it.
     pub(crate) fn pin_checkpoint_at_current(
         url: &str,
         ckpt: &Path,
         tls: Option<&TlsConfig>,
+        grants: Option<&HashMap<String, crate::source::cdc::ReadableColumns>>,
     ) -> Result<()> {
         let mut conn = connect_conn(url, tls)?;
+        let configured: Vec<String> = grants.into_iter().flat_map(|g| g.keys().cloned()).collect();
+        let record = Self::prints_on(&mut conn, &configured, grants)?;
         let (file, pos) = Self::current_coordinates(&mut conn)?;
-        Self::write_anchor(ckpt, &file, pos, &Self::server_identity(&mut conn))
+        Self::write_anchor(ckpt, &file, pos, &Self::server_identity(&mut conn), &record)
     }
 
-    /// Persist `file:pos` with the server's identity, refusing to write an anchor it cannot verify later.
+    /// Persist `file:pos` with the server's identity and the catalog `record`, refusing to write an anchor it cannot verify later.
     fn write_anchor(
         ckpt: &Path,
         file: &str,
         pos: u64,
         identity: &Result<(String, String)>,
+        record: &HashMap<String, super::table_print::TablePrint>,
     ) -> Result<()> {
         let (uuid, gtid) = identity.as_ref().map_err(|e| {
             crate::error::recoded(
@@ -879,9 +949,12 @@ impl MysqlChangeStream {
                 ),
             )
         })?;
-        Position::new(serde_json::json!({
-            "file": file, "pos": pos, "server_uuid": uuid, "gtid_executed": gtid, "commit": null
-        }))
+        super::table_print::stamp(
+            &Position::new(serde_json::json!({
+                "file": file, "pos": pos, "server_uuid": uuid, "gtid_executed": gtid, "commit": null
+            })),
+            record,
+        )
         .save(ckpt)
     }
 
@@ -912,6 +985,7 @@ impl MysqlChangeStream {
             std::sync::Arc<HashMap<String, crate::source::cdc::ReadableColumns>>,
         >,
         spill_dir: Option<std::path::PathBuf>,
+        renames: RenameRule,
     ) -> Result<Self> {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
@@ -919,6 +993,7 @@ impl MysqlChangeStream {
         if let (Some(read), Some(resolved)) = (&readable, &resolved_grants) {
             Self::refuse_grants_moved_since_resolved(&configured_tables, resolved, read)?;
         }
+        let opened = Self::prints_on(&mut conn, &configured_tables, readable.as_ref())?;
         let grants_source = readable.is_some().then(|| (url.to_string(), tls.cloned()));
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
@@ -928,6 +1003,7 @@ impl MysqlChangeStream {
             );
             s.readable = readable;
             s.grants_source = grants_source;
+            s.renames = renames;
             s
         };
         if let Some(path) = ckpt
@@ -956,8 +1032,19 @@ impl MysqlChangeStream {
                 .verdict()
                 .enforce()?;
             let identity = (server_uuid, server_gtid);
+            let (record, fresh) =
+                super::table_print::resumed(super::table_print::recorded(&pos.0), opened);
+            let fresh_from = (!fresh.is_empty())
+                .then(|| Self::current_coordinates(&mut conn))
+                .transpose()?;
             return Self::open_on(conn, server_id, file, p, mode, identity, configured_tables)
-                .map(with_dir);
+                .map(with_dir)
+                .map(|mut s| {
+                    s.record = record;
+                    s.fresh = fresh;
+                    s.fresh_from = fresh_from;
+                    s
+                });
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_absent_tables_on(&mut conn, &configured_tables)?;
@@ -976,7 +1063,7 @@ impl MysqlChangeStream {
                 path.display(),
                 crate::source::cdc::checkpoint_identity::RECOVER
             );
-            Self::write_anchor(path, &file, pos, &identity)?;
+            Self::write_anchor(path, &file, pos, &identity, &opened)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
             Self::refuse_unmet_prerequisites_on(&mut conn, &configured_tables)?;
@@ -994,6 +1081,10 @@ impl MysqlChangeStream {
             configured_tables,
         )
         .map(with_dir)
+        .map(|mut s| {
+            s.record = opened;
+            s
+        })
     }
 
     /// One row of a spilled tail: decode it through the general frame, stamp it, and drop the reader once the last row is out.
@@ -1035,6 +1126,38 @@ impl MysqlChangeStream {
         true
     }
 
+    /// The refusal this run's reader gives a QUERY event.
+    fn refusal_of(&self, qe: &QueryEvent<'_>) -> Option<QueryRefusal> {
+        let text = QueryText {
+            raw: qe.query_raw(),
+            db: qe.schema_raw(),
+            collation: client_collation(qe.status_vars_raw()),
+        };
+        query_refusal(
+            self.readable.is_some(),
+            self.fold_names,
+            self.renames,
+            &text,
+            event_mode(qe),
+            &self.configured_tables,
+            &self.captured_databases,
+        )
+    }
+
+    /// The error a refused statement stops the stream with; a statement that only names captured tables the record holds waits for the catalog compare.
+    fn stop_for(&mut self, qe: &QueryEvent<'_>, log_pos: u64) -> Option<anyhow::Error> {
+        let refusal = self.refusal_of(qe)?;
+        match catalog_deferral(refusal, &self.record) {
+            Ok(tables) => {
+                self.mention_pending.extend(tables);
+                self.grants_pending
+                    .get_or_insert_with(|| (self.file.clone(), log_pos));
+                None
+            }
+            Err(refusal) => Some(refusal.into_error()),
+        }
+    }
+
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.past_bound {
@@ -1053,20 +1176,8 @@ impl MysqlChangeStream {
         self.refuse_changed_grants_at(&data)?;
         if let Some(EventData::QueryEvent(qe)) = &data {
             self.note_statement(qe.query_raw(), log_pos);
-            let text = QueryText {
-                raw: qe.query_raw(),
-                db: qe.schema_raw(),
-                collation: client_collation(qe.status_vars_raw()),
-            };
-            if let Some(refusal) = query_refusal(
-                self.readable.is_some(),
-                self.fold_names,
-                &text,
-                event_mode(qe),
-                &self.configured_tables,
-                &self.captured_databases,
-            ) {
-                return Err(refusal.into_error());
+            if let Some(e) = self.stop_for(qe, log_pos) {
+                return Err(e);
             }
         }
         match data {
@@ -1781,30 +1892,67 @@ pub(crate) fn column_rename_target(
         .then_some(table)
 }
 
-/// Every table a `RENAME TABLE` or an `ALTER TABLE ...
-pub(crate) fn renamed_tables(
+/// Whether the `ALTER TABLE` specification at `start` keeps every stored value: an `ADD`, an `ALTER` of a column default or visibility, of an index or a check, an index, key or constraint dropped or renamed, or an algorithm, lock, force or comment clause.
+fn alter_spec_keeps_values(tokens: &[AlterToken], start: usize) -> bool {
+    let then = |words: &[&str]| words.iter().any(|w| alter_word(tokens, start + 1, w));
+    ["add", "alter", "algorithm", "lock", "force", "comment"]
+        .iter()
+        .any(|w| alter_word(tokens, start, w))
+        || (alter_word(tokens, start, "drop")
+            && then(&["index", "key", "foreign", "primary", "check", "constraint"]))
+        || (alter_word(tokens, start, "rename") && then(&["index", "key"]))
+}
+
+/// The table an `ALTER TABLE` names when one of its specifications is not known to keep every stored value (`None` inside when the name cannot be read); `None` for any other statement.
+pub(crate) fn value_changing_alter(
     sql: &str,
     event_db: &str,
     mode: SqlMode,
-) -> Option<Vec<Option<(String, String)>>> {
+) -> Option<Option<TableName>> {
+    let Some(tokens) = alter_tokens(sql, mode) else {
+        return word_is(&significant(sql, mode), 0, "alter").then_some(None);
+    };
+    let table_at = 1 + usize::from(alter_word(&tokens, 1, "ignore"));
+    if !alter_word(&tokens, 0, "alter") || !alter_word(&tokens, table_at, "table") {
+        return None;
+    }
+    let Some((table, at)) = alter_header(&tokens, event_db) else {
+        return Some(None);
+    };
+    let keeps = alter_spec_starts(&tokens, at)
+        .into_iter()
+        .all(|start| alter_spec_keeps_values(&tokens, start));
+    (!keeps).then_some(Some(table))
+}
+
+/// A `(schema, table)` name as a statement spells it.
+type TableName = (String, String);
+
+/// Each `(from, to)` a `RENAME TABLE` or an `ALTER TABLE ... RENAME` moves, `None` where the parser cannot finish a name.
+pub(crate) fn renamed_pairs(
+    sql: &str,
+    event_db: &str,
+    mode: SqlMode,
+) -> Option<Vec<(Option<TableName>, Option<TableName>)>> {
     let tokens = alter_tokens(sql, mode)?;
-    if alter_word(&tokens, 0, "rename") && alter_word(&tokens, 1, "table") {
+    if alter_word(&tokens, 0, "rename")
+        && (alter_word(&tokens, 1, "table") || alter_word(&tokens, 1, "tables"))
+    {
         let (mut out, mut at) = (Vec::new(), 2);
         loop {
             let Some((from, next)) = alter_table_name(&tokens, at, event_db) else {
-                out.push(None);
+                out.push((None, None));
                 break;
             };
-            out.push(Some(from));
             if !alter_word(&tokens, next, "to") {
-                out.push(None);
+                out.push((Some(from), None));
                 break;
             }
             let Some((to, next)) = alter_table_name(&tokens, next + 1, event_db) else {
-                out.push(None);
+                out.push((Some(from), None));
                 break;
             };
-            out.push(Some(to));
+            out.push((Some(from), Some(to)));
             if tokens.get(next) != Some(&AlterToken::Punct(',')) {
                 break;
             }
@@ -1813,7 +1961,7 @@ pub(crate) fn renamed_tables(
         return Some(out);
     }
     let (table, at) = alter_header(&tokens, event_db)?;
-    let mut out = vec![Some(table)];
+    let mut out = Vec::new();
     for start in alter_spec_starts(&tokens, at) {
         if !alter_word(&tokens, start, "rename") {
             continue;
@@ -1827,9 +1975,103 @@ pub(crate) fn renamed_tables(
         {
             continue;
         }
-        out.push(alter_table_name(&tokens, from, event_db).map(|(to, _)| to));
+        let to = alter_table_name(&tokens, from, event_db).map(|(to, _)| to);
+        out.push((Some(table.clone()), to));
     }
-    (out.len() > 1).then_some(out)
+    (!out.is_empty()).then_some(out)
+}
+
+/// Every table a `RENAME TABLE` or an `ALTER TABLE ... RENAME` names, old and new.
+pub(crate) fn renamed_tables(
+    sql: &str,
+    event_db: &str,
+    mode: SqlMode,
+) -> Option<Vec<Option<TableName>>> {
+    renamed_pairs(sql, event_db, mode).map(|pairs| {
+        pairs
+            .into_iter()
+            .flat_map(|(from, to)| match from {
+                Some(from) => vec![Some(from), to],
+                None => vec![None],
+            })
+            .collect()
+    })
+}
+
+/// How a run without `columns_from: grants` meets a rename that moves a captured table away or another onto its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RenameRule {
+    #[default]
+    Read,
+    Stop,
+}
+
+impl RenameRule {
+    /// Whether such a rename stops the stream.
+    fn stops(self) -> bool {
+        matches!(self, RenameRule::Stop)
+    }
+}
+
+/// A name as the server compares it: folded when the server folds case.
+fn compared(name: &str, fold: Option<NameFold>) -> String {
+    fold.map_or_else(|| name.to_string(), |f| f.of(name))
+}
+
+/// Whether two names are one table as the server compares them.
+fn same_table(a: &TableName, b: &TableName, fold: Option<NameFold>) -> bool {
+    compared(&a.0, fold) == compared(&b.0, fold) && compared(&a.1, fold) == compared(&b.1, fold)
+}
+
+/// Whether `from` is the copy gh-ost (`_<t>_gho`) or pt-online-schema-change (`_<t>_new`) renames onto `to`.
+fn is_cut_over_name(from: &TableName, to: &TableName, fold: Option<NameFold>) -> bool {
+    let (copy, table) = (compared(&from.1, fold), compared(&to.1, fold));
+    compared(&from.0, fold) == compared(&to.0, fold)
+        && ["_gho", "_new"]
+            .iter()
+            .any(|suffix| copy == format!("_{table}{suffix}"))
+}
+
+/// Whether pair `at` is one half of a cut-over: the table moved away before its copy comes in, in one statement.
+fn cut_over_half(
+    pairs: &[(Option<TableName>, Option<TableName>)],
+    at: usize,
+    away: bool,
+    fold: Option<NameFold>,
+) -> bool {
+    let (Some(from), Some(to)) = &pairs[at] else {
+        return false;
+    };
+    if away {
+        pairs[at + 1..].iter().any(|pair| match pair {
+            (Some(copy), Some(onto)) => {
+                same_table(onto, from, fold) && is_cut_over_name(copy, onto, fold)
+            }
+            _ => false,
+        })
+    } else {
+        is_cut_over_name(from, to, fold)
+            && pairs[..at].iter().any(|pair| match pair {
+                (Some(moved), Some(_)) => same_table(moved, to, fold),
+                _ => false,
+            })
+    }
+}
+
+/// The captured table a rename moves away or replaces outside a gh-ost or pt-osc cut-over.
+fn replaced_by_rename(
+    pairs: &[(Option<TableName>, Option<TableName>)],
+    configured: &[String],
+    fold: Option<NameFold>,
+) -> Option<Option<TableName>> {
+    pairs.iter().enumerate().find_map(|(at, (from, to))| {
+        [(from, true), (to, false)]
+            .into_iter()
+            .find_map(|(end, away)| {
+                captured_table(end.as_ref(), configured, fold)
+                    .filter(|_| !cut_over_half(pairs, at, away, fold))
+            })
+    })
 }
 
 /// The `(schema, table)` of a column rename a run that projects (`columns_from.
@@ -1876,11 +2118,13 @@ pub(crate) enum QueryRefusal {
     Truncate((String, String)),
     ColumnRename((String, String)),
     TableRename(Option<(String, String)>),
+    TableReplaced(Option<(String, String)>),
     Drop(Option<(String, String)>),
     DropDatabase(Option<String>),
     PartitionRows(Option<(String, String)>),
     StatementWrite(Option<(String, String)>),
-    Mention(String),
+    ColumnChange(Option<(String, String)>),
+    Mention(Vec<String>),
 }
 
 impl QueryRefusal {
@@ -1893,6 +2137,7 @@ impl QueryRefusal {
                 undecodable(column_rename_refusal_message(&sc, &tb))
             }
             QueryRefusal::TableRename(t) => undecodable(table_rename_refusal_message(t.as_ref())),
+            QueryRefusal::TableReplaced(t) => truncated(table_replaced_refusal_message(t.as_ref())),
             QueryRefusal::Drop(t) => truncated(drop_refusal_message(t.as_ref())),
             QueryRefusal::DropDatabase(db) => {
                 truncated(drop_database_refusal_message(db.as_deref()))
@@ -1901,7 +2146,10 @@ impl QueryRefusal {
             QueryRefusal::StatementWrite(t) => {
                 undecodable(statement_dml_refusal_message(t.as_ref()))
             }
-            QueryRefusal::Mention(table) => undecodable(statement_mention_refusal_message(&table)),
+            QueryRefusal::ColumnChange(t) => undecodable(column_change_refusal_message(t.as_ref())),
+            QueryRefusal::Mention(tables) => {
+                undecodable(statement_mention_refusal_message(&tables.join("`, `")))
+            }
         }
     }
 }
@@ -2018,6 +2266,7 @@ fn captured_database(
 pub(crate) fn query_refusal(
     policy: bool,
     fold: bool,
+    renames: RenameRule,
     text: &QueryText<'_>,
     mode: SqlMode,
     configured: &[String],
@@ -2025,7 +2274,8 @@ pub(crate) fn query_refusal(
 ) -> Option<QueryRefusal> {
     use super::folded_name::{Spelling, folded, lossless_text};
     let mention = mention_under_policy(policy, fold, text.raw, configured);
-    let by_text = lexer_may_refuse(policy, mention.is_some());
+    let named = !mention.is_empty();
+    let by_text = lexer_may_refuse(policy, named);
     let spelling = Spelling::of_collation(text.collation);
     let (sql, byte_per_char) = lossless_text(text.raw, spelling);
     let (db, db_bytes) = lossless_text(text.db, Spelling::Utf8);
@@ -2050,11 +2300,17 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::Truncate(t));
     }
-    if let Some(t) = refused_column_rename(mention.is_some(), sql, event_db, mode, configured) {
+    if let Some(t) = refused_column_rename(named, sql, event_db, mode, configured) {
         return Some(QueryRefusal::ColumnRename(t));
     }
-    if let Some(t) = refused_table_rename(mention.is_some(), sql, event_db, mode, configured) {
+    if let Some(t) = refused_table_rename(named, sql, event_db, mode, configured) {
         return Some(QueryRefusal::TableRename(t));
+    }
+    if let Some(t) = renamed_pairs(sql, event_db, mode)
+        .filter(|_| by_text && renames.stops())
+        .and_then(|pairs| replaced_by_rename(&pairs, configured, fold))
+    {
+        return Some(QueryRefusal::TableReplaced(t));
     }
     if let Some(t) = drop_table_targets(sql, event_db, mode)
         .filter(|_| by_text)
@@ -2080,7 +2336,70 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::StatementWrite(t));
     }
-    mention.map(|table| QueryRefusal::Mention(table.to_string()))
+    if let Some(t) = value_changing_alter(sql, event_db, mode)
+        .filter(|_| named)
+        .and_then(|t| ours(t.as_ref()))
+    {
+        return Some(QueryRefusal::ColumnChange(t));
+    }
+    named.then_some(QueryRefusal::Mention(mention))
+}
+
+/// Whether a refusal waits for the catalog compare instead of stopping now: only a mention, and only when the record holds every table it names.
+pub(crate) fn defers_to_catalog(refusal: &QueryRefusal, has_record: bool) -> bool {
+    matches!(refusal, QueryRefusal::Mention(_)) && has_record
+}
+
+/// The captured tables a refusal defers to the catalog compare, or the refusal itself when it stops the stream now.
+pub(crate) fn catalog_deferral(
+    refusal: QueryRefusal,
+    record: &HashMap<String, super::table_print::TablePrint>,
+) -> std::result::Result<Vec<String>, QueryRefusal> {
+    let named = match &refusal {
+        QueryRefusal::Mention(tables) => tables.clone(),
+        _ => Vec::new(),
+    };
+    let has_record = named.iter().all(|t| record.contains_key(t));
+    if defers_to_catalog(&refusal, has_record) {
+        Ok(named)
+    } else {
+        Err(refusal)
+    }
+}
+
+/// Refuse a statement deferred to the catalog compare when a captured table it named no longer matches the record.
+pub(crate) fn catalog_moved_refusal_message(
+    table: &str,
+    why: &str,
+    file: &str,
+    pos: u64,
+) -> String {
+    format!(
+        "mysql cdc: a statement at {file}:{pos} names the captured table `{table}` under \
+         `columns_from: grants`, and the catalog no longer matches the record the stream was \
+         anchored with: {why}. A rebuild, a moved, retyped or recomputed column, a rename or a \
+         drop stops the stream, because the rows logged before it and after it could be read \
+         through different columns. Nothing past the statement was delivered. Then: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// Refuse an `ALTER TABLE` of a captured table under `columns_from: grants` that may drop or rewrite stored values without a row event.
+pub(crate) fn column_change_refusal_message(target: Option<&(String, String)>) -> String {
+    let what = match target {
+        Some((schema, table)) if !schema.is_empty() => format!("`{schema}.{table}`"),
+        Some((_, table)) => format!("`{table}`"),
+        None => "a table this reader could not identify".to_string(),
+    };
+    format!(
+        "mysql cdc: {what} had a column dropped, changed or modified, or another ALTER TABLE \
+         change this reader does not know to keep every stored value, in the log being read, \
+         under `columns_from: grants`. MySQL logs no row event for the values such a change \
+         erases or rewrites (a column dropped and added again under its name, even in place, \
+         holds NULL or its default in every row), so the destination would keep values the \
+         table no longer holds. Nothing past the statement was delivered. Then: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
 }
 
 /// Refuse a captured table renamed under `columns_from: grants`: privileges stay with the name the table had.
@@ -2246,6 +2565,21 @@ pub(crate) fn purged_binlog_message(file: &str, server_said: &str) -> String {
          (ERROR 1236: {server_said}) — it was purged past the checkpoint, and the changes \
          between the checkpoint and the oldest binlog the server still has are no longer in \
          the log. {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// A captured table renamed away, or another table renamed onto its name, without row events (#1356).
+pub(crate) fn table_replaced_refusal_message(target: Option<&(String, String)>) -> String {
+    let what = match target {
+        Some((schema, table)) if !schema.is_empty() => format!("`{schema}.{table}`"),
+        Some((_, table)) => format!("`{table}`"),
+        None => "a table this reader could not identify".to_string(),
+    };
+    format!(
+        "mysql cdc: captured table {what} was renamed away, or another table was renamed onto its \
+         name, and this reader cannot represent that as a change. Skipping it would leave the rows \
+         it held live in the destination and miss the rows the renamed table brought. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -2417,22 +2751,21 @@ fn re_read_marked(policy: bool, marks: bool) -> bool {
     policy && marks
 }
 
-/// The captured table a statement names, only under the grants policy.
-fn mention_under_policy<'a>(
+/// The captured tables a statement names, only under the grants policy.
+fn mention_under_policy(
     policy: bool,
     fold: bool,
     raw: &[u8],
-    configured: &'a [String],
-) -> Option<&'a str> {
-    policy
-        .then(|| {
-            statement_mentions(
-                seeded!("cdc-policy-name-arm-ignores-the-case-fold", false, fold),
-                raw,
-                configured,
-            )
-        })
-        .flatten()
+    configured: &[String],
+) -> Vec<String> {
+    if !policy {
+        return Vec::new();
+    }
+    statement_mentions_all(
+        seeded!("cdc-policy-name-arm-ignores-the-case-fold", false, fold),
+        raw,
+        configured,
+    )
 }
 
 /// A statement the server writes to frame a transaction, in the exact form it writes it.
@@ -2457,13 +2790,25 @@ pub(crate) fn statement_mentions<'a>(
     raw: &[u8],
     configured: &'a [String],
 ) -> Option<&'a str> {
+    let first = statement_mentions_all(fold, raw, configured)
+        .into_iter()
+        .next()?;
+    configured.iter().map(String::as_str).find(|c| *c == first)
+}
+
+/// Every captured table whose bare name occurs in the statement bytes in any case, in configured order; none for a frame of a transaction.
+pub(crate) fn statement_mentions_all(fold: bool, raw: &[u8], configured: &[String]) -> Vec<String> {
     if is_transaction_control(raw) {
-        return None;
+        return Vec::new();
     }
-    configured.iter().map(String::as_str).find(|name| {
-        let bare = name.rsplit('.').next().unwrap_or(name);
-        super::folded_name::mentions_name(fold, bare, raw)
-    })
+    configured
+        .iter()
+        .filter(|name| {
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            super::folded_name::mentions_name(fold, bare, raw)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Refuse a statement that names a captured table under `columns_from.
@@ -2637,6 +2982,16 @@ impl ChangeStream for MysqlChangeStream {
 
     fn readable_columns(&self, configured: &str) -> Option<crate::source::cdc::ReadableColumns> {
         self.readable.as_ref()?.get(configured).cloned()
+    }
+
+    fn checkpoint_of(&self, position: &Position) -> Position {
+        let record = super::table_print::saved_with(
+            &self.record,
+            &self.fresh,
+            self.fresh_from.as_ref(),
+            position.json(),
+        );
+        super::table_print::stamp(position, &record)
     }
 
     fn engine(&self) -> crate::source::cdc::CdcEngine {
@@ -2837,6 +3192,42 @@ mod tests {
             "say WHY no catalog check warned them, or the next reader adds one and it \
              does not fire either: {why}"
         );
+    }
+
+    #[test]
+    fn an_alter_with_a_specification_not_known_to_keep_values_names_its_table() {
+        let t = |sql: &str| value_changing_alter(sql, "shop", SqlMode::default());
+        let orders = Some(Some(("shop".to_string(), "orders".to_string())));
+        assert_eq!(t("ALTER TABLE orders DROP COLUMN name"), orders);
+        assert_eq!(t("alter ignore table orders add x int, drop name"), orders);
+        assert_eq!(t("ALTER TABLE orders MODIFY name INT"), orders);
+        assert_eq!(t("ALTER TABLE orders CHANGE name name INT"), orders);
+        assert_eq!(
+            t("ALTER TABLE orders /*!080000 DROP name, */ ADD name INT"),
+            orders
+        );
+        assert_eq!(t("ALTER TABLE orders DROP `key`"), orders);
+        assert_eq!(t("ALTER TABLE `orders` RENAME COLUMN a TO b"), orders);
+        assert_eq!(t("ALTER TABLE 'orders"), Some(None));
+        assert_eq!(t("ALTER TABLE"), Some(None));
+        assert_eq!(
+            t("ALTER TABLE orders ADD x INT, ADD INDEX i (x), ALGORITHM=INSTANT"),
+            None
+        );
+        assert_eq!(
+            t("ALTER TABLE orders ALTER COLUMN x SET DEFAULT 1, LOCK=NONE"),
+            None
+        );
+        assert_eq!(
+            t("ALTER TABLE orders DROP INDEX i, RENAME KEY a TO b, FORCE"),
+            None
+        );
+        assert_eq!(
+            t("ALTER TABLE orders COMMENT 'drop x', ADD y DECIMAL(5, 2)"),
+            None
+        );
+        assert_eq!(t("ALTER VIEW v AS SELECT 1"), None);
+        assert_eq!(t("DROP TABLE orders"), None);
     }
 
     #[test]
@@ -3324,6 +3715,184 @@ mod tests {
             Some(vec![at("shop", "orders"), None])
         );
         assert_eq!(t("RENAME TABLE"), Some(vec![None]));
+    }
+
+    #[test]
+    fn a_rename_is_read_as_the_pairs_it_moves() {
+        let at = |d: &str, n: &str| Some((d.to_string(), n.to_string()));
+        let p = |sql: &str| renamed_pairs(sql, "shop", SqlMode::default());
+        assert_eq!(
+            p(
+                "rename /* gh-ost */ table `shop`.`kinds` to `shop`.`_kinds_del`, `shop`.`_kinds_gho` to `shop`.`kinds`"
+            ),
+            Some(vec![
+                (at("shop", "kinds"), at("shop", "_kinds_del")),
+                (at("shop", "_kinds_gho"), at("shop", "kinds"))
+            ])
+        );
+        assert_eq!(
+            p("RENAME TABLES a.t TO b.u, \"v\" TO w"),
+            Some(vec![
+                (at("a", "t"), at("b", "u")),
+                (at("shop", "v"), at("shop", "w"))
+            ])
+        );
+        assert_eq!(
+            p("ALTER TABLE orders RENAME TO x, RENAME AS archive.y"),
+            Some(vec![
+                (at("shop", "orders"), at("shop", "x")),
+                (at("shop", "orders"), at("archive", "y"))
+            ])
+        );
+        assert_eq!(p("RENAME TABLE a TO"), Some(vec![(at("shop", "a"), None)]));
+        assert_eq!(p("RENAME TABLE a b"), Some(vec![(at("shop", "a"), None)]));
+        assert_eq!(p("RENAME TABLE"), Some(vec![(None, None)]));
+        assert_eq!(
+            p("RENAME TABLE a TO b, ."),
+            Some(vec![(at("shop", "a"), at("shop", "b")), (None, None)])
+        );
+        assert_eq!(p("ALTER TABLE orders RENAME COLUMN a TO b"), None);
+        assert_eq!(p("ALTER TABLE orders ADD COLUMN k INT"), None);
+    }
+
+    fn folding() -> Option<NameFold> {
+        Some(NameFold {
+            byte_per_char: false,
+            spelling: super::super::folded_name::Spelling::Utf8,
+        })
+    }
+
+    #[test]
+    fn only_the_copy_a_migration_tool_names_is_a_cut_over_name() {
+        let n = |d: &str, t: &str| (d.to_string(), t.to_string());
+        for (from, to, fold, want) in [
+            (n("s", "_kinds_gho"), n("s", "kinds"), None, true),
+            (n("s", "_kinds_new"), n("s", "kinds"), None, true),
+            (n("s", "_KINDS_GHO"), n("S", "Kinds"), folding(), true),
+            (n("s", "_KINDS_GHO"), n("s", "kinds"), None, false),
+            (n("s", "_kinds_gho"), n("S", "kinds"), None, false),
+            (n("o", "_kinds_gho"), n("s", "kinds"), None, false),
+            (n("o", "_kinds_gho"), n("s", "kinds"), folding(), false),
+            (n("s", "_kinds_ghost"), n("s", "kinds"), None, false),
+            (n("s", "_kinds_old"), n("s", "kinds"), None, false),
+            (n("s", "_kinds_del"), n("s", "kinds"), None, false),
+            (n("s", "kinds_new"), n("s", "kinds"), None, false),
+            (n("s", "__kinds_new"), n("s", "kinds"), None, false),
+            (n("s", "_other_gho"), n("s", "kinds"), None, false),
+            (n("s", "kinds"), n("s", "kinds"), None, false),
+        ] {
+            assert_eq!(
+                is_cut_over_name(&from, &to, fold),
+                want,
+                "{from:?} -> {to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_replaces_a_captured_table_unless_it_is_one_cut_over() {
+        let cfg = vec!["shop.kinds".to_string()];
+        let kinds = Some(("shop".to_string(), "kinds".to_string()));
+        let replaced = |sql: &str, fold: Option<NameFold>| {
+            let pairs = renamed_pairs(sql, "shop", SqlMode::default()).expect(sql);
+            replaced_by_rename(&pairs, &cfg, fold)
+        };
+        for sql in [
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds",
+            "rename /* gh-ost */ table `shop`.`kinds` to `shop`.`_kinds_20261206_del`, `shop`.`_kinds_gho` to `shop`.`kinds`",
+            "RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds",
+            "RENAME TABLE other TO other_old, swap TO other",
+            "RENAME TABLE x TO y, kinds TO _kinds_old, _kinds_new TO kinds",
+        ] {
+            assert_eq!(replaced(sql, None), None, "{sql}");
+        }
+        assert_eq!(
+            replaced(
+                "RENAME TABLE KINDS TO _kinds_del, _KINDS_GHO TO KINDS",
+                folding()
+            ),
+            None
+        );
+        assert_eq!(
+            replaced(
+                "RENAME TABLE KINDS TO _kinds_del, _KINDS_GHO TO KINDS",
+                None
+            ),
+            None
+        );
+        for sql in [
+            "RENAME TABLE kinds TO kinds_old",
+            "RENAME TABLE kinds TO kinds_old, other TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, _kinds_ghost TO kinds",
+            "RENAME TABLE kinds TO _kinds_old, kinds_new TO kinds",
+            "RENAME TABLE kinds TO _kinds_old, __kinds_new TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, _other_gho TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, other._kinds_gho TO kinds",
+            "RENAME TABLE _kinds_gho TO kinds",
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO other",
+            "RENAME TABLE kinds TO _kinds_del",
+            "RENAME TABLE other TO _kinds_del, _kinds_gho TO kinds",
+            "ALTER TABLE kinds RENAME TO _kinds_del",
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO",
+            "RENAME TABLE _kinds_gho TO kinds, kinds TO _kinds_del, _kinds_new TO kinds",
+        ] {
+            assert_eq!(replaced(sql, None), Some(kinds.clone()), "{sql}");
+        }
+        assert_eq!(
+            replaced(
+                "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds, kinds TO z",
+                None
+            ),
+            Some(kinds.clone())
+        );
+        assert_eq!(replaced("RENAME TABLE other TO o2, x TO", None), Some(None));
+        let both = vec!["shop.kinds".to_string(), "shop._kinds_del".to_string()];
+        let pairs = renamed_pairs(
+            "RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds",
+            "shop",
+            SqlMode::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            replaced_by_rename(&pairs, &both, None),
+            Some(Some(("shop".to_string(), "_kinds_del".to_string())))
+        );
+    }
+
+    #[test]
+    fn a_rename_stops_the_stream_only_under_the_stop_rule() {
+        for fold in [false, true] {
+            for sql in [
+                &b"RENAME TABLE shop.kinds TO shop.kinds_old, shop.other TO shop.kinds"[..],
+                b"ALTER TABLE shop.kinds RENAME TO shop.kinds_old",
+                b"RENAME TABLE shop.kinds TO shop._kinds_del, shop._kinds_ghost TO shop.kinds",
+            ] {
+                assert_eq!(refusal_under(RenameRule::Read, false, fold, sql), None);
+                assert_eq!(
+                    refusal_under(RenameRule::Stop, false, fold, sql),
+                    Some(QueryRefusal::TableReplaced(at("kinds")))
+                );
+            }
+            for sql in [
+                &b"rename /* gh-ost */ table shop.kinds to shop._kinds_del, shop._kinds_gho to shop.kinds"[..],
+                b"RENAME TABLE shop.kinds TO shop._kinds_old, shop._kinds_new TO shop.kinds",
+                b"RENAME TABLE shop.other TO shop.o2",
+            ] {
+                assert_eq!(refusal_under(RenameRule::Stop, false, fold, sql), None);
+            }
+            assert_eq!(
+                refusal_under(
+                    RenameRule::Stop,
+                    true,
+                    fold,
+                    b"RENAME TABLE shop.kinds TO shop._kinds_del, shop._kinds_gho TO shop.kinds"
+                ),
+                Some(QueryRefusal::TableRename(at("kinds")))
+            );
+        }
+        assert!(RenameRule::Stop.stops());
+        assert!(!RenameRule::Read.stops());
+        assert_eq!(RenameRule::default(), RenameRule::Read);
     }
 
     #[test]
@@ -4171,6 +4740,7 @@ mod tests {
             vec!["cdc_idle_first".to_string()],
             None,
             None,
+            RenameRule::Read,
         )
         .unwrap();
         assert!(
@@ -4198,6 +4768,7 @@ mod tests {
             vec!["cdc_idle_first".to_string()],
             None,
             None,
+            RenameRule::Read,
         )
         .unwrap();
         let got = s2
@@ -4253,6 +4824,7 @@ mod tests {
             vec!["cdc_resume".to_string()],
             None,
             None,
+            RenameRule::Read,
         )
         .unwrap();
         let b = s2
@@ -4391,7 +4963,7 @@ mod tests {
                 b"ALTER TABLE ORDERS ADD INDEX i (id)",
                 &configured
             ),
-            Some("shop.orders")
+            ["shop.orders"]
         );
         assert_eq!(
             mention_under_policy(
@@ -4400,11 +4972,11 @@ mod tests {
                 b"ALTER TABLE ORDERS ADD INDEX i (id)",
                 &configured
             ),
-            None
+            Vec::<String>::new()
         );
         assert_eq!(
             mention_under_policy(true, false, b"SELECT 1", &configured),
-            None
+            Vec::<String>::new()
         );
     }
 
@@ -4416,6 +4988,15 @@ mod tests {
     }
 
     fn refusal(policy: bool, fold: bool, raw: &[u8]) -> Option<QueryRefusal> {
+        refusal_under(RenameRule::Read, policy, fold, raw)
+    }
+
+    fn refusal_under(
+        renames: RenameRule,
+        policy: bool,
+        fold: bool,
+        raw: &[u8],
+    ) -> Option<QueryRefusal> {
         let cfg = vec!["shop.kinds".to_string(), "shop.ship".to_string()];
         let text = QueryText {
             raw,
@@ -4425,6 +5006,7 @@ mod tests {
         query_refusal(
             policy,
             fold,
+            renames,
             &text,
             SqlMode::default(),
             &cfg,
@@ -4446,6 +5028,7 @@ mod tests {
         query_refusal(
             false,
             fold,
+            RenameRule::Read,
             &text,
             SqlMode::default(),
             &cfg,
@@ -4491,10 +5074,16 @@ mod tests {
                 refusal(false, fold, b"ALTER TABLE shop.kinds RENAME COLUMN a TO b"),
                 None
             );
-            assert_eq!(
-                refusal(false, fold, b"RENAME TABLE shop.kinds TO shop.z"),
-                None
-            );
+            for rename in [
+                &b"RENAME TABLE shop.kinds TO shop.z"[..],
+                b"RENAME TABLES shop.z TO shop.y, shop.kinds TO shop.x",
+            ] {
+                assert_eq!(refusal(false, fold, rename), None);
+                assert_eq!(
+                    refusal_under(RenameRule::Stop, false, fold, rename),
+                    Some(QueryRefusal::TableReplaced(at("kinds")))
+                );
+            }
         }
     }
 
@@ -4564,6 +5153,7 @@ mod tests {
             query_refusal(
                 false,
                 fold,
+                RenameRule::Read,
                 &text,
                 SqlMode::default(),
                 &cfg,
@@ -4896,6 +5486,7 @@ mod tests {
             query_refusal(
                 false,
                 true,
+                RenameRule::Read,
                 &none,
                 SqlMode::default(),
                 &["shop.kinds".to_string()],
@@ -4970,7 +5561,7 @@ mod tests {
         );
         assert_eq!(
             refusal(true, false, b"ALTER TABLE shop.kinds ADD INDEX i (a)"),
-            Some(QueryRefusal::Mention("shop.kinds".to_string()))
+            Some(QueryRefusal::Mention(vec!["shop.kinds".to_string()]))
         );
         for other in [
             &b"TRUNCATE TABLE shop.other"[..],
@@ -5020,11 +5611,11 @@ mod tests {
         );
         assert_eq!(
             mention_under_policy(true, true, kelvin.as_bytes(), &cfg),
-            Some("shop.kinds")
+            ["shop.kinds"]
         );
         assert_eq!(
             mention_under_policy(false, true, kelvin.as_bytes(), &cfg),
-            None
+            Vec::<String>::new()
         );
     }
 
@@ -5047,6 +5638,98 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("Re-baseline the stream"), "{msg}");
+    }
+
+    #[test]
+    fn a_statement_names_every_captured_table_it_holds_in_configured_order() {
+        let cfg = vec![
+            "shop.kinds".to_string(),
+            "shop.orders".to_string(),
+            "shop.users".to_string(),
+        ];
+        let raw = b"CREATE TABLE shop.x AS SELECT * FROM shop.orders JOIN shop.KINDS";
+        assert_eq!(
+            statement_mentions_all(false, raw, &cfg),
+            ["shop.kinds", "shop.orders"]
+        );
+        assert_eq!(statement_mentions(false, raw, &cfg), Some("shop.kinds"));
+        assert_eq!(
+            refusal(
+                true,
+                false,
+                b"ALTER TABLE shop.kinds ADD INDEX i (id) COMMENT 'like ship'"
+            ),
+            Some(QueryRefusal::Mention(vec![
+                "shop.kinds".to_string(),
+                "shop.ship".to_string()
+            ])),
+        );
+        assert_eq!(
+            statement_mentions_all(false, b"COMMIT", &cfg),
+            Vec::<String>::new()
+        );
+    }
+
+    fn print() -> super::super::table_print::TablePrint {
+        super::super::table_print::TablePrint {
+            table_id: 1,
+            row_versions: 0,
+            columns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_mention_the_record_holds_every_table_of_waits_for_the_catalog() {
+        let mention = || QueryRefusal::Mention(vec!["a".to_string(), "b".to_string()]);
+        assert!(defers_to_catalog(&mention(), true));
+        assert!(!defers_to_catalog(&mention(), false));
+        let t = || Some(("shop".to_string(), "a".to_string()));
+        let stops = [
+            QueryRefusal::Truncate(("shop".to_string(), "a".to_string())),
+            QueryRefusal::ColumnRename(("shop".to_string(), "a".to_string())),
+            QueryRefusal::TableRename(t()),
+            QueryRefusal::TableReplaced(t()),
+            QueryRefusal::Drop(t()),
+            QueryRefusal::DropDatabase(Some("shop".to_string())),
+            QueryRefusal::PartitionRows(t()),
+            QueryRefusal::StatementWrite(t()),
+        ];
+        for refusal in &stops {
+            assert!(!defers_to_catalog(refusal, true), "{refusal:?}");
+        }
+        let both = HashMap::from([("a".to_string(), print()), ("b".to_string(), print())]);
+        let only_a = HashMap::from([("a".to_string(), print())]);
+        assert_eq!(
+            catalog_deferral(mention(), &both),
+            Ok(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(catalog_deferral(mention(), &only_a), Err(mention()));
+        assert_eq!(catalog_deferral(mention(), &HashMap::new()), Err(mention()));
+        for refusal in stops {
+            let expected = format!("{refusal:?}");
+            let got = catalog_deferral(refusal, &both).unwrap_err();
+            assert_eq!(format!("{got:?}"), expected);
+        }
+    }
+
+    #[test]
+    fn the_catalog_refusal_names_the_statement_the_table_the_change_and_the_remedy() {
+        let msg = catalog_moved_refusal_message(
+            "shop.kinds",
+            "column `name` changed type from varchar(20) to varchar(30)",
+            "binlog.000004",
+            1234,
+        );
+        for part in [
+            "binlog.000004:1234",
+            "`shop.kinds`",
+            "columns_from: grants",
+            "changed type from varchar(20) to varchar(30)",
+            "Nothing past the statement was delivered",
+            "Re-baseline the stream",
+        ] {
+            assert!(msg.contains(part), "{part}: {msg}");
+        }
     }
 }
 
@@ -5462,12 +6145,19 @@ mod error_code_tests {
             "binlog.000001",
             4,
             &Err(anyhow::anyhow!("boom")),
+            &HashMap::new(),
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let inner = crate::error::coded(crate::error::codes::SOURCE_CDC_PREREQUISITE, "x");
-        let err =
-            MysqlChangeStream::write_anchor(&ckpt, "binlog.000001", 4, &Err(inner)).unwrap_err();
+        let err = MysqlChangeStream::write_anchor(
+            &ckpt,
+            "binlog.000001",
+            4,
+            &Err(inner),
+            &HashMap::new(),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         assert!(!ckpt.exists(), "a refused anchor writes nothing");
         let err = binlog_disabled("binlog status empty");

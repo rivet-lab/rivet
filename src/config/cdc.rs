@@ -35,6 +35,17 @@ pub enum CdcInitialMode {
     Snapshot,
 }
 
+/// What a MySQL stream does at a rename that moves a captured table away or another onto its name.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TableRenamePolicy {
+    /// Read on, as every earlier release did.
+    #[default]
+    Continue,
+    /// Stop with `RIVET_SOURCE_CDC_TRUNCATED`, except a gh-ost or pt-online-schema-change cut-over.
+    Fail,
+}
+
 /// Per-export CDC settings, required when `mode: cdc`. The output `table`,
 /// `destination`, and `format` come from the export itself; this carries only the
 /// CDC-specific knobs (resume + per-engine stream params).
@@ -103,6 +114,9 @@ pub struct CdcExportConfig {
     pub slot: Option<String>,
     /// PostgreSQL publication for the pgoutput stream (default: the slot name); validated now, read once the stream reads pgoutput.
     pub publication: Option<String>,
+    /// MySQL only: `continue` (default) reads on past a `RENAME TABLE` or `ALTER TABLE ... RENAME` that moves a captured table away or another table onto its name; `fail` stops it with `RIVET_SOURCE_CDC_TRUNCATED`, except a gh-ost or pt-online-schema-change cut-over (`_<t>_gho` or `_<t>_new` renamed onto `t` in the statement that renames `t` away), which reads on.
+    #[serde(default)]
+    pub on_table_rename: Option<TableRenamePolicy>,
     /// SQL Server CDC capture instance, e.g. `dbo_orders` — required for
     /// `sqlserver://` sources.
     pub capture_instance: Option<String>,
@@ -526,6 +540,7 @@ impl Default for CdcExportConfig {
             server_id: None,
             slot: None,
             publication: None,
+            on_table_rename: None,
             capture_instance: None,
             backfill: None,
         }
@@ -773,6 +788,27 @@ impl Config {
         Ok(())
     }
 
+    /// `cdc.on_table_rename` is MySQL's: the other engines always stop at such a rename.
+    pub(super) fn validate_cdc_table_rename(
+        &self,
+        export: &ExportConfig,
+    ) -> crate::error::Result<()> {
+        let set = export
+            .cdc
+            .as_ref()
+            .is_some_and(|c| c.on_table_rename.is_some());
+        if set && self.source.source_type != SourceType::Mysql {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
+                "export '{}': `cdc.on_table_rename` is MySQL's; PostgreSQL, Oracle, SQL Server \
+                 and MongoDB always stop at a rename that replaces a captured table — remove \
+                 the key",
+                export.name
+            );
+        }
+        Ok(())
+    }
+
     /// CDC baselines, checkpoints and resume anchors.
     pub(super) fn validate_export_cdc(&self, export: &ExportConfig) -> crate::error::Result<()> {
         if let Some(cdc) = &export.cdc
@@ -998,6 +1034,59 @@ mod tests {
             &format!("until_current: true, publication: {},", "x".repeat(63)),
         );
         crate::config::Config::from_yaml(&ok).expect("63 bytes is the identifier limit");
+    }
+
+    /// `cdc.on_table_rename` loads on MySQL with either value, defaults to absent, and is refused on every other source and for an unknown value.
+    #[test]
+    fn the_table_rename_key_is_mysqls_and_takes_continue_or_fail() {
+        let with = |source: &str, url: &str, value: &str| {
+            cdc_yaml(source, url, true).replace(
+                "until_current: true,",
+                &format!("until_current: true, on_table_rename: {value},"),
+            )
+        };
+        let mysql = "mysql://u:p@localhost/db";
+        for (value, want) in [
+            ("continue", TableRenamePolicy::Continue),
+            ("fail", TableRenamePolicy::Fail),
+        ] {
+            let cfg = crate::config::Config::from_yaml(&with("mysql", mysql, value)).expect(value);
+            assert_eq!(
+                cfg.exports[0].cdc.as_ref().and_then(|c| c.on_table_rename),
+                Some(want)
+            );
+        }
+        let plain = crate::config::Config::from_yaml(&cdc_yaml("mysql", mysql, true)).unwrap();
+        assert_eq!(
+            plain.exports[0]
+                .cdc
+                .as_ref()
+                .and_then(|c| c.on_table_rename),
+            None
+        );
+        assert_eq!(TableRenamePolicy::default(), TableRenamePolicy::Continue);
+        let bad = crate::config::Config::from_yaml(&with("mysql", mysql, "stop"))
+            .expect_err("an unknown value");
+        assert!(format!("{bad:#}").contains("on_table_rename"), "{bad:#}");
+        for (source, url) in [
+            ("postgres", "postgresql://u:p@localhost/db"),
+            ("oracle", "oracle://u:p@localhost:1521/FREEPDB1"),
+            ("mongo", "mongodb://localhost/db"),
+            ("mssql", "sqlserver://u:p@localhost/db"),
+        ] {
+            let err =
+                crate::config::Config::from_yaml(&with(source, url, "fail")).expect_err(source);
+            let text = format!("{err:#}");
+            assert!(
+                text.contains("`cdc.on_table_rename` is MySQL's"),
+                "{source}: {text}"
+            );
+            assert_eq!(
+                crate::error::code_of(&err),
+                Some(crate::error::codes::CONFIG_CDC_SHAPE_INVALID),
+                "{source}"
+            );
+        }
     }
 
     /// Only an export with a non-empty `columns:` map makes the set declare columns.

@@ -1,0 +1,59 @@
+- **A rename that replaced a captured collection or table was delivered as if nothing had
+  happened.** MongoDB `renameCollection` of another collection onto a captured one with
+  `dropTarget: true`; on PostgreSQL and Oracle a
+  captured table renamed away or dropped and another table renamed or created under its name.
+  The run ended with exit 0. The destination kept the rows the replaced table held and never
+  received the rows of the table now under the name (#1356). **Now** the run stops with
+  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), naming the collection or table, and the checkpoint
+  stays before the change. PostgreSQL records the relation each captured name resolves to (schema, table, oid, keyed by
+  the configured name) in the checkpoint (`relations`) when `cdc.checkpoint:` is set, and
+  compares it at every open; it also writes the same record into the WAL as a `rivet_relations`
+  logical message of the slot (past a bounded run's bound, or when an unbounded run ends),
+  and re-reads the catalog after every batch. Without
+  `cdc.checkpoint:` the WAL record is the only one between runs, so a replacement after an
+  unbounded run that was killed, on a standby (which cannot write a logical message), or under a
+  role that may not call `pg_logical_emit_message` is seen only if a run reads while it happens:
+  set `cdc.checkpoint:`. A `rivet cdc` run without `--table` captures every table and records none. Oracle records the
+  `OBJECT_ID` of each captured table in the checkpoint (`objects`); a checkpoint from an
+  earlier release has none and is given them on the next run, so a replacement made before
+  that first run is not seen. On PostgreSQL the message also
+  names the `pg_replication_slot_advance` that gets the slot past the record. SQL Server
+  already stops: the capture instance follows the renamed table, so the next run is refused
+  with `RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH` (exit 1). **What to do:** re-baseline the export as the
+  message says. A rename between collections or tables the export does not capture is read as
+  before.
+  **Behaviour change:** a MongoDB `$out` or `mapReduce` that replaces a captured collection now
+  stops the stream the same way; re-baseline after such a migration. Under `columns_from: grants`
+  MongoDB's server-side filter now also passes a rename whose target is a captured collection.
+- **MySQL: `cdc.on_table_rename: fail` stops at a rename that replaces a captured table.** A
+  `RENAME TABLE` or `ALTER TABLE ... RENAME` that moves a captured table away or another table
+  onto its name has no row events; without `columns_from: grants` it is read on, as before
+  (`cdc.on_table_rename: continue`, the default). With `fail` the run stops with
+  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), naming the table, and the checkpoint stays before the
+  statement, except at a gh-ost or pt-online-schema-change cut-over (`_t_gho` or `_t_new` renamed
+  onto `t` in the same statement that renames `t` away), which reads on: rivet trusts that such
+  a table is a complete copy of `t` the tool kept in step, and a table that is not such a copy
+  makes the destination silently diverge. A two-step gh-ost cut-over, a copy under another name
+  or in another database, and `ALTER TABLE ... RENAME` stop. The key is refused on other
+  engines (`RIVET_CONFIG_CDC_SHAPE_INVALID`), which always stop. **Remove the key before
+  rolling back:** earlier releases refuse an unknown `cdc` key at config load.
+- **MySQL under `columns_from: grants`: an `ALTER TABLE ... ADD INDEX` on a captured table
+  stopped the stream.** Every statement naming a captured table stopped it with
+  `RIVET_SOURCE_CDC_UNDECODABLE` and needed a re-baseline. **Now** ADD INDEX, INSTANT ADD
+  COLUMN and grant changes that keep the readable set no longer stop the stream: the run
+  compares each named table with a catalog record (InnoDB table id and count of instant
+  column changes, and each readable column's position, type, generation expression and
+  instant-add mark) kept in the checkpoint (`tables`), and reads on when they match. It needs
+  `PROCESS`, MySQL 8.0.29 or later and a checkpoint written by this release; rebuilds,
+  type/ordinal/expression changes, renames and drops still stop, as does the gh-ost or pt-osc
+  cut-over. An `ALTER TABLE` of a captured table that drops, changes or modifies a column, or
+  carries any specification other than `ADD`, `ALTER`, an index, key or constraint drop or
+  rename, `ALGORITHM`, `LOCK`, `FORCE` or `COMMENT`, stops at once: a column dropped and added
+  again under its name (`ALGORITHM=INSTANT`, in one statement or two) keeps the table id, its
+  position, type and grant, while every value it held becomes NULL. On a table whose readable
+  columns include one that was itself added instantly, any later instant column change stops
+  too (an over-stop). **What to do:** nothing to keep the earlier behaviour. To read on past benign DDL,
+  `GRANT PROCESS ON *.* TO` the replication account (it can then read other sessions'
+  statement text in the process list, which may hold hidden values: an opt-in trade-off). A
+  checkpoint from an earlier release gets the record on the first run that saves a position
+  past its open.

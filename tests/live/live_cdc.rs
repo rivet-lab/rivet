@@ -9290,3 +9290,212 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );
 }
+
+/// A captured table `tbl` and an uncaptured `other`, each with rows, under a slot; the rig captures `tbl`.
+fn pg_rename_cell(label: &str) -> (CdcDb, Slot, String, String, Rig) {
+    let cdc_db = CdcDb::new(label);
+    let tbl = unique_name("rivet_cdc_rn").to_lowercase();
+    let other = unique_name("rivet_cdc_rno").to_lowercase();
+    let slot = unique_name("rivet_rnto_slot").to_lowercase();
+    let guard = Slot::new(slot.clone());
+    let mut c = cdc_db.connect();
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); \
+         CREATE TABLE {other} (id BIGINT PRIMARY KEY, v INT)"
+    ))
+    .unwrap();
+    c.execute(
+        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
+        &[&slot],
+    )
+    .unwrap();
+    let rig = Rig::pg_cdc(&format!("public.{tbl}"), &slot).source_url(cdc_db.url());
+    c.batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (1,10),(2,20); INSERT INTO {other} VALUES (3,30)"
+    ))
+    .unwrap();
+    (cdc_db, guard, tbl, other, rig)
+}
+
+/// The refusal of a run whose captured table another relation replaced.
+const REPLACED: Refused<'static> = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+
+/// Panic unless the refusal `out` names the captured table `tbl`.
+fn names_the_table(out: &std::process::Output, tbl: &str) {
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(&format!("public.{tbl}")), "{said}");
+}
+
+/// A rename that puts another table under a captured table's name between runs stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_table_renamed_onto_a_captured_name_never_ends_clean_over_a_divergence() {
+    let (cdc_db, _slot, tbl, other, mut rig) = pg_rename_cell("cdc_rnto");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
+             INSERT INTO {tbl} VALUES (4,40)"
+        ))
+        .unwrap();
+    let mut said = String::new();
+    for _ in 0..2 {
+        let out = rig.run_args(&[]);
+        assert_refused(&out, REPLACED);
+        names_the_table(&out, &tbl);
+        said = String::from_utf8_lossy(&out.stderr).into_owned();
+    }
+    let advance = said
+        .split("SELECT pg_replication_slot_advance(")
+        .nth(1)
+        .and_then(|rest| rest.split_once(");"))
+        .map(|(args, _)| format!("SELECT pg_replication_slot_advance({args})"))
+        .unwrap_or_else(|| panic!("the stop names no slot advance:\n{said}"));
+    cdc_db.connect().batch_execute(&advance).unwrap();
+    follow_rebaseline_remedy(&mut rig, false);
+}
+
+/// A captured table dropped and created again under its name between runs stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_captured_table_dropped_and_created_again_stops_the_next_run() {
+    let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rcre");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "DROP TABLE {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); \
+             INSERT INTO {tbl} VALUES (5,50)"
+        ))
+        .unwrap();
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+    names_the_table(&out, &tbl);
+}
+
+/// A continuous run (`until_current: false`) leaves the same record, so a rename after it stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_rename_onto_a_captured_name_after_a_continuous_run_stops_the_next_run() {
+    let (cdc_db, _slot, tbl, other, mut rig) = pg_rename_cell("cdc_rncont");
+    rig.replace_cdc_line("until_current", "until_current: false");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}"
+        ))
+        .unwrap();
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+    names_the_table(&out, &tbl);
+}
+
+/// A rename between tables the export does not capture reads on and delivers what the source holds.
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_rename_between_uncaptured_tables_reads_on() {
+    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnun");
+    rig.run_ok();
+    cdc_db
+        .connect()
+        .batch_execute(&format!(
+            "ALTER TABLE {other} RENAME TO {other}_old; INSERT INTO {tbl} VALUES (8,80)"
+        ))
+        .unwrap();
+    rig.run_ok();
+    rig.run_ok();
+    assert_eq!(ids_read_all(&rig.out_dir()), vec![1, 2, 8]);
+}
+
+/// The previous release reads a stream this tree wrote its relations record into, and this tree adopts a stream the previous release ran (#1356 format change).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + RIVET_PREV_RELEASE_BIN"]
+fn pg_cdc_the_relations_record_rolls_back_and_forward_across_the_previous_release() {
+    let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rnup");
+    let ckpt = tempfile::tempdir().unwrap();
+    let rig = rig.checkpoint_path(ckpt.path().join("pg.ckpt"));
+    let Some(old) = rig.as_previous_release() else {
+        return;
+    };
+    old.run_ok();
+    let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
+    c(&format!("INSERT INTO {tbl} VALUES (4,40)"));
+    rig.run_ok();
+    c(&format!("INSERT INTO {tbl} VALUES (5,50)"));
+    old.run_ok();
+    c(&format!("UPDATE {tbl} SET v = 41 WHERE id = 4"));
+    rig.run_ok();
+    assert_eq!(ids_read_all(&rig.out_dir()), vec![1, 2, 4, 4, 5]);
+    let written = std::fs::read_to_string(ckpt.path().join("pg.ckpt")).unwrap();
+    assert!(written.contains("\"relations\""), "{written}");
+}
+
+/// With `cdc.checkpoint:` the relations the checkpoint records stop the next run when a run consumed past the WAL record and ended without writing another (killed), the stop leaves the slot where it was, and the printed remedy delivers (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_the_checkpoint_stops_a_rename_onto_a_captured_name_the_wal_no_longer_records() {
+    let (cdc_db, _slot, tbl, other, rig) = pg_rename_cell("cdc_rnck");
+    let ckpt = tempfile::tempdir().unwrap();
+    let mut rig = rig.checkpoint_path(ckpt.path().join("pg.ckpt"));
+    rig.run_ok();
+    let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
+    let lsn: String = cdc_db
+        .connect()
+        .query_one(
+            "SELECT (pg_replication_slot_advance(slot_name, pg_current_wal_lsn())).end_lsn::text \
+             FROM pg_replication_slots WHERE database = current_database()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let path = ckpt.path().join("pg.ckpt");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.get("relations").is_some(), "{saved}");
+    saved["lsn"] = serde_json::Value::String(lsn.clone());
+    std::fs::write(&path, saved.to_string()).unwrap();
+    c(&format!(
+        "ALTER TABLE {tbl} RENAME TO {tbl}_old; ALTER TABLE {other} RENAME TO {tbl}; \
+         INSERT INTO {tbl} VALUES (4,40)"
+    ));
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+    names_the_table(&out, &tbl);
+    let confirmed: String = cdc_db
+        .connect()
+        .query_one(
+            "SELECT confirmed_flush_lsn::text FROM pg_replication_slots \
+             WHERE database = current_database()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(confirmed, lsn, "the refused run moved the slot");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let advance = said
+        .split("SELECT pg_replication_slot_advance(")
+        .nth(1)
+        .and_then(|rest| rest.split_once(");"))
+        .map(|(args, _)| format!("SELECT pg_replication_slot_advance({args})"))
+        .unwrap_or_else(|| panic!("the stop names no slot advance:\n{said}"));
+    cdc_db.connect().batch_execute(&advance).unwrap();
+    follow_rebaseline_remedy(&mut rig, false);
+}
+
+/// A bare captured name that the search_path now sends to another schema stops the next run (#1356).
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+fn pg_cdc_a_bare_name_the_search_path_sends_to_another_schema_stops_the_next_run() {
+    let (cdc_db, _slot, tbl, _other, rig) = pg_rename_cell("cdc_rnsp");
+    let rig = rig.repoint(&tbl);
+    rig.run_ok();
+    let c = |sql: &str| cdc_db.connect().batch_execute(sql).unwrap();
+    c(&format!(
+        "CREATE SCHEMA IF NOT EXISTS rivet; CREATE TABLE rivet.{tbl} (id BIGINT PRIMARY KEY, v INT); \
+         INSERT INTO rivet.{tbl} VALUES (9,90)"
+    ));
+    let out = rig.run_args(&[]);
+    assert_refused(&out, REPLACED);
+}

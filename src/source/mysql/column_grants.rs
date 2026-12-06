@@ -79,7 +79,7 @@ pub(crate) fn readable_columns(
 }
 
 /// The database and table a configured name means.
-fn relation_of(
+pub(crate) fn relation_of(
     cfg: &str,
     own_db: &str,
     bare_db: &HashMap<String, String>,

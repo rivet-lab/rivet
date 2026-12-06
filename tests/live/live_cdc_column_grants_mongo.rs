@@ -568,3 +568,31 @@ fn a_cdc_stream_without_the_policy_delivers_every_field_as_before_mongo() {
         "every field is delivered without the policy: {got:?}"
     );
 }
+
+/// Under `columns_from: grants` a rename of an uncaptured collection onto the captured one with `dropTarget` stops the run (#1356).
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn a_rename_onto_the_captured_collection_stops_the_run_under_grants_mongo() {
+    let account = ViewAccount::new(&unique_name("cgr"), "people");
+    seed_people(&account);
+    account.create_view("people_public", vec![project(&["name"])]);
+    account.view_and_stream("people_public");
+    account.admin.upsert_set("staging", 7, "name", "eve");
+
+    let rig = cdc_rig(&account);
+    rig.run_ok();
+    account.admin.upsert_set("staging", 8, "name", "fay");
+    account
+        .admin
+        .run_command_on(
+            "admin",
+            doc! {
+                "renameCollection": format!("{}.staging", account.db),
+                "to": format!("{}.people", account.db),
+                "dropTarget": true,
+            },
+        )
+        .expect("renameCollection with dropTarget");
+    let out = rig.run_args(&[]);
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
+}

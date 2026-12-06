@@ -1,6 +1,9 @@
 //! Replays the MySQL statement-truth corpus through the QUERY-event readers of the binlog reader, with and without the grants policy.
 
-use super::cdc::{QueryRefusal, QueryText, captured_databases, query_refusal, statement_frame};
+use super::cdc::{
+    QueryRefusal, QueryText, RenameRule, captured_databases, catalog_deferral, defers_to_catalog,
+    query_refusal, statement_frame,
+};
 use super::statement::SqlMode;
 use crate::source::statement_truth::{Class, Direction, Known, Row, corpora, ledger_failures};
 
@@ -14,7 +17,15 @@ fn refusal(row: &Row, policy: bool, fold: bool, configured: &[String]) -> Option
         collation: Some(row.cs),
     };
     let databases = captured_databases(configured, &std::collections::HashMap::new(), "");
-    query_refusal(policy, fold, &text, mode, configured, &databases)
+    query_refusal(
+        policy,
+        fold,
+        RenameRule::Read,
+        &text,
+        mode,
+        configured,
+        &databases,
+    )
 }
 
 /// The class of a refusal.
@@ -22,9 +33,9 @@ fn class_of(refusal: &QueryRefusal) -> Class {
     match refusal {
         QueryRefusal::Truncate(_) => Class::Truncate,
         QueryRefusal::ColumnRename(_) => Class::RenameColumn,
-        QueryRefusal::TableRename(_) => Class::RenameTable,
+        QueryRefusal::TableRename(_) | QueryRefusal::TableReplaced(_) => Class::RenameTable,
         QueryRefusal::Drop(_) | QueryRefusal::DropDatabase(_) => Class::Drop,
-        QueryRefusal::PartitionRows(_) => Class::DataChange,
+        QueryRefusal::PartitionRows(_) | QueryRefusal::ColumnChange(_) => Class::DataChange,
         QueryRefusal::StatementWrite(_) | QueryRefusal::Mention(_) => Class::StatementWrite,
     }
 }
@@ -89,7 +100,7 @@ macro_rules! follow_up {
 
 macro_rules! benign {
     () => {
-        "accepted: the policy stops on any statement that names a captured table, a benign one continues after .claude/handoff/2026-10-30/issue-grants-benign-ddl-continues.md"
+        "accepted: the seam refuses any statement that names a captured table as a mention; the reader continues past it only when the checkpoint holds a catalog record of every table it names and the catalog shows each table and its readable columns unchanged, and stops otherwise"
     };
 }
 
@@ -451,5 +462,160 @@ fn every_server_fixture_has_no_ascii_statement_that_passes_under_the_policy() {
             "{}: ASCII statements owed a stop that pass under the policy",
             c.header.server
         );
+    }
+}
+
+#[test]
+fn only_a_mention_in_any_server_fixture_waits_for_the_catalog_and_every_other_refusal_stops() {
+    for c in corpora("mysql") {
+        for row in c.rows.iter().filter(|r| reaches_reader(r)) {
+            for policy in [false, true] {
+                let Some(r) = refusal(row, policy, c.header.fold, &c.header.captured) else {
+                    continue;
+                };
+                assert_eq!(
+                    defers_to_catalog(&r, true),
+                    matches!(r, QueryRefusal::Mention(_)),
+                    "{}: {r:?}",
+                    row.describe()
+                );
+                assert!(!defers_to_catalog(&r, false), "{}", row.describe());
+                assert!(
+                    policy || !matches!(r, QueryRefusal::Mention(_)),
+                    "{}: a mention without the policy",
+                    row.describe()
+                );
+            }
+        }
+    }
+}
+
+/// 2026-12-06: `ALTER TABLE` statements on the captured `shop.kinds` that erase or rewrite stored values with no row event (`true`: the reader under the grants policy stops at once) and ones that keep them (`false`: they wait for the catalog compare).
+const COLUMN_VALUE_LEDGER: &[(&str, bool)] = &[
+    (
+        "ALTER TABLE kinds DROP COLUMN name, ADD COLUMN name VARCHAR(20) AFTER id, ALGORITHM=INSTANT",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds DROP COLUMN name, ALGORITHM=INSTANT",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD COLUMN name VARCHAR(20) AFTER id, ALGORITHM=INSTANT",
+        false,
+    ),
+    ("ALTER TABLE shop.kinds DROP name", true),
+    ("ALTER TABLE kinds DROP `index`", true),
+    ("ALTER TABLE kinds MODIFY name VARCHAR(5)", true),
+    ("ALTER TABLE kinds CHANGE name name VARCHAR(5)", true),
+    ("ALTER TABLE kinds CONVERT TO CHARACTER SET latin1", true),
+    ("ALTER TABLE kinds DISCARD TABLESPACE", true),
+    ("ALTER TABLE kinds IMPORT TABLESPACE", true),
+    ("ALTER TABLE kinds ENGINE = InnoDB", true),
+    ("ALTER TABLE kinds", true),
+    (
+        "ALTER TABLE kinds ADD COLUMN x INT /*!080000 , DROP COLUMN name*/",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds /*!080000 DROP COLUMN name, */ ADD COLUMN name VARCHAR(20) AFTER id",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds COMMENT = 'x' /*!080000 , DROP COLUMN name, ADD COLUMN name INT*/",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds /*!80029 DROP COLUMN name, */ FORCE",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD COLUMN x VARCHAR(5) DEFAULT 'it''s",
+        true,
+    ),
+    ("ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (
+        "ALTER TABLE kinds DROP INDEX ix, DROP KEY k, DROP PRIMARY KEY",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds DROP FOREIGN KEY f, DROP CHECK c, DROP CONSTRAINT d",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds RENAME INDEX a TO b, RENAME KEY c TO d",
+        false,
+    ),
+    ("ALTER TABLE kinds ALTER COLUMN name SET DEFAULT 'x'", false),
+    (
+        "ALTER TABLE kinds ALTER name DROP DEFAULT, ALTER INDEX ix INVISIBLE",
+        false,
+    ),
+    ("ALTER TABLE kinds COMMENT = 'drop column name'", false),
+    (
+        "ALTER TABLE kinds ADD COLUMN nick INT, ALGORITHM=INSTANT, LOCK=DEFAULT",
+        false,
+    ),
+    ("ALTER TABLE kinds FORCE", false),
+    (
+        "ALTER TABLE kinds ADD COLUMN x INT, ALGORITHM=INSTANT -- , DROP COLUMN name",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ADD COLUMN x VARCHAR(40) DEFAULT 'a, DROP COLUMN name'",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ADD COLUMN x INT /*!90000 , DROP COLUMN name*/",
+        true,
+    ),
+    ("ALTER TABLE other DROP COLUMN kinds", false),
+];
+
+#[test]
+fn every_alter_that_may_erase_or_rewrite_a_captured_value_stops_at_once_under_the_policy() {
+    let configured = ["shop.kinds".to_string()];
+    let record = std::collections::HashMap::from([(
+        "shop.kinds".to_string(),
+        super::table_print::TablePrint {
+            table_id: 1,
+            row_versions: 0,
+            columns: Vec::new(),
+        },
+    )]);
+    for (sql, stops) in COLUMN_VALUE_LEDGER {
+        for (fold, spelled) in [
+            (false, sql.to_string()),
+            (true, sql.to_string()),
+            (true, sql.replace("kinds", "KINDS")),
+        ] {
+            let text = QueryText {
+                raw: spelled.as_bytes(),
+                db: b"shop",
+                collation: Some(45),
+            };
+            let refusal = query_refusal(
+                true,
+                fold,
+                RenameRule::Read,
+                &text,
+                SqlMode::default(),
+                &configured,
+                &["shop".to_string()],
+            )
+            .unwrap_or_else(|| panic!("{spelled}: names the captured table"));
+            let stopped = catalog_deferral(refusal, &record);
+            assert_eq!(
+                stopped.is_err(),
+                *stops,
+                "fold={fold} {spelled}: {stopped:?}"
+            );
+            if *stops {
+                assert!(
+                    matches!(stopped, Err(QueryRefusal::ColumnChange(_))),
+                    "fold={fold} {spelled}: {stopped:?}"
+                );
+            }
+        }
     }
 }

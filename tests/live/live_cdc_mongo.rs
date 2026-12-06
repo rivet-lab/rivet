@@ -1371,3 +1371,38 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| mongo_churn(&m, t, op),
     );
 }
+
+/// A rename onto a captured collection with `dropTarget` replaces its documents with no per-document deletes, so the run stops (#1356).
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_rename_onto_a_captured_collection_is_refused() {
+    use mongodb::bson::doc;
+    require_alive(LiveService::MongoRs);
+    require_alive(LiveService::DuckDb);
+    let db = unique_name("cdc_rnto");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.drop_collection("staging");
+    m.drop_collection("orders");
+    m.upsert_set("staging", 1, "v", "s");
+    m.upsert_set("staging", 3, "v", "s");
+
+    let rig = cdc(&db, "orders");
+    rig.run_ok();
+    m.upsert_set("orders", 1, "v", "delivered");
+    m.upsert_set("orders", 2, "v", "delivered");
+    rig.run_ok();
+
+    m.upsert_set("staging", 5, "v", "s");
+    m.run_command_on(
+        "admin",
+        doc! {
+            "renameCollection": format!("{db}.staging"),
+            "to": format!("{db}.orders"),
+            "dropTarget": true,
+        },
+    )
+    .expect("renameCollection with dropTarget");
+
+    let out = rig.run_args(&[]);
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5));
+}
