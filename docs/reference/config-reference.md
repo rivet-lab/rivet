@@ -122,6 +122,7 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `server_id` | `integer` |  | MySQL replica server-id for the binlog connection (default 4271; must be distinct from the source's and any other replica). |
 | `slot` | `string` |  | PostgreSQL logical replication slot name (default `rivet_slot`). |
 | `publication` | `string` |  | PostgreSQL publication for the pgoutput stream (default: the slot name); validated now, read once the stream reads pgoutput. |
+| `on_table_rename` | `continue` \| `fail` |  | MySQL only: `continue` (default) reads on past a `RENAME TABLE` or `ALTER TABLE ... RENAME` that moves a captured table away or another table onto its name; `fail` stops it with `RIVET_SOURCE_CDC_TRUNCATED`, except a gh-ost or pt-online-schema-change cut-over (`_<t>_gho` or `_<t>_new` renamed onto `t` in the statement that renames `t` away), which reads on. |
 | `capture_instance` | `string` |  | SQL Server CDC capture instance, e.g. `dbo_orders` — required for `sqlserver://` sources. |
 | `backfill` | `auto` |  | Which EXPORTS supply the baseline read (see [`CdcBackfill`]). Absent ⇒ no baseline: the stream captures changes only, and the operator owns the initial load. |
 

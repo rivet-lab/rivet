@@ -79,6 +79,7 @@ exports:
       until_current: true        # drain to now and exit — for a scheduler
       # per-engine, all optional:
       server_id: 4271            # MySQL replica id
+      on_table_rename: continue  # MySQL: `fail` stops at a rename that replaces a captured table
       slot: rivet_orders         # PostgreSQL logical slot
       capture_instance: dbo_orders  # SQL Server (required for sqlserver://)
     destination: { type: gcs, bucket: my-bucket, prefix: cdc/orders }
@@ -397,6 +398,43 @@ Notes:
   The filenames are the tell: `mysql-bin-changelog.NNNNNN` is RDS's naming, so an
   `ERROR 1236` naming one of those is this, not `PURGE BINARY LOGS`.
 
+#### MySQL — renames and online schema change tools
+
+The binlog carries no row events for a `RENAME TABLE` or an `ALTER TABLE ... RENAME`.
+By default (`cdc.on_table_rename: continue`) rivet reads on past one, as every
+earlier release did: the rows logged after it under a captured name are delivered
+as that table's. That is what an online schema change tool needs: gh-ost and
+pt-online-schema-change copy the table into `_<t>_gho` or `_<t>_new`, keep the copy
+in step, and swap it in with one `RENAME TABLE t TO _t_del, _t_gho TO t` (gh-ost) or
+`RENAME TABLE t TO _t_old, _t_new TO t` (pt-osc), and the stream reads on with no
+re-read.
+
+`cdc.on_table_rename: fail` (MySQL only; every other engine always stops) stops the
+stream with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), naming the table, at a rename that
+moves a captured table away or moves another table onto its name, so a table
+replaced under the name is never read as the old one. The checkpoint stays before
+the statement; the remedy is the re-baseline the message ends with. One rename
+reads on: a cut-over, where `_<t>_gho` or `_<t>_new`, in the same database as `t`,
+is renamed onto `t` in the same statement that renames `t` away, earlier in the
+list. What is trusted: rivet trusts that a table named `_<t>_gho` or `_<t>_new`,
+renamed onto `t` in the same statement that renames `t` away, is a complete copy of
+`t` that a migration tool kept in step. It reads on with no re-read. Rows written
+to the copy before the cut-over are not delivered (they are copies). If that table
+is not such a copy, the destination silently diverges.
+
+Under `fail` these stop, as any other rename of a captured table does: gh-ost's
+`--cut-over=two-step` (two statements), a copy named by gh-ost's
+`--force-table-names` or pt-osc's `--new-table-name`, pt-osc's extra leading
+underscores when `_t_new` already exists (`__t_new`), a copy in another database,
+a name longer than 59 characters (its copy name would pass MySQL's 64), and
+`ALTER TABLE ... RENAME`. A server with `lower_case_table_names` other than 0
+compares the names in its own case fold. Under `columns_from: grants` every rename
+of a captured table stops with `RIVET_SOURCE_CDC_UNDECODABLE` (below), the cut-over
+included, and the key has no effect.
+
+Remove the key before rolling back to a release before it: those releases refuse
+an unknown `cdc` key at config load.
+
 #### MySQL — column grants (`source.columns_from: grants`)
 
 The binlog carries every column of a row. Under `source.columns_from: grants` rivet
@@ -439,7 +477,7 @@ source:
 | Partial row image | A change written with `binlog_row_image` = `MINIMAL` or `NOBLOB` (a session override counts) is refused with `RIVET_SOURCE_CDC_PREREQUISITE` before it is projected: its values cannot be placed under the table's column names. Setting `binlog_row_image = FULL` fixes only the changes written after it: the refused change stays in the binlog and a re-run is refused again. Set FULL for every writer, then re-baseline the stream (the refusal prints the steps; the same ones as for a lost log position) |
 | Update of hidden columns only | Not delivered; the checkpoint advances over it exactly as it does without the policy (so does an update of a table the export does not capture) |
 | A column of a captured table is renamed (`RENAME COLUMN`, `CHANGE`) while the stream has a backlog | MySQL does not move column privileges with a rename, so the old name's changes cannot be placed under the new name. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5), naming the table; the statement names the table, so the name rule above stops it too. The checkpoint stays before it and the remedy is the re-baseline the message ends with. Without the policy a rename is delivered as before |
-| A captured table is renamed (`RENAME TABLE t TO t_old, t_new TO t`, `ALTER TABLE t RENAME [TO] t2`) while the stream has a backlog | MySQL does not move privileges with a rename: they stay with the name, so the table now under a name is not the one its readable columns were granted on. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) when either the old or the new name is a captured table, naming the table; the checkpoint stays before the statement, and the remedy is the re-baseline the message ends with, after a `GRANT SELECT` on the columns of the table that holds the name now. A rename between tables the run does not capture, whose statement does not contain a captured name, is read as before. Without the policy a rename whose old or new name is a captured table stops the stream with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), naming the table: the binlog carries no row events for it, so the rows the old table held would stay live in the destination and the rows of the table now under the name would never arrive |
+| A captured table is renamed (`RENAME TABLE t TO t_old, t_new TO t`, `ALTER TABLE t RENAME [TO] t2`) while the stream has a backlog | MySQL does not move privileges with a rename: they stay with the name, so the table now under a name is not the one its readable columns were granted on. Refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) when either the old or the new name is a captured table, naming the table; the checkpoint stays before the statement, and the remedy is the re-baseline the message ends with, after a `GRANT SELECT` on the columns of the table that holds the name now. A rename between tables the run does not capture, whose statement does not contain a captured name, is read as before. The refusal holds whatever `cdc.on_table_rename` says, a gh-ost or pt-osc cut-over included. Without the policy a rename is delivered as before, unless `cdc.on_table_rename: fail` (see [Renames and online schema change tools](#mysql--renames-and-online-schema-change-tools)) |
 | Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) is judged by the server once, before the anchor: a key the account may `SELECT` is accepted even when the listing hides it (a generated invisible primary key). Otherwise refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` before anything is read or written |
 | `cursor_column`, `chunk_column`, `chunk_by_key`, `time_column` or `partition_by` naming a hidden column | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE`, naming the column and the setting, before the read |
 | Sealed plan applied after a `REVOKE` | Refused with `RIVET_SOURCE_COLUMNS_UNREADABLE` naming the column; run `rivet plan` again |
