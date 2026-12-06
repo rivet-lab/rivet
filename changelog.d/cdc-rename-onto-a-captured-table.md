@@ -55,5 +55,5 @@
   too (an over-stop). **What to do:** nothing to keep the earlier behaviour. To read on past benign DDL,
   `GRANT PROCESS ON *.* TO` the replication account (it can then read other sessions'
   statement text in the process list, which may hold hidden values: an opt-in trade-off). A
-  checkpoint from an earlier release gets the record on the first run that saves a position
-  past its open.
+  checkpoint from an earlier release gets the record on the first run that reads the binlog
+  through its open and saves a position.

@@ -3713,11 +3713,15 @@ fn a_checkpoint_without_the_record_stops_at_a_benign_ddl_then_records_it_mysql()
     );
     strip_the_record(&rig);
     c.query_drop(UPDATED_BEFORE.replace("{t}", &table)).unwrap();
+    let side = unique_name("cg_norec_side");
+    let _side = MysqlCdcTable(side.clone());
+    c.query_drop(format!("CREATE TABLE rivet.{side} (id INT PRIMARY KEY)"))
+        .unwrap();
     rig.run_ok();
     assert_eq!(
         recorded_tables(&rig),
         record,
-        "a position saved past the open carries the record read at the open"
+        "a run that read the log through its open saves the record with its last commit, though another table's DDL comes after that commit"
     );
     c.query_drop(index(2)).unwrap();
     c.query_drop(UPDATED_AFTER.replace("{t}", &table)).unwrap();

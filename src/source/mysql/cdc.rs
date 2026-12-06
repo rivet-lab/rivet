@@ -76,10 +76,14 @@ pub(crate) struct MysqlChangeStream {
     renames: RenameRule,
     /// `columns_from: grants`: the catalog record a statement naming a captured table is compared with, never replaced inside a run.
     record: HashMap<String, super::table_print::TablePrint>,
-    /// The tables read at open that the checkpoint holds no record of, saved once a position reaches `fresh_from`.
+    /// The tables read at open that the checkpoint holds no record of, saved once the stream reads through `fresh_from` or a position reaches it.
     fresh: HashMap<String, super::table_print::TablePrint>,
     /// The binlog coordinate read right after `fresh`.
     fresh_from: Option<(String, u64)>,
+    /// Whether the last event read ends at or past `fresh_from`.
+    last_past_fresh_from: bool,
+    /// Whether every event before `fresh_from` was read with no statement left waiting for a re-read.
+    read_through_fresh_from: bool,
     /// The captured tables named by statements deferred to the catalog compare at the next grants re-read.
     mention_pending: std::collections::BTreeSet<String>,
 }
@@ -815,6 +819,8 @@ impl MysqlChangeStream {
             record: HashMap::new(),
             fresh: HashMap::new(),
             fresh_from: None,
+            last_past_fresh_from: false,
+            read_through_fresh_from: false,
             mention_pending: std::collections::BTreeSet::new(),
         })
     }
@@ -1150,8 +1156,27 @@ impl MysqlChangeStream {
         }
     }
 
+    /// Note whether the event just read, in the current file, ends at or past `fresh_from`.
+    fn note_event_end(&mut self, log_pos: u64) {
+        self.last_past_fresh_from = self
+            .fresh_from
+            .as_ref()
+            .is_some_and(|from| super::table_print::at_or_past(&self.file, log_pos, from));
+    }
+
+    /// Note the stream as read through `fresh_from` once the last event it processed ends there and no re-read waits.
+    fn note_read_through(&mut self) {
+        self.read_through_fresh_from = super::table_print::read_through(
+            self.read_through_fresh_from,
+            self.last_past_fresh_from,
+            self.grants_pending.is_none(),
+            self.mention_pending.is_empty(),
+        );
+    }
+
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
+        self.note_read_through();
         if self.past_bound {
             return Ok(false);
         }
@@ -1159,10 +1184,12 @@ impl MysqlChangeStream {
             Some(ev) => ev.map_err(|e| binlog_read_error(e, &self.file))?,
             None => {
                 self.refuse_changed_grants()?;
+                self.note_read_through();
                 return Ok(false);
             }
         };
         let log_pos = ev.header().log_pos() as u64;
+        self.note_event_end(log_pos);
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
         let data = ev.read_data()?;
         if grants_re_read_due(
@@ -3035,6 +3062,7 @@ impl ChangeStream for MysqlChangeStream {
             &self.record,
             &self.fresh,
             self.fresh_from.as_ref(),
+            self.read_through_fresh_from,
             position.json(),
         );
         super::table_print::stamp(position, &record)

@@ -243,16 +243,27 @@ pub(crate) fn at_or_past(file: &str, pos: u64, from: &(String, u64)) -> bool {
     }
 }
 
-/// The record a position is saved with: the stream's, plus the tables read at open once the position is at or past the coordinate read after them.
+/// Whether the stream has read every event before the coordinate read after the record: it had, or its last event ended there with no re-read waiting.
+pub(crate) fn read_through(
+    already: bool,
+    last_ended_past: bool,
+    no_grants_pending: bool,
+    no_mention_pending: bool,
+) -> bool {
+    already || (last_ended_past && no_grants_pending && no_mention_pending)
+}
+
+/// The record a position is saved with: the stream's, plus the tables read at open once the stream has read through the coordinate read after them or the position is at or past it.
 pub(crate) fn saved_with(
     record: &HashMap<String, TablePrint>,
     fresh: &HashMap<String, TablePrint>,
     from: Option<&(String, u64)>,
+    read: bool,
     position: &Json,
 ) -> HashMap<String, TablePrint> {
     let file = position.get("file").and_then(Json::as_str).unwrap_or("");
     let pos = position.get("pos").and_then(Json::as_u64).unwrap_or(0);
-    let reached = from.is_some_and(|from| at_or_past(file, pos, from));
+    let reached = read || from.is_some_and(|from| at_or_past(file, pos, from));
     let mut out = record.clone();
     for (table, print) in fresh.iter().filter(|_| reached) {
         out.entry(table.clone()).or_insert_with(|| print.clone());
@@ -586,24 +597,35 @@ mod tests {
         let fresh = HashMap::from([("b".to_string(), kinds())]);
         let from = ("binlog.000042".to_string(), 1000u64);
         let at = |pos: u64| serde_json::json!({"file": "binlog.000042", "pos": pos});
-        let saved = |pos, from| {
-            let mut keys: Vec<String> = saved_with(&record, &fresh, from, &at(pos))
+        let saved = |pos, from, read| {
+            let mut keys: Vec<String> = saved_with(&record, &fresh, from, read, &at(pos))
                 .into_keys()
                 .collect();
             keys.sort();
             keys
         };
-        assert_eq!(saved(999, Some(&from)), ["a"]);
-        assert_eq!(saved(1000, Some(&from)), ["a", "b"]);
-        assert_eq!(saved(5000, None), ["a"]);
+        assert_eq!(saved(999, Some(&from), false), ["a"]);
+        assert_eq!(saved(999, Some(&from), true), ["a", "b"]);
+        assert_eq!(saved(1000, Some(&from), false), ["a", "b"]);
+        assert_eq!(saved(5000, None, false), ["a"]);
         let mut fresh_a = kinds();
         fresh_a.table_id = 1;
         let kept = saved_with(
             &record,
             &HashMap::from([("a".to_string(), fresh_a)]),
             Some(&from),
+            true,
             &at(5000),
         );
         assert_eq!(kept, record, "the checkpoint's record is never replaced");
+    }
+
+    #[test]
+    fn a_stream_reads_through_once_its_last_event_ends_past_with_nothing_waiting() {
+        assert!(read_through(true, false, false, false));
+        assert!(read_through(false, true, true, true));
+        assert!(!read_through(false, false, true, true));
+        assert!(!read_through(false, true, false, true));
+        assert!(!read_through(false, true, true, false));
     }
 }
