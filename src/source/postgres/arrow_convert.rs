@@ -370,6 +370,14 @@ pub(super) fn pg_server_text(t: &Type) -> bool {
     unmapped(&pg_type_to_rivet(t))
 }
 
+/// Whether wire type `t` is delivered as text: a text, enum or JSON column, or a type with no Rivet mapping of its own.
+pub(super) fn pg_text_delivered(t: &Type) -> bool {
+    matches!(
+        pg_type_to_rivet(t),
+        RivetType::String | RivetType::Text | RivetType::Enum | RivetType::Json
+    ) || pg_server_text(t)
+}
+
 /// Whether a `columns:` override declares `name` text over a date, time, timestamp or array wire type, which the server renders.
 fn pg_text_declared(t: &Type, name: &str, column_overrides: &ColumnOverrides) -> bool {
     let declared = matches!(
@@ -408,10 +416,10 @@ fn pg_text_render(t: &Type, expr: &str) -> String {
     if *t == Type::INET && seeded!("pg-inet-host-text-gains-a-mask", false, true) {
         return format!(
             "CASE WHEN masklen({expr}) = CASE family({expr}) WHEN 4 THEN 32 ELSE 128 END \
-             THEN host({expr}) ELSE {expr}::text END"
+             THEN host({expr}) ELSE {expr}::pg_catalog.text END"
         );
     }
-    format!("{expr}::text")
+    format!("{expr}::pg_catalog.text")
 }
 
 /// `sql` read through a projection that renders every server-text column (name, wire type, whether it is one) as text, or `None` when no column is one.
@@ -1568,7 +1576,8 @@ mod cell_refusal_tests {
 mod server_text_projection_tests {
     use super::{
         ColumnOverrides, HashMap, RivetType, TypeMapping, pg_delivery, pg_server_text,
-        pg_server_text_query, pg_text_columns, pg_text_projected, pg_text_render,
+        pg_server_text_query, pg_text_columns, pg_text_delivered, pg_text_projected,
+        pg_text_render,
     };
     use postgres::types::Type;
 
@@ -1592,6 +1601,50 @@ mod server_text_projection_tests {
         }
     }
 
+    /// A text, enum, JSON, numeric or unmapped type is delivered as text; a number, bool, date, time, uuid or bytea is not.
+    #[test]
+    fn a_text_enum_json_or_unmapped_type_is_delivered_as_text() {
+        use postgres::types::Kind;
+        let mood = Type::new(
+            "mood".into(),
+            90_200,
+            Kind::Enum(vec!["a".into()]),
+            "public".into(),
+        );
+        let comp = Type::new(
+            "comp".into(),
+            90_201,
+            Kind::Composite(vec![]),
+            "public".into(),
+        );
+        for t in [
+            Type::TEXT,
+            Type::VARCHAR,
+            Type::BPCHAR,
+            Type::NAME,
+            Type::JSONB,
+            Type::INET,
+            Type::NUMERIC,
+            mood,
+            comp,
+        ] {
+            assert!(pg_text_delivered(&t), "{t} is delivered as text");
+        }
+        for t in [
+            Type::INT4,
+            Type::INT8,
+            Type::BOOL,
+            Type::FLOAT8,
+            Type::DATE,
+            Type::TIMESTAMP,
+            Type::TIME,
+            Type::UUID,
+            Type::BYTEA,
+        ] {
+            assert!(!pg_text_delivered(&t), "{t} is not delivered as text");
+        }
+    }
+
     /// An extension type with no rivet mapping (PostGIS `geometry`, `geography`, `hstore`) is server text, read as `::text`, never refused.
     #[test]
     fn an_extension_type_is_server_text_not_a_refusal() {
@@ -1602,7 +1655,7 @@ mod server_text_projection_tests {
             assert_eq!(
                 pg_server_text_query("SELECT 1", &[("g", &t, true)]).as_deref(),
                 Some(
-                    "SELECT _rivet_text._c0::text AS \"g\" FROM (SELECT 1\n) AS _rivet_text (_c0)"
+                    "SELECT _rivet_text._c0::pg_catalog.text AS \"g\" FROM (SELECT 1\n) AS _rivet_text (_c0)"
                 ),
                 "{name}"
             );
@@ -1703,10 +1756,10 @@ mod server_text_projection_tests {
     fn a_cell_is_rendered_as_its_text_and_an_inet_without_a_host_mask() {
         assert_eq!(
             pg_text_render(&Type::INET, "c"),
-            "CASE WHEN masklen(c) = CASE family(c) WHEN 4 THEN 32 ELSE 128 END THEN host(c) ELSE c::text END"
+            "CASE WHEN masklen(c) = CASE family(c) WHEN 4 THEN 32 ELSE 128 END THEN host(c) ELSE c::pg_catalog.text END"
         );
-        assert_eq!(pg_text_render(&Type::MONEY, "c"), "c::text");
-        assert_eq!(pg_text_render(&Type::CIDR, "c"), "c::text");
+        assert_eq!(pg_text_render(&Type::MONEY, "c"), "c::pg_catalog.text");
+        assert_eq!(pg_text_render(&Type::CIDR, "c"), "c::pg_catalog.text");
     }
 
     /// Each declared column keeps its name and wire type, flagged as text exactly where `pg_text_projected` says so.
@@ -1748,7 +1801,7 @@ mod server_text_projection_tests {
                 &[("id", &Type::INT4, false), ("m\"x", &Type::MONEY, true)]
             ),
             Some(
-                "SELECT _rivet_text._c0 AS \"id\", _rivet_text._c1::text AS \"m\"\"x\" \
+                "SELECT _rivet_text._c0 AS \"id\", _rivet_text._c1::pg_catalog.text AS \"m\"\"x\" \
                  FROM (SELECT * FROM t\n) AS _rivet_text (_c0, _c1)"
                     .to_string()
             )
