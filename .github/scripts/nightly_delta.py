@@ -33,7 +33,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 MATRIX_RED = re.compile(r"^(?P<matrix>[a-z][a-z0-9_]*) (?P<cell>\S+) RED (?P<why>.*)$")
 NEXTEST = re.compile(r"^\s*(?P<what>FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|SIGTERM|LEAK-FAIL)\s+\[\s*[\d.]+s\]\s+(?:\(\s*\d+/\s*\d+\)\s+)?(?:\S+\s+)?(?P<test>\S+)\s*$")
 LIBTEST = re.compile(r"^test (?P<test>\S+) \.\.\. FAILED$")
-GATE_FAIL = re.compile(r"^  (?P<engine>\S+)\s+\S+\s+(?P<scenario>\S+)\s+\S+\s+FAIL\b")
+GATE_FAIL = re.compile(r"^  (?P<engine>\S+)\s+\S+\s+(?P<scenario>\S+)\s+(?P<cell>\S+)\s+FAIL\b")
 CRASH = (
     ("python traceback", re.compile(r"^Traceback \(most recent call last\)")),
     ("compile error", re.compile(r"^error(\[E\d+\]: |: (could not compile|aborting due to|failed to run custom build command|linking with))")),
@@ -55,10 +55,17 @@ def first_word(text: str) -> str:
     return words[0].rstrip(":,;") if words else "-"
 
 
+def gate_row_class(m: re.Match) -> str:
+    """The class of a FAIL row of the gate's table: its engine, its scenario and the cell the row names, when it names one."""
+    cell = "" if m["cell"] == "-" else f"/{m['cell']}"
+    return known_red.nightly_key("gate", f"{m['engine']}/{m['scenario']}{cell}", "FAIL")
+
+
 def red_keys(text: str) -> tuple[set[str], set[str]]:
-    """The red classes a part printed, and the crash markers that no class explains."""
+    """The red classes a part printed, and the crash markers that no class explains; a perf row is explained by its `✗ perf[...]` line, else it is a class of its own."""
     keys: set[str] = set()
     crashes: set[str] = set()
+    perf_rows: set[str] = set()
     for line in ANSI.sub("", text).splitlines():
         if m := MATRIX_RED.match(line.strip()):
             keys.add(known_red.nightly_key(m["matrix"], m["cell"].split("/")[0], first_word(m["why"])))
@@ -68,11 +75,14 @@ def red_keys(text: str) -> tuple[set[str], set[str]]:
             keys.add(known_red.nightly_key("test", m["test"], "FAIL"))
         elif cell := known_red.cell_of(line):
             keys.add(cell)
+        elif key := known_red.perf_red(line):
+            keys.add(key)
         elif m := GATE_FAIL.match(line):
-            keys.add(known_red.nightly_key("gate", f"{m['engine']}/{m['scenario']}", "FAIL"))
+            (perf_rows if m["scenario"] == known_red.PERF_SCENARIO else keys).add(gate_row_class(m))
         for label, rx in CRASH:
             if rx.search(line):
                 crashes.add(known_red.nightly_key("crash", label, "-"))
+    keys |= {row for row in perf_rows if not any(k.startswith(row.removesuffix(" FAIL") + " PERF") for k in keys)}
     return keys, crashes
 
 
@@ -193,6 +203,29 @@ def self_test() -> int:
     assert g(2, "  oracle     -      no_silent_null   -        FAIL oracle/NUMBER->float4\n")["new"] == ["nightly[gate|oracle/no_silent_null] FAIL"]
     assert g(2, "  oracle     -      no_silent_null   -        PASS ok\n⊘ KNOWN RED (until 2026-11-22: x)\n")["new"] == ["exit 2: no red class explains it"], \
         "KNOWN rows of the gate's own table are not red classes"
+    perf_day = dt.date(2026, 12, 6)
+    real = known_red.nightly_classes()
+    perf = lambda text, when=perf_day: grade_part(1, text, real, when)  # noqa: E731
+    ora_line = "  ✗ perf[oracle/cdc]: oracle_logical_reads 9100 > 6600×1.25+200\n"
+    ora_row = "  oracle     -      perf_regression  cdc      FAIL oracle_logical_reads 9100 > 6600×1.25+200 (see log)\n"
+    ms_line = "  ✗ perf[mssql/incremental]: mssql_logical_reads 140 < 1400/4: either the counter lost the run's cursors or the run improved more than 4x; run again, and when the reading holds raise RIVET_LOSS_RATIO above 4\n"
+    ms_row = "  mssql      -      perf_regression  incremental FAIL mssql_logical_reads 140 < 1400/4 (see log)\n"
+    assert perf(ora_line + ora_row + ms_line + ms_row)["verdict"] == KNOWN, "both accepted perf lines, whatever their numbers, are not a red night"
+    assert red_keys(ora_row)[0] == {"nightly[gate|oracle/perf_regression/cdc] FAIL"}, "a perf row with no line beside it is a class of its own, carrying its cell"
+    assert perf(ora_row)["verdict"] == NEW, "a perf row no accepted line explains is NEW"
+    for line, why in (
+        ("  ✗ perf[oracle/batch]: oracle_logical_reads 9100 > 6600×1.25+200\n", "another cell of the engine with the same counter"),
+        ("  ✗ perf[oracle/cdc]: oracle_rows_processed 9100 > 6600×1.25+200\n", "the same cell with another counter"),
+        ("  ✗ perf[oracle/cdc]: oracle_logical_reads 100 < 6600/4: either the counter lost the run's cursors\n", "the opposite direction"),
+        ("  ✗ perf[oracle/cdc]: wall 9.00s > 1.00s×1.5\n", "a non-counter finding on the cell"),
+        ("  ✗ perf[mssql/cdc]: mssql_logical_reads 140 < 1400/4: x\n", "another cell of the engine with the same counter"),
+        ("  ✗ perf[mssql/incremental]: mssql_logical_reads 9000 > 1400×1.25+200\n", "the opposite direction"),
+    ):
+        assert perf(line)["verdict"] == NEW, f"a perf line stays NEW: {why}"
+        assert perf(ora_line + line)["verdict"] == NEW, f"a perf line stays NEW beside an accepted one: {why}"
+    assert perf(ora_line, dt.date(2026, 12, 16))["verdict"] == NEW, "an expired perf entry blocks again"
+    assert g(2, "  oracle     -      no_silent_null   -        FAIL x\n  oracle     -      no_silent_null   x        FAIL x\n")["new"] == [
+        "nightly[gate|oracle/no_silent_null/x] FAIL", "nightly[gate|oracle/no_silent_null] FAIL"], "a gate row of another scenario carries its cell when it names one"
     live = lambda cell: f"  live       batch  -                -        FAIL live modules FAILED · {cell} — [2026-11-16T00:13:32Z WARN rivet::config::source] inline url: plaintext password (see log)\n"  # noqa: E731
     assert red_keys(live("m::a") + live("m::b"))[0] == {"m::a", "m::b"}, "two live cells are two red classes, whatever warning heads their first line"
     assert red_keys("  ✗ audit suspects FAILED · m::a — boom (see log)\n" + live("m::a"))[0] == {"m::a"}, "one cell on its two lines is one class"
