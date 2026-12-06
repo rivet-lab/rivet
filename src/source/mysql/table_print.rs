@@ -19,12 +19,14 @@ pub(crate) struct Column {
     pub(crate) ordinal: u64,
     pub(crate) column_type: String,
     pub(crate) expression: String,
+    pub(crate) instant: bool,
 }
 
-/// A captured table's InnoDB table id and its readable columns.
+/// A captured table's InnoDB table id, its count of instant column changes and its readable columns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TablePrint {
     pub(crate) table_id: u64,
+    pub(crate) row_versions: u64,
     pub(crate) columns: Vec<Column>,
 }
 
@@ -33,6 +35,7 @@ impl TablePrint {
     pub(crate) fn within(&self, readable: &[String]) -> TablePrint {
         TablePrint {
             table_id: self.table_id,
+            row_versions: self.row_versions,
             columns: self
                 .columns
                 .iter()
@@ -73,6 +76,21 @@ pub(crate) fn moved(before: &TablePrint, now: &TablePrint) -> Option<String> {
                 was.name, was.expression, is.expression
             ));
         }
+        if is.instant != was.instant {
+            return Some(format!(
+                "column `{}` was dropped and added again in place (InnoDB's mark of a column added \
+                 instantly changed on it)",
+                was.name
+            ));
+        }
+    }
+    if let Some(was) = instant_column_under_new_versions(before, now) {
+        return Some(format!(
+            "the table took an instant column change (INNODB_TABLES.TOTAL_ROW_VERSIONS was {} \
+             and is {} now) and column `{}` was itself added instantly, so a drop and re-add of \
+             it cannot be told from the catalog",
+            before.row_versions, now.row_versions, was.name
+        ));
     }
     now.columns
         .iter()
@@ -83,6 +101,17 @@ pub(crate) fn moved(before: &TablePrint, now: &TablePrint) -> Option<String> {
                 c.name
             )
         })
+}
+
+/// The recorded column added instantly, when the table took an instant column change since the record: such a column dropped and re-added in place looks unchanged.
+pub(crate) fn instant_column_under_new_versions<'a>(
+    before: &'a TablePrint,
+    now: &TablePrint,
+) -> Option<&'a Column> {
+    if before.row_versions == now.row_versions {
+        return None;
+    }
+    before.columns.iter().find(|c| c.instant)
 }
 
 /// The table id of the one `INNODB_TABLES` row named `db/table`; a partitioned table has only rows of its partitions.
@@ -99,7 +128,7 @@ pub(crate) fn identity(rows: &[(String, u64)], db: &str, table: &str, fold: bool
     Some(*one)
 }
 
-/// The print of `db.table` over `readable`, `None` when its table id cannot be read (no PROCESS, or a partitioned table).
+/// The print of `db.table` over `readable`, `None` when its table id cannot be read (no PROCESS, a partitioned table, or a server before 8.0.29).
 pub(crate) fn read(
     conn: &mut mysql::Conn,
     db: &str,
@@ -107,13 +136,25 @@ pub(crate) fn read(
     fold: bool,
     readable: &[String],
 ) -> Result<Option<TablePrint>> {
-    let rows: Vec<(String, u64)> = conn
+    let rows: Vec<(String, u64, u64)> = conn
         .exec(
-            "SELECT NAME, TABLE_ID FROM information_schema.INNODB_TABLES WHERE NAME = ?",
+            "SELECT NAME, TABLE_ID, TOTAL_ROW_VERSIONS FROM information_schema.INNODB_TABLES \
+             WHERE NAME = ?",
             (format!("{db}/{table}"),),
         )
         .unwrap_or_default();
-    let Some(table_id) = identity(&rows, db, table, fold) else {
+    let ids: Vec<(String, u64)> = rows.iter().map(|(n, id, _)| (n.clone(), *id)).collect();
+    let Some(table_id) = identity(&ids, db, table, fold) else {
+        return Ok(None);
+    };
+    let row_versions = rows
+        .iter()
+        .find(|(_, id, _)| *id == table_id)
+        .map_or(0, |(_, _, v)| *v);
+    let Ok(marks) = conn.exec::<(String, u64), _, _>(
+        "SELECT NAME, HAS_DEFAULT FROM information_schema.INNODB_COLUMNS WHERE TABLE_ID = ?",
+        (table_id,),
+    ) else {
         return Ok(None);
     };
     let columns = conn.exec_map(
@@ -121,14 +162,29 @@ pub(crate) fn read(
          FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
          ORDER BY ORDINAL_POSITION",
         (db, table),
-        |(name, ordinal, column_type, expression)| Column {
+        |(name, ordinal, column_type, expression): (String, u64, String, String)| Column {
+            instant: added_instantly(&marks, &name),
             name,
             ordinal,
             column_type,
             expression,
         },
     )?;
-    Ok(Some(TablePrint { table_id, columns }.within(readable)))
+    Ok(Some(
+        TablePrint {
+            table_id,
+            row_versions,
+            columns,
+        }
+        .within(readable),
+    ))
+}
+
+/// Whether `INNODB_COLUMNS` marks the column `name` as added instantly (`HAS_DEFAULT`).
+pub(crate) fn added_instantly(marks: &[(String, u64)], name: &str) -> bool {
+    marks
+        .iter()
+        .any(|(n, has_default)| n.eq_ignore_ascii_case(name) && *has_default != 0)
 }
 
 /// The first captured table a deferred statement named whose catalog no longer matches the record, and why.
@@ -226,11 +282,16 @@ mod tests {
             ordinal,
             column_type: column_type.into(),
             expression: expression.into(),
+            instant: false,
         }
     }
 
     fn print(table_id: u64, columns: Vec<Column>) -> TablePrint {
-        TablePrint { table_id, columns }
+        TablePrint {
+            table_id,
+            row_versions: 0,
+            columns,
+        }
     }
 
     fn kinds() -> TablePrint {
@@ -294,6 +355,61 @@ mod tests {
     }
 
     #[test]
+    fn a_column_dropped_and_added_again_in_place_has_moved() {
+        let mut now = kinds();
+        now.row_versions = 1;
+        now.columns[1].instant = true;
+        assert_eq!(
+            moved(&kinds(), &now).as_deref(),
+            Some(
+                "column `name` was dropped and added again in place (InnoDB's mark of a column \
+                 added instantly changed on it)"
+            )
+        );
+        now.row_versions = 2;
+        assert!(moved(&kinds(), &now).is_some(), "two statements");
+    }
+
+    #[test]
+    fn a_new_instant_change_moves_a_table_whose_record_holds_a_column_added_instantly() {
+        let mut before = kinds();
+        before.row_versions = 3;
+        before.columns[1].instant = true;
+        let mut now = before.clone();
+        assert_eq!(moved(&before, &now), None);
+        now.row_versions = 4;
+        assert_eq!(
+            moved(&before, &now).as_deref(),
+            Some(
+                "the table took an instant column change (INNODB_TABLES.TOTAL_ROW_VERSIONS was 3 \
+                 and is 4 now) and column `name` was itself added instantly, so a drop and re-add \
+                 of it cannot be told from the catalog"
+            )
+        );
+        assert_eq!(
+            instant_column_under_new_versions(&before, &now).map(|c| c.name.as_str()),
+            Some("name")
+        );
+        assert_eq!(instant_column_under_new_versions(&before, &before), None);
+    }
+
+    #[test]
+    fn an_instant_add_reads_on_when_no_recorded_column_was_added_instantly() {
+        let mut now = kinds();
+        now.row_versions = 1;
+        assert_eq!(moved(&kinds(), &now), None);
+        assert_eq!(instant_column_under_new_versions(&kinds(), &now), None);
+    }
+
+    #[test]
+    fn a_column_is_marked_added_instantly_by_its_innodb_default_in_any_case() {
+        let marks = vec![("id".to_string(), 0u64), ("Name".to_string(), 1u64)];
+        assert!(added_instantly(&marks, "name"));
+        assert!(!added_instantly(&marks, "id"));
+        assert!(!added_instantly(&marks, "nick"));
+    }
+
+    #[test]
     fn a_print_keeps_only_the_readable_columns_in_any_case() {
         let only = kinds().within(&["ID".to_string(), "twice".to_string()]);
         assert_eq!(
@@ -303,7 +419,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["id", "twice"]
         );
-        assert_eq!(only.table_id, 7);
+        assert_eq!((only.table_id, only.row_versions), (7, 0));
     }
 
     #[test]

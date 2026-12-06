@@ -41,11 +41,18 @@
   stopped the stream.** Every statement naming a captured table stopped it with
   `RIVET_SOURCE_CDC_UNDECODABLE` and needed a re-baseline. **Now** ADD INDEX, INSTANT ADD
   COLUMN and grant changes that keep the readable set no longer stop the stream: the run
-  compares each named table with a catalog record (InnoDB table id, and each readable column's
-  position, type and generation expression) kept in the checkpoint (`tables`), and reads on
-  when they match. It needs `PROCESS` and a checkpoint written by this release; rebuilds,
+  compares each named table with a catalog record (InnoDB table id and count of instant
+  column changes, and each readable column's position, type, generation expression and
+  instant-add mark) kept in the checkpoint (`tables`), and reads on when they match. It needs
+  `PROCESS`, MySQL 8.0.29 or later and a checkpoint written by this release; rebuilds,
   type/ordinal/expression changes, renames and drops still stop, as does the gh-ost or pt-osc
-  cut-over. **What to do:** nothing to keep the earlier behaviour. To read on past benign DDL,
+  cut-over. An `ALTER TABLE` of a captured table that drops, changes or modifies a column, or
+  carries any specification other than `ADD`, `ALTER`, an index, key or constraint drop or
+  rename, `ALGORITHM`, `LOCK`, `FORCE` or `COMMENT`, stops at once: a column dropped and added
+  again under its name (`ALGORITHM=INSTANT`, in one statement or two) keeps the table id, its
+  position, type and grant, while every value it held becomes NULL. On a table whose readable
+  columns include one that was itself added instantly, any later instant column change stops
+  too (an over-stop). **What to do:** nothing to keep the earlier behaviour. To read on past benign DDL,
   `GRANT PROCESS ON *.* TO` the replication account (it can then read other sessions'
   statement text in the process list, which may hold hidden values: an opt-in trade-off). A
   checkpoint from an earlier release gets the record on the first run that saves a position
