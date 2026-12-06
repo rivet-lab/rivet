@@ -19,7 +19,9 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
 use crate::source::column_grants as grants;
 use crate::source::mysql::column_grants::NAMES_MATCH;
-use crate::source::mysql::statement::{SqlMode, Tok, lexed_as_sent, tokens};
+use crate::source::mysql::statement::{
+    SqlMode, Tok, has_executable_comment, lexed_as_sent, tokens,
+};
 
 /// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
 type CachedTableMap = (
@@ -2166,7 +2168,7 @@ fn replaced_by_rename(
     })
 }
 
-/// Whether an ALTER statement, or one holding the bytes `rename` in any case, names a captured table (any table when none is configured) in bytes the lexer may misread.
+/// Whether a statement names a captured table (any table when none is configured) where the lexer may misread it: an executable comment, which 8.4 also runs with a six-digit version, or an ALTER or the bytes `rename` in any case in bytes not lexed as sent.
 fn rename_unread(
     text: &QueryText<'_>,
     sql: &str,
@@ -2175,12 +2177,13 @@ fn rename_unread(
     fold: bool,
 ) -> bool {
     let toks = significant(sql, mode);
-    !lexed_as_sent(text.raw, text.collation)
+    let misread = !lexed_as_sent(text.raw, text.collation)
         && (word_is(&toks, 0, "alter")
             || text
                 .raw
                 .windows(6)
-                .any(|w| w.eq_ignore_ascii_case(b"rename")))
+                .any(|w| w.eq_ignore_ascii_case(b"rename")));
+    (misread || has_executable_comment(sql, mode))
         && (configured.is_empty() || !statement_mentions_all(fold, text.raw, configured).is_empty())
 }
 

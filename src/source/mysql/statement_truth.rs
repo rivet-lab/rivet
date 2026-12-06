@@ -448,6 +448,40 @@ const LEDGER_WITH_POLICY: &[Known] = &[
     ),
 ];
 
+/// The class a run under `on_table_rename: fail` with no grants policy gives a statement the server owes a table rename: any refusal stops it.
+fn renamed_under_stop(row: &Row, fold: bool, configured: &[String]) -> Class {
+    if row.owed() != Class::RenameTable {
+        return row.owed();
+    }
+    let raw = row.bytes();
+    let databases = captured_databases(configured, &std::collections::HashMap::new(), "");
+    query_refusal(
+        false,
+        fold,
+        RenameRule::Stop,
+        &text_of(row, &raw),
+        SqlMode::from_bits(row.mode),
+        configured,
+        &databases,
+    )
+    .map_or(Class::None, |_| Class::RenameTable)
+}
+
+const LEDGER_RENAMES_STOP: &[Known] = &[
+    missed(None, "coll.alter_rename_native", 73, unreachable_name!()),
+    missed(None, "coll.rename_native", 73, unreachable_name!()),
+];
+
+#[test]
+fn every_table_rename_in_any_server_fixture_stops_under_the_stop_rule() {
+    let failures = ledger_failures(
+        &corpora("mysql"),
+        |c, row| renamed_under_stop(row, c.header.fold, &c.header.captured),
+        LEDGER_RENAMES_STOP,
+    );
+    assert_eq!(failures, Vec::<String>::new(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn every_server_fixture_agrees_with_the_reader_without_the_policy() {
     let failures = ledger_failures(
@@ -1102,6 +1136,58 @@ fn a_rename_with_a_byte_above_0x7f_stops_under_the_stop_rule_unless_utf8mb3_utf8
             stops,
             "{collation:?} {}: {refusal:?}",
             String::from_utf8_lossy(raw)
+        );
+    }
+}
+
+/// 2026-12-06: statements under `on_table_rename: fail` with no grants policy, sent under utf8mb4, and whether the reader stops (`true`); 8.4.13 runs `/*!080000 ... */` with a six-digit version and logs it verbatim while the lexer reads five digits, so any executable comment outside quotes and comments that names the captured table stops, and one naming only other tables reads on (measured on 8.4.13; 8.0.46 refuses the six-digit form).
+const RENAME_VERSION_COMMENT_LEDGER: &[(&str, bool)] = &[
+    ("ALTER TABLE /*!080000 kinds */ RENAME TO kinds_old", true),
+    (
+        "/*!080000 RENAME TABLE kinds TO kinds_old, other TO kinds */",
+        true,
+    ),
+    ("/*!80000 RENAME TABLE kinds TO x */", true),
+    ("ALTER TABLE kinds /*!80000 RENAME TO x */", true),
+    ("ALTER TABLE kinds /*!080000 RENAME TO kinds_b */", true),
+    ("ALTER TABLE other /*!080000 RENAME TO kinds */", true),
+    ("RENAME TABLE other TO /*!080000 kinds */", true),
+    ("/*!080000 ALTER TABLE kinds RENAME TO x */", true),
+    ("/*!40000 ALTER TABLE kinds DISABLE KEYS */", true),
+    ("ALTER TABLE /*!080000 other */ RENAME TO other_old", false),
+    (
+        "/*!080000 RENAME TABLE other TO other_old, swap TO other */",
+        false,
+    ),
+    ("/*!80000 RENAME TABLE other TO x */", false),
+    ("ALTER TABLE other /*!80000 RENAME TO x */", false),
+    ("ALTER TABLE kinds RENAME INDEX i TO j", false),
+    ("ALTER TABLE kinds COMMENT '/*!080000 x */'", false),
+    ("ALTER TABLE kinds ADD INDEX i (v) /* /*!080000 */", false),
+];
+
+#[test]
+fn a_statement_with_an_executable_comment_naming_a_captured_table_stops_under_the_stop_rule() {
+    let configured = ["shop.kinds".to_string()];
+    for &(sql, stops) in RENAME_VERSION_COMMENT_LEDGER {
+        let text = QueryText {
+            raw: sql.as_bytes(),
+            db: b"shop",
+            collation: Some(255),
+        };
+        let refusal = query_refusal(
+            false,
+            false,
+            RenameRule::Stop,
+            &text,
+            SqlMode::default(),
+            &configured,
+            &["shop".to_string()],
+        );
+        assert_eq!(
+            matches!(refusal, Some(QueryRefusal::TableReplaced(_))),
+            stops,
+            "{sql}: {refusal:?}"
         );
     }
 }
