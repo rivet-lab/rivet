@@ -74,20 +74,14 @@ impl SqlMode {
     }
 }
 
-/// Collation ids of `information_schema.COLLATIONS` on 8.0.46 and 8.4.13 whose character set never puts a byte below 0x80 inside a multibyte character: all but big5, cp932, euckr, gb18030, gbk, sjis, ucs2, utf16, utf16le and utf32.
-const ASCII_SAFE_COLLATIONS: &[(u16, u16)] = &[
-    (2, 12),
-    (14, 16),
-    (18, 18),
-    (20, 27),
-    (29, 34),
-    (36, 53),
-    (57, 59),
-    (63, 83),
-    (86, 86),
-    (89, 89),
-    (91, 94),
-    (97, 99),
+/// Collation ids of `information_schema.COLLATIONS` on 8.0.46 and 8.4.13 whose character set is utf8mb3, utf8mb4 or ascii: the only ones where the server reads no byte above 0x7F as a blank and hides no ASCII byte inside a multibyte character.
+const UTF8_OR_ASCII_COLLATIONS: &[(u16, u16)] = &[
+    (11, 11),
+    (33, 33),
+    (45, 46),
+    (65, 65),
+    (76, 76),
+    (83, 83),
     (192, 215),
     (223, 247),
     (255, 271),
@@ -98,18 +92,18 @@ const ASCII_SAFE_COLLATIONS: &[(u16, u16)] = &[
     (303, 323),
 ];
 
-/// Whether the client character set a collation id names cannot hide an ASCII byte inside a multibyte character.
-pub(crate) fn charset_cannot_hide_ascii(collation: Option<u16>) -> bool {
+/// Whether a collation id names the utf8mb3, utf8mb4 or ascii character set.
+pub(crate) fn charset_is_utf8_or_ascii(collation: Option<u16>) -> bool {
     collation.is_some_and(|id| {
-        ASCII_SAFE_COLLATIONS
+        UTF8_OR_ASCII_COLLATIONS
             .iter()
             .any(|&(a, b)| (a..=b).contains(&id))
     })
 }
 
-/// Whether the lexer reads a statement's bytes as the server does: every byte is ASCII, or its character set cannot hide one.
+/// Whether the lexer reads a statement's bytes as the server does: every byte is ASCII, or its character set is utf8mb3, utf8mb4 or ascii.
 pub(crate) fn lexed_as_sent(raw: &[u8], collation: Option<u16>) -> bool {
-    raw.is_ascii() || charset_cannot_hide_ascii(collation)
+    raw.is_ascii() || charset_is_utf8_or_ascii(collation)
 }
 
 const VERSION_DIGITS: usize = 5;

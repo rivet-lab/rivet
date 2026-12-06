@@ -824,7 +824,17 @@ fn only_an_index_privilege_account_or_statistics_mention_waits_for_the_catalog_u
 /// The reviewer's statement of 2026-12-06: under gbk the bytes E4 B8 AD 5C are two characters, so the server closes the first comment after AD 5C and adds the cascading foreign key, while a byte reading sees `\'` and one `ADD INDEX`.
 const HIDDEN_FOREIGN_KEY: &[u8] = b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xe4\xb8\xad\\', ADD CONSTRAINT zz_fk FOREIGN KEY (id) REFERENCES other(id) ON DELETE CASCADE, ADD INDEX zz_j (name, id) COMMENT '#'";
 
-/// 2026-12-06: statements naming the captured `shop.kinds` with the client collation id of their QUERY event, and whether the reader under the grants policy stops at once (`true`) or lets them wait for the catalog compare (`false`); a character set that can hide an ASCII byte inside a multibyte character (big5 1/84, sjis 13/88, euckr 19/85, gbk 28/87, cp932 95/96, gb18030 248-250, measured with `CHAR_LENGTH(CONVERT(... USING cs))` on 8.0.46 and 8.4.13) stops any statement with a byte above 0x7F; under utf8mb4 the reviewer's bytes are one `ADD INDEX` with a long comment on both servers, which adds no foreign key.
+/// 2026-12-06: a cascading foreign key whose spaces are 0xA0, a blank to the server under latin1, latin2, cp1250 and other single-byte sets, and an error under utf8mb3 and utf8mb4.
+const LATIN_BLANK_FOREIGN_KEY: &[u8] = b"ALTER TABLE kinds ADD CONSTRAINT\xa0f FOREIGN\xa0KEY (id) REFERENCES\xa0other(id) ON DELETE CASCADE";
+
+/// 2026-12-06: the same foreign key with 0xFF, a blank to the server under cp852, cp866 and keybcs2.
+const CP852_BLANK_FOREIGN_KEY: &[u8] = b"ALTER TABLE kinds ADD CONSTRAINT\xfff FOREIGN\xffKEY (id) REFERENCES\xffother(id) ON DELETE CASCADE";
+
+/// 2026-12-06: the same foreign key written all-ASCII, which stops for its `FOREIGN` word.
+const ASCII_FOREIGN_KEY: &[u8] =
+    b"ALTER TABLE kinds ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES other(id) ON DELETE CASCADE";
+
+/// 2026-12-06: statements naming the captured `shop.kinds` with the client collation id of their QUERY event, and whether the reader under the grants policy stops at once (`true`) or lets them wait for the catalog compare (`false`); a statement with a byte above 0x7F waits only under utf8mb3, utf8mb4 or ascii, since gbk, sjis, big5, cp932, gb18030 and euckr can hide an ASCII byte inside a multibyte character and latin1, latin2, cp1250 and other single-byte sets read 0xA0 or 0xFF as a blank (measured on 8.0.46 and 8.4.13); under utf8mb4 no byte or Unicode space between keywords acts as a blank on either server, and the reviewer's bytes are one `ADD INDEX` with a long comment, which adds no foreign key.
 const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     (Some(28), HIDDEN_FOREIGN_KEY, true),
     (Some(87), HIDDEN_FOREIGN_KEY, true),
@@ -871,11 +881,37 @@ const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     (
         Some(8),
         b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xe9\\''",
-        false,
+        true,
     ),
     (
         Some(12),
         b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xa4\xa2'",
+        true,
+    ),
+    (Some(8), LATIN_BLANK_FOREIGN_KEY, true),
+    (Some(9), LATIN_BLANK_FOREIGN_KEY, true),
+    (Some(51), LATIN_BLANK_FOREIGN_KEY, true),
+    (Some(40), CP852_BLANK_FOREIGN_KEY, true),
+    (None, LATIN_BLANK_FOREIGN_KEY, true),
+    (Some(8), b"ALTER TABLE kinds ADD\xa0INDEX ix (name)", true),
+    (Some(8), ASCII_FOREIGN_KEY, true),
+    (Some(9), ASCII_FOREIGN_KEY, true),
+    (Some(40), ASCII_FOREIGN_KEY, true),
+    (Some(51), ASCII_FOREIGN_KEY, true),
+    (Some(8), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(9), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(40), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(51), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(255), LATIN_BLANK_FOREIGN_KEY, false),
+    (Some(33), LATIN_BLANK_FOREIGN_KEY, false),
+    (
+        Some(255),
+        b"ALTER TABLE kinds ADD CONSTRAINT\xc2\xa0f FOREIGN\xc2\xa0KEY (id) REFERENCES\xc2\xa0other(id) ON DELETE CASCADE",
+        true,
+    ),
+    (
+        Some(255),
+        b"ALTER TABLE kinds ADD INDEX ix (name) COMMENT '\xe3\x80\x80\xc2\xa0'",
         false,
     ),
     (
@@ -889,8 +925,7 @@ const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
 ];
 
 #[test]
-fn a_statement_in_a_character_set_that_can_hide_ascii_waits_for_the_catalog_only_when_every_byte_is_ascii()
- {
+fn a_statement_with_a_byte_above_0x7f_waits_for_the_catalog_only_under_utf8mb3_utf8mb4_or_ascii() {
     let configured = ["shop.kinds".to_string()];
     let record = std::collections::HashMap::from([(
         "shop.kinds".to_string(),
@@ -926,7 +961,7 @@ fn a_statement_in_a_character_set_that_can_hide_ascii_waits_for_the_catalog_only
     }
 }
 
-/// 2026-12-06: renames under `on_table_rename: fail` with no grants policy, with the client collation id of their QUERY event, and whether the reader stops (`true`); a rename or `ALTER` naming the captured table in a character set that can hide an ASCII byte stops when any byte is above 0x7F, since the lexer may miss the `RENAME` or misread a cut-over.
+/// 2026-12-06: renames under `on_table_rename: fail` with no grants policy, with the client collation id of their QUERY event, and whether the reader stops (`true`); an `ALTER`, or a statement holding the letters `rename`, naming the captured table with a byte above 0x7F stops unless its character set is utf8mb3, utf8mb4 or ascii, since the lexer may miss a `RENAME` hidden by a multibyte character or by a high byte the server reads as a blank.
 const RENAME_CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     (
         Some(28),
@@ -954,11 +989,36 @@ const RENAME_CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
         false,
     ),
     (Some(28), b"ALTER TABLE other COMMENT '\x81\\'", false),
+    (Some(8), b"RENAME\xa0TABLE kinds TO kinds_old", true),
+    (Some(8), b"ALTER TABLE kinds RENAME\xa0TO kinds_old", true),
+    (Some(8), b"ALTER TABLE kinds_new RENAME\xa0TO kinds", true),
+    (Some(9), b"RENAME\xa0TABLE kinds TO kinds_old", true),
+    (Some(9), b"ALTER TABLE kinds_new RENAME\xa0TO kinds", true),
+    (Some(51), b"ALTER TABLE kinds RENAME\xa0TO kinds_old", true),
+    (Some(40), b"RENAME\xffTABLE kinds TO kinds_old", true),
+    (Some(40), b"ALTER TABLE kinds_new RENAME\xffTO kinds", true),
+    (None, b"RENAME\xa0TABLE kinds TO kinds_old", true),
+    (Some(8), b"ALTER TABLE kinds ADD\xa0INDEX ix (name)", true),
+    (Some(8), b"\xa0RENAME TABLE kinds TO kinds_old", true),
+    (Some(8), b"/* \xe9 */ RENAME TABLE kinds TO kinds_old", true),
+    (Some(8), b"RENAME TABLE kinds TO kinds_old", true),
+    (Some(40), b"ALTER TABLE kinds_new RENAME TO kinds", true),
+    (Some(8), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(9), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(40), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(51), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(8), b"RENAME\xa0TABLE other TO other_old", false),
+    (Some(255), b"RENAME\xa0TABLE kinds TO kinds_old", false),
+    (
+        Some(255),
+        b"ALTER TABLE kinds_new RENAME\xa0TO kinds",
+        false,
+    ),
+    (Some(255), b"RENAME\xc2\xa0TABLE kinds TO kinds_old", true),
 ];
 
 #[test]
-fn a_rename_in_a_character_set_that_can_hide_ascii_stops_under_the_stop_rule_when_any_byte_is_not_ascii()
- {
+fn a_rename_with_a_byte_above_0x7f_stops_under_the_stop_rule_unless_utf8mb3_utf8mb4_or_ascii() {
     let configured = ["shop.kinds".to_string()];
     for &(collation, raw, stops) in RENAME_CHARSET_LEDGER {
         let text = QueryText {

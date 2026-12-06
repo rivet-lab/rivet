@@ -506,6 +506,24 @@ fn a_captured_table_renamed_away_or_swapped_stops_the_stream_when_renames_stop_m
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_rename_spaced_with_a_latin1_no_break_space_stops_the_stream_when_renames_stop_mysql() {
+    let s = Seam::new("seam_nb").stopping_on_rename();
+    let steps: Vec<String> = [
+        "SET NAMES latin1",
+        "SET @s = CONCAT('ALTER TABLE kinds RENAME', 0xA0, 'TO kinds_old')",
+        "PREPARE seam_raw FROM @s",
+        "EXECUTE seam_raw",
+        "SET NAMES utf8mb4",
+        CREATE_KINDS,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    stops(&s, "kinds", "(1,10),(2,20)", &steps, TRUNCATED);
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
 fn a_rename_between_tables_the_export_does_not_capture_leaves_the_stream_running_mysql() {
     let s = Seam::new("seam_rn");
     passes(

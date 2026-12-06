@@ -71,13 +71,22 @@
   place (a multi-table `UPDATE` or `DELETE`, `WITH ... UPDATE` or `DELETE`, an `INSERT` or
   `REPLACE ... SELECT` into a view of the table, a write inside `/*!080000 ... */` on 8.4)
   changes rows without a row event and leaves the catalog unchanged, so it must not wait.
-  A statement sent in a client character set that can hide an ASCII byte inside a multibyte
-  character (gbk, sjis, cp932, big5, gb18030, euckr) with any byte above 0x7F also stops at once:
-  rivet does not decode that character set, and under `SET NAMES gbk` a second byte `\` can
-  hide an `ADD CONSTRAINT ... FOREIGN KEY ... ON DELETE CASCADE` inside what rivet reads as a
-  string. An all-ASCII statement, and one in utf8mb4, utf8mb3, latin1 or another character set
-  that keeps ASCII bytes whole, waits as above. Under `cdc.on_table_rename: fail` a `RENAME`
-  or `ALTER` naming a captured table in such a character set with a byte above 0x7F stops too.
+  A statement with any byte above 0x7F also stops at once unless its client character set is
+  utf8mb3, utf8mb4 or ascii: rivet does not decode other character sets. Under `SET NAMES gbk`
+  (also sjis, cp932, big5, gb18030, euckr) a second byte `\` can hide an
+  `ADD CONSTRAINT ... FOREIGN KEY ... ON DELETE CASCADE` inside what rivet reads as a string,
+  and under `SET NAMES latin1` (also latin2, latin5, latin7, cp1250, armscii8, dec8, geostd8,
+  greek, hebrew) the server reads 0xA0 as a space (0xFF in cp852, cp866, keybcs2), so
+  `FOREIGN<0xA0>KEY` is two words to the server and one to rivet. Under utf8mb3 and utf8mb4 no
+  byte from 0x80 to 0xFF and no Unicode space (U+0085, U+00A0, U+1680, U+2000 to U+200A,
+  U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF) between keywords acts as a space on 8.0.46
+  or 8.4.13. An all-ASCII statement in any character set, and a non-ASCII one in utf8mb4,
+  utf8mb3 or ascii, waits as above. Under `cdc.on_table_rename: fail` an `ALTER`, or any
+  statement holding the letters `rename`, that names a captured table with a byte above 0x7F
+  in another character set stops too. Without the policy the reader of `TRUNCATE`, `DROP`,
+  partition statements and statement-format writes keeps the high-byte blind spot of 0.34.1
+  (`TRUNCATE<0xA0>TABLE orders` under latin1 is not read as a `TRUNCATE`): existing behaviour,
+  unchanged.
   Not seen, as in 0.34.0: a `DELETE` or `UPDATE` of an uncaptured parent that cascades into a
   captured table through a foreign key that existed before the record logs no statement
   naming the captured table.
