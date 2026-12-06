@@ -8712,3 +8712,40 @@ seeds:
         cells:
           - an_unmeetable_content_verify_is_refused_before_the_run_oracle
           - an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle
+
+  - name: mssql-catalog-hints-per-chunk
+    class: "a SQL Server batch export reads the catalog hints (decimal scale, datetime2 and time scale) on every export() call, so the three sys.columns statements repeat for every chunk and every keyset page instead of once per relation"
+    history: "found 2026-12-05 by a statement census of v0.33.0 against main (10 chunks of 1000 rows: 59 statements and 407 logical reads in v0.33.0, 87 and 1472 on main, 54 and 254 after the fix); introduced by #1083 and #1127; RED on main 2026-12-05 (catalog-hint statements 17 over 2 chunks and 41 over 10)"
+    scope: source
+    switch: mssql-catalog-hints-per-chunk
+    engines:
+      mssql:
+        cells:
+          - mssql_catalog_hints_are_read_once_however_many_chunks
+          - mssql_catalog_hints_are_read_once_however_many_keyset_pages
+      postgres:
+        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
+      mysql:
+        na: "the MySQL export reads no catalog hints per call"
+      oracle:
+        na: "the Oracle export reads no catalog hints per call"
+      mongo:
+        na: "a MongoDB export has no SQL catalog to read"
+
+  - name: mssql-catalog-hints-failed-lookup-cached
+    class: "a SQL Server batch export remembers the catalog hints of a relation even when a lookup failed, so a login denied one catalog view falls back to first-batch inference for every later chunk and never retries the lookup"
+    history: "found 2026-12-05 by the verifier of the once-per-relation cache (the mutant `if complete` -> `if true` survived every cell of the cache); RED on the mutant 2026-12-05 (a login denied SELECT on sys.types: 2 and 10 chunks run the same hint statements)"
+    scope: source
+    switch: mssql-catalog-hints-failed-lookup-cached
+    engines:
+      mssql:
+        cells:
+          - mssql_a_failed_catalog_lookup_is_retried_by_every_chunk
+      postgres:
+        na: "the PostgreSQL numeric catalog read is not cached across export calls (src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
+      mysql:
+        na: "the MySQL export reads no catalog hints per call"
+      oracle:
+        na: "the Oracle export reads no catalog hints per call"
+      mongo:
+        na: "a MongoDB export has no SQL catalog to read"
