@@ -18,9 +18,46 @@ use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
 
-/// Polls a logical slot and yields canonical changes.
-pub(crate) type Domains = std::collections::HashMap<String, String>;
+/// What a session decodes a type label by: each domain at its base, each server-text array at `text`, the labels no catalog type holds, and the type each column holds now.
+#[derive(Default, Clone, Debug)]
+pub(crate) struct Domains {
+    base: HashMap<String, String>,
+    unresolved: std::collections::HashSet<String>,
+    columns: HashMap<(String, String), HashMap<String, String>>,
+}
 
+impl Domains {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self, label: &str) -> Option<&String> {
+        self.base.get(label)
+    }
+
+    fn insert(&mut self, label: String, base: String) {
+        self.base.insert(label, base);
+    }
+
+    fn is_server_text_array(&self, label: &str) -> bool {
+        label.ends_with("[]") && self.get(label).map(String::as_str) == Some("text")
+    }
+
+    fn current(&self, schema: &str, table: &str) -> Option<&HashMap<String, String>> {
+        self.columns.get(&(schema.to_string(), table.to_string()))
+    }
+}
+
+impl<const N: usize> From<[(String, String); N]> for Domains {
+    fn from(pairs: [(String, String); N]) -> Self {
+        Self {
+            base: pairs.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Polls a logical slot and yields canonical changes.
 pub(crate) struct PgChangeStream {
     client: Client,
     /// The domains and server-text arrays the captured columns use, so a domain-typed cell decodes as its base type.
@@ -895,7 +932,7 @@ impl PgChangeStream {
         let named = if unreached.is_empty() {
             Vec::new()
         } else {
-            read_named_types(&mut self.client, &unreached, &self.decided_oids)?
+            read_named_types(&mut self.client, &unreached)?
         };
         settle_types(
             &mut self.domains,
@@ -903,7 +940,18 @@ impl PgChangeStream {
             &mut self.decided_oids,
             named,
             &unmet,
+            &unreached,
         );
+        self.learn_current_columns(line, &unmet)
+    }
+
+    /// Read the types a changed table's columns hold now when the change names a server-text array, so a column that left that array is decoded as it is now.
+    fn learn_current_columns(&mut self, line: &td_line::Line<'_>, unmet: &[&str]) -> Result<()> {
+        if names_a_server_text_array(&self.domains, unmet) {
+            let (schema, table) = split_qualified_ident(line.relations);
+            let now = read_column_types(&mut self.client, &schema, &table)?;
+            self.domains.columns.insert((schema, table), now);
+        }
         Ok(())
     }
 
@@ -1561,8 +1609,9 @@ fn decode_line<'a>(
         td_line::LineOp::Update => ChangeOp::Update,
         td_line::LineOp::Delete => ChangeOp::Delete,
     };
-    let mut named = map_columns(line.new, domains);
-    let mut old_named = line.old.map(|o| map_columns(o, domains));
+    let current = domains.current(&schema, &table);
+    let mut named = map_columns(line.new, domains, current);
+    let mut old_named = line.old.map(|o| map_columns(o, domains, current));
     let keep = keep.and_then(|of| of(&schema, &table));
     if let Some(keep) = keep {
         let readable = |c: &ParsedColumn| keep.contains(&c.name);
@@ -1591,8 +1640,11 @@ fn decode_line<'a>(
             )
         })
     };
-    let infinity_poison = undecodable(&named);
-    let before_poison = old_named.as_deref().and_then(undecodable);
+    let refused = |cols: &[ParsedColumn]| {
+        undecodable(cols).or_else(|| unresolved_label_refusal(&schema, &table, cols))
+    };
+    let infinity_poison = refused(&named);
+    let before_poison = old_named.as_deref().and_then(refused);
     let poison = (!unrecovered.is_empty()).then(|| {
         format!(
             "pg cdc: {schema}.{table}: column(s) [{}] arrived as an unchanged-TOAST \
@@ -1778,6 +1830,30 @@ struct ParsedColumn {
     value: RivetValue,
     toast_unchanged: bool,
     unrepresentable: bool,
+    unresolved: Option<String>,
+}
+
+/// Why a change that carries a value written under a type label no catalog type holds is refused, or `None` when it carries none.
+fn unresolved_label_refusal(schema: &str, table: &str, cols: &[ParsedColumn]) -> Option<String> {
+    let bad: Vec<String> = cols
+        .iter()
+        .filter_map(|c| {
+            c.unresolved
+                .as_ref()
+                .map(|label| format!("{} (type {label})", c.name))
+        })
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "pg cdc: {schema}.{table}: column(s) [{}] hold a value written under a type that no \
+             catalog type bears under that name now: it was dropped, renamed or moved to another \
+             schema after the change was written. The log records only a type's name, never its \
+             definition, so rivet cannot tell how the value is to be read, and refuses rather \
+             than reading it as text, which delivers wrong bytes for a binary type. Re-baselining \
+             reads the table as it is now, under the column's current type.",
+            bad.join(", ")
+        )
+    })
 }
 
 /// Whether batch delivers an array of this catalog type as the server's text, which CDC then keeps as the raw literal.
@@ -1814,8 +1890,8 @@ const REACHED_TYPES_SQL: &str = "\
             SELECT a.atttypid FROM pg_attribute a \
              WHERE a.attrelid = cap.oid AND a.attnum > 0 AND NOT a.attisdropped OFFSET 0) a \
         UNION \
-        SELECT d.oid FROM unnest($5::pg_catalog.text[]) AS l CROSS JOIN LATERAL ( \
-            SELECT t.oid FROM pg_type t WHERE t.oid = pg_catalog.to_regtype(l)::pg_catalog.oid AND t.typtype = 'd' OFFSET 0) d \
+        SELECT t.oid FROM pg_type t \
+         WHERE pg_catalog.cardinality($5::pg_catalog.text[]) > 0 AND pg_catalog.format_type(t.oid, NULL) = ANY($5::pg_catalog.text[]) \
         UNION \
         SELECT n.oid FROM reached r CROSS JOIN LATERAL ( \
             SELECT CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.typelem END AS oid FROM pg_type t \
@@ -1867,13 +1943,16 @@ fn read_reached_types(
     run_types_query(client, &schemas, &relations, all, &[], decided)
 }
 
-/// The domains the catalog holds under these labels, each with the types it decodes through, though no captured column has them now.
-fn read_named_types(
-    client: &mut Client,
-    labels: &[String],
-    decided: &std::collections::HashSet<u32>,
-) -> Result<Vec<ReachedType>> {
-    run_types_query(client, &[], &[], false, labels, decided)
+/// The types the catalog holds under these labels, each with the types it decodes through, though no captured column has them now.
+fn read_named_types(client: &mut Client, labels: &[String]) -> Result<Vec<ReachedType>> {
+    run_types_query(
+        client,
+        &[],
+        &[],
+        false,
+        labels,
+        &std::collections::HashSet::new(),
+    )
 }
 
 /// The labels of a change that the types just read did not decide: a type its column no longer has, or one the catalog does not hold.
@@ -1883,6 +1962,29 @@ fn unreached_labels(unmet: &[&str], known: &std::collections::HashSet<String>) -
         .filter(|l| !known.contains(**l))
         .map(|l| (*l).to_string())
         .collect()
+}
+
+/// Whether any label of a change is an array the batch path delivers as the server's text, the only labels a column can leave for another array type.
+fn names_a_server_text_array(domains: &Domains, unmet: &[&str]) -> bool {
+    unmet.iter().any(|l| domains.is_server_text_array(l))
+}
+
+const COLUMN_TYPES_SQL: &str = "\
+    SELECT a.attname::pg_catalog.text, pg_catalog.format_type(a.atttypid, NULL) \
+      FROM pg_namespace n \
+      JOIN pg_class c ON c.relnamespace = n.oid \
+      JOIN pg_attribute a ON a.attrelid = c.oid \
+     WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text::pg_catalog.name \
+       AND c.relkind IN ('r','p') AND a.attnum > 0 AND NOT a.attisdropped";
+
+/// The type label each live column of a relation holds now, by column name.
+fn read_column_types(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+) -> Result<HashMap<String, String>> {
+    let rows = client.query(COLUMN_TYPES_SQL, &[&schema, &table])?;
+    Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
 /// One run of the types statement over captured relations and type labels.
@@ -1937,15 +2039,27 @@ fn absorb_types(
     }
 }
 
-/// Absorb a re-read and hold the labels that triggered it, so a label the catalog does not hold is asked once per session.
+/// Absorb a re-read, mark the labels asked by name that no type bears, and hold the labels that triggered it, so a label the catalog does not hold is asked once per session.
 fn settle_types(
     domains: &mut Domains,
     known: &mut std::collections::HashSet<String>,
     decided: &mut std::collections::HashSet<u32>,
     reached: Vec<ReachedType>,
     unmet: &[&str],
+    asked: &[String],
 ) {
-    absorb_types(domains, known, decided, reached);
+    let (seen, fresh): (Vec<_>, Vec<_>) =
+        reached.into_iter().partition(|t| decided.contains(&t.oid));
+    absorb_types(domains, known, decided, fresh);
+    for t in seen {
+        if let Some(base) = t.base {
+            domains.insert(t.label.clone(), base);
+        }
+        known.insert(t.label);
+    }
+    domains
+        .unresolved
+        .extend(asked.iter().filter(|l| !known.contains(*l)).cloned());
     if !seeded!("pg-cdc-unheld-array-label-asked-per-row", true, false) {
         known.extend(unmet.iter().map(|l| (*l).to_string()));
     }
@@ -1986,19 +2100,60 @@ fn domain_base<'a>(domains: &'a Domains, mut typ: &'a str) -> &'a str {
     typ
 }
 
-/// Type each tokenized cell: a typed value, the unchanged-TOAST marker, an unrepresentable value, or a refused type.
-fn map_columns(raw: Vec<td_line::RawColumn>, domains: &Domains) -> Vec<ParsedColumn> {
+/// Whether a cell's type label is one no catalog type bears, so its value cannot be read; a NULL and an unchanged-TOAST marker carry no value to misread.
+fn label_is_unresolved(domains: &Domains, c: &td_line::RawColumn, toast_unchanged: bool) -> bool {
+    let null = !c.quoted && c.value == "null";
+    !toast_unchanged
+        && !null
+        && !seeded!("pg-cdc-unresolved-label-decoded-as-text", true, false)
+        && domains.unresolved.contains(&c.typ)
+}
+
+/// The element type a server-text array label decodes through when its column now holds an array of another type.
+fn left_array_elem<'a>(
+    domains: &'a Domains,
+    label: &'a str,
+    now: Option<&String>,
+) -> Option<&'a str> {
+    let elem = label.strip_suffix("[]")?;
+    let now = now?;
+    let left = domains.get(label).map(String::as_str) == Some("text")
+        && now.ends_with("[]")
+        && now != label;
+    (left && !seeded!("pg-cdc-left-array-label-decoded-by-label", true, false))
+        .then(|| domain_base(domains, elem))
+}
+
+/// Type each tokenized cell: a typed value, the unchanged-TOAST marker, an unrepresentable value, a value under a label no type bears, or a refused type.
+fn map_columns(
+    raw: Vec<td_line::RawColumn>,
+    domains: &Domains,
+    current: Option<&HashMap<String, String>>,
+) -> Vec<ParsedColumn> {
     raw.into_iter()
         .map(|c| {
-            let base = domain_base(domains, &c.typ);
             let toast_unchanged = !c.quoted && c.value == "unchanged-toast-datum";
-            let mapped = map_pg_value(base, &c.value, c.quoted);
+            if label_is_unresolved(domains, &c, toast_unchanged) {
+                return ParsedColumn {
+                    unresolved: Some(c.typ),
+                    name: c.name,
+                    value: RivetValue::Null,
+                    toast_unchanged,
+                    unrepresentable: false,
+                };
+            }
+            let mapped =
+                match left_array_elem(domains, &c.typ, current.and_then(|m| m.get(&c.name))) {
+                    Some(elem) => map_pg_value(&format!("{elem}[]"), &c.value, c.quoted),
+                    None => map_pg_value(domain_base(domains, &c.typ), &c.value, c.quoted),
+                };
             let unrepresentable = mapped.is_none() && !toast_unchanged;
             ParsedColumn {
                 name: c.name,
                 value: mapped.unwrap_or(RivetValue::Null),
                 toast_unchanged,
                 unrepresentable,
+                unresolved: None,
             }
         })
         .collect()
@@ -2514,6 +2669,7 @@ mod tests {
         let cols = map_columns(
             td_line::columns("d[date]:'0044-03-15 BC' n[integer]:unchanged-toast-datum").0,
             &Domains::new(),
+            None,
         );
         assert!(cols[0].unrepresentable && cols[0].value == RivetValue::Null);
         assert!(
@@ -2980,6 +3136,7 @@ mod tests {
         ]);
         let mut got: Vec<_> = k
             .domains
+            .base
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
@@ -3104,6 +3261,21 @@ mod tests {
         }
     }
 
+    /// A change reads the column types again only when one of its labels is an array delivered as the server's text.
+    #[test]
+    fn column_types_are_read_again_only_for_a_server_text_array_label() {
+        let domains = Domains::from([
+            ("inet[]".to_string(), "text".to_string()),
+            ("d_bin".to_string(), "bytea".to_string()),
+        ]);
+        assert!(names_a_server_text_array(&domains, &["integer", "inet[]"]));
+        assert!(!names_a_server_text_array(
+            &domains,
+            &["d_bin", "integer[]"]
+        ));
+        assert!(!names_a_server_text_array(&domains, &[]));
+    }
+
     /// A label still unmet after the types a table reaches is asked of the catalog by name; a label already decided is not.
     #[test]
     fn a_label_is_read_by_name_only_while_the_reached_types_left_it_unmet() {
@@ -3129,7 +3301,10 @@ mod tests {
             &mut k.decided,
             vec![reached(1007, "integer[]", None, Some("b"))],
             &["ghost[]", "integer[]"],
+            &["ghost[]".to_string(), "integer[]".to_string()],
         );
+        let ghost: std::collections::HashSet<String> = ["ghost[]".to_string()].into();
+        assert_eq!(k.domains.unresolved, ghost, "only the label no type bears");
         let labels: std::collections::HashSet<String> = ["ghost[]", "integer[]"]
             .into_iter()
             .map(String::from)
@@ -3295,6 +3470,99 @@ mod tests {
             ev.after.expect("after image")[1],
             RivetValue::Bytes(b"{10.0.0.1,\"::1\"}".to_vec())
         );
+    }
+
+    fn left_domains(now: Option<&str>) -> Domains {
+        let mut d: Domains = [
+            ("d_bin[]".to_string(), "text".to_string()),
+            ("d_bin".to_string(), "bytea".to_string()),
+            ("inet[]".to_string(), "text".to_string()),
+        ]
+        .into();
+        if let Some(now) = now {
+            d.columns.insert(
+                ("public".to_string(), "t".to_string()),
+                HashMap::from([("b".to_string(), now.to_string())]),
+            );
+        }
+        d
+    }
+
+    fn after_of(domains: &Domains, line: &str) -> Vec<RivetValue> {
+        parse_test_decoding("0/1", line, domains)
+            .unwrap()
+            .expect("an insert")
+            .after
+            .expect("after image")
+    }
+
+    /// A server-text array label whose column now holds an array decodes as that list, its elements through their domains' bases; any other column state keeps the server's literal.
+    #[test]
+    fn a_server_text_array_label_the_column_left_decodes_as_the_array_it_holds_now() {
+        let line = "table public.t: INSERT: id[integer]:1 b[d_bin[]]:'{\"\\\\x0102ff\"}'";
+        let literal = RivetValue::Bytes(b"{\"\\\\x0102ff\"}".to_vec());
+        let list = RivetValue::Array(vec![RivetValue::Bytes(vec![1, 2, 255])]);
+        for (now, want) in [
+            (Some("bytea[]"), &list),
+            (Some("text"), &literal),
+            (Some("d_bin[]"), &literal),
+            (None, &literal),
+        ] {
+            assert_eq!(after_of(&left_domains(now), line)[1], *want, "{now:?}");
+        }
+        let ips = "table public.t: INSERT: id[integer]:1 b[inet[]]:'{10.0.0.1,\"::1\"}'";
+        assert_eq!(
+            after_of(&left_domains(Some("text[]")), ips)[1],
+            RivetValue::Array(vec![
+                RivetValue::Bytes(b"10.0.0.1".to_vec()),
+                RivetValue::Bytes(b"::1".to_vec())
+            ])
+        );
+        let plain = "table public.t: INSERT: id[integer]:1 b[integer[]]:'{1,2}'";
+        assert_eq!(
+            after_of(&left_domains(Some("bigint[]")), plain)[1],
+            RivetValue::Array(vec![RivetValue::Int(1), RivetValue::Int(2)]),
+            "a label that is not a server-text array keeps its own decoding"
+        );
+    }
+
+    /// A value under a label no type bears is a deferred coded refusal naming the column and the label; a NULL and an unchanged-TOAST marker under it are not.
+    #[test]
+    fn a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not() {
+        let mut d = Domains::new();
+        d.unresolved.insert("d_bin".to_string());
+        let ev = parse_test_decoding(
+            "0/1",
+            "table public.t: INSERT: id[integer]:1 b[d_bin]:'\\x0102ff'",
+            &d,
+        )
+        .unwrap()
+        .expect("an insert");
+        let why = ev.poison.expect("a refusal");
+        assert!(
+            why.contains("public.t")
+                && why.contains("b (type d_bin)")
+                && why.contains("Re-baselining"),
+            "{why}"
+        );
+        assert_eq!(ev.after.unwrap()[0], RivetValue::Int(1));
+        let ev = parse_test_decoding(
+            "0/2",
+            "table public.t: INSERT: id[integer]:2 b[d_bin]:null",
+            &d,
+        )
+        .unwrap()
+        .expect("an insert");
+        assert!(ev.poison.is_none());
+        let ev = parse_test_decoding(
+            "0/3",
+            "table public.t: UPDATE: old-key: id[integer]:3 b[d_bin]:'\\x01' new-tuple: id[integer]:3 b[bytea]:'\\x02'",
+            &d,
+        )
+        .unwrap()
+        .expect("an update");
+        assert!(ev.poison.is_none(), "the new image is under a known label");
+        assert!(ev.before_poison.is_some(), "the old image is not");
     }
 
     fn td_ident(n: &str) -> String {
@@ -5039,10 +5307,286 @@ mod tests {
         assert_eq!(diverged, Vec::<String>::new());
     }
 
-    /// Live: a label read by name resolves to a domain with its base, and to nothing for a built-in array, a missing type or a type already decided.
+    /// One scratch database: `setup`, a stream open, `after`, then a second stream that reads every change of `t` since.
+    fn events_after(tag: &str, db_set: &str, setup: &str, after: &str) -> Vec<ChangeEvent> {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let db = format!("rivet_pgd_ev_{tag}_{}", std::process::id());
+        let slot = format!("{db}_slot");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db}"))
+            .unwrap();
+        if !db_set.is_empty() {
+            admin
+                .batch_execute(&format!("ALTER DATABASE {db} SET {db_set}"))
+                .unwrap();
+        }
+        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+        let mut c = Client::connect(&conn, NoTls).unwrap();
+        c.batch_execute(setup).unwrap();
+        let open = || {
+            PgChangeStream::open(
+                &conn,
+                &slot,
+                PriorRun::default(),
+                None,
+                crate::source::cdc::PeekBound::Sized(10_000),
+                DrainMode::Continuous,
+                &["public.t".to_string()],
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        drop(open());
+        c.batch_execute(after).unwrap();
+        let mut stream = open();
+        let mut got = Vec::new();
+        while let Some(ev) = stream.next_change() {
+            let ev = ev.unwrap();
+            if ev.table == "t" {
+                got.push(ev);
+            }
+        }
+        drop(stream);
+        drop(c);
+        admin
+            .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+            .ok();
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        got
+    }
+
+    const RF: &str = "ALTER TABLE t REPLICA IDENTITY FULL";
+
+    fn last_cell(ev: &ChangeEvent) -> RivetValue {
+        ev.after.as_ref().and_then(|a| a.last()).cloned().unwrap()
+    }
+
+    fn text_list(items: &[&str]) -> RivetValue {
+        RivetValue::Array(
+            items
+                .iter()
+                .map(|i| RivetValue::Bytes(i.as_bytes().to_vec()))
+                .collect(),
+        )
+    }
+
+    /// Live: a value written under an array type its column has since left is read as the column holds it now: a list when the column holds an array, the server's literal when it holds text.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_a_label_is_resolved_by_name_to_a_domain_only() {
+    fn live_an_array_value_the_column_left_is_read_as_the_column_holds_it() {
+        let scenarios: [(&str, String, &str, RivetValue); 8] = [
+            (
+                "dom_bytea_arr_to_bytea_arr",
+                format!(
+                    "CREATE DOMAIN d_bin AS bytea; CREATE TABLE t (id int PRIMARY KEY, b d_bin[]); {RF}"
+                ),
+                "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER TABLE t ALTER COLUMN b TYPE bytea[] USING b::bytea[]; INSERT INTO t VALUES (2, ARRAY['\\x03'::bytea])",
+                RivetValue::Array(vec![RivetValue::Bytes(vec![1, 2, 255])]),
+            ),
+            (
+                "dom_uuid_arr_to_uuid_arr",
+                format!(
+                    "CREATE DOMAIN d_u AS uuid; CREATE TABLE t (id int PRIMARY KEY, b d_u[]); {RF}"
+                ),
+                "INSERT INTO t VALUES (1, ARRAY['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::d_u]); ALTER TABLE t ALTER COLUMN b TYPE uuid[] USING b::uuid[]; INSERT INTO t VALUES (2, ARRAY['b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12'::uuid])",
+                RivetValue::Array(vec![RivetValue::Bytes(vec![
+                    0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd,
+                    0x38, 0x0a, 0x11,
+                ])]),
+            ),
+            (
+                "inet_arr_to_text_arr",
+                format!("CREATE TABLE t (id int PRIMARY KEY, b inet[]); {RF}"),
+                "INSERT INTO t VALUES (1, '{10.0.0.1,::1}'); ALTER TABLE t ALTER COLUMN b TYPE text[] USING b::text[]; INSERT INTO t VALUES (2, '{x}')",
+                text_list(&["10.0.0.1", "::1"]),
+            ),
+            (
+                "comp_arr_to_text_arr",
+                format!(
+                    "CREATE TYPE comp AS (a int, b text); CREATE TABLE t (id int PRIMARY KEY, b comp[]); {RF}"
+                ),
+                "INSERT INTO t VALUES (1, ARRAY[ROW(1,'x')::comp]); ALTER TABLE t ALTER COLUMN b TYPE text[] USING b::text[]; INSERT INTO t VALUES (2, '{z}')",
+                text_list(&["(1,x)"]),
+            ),
+            (
+                "inet_arr_to_text",
+                format!("CREATE TABLE t (id int PRIMARY KEY, b inet[]); {RF}"),
+                "INSERT INTO t VALUES (1, '{10.0.0.1,::1}'); ALTER TABLE t ALTER COLUMN b TYPE text USING b::text; INSERT INTO t VALUES (2, 'x')",
+                RivetValue::Bytes(b"{10.0.0.1,::1}".to_vec()),
+            ),
+            (
+                "comp_arr_to_text",
+                format!(
+                    "CREATE TYPE comp AS (a int, b text); CREATE TABLE t (id int PRIMARY KEY, b comp[]); {RF}"
+                ),
+                "INSERT INTO t VALUES (1, ARRAY[ROW(1,'x')::comp]); ALTER TABLE t ALTER COLUMN b TYPE text USING b::text; INSERT INTO t VALUES (2, 'z')",
+                RivetValue::Bytes(b"{\"(1,x)\"}".to_vec()),
+            ),
+            (
+                "numrange_arr_to_text",
+                format!("CREATE TABLE t (id int PRIMARY KEY, b numrange[]); {RF}"),
+                "INSERT INTO t VALUES (1, ARRAY[numrange(1,2)]); ALTER TABLE t ALTER COLUMN b TYPE text USING b::text; INSERT INTO t VALUES (2, 'x')",
+                RivetValue::Bytes(b"{\"[1,2)\"}".to_vec()),
+            ),
+            (
+                "dom_bytea_arr_to_text",
+                format!(
+                    "CREATE DOMAIN d_bin AS bytea; CREATE TABLE t (id int PRIMARY KEY, b d_bin[]); {RF}"
+                ),
+                "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER TABLE t ALTER COLUMN b TYPE text USING b::text; INSERT INTO t VALUES (2, 'x')",
+                RivetValue::Bytes(b"{\"\\\\x0102ff\"}".to_vec()),
+            ),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, setup, after, want) in scenarios {
+            let got = events_after(tag, "", &setup, after);
+            let first = got.first().map(last_cell);
+            if got.len() != 2
+                || got.iter().any(|e| e.poison.is_some())
+                || first.as_ref() != Some(&want)
+            {
+                diverged.push(format!(
+                    "{tag}: want {want:?}, got {first:?} of {} events",
+                    got.len()
+                ));
+            }
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: a value written under a type no catalog type bears now is a refusal naming the column and the label, never the type's text read as another type's bytes; a NULL under it is delivered.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_value_under_a_type_the_catalog_no_longer_bears_is_refused_not_read_as_text() {
+        let dom = format!(
+            "CREATE DOMAIN d_bin AS bytea; CREATE TABLE t (id int PRIMARY KEY, b d_bin); {RF}"
+        );
+        let arr = format!(
+            "CREATE DOMAIN d_bin AS bytea; CREATE TABLE t (id int PRIMARY KEY, b d_bin[]); {RF}"
+        );
+        let scenarios: [(&str, &String, &str, Option<&str>); 6] = [
+            (
+                "renamed",
+                &dom,
+                "INSERT INTO t VALUES (1, '\\x0102ff'); ALTER DOMAIN d_bin RENAME TO d_bin2; INSERT INTO t VALUES (2, '\\x03')",
+                Some("b (type d_bin)"),
+            ),
+            (
+                "moved",
+                &dom,
+                "CREATE SCHEMA s; INSERT INTO t VALUES (1, '\\x0102ff'); ALTER DOMAIN d_bin SET SCHEMA s; INSERT INTO t VALUES (2, '\\x03')",
+                Some("b (type d_bin)"),
+            ),
+            (
+                "dropped",
+                &dom,
+                "INSERT INTO t VALUES (1, '\\x0102ff'); ALTER TABLE t ALTER COLUMN b TYPE bytea; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, '\\x03')",
+                Some("b (type d_bin)"),
+            ),
+            (
+                "array_dropped",
+                &arr,
+                "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER TABLE t ALTER COLUMN b TYPE bytea[] USING b::bytea[]; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, ARRAY['\\x03'::bytea])",
+                Some("b (type d_bin[])"),
+            ),
+            (
+                "array_renamed",
+                &arr,
+                "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER DOMAIN d_bin RENAME TO d_bin2; INSERT INTO t VALUES (2, ARRAY['\\x03'::d_bin2])",
+                Some("b (type d_bin[])"),
+            ),
+            (
+                "null",
+                &dom,
+                "INSERT INTO t VALUES (1, NULL); ALTER TABLE t ALTER COLUMN b TYPE bytea; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, '\\x03')",
+                None,
+            ),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, setup, after, refused) in scenarios {
+            let got = events_after(tag, "", setup, after);
+            let first = got.first().map(|e| (e.poison.clone(), last_cell(e)));
+            let ok = got.len() == 2
+                && match (refused, &first) {
+                    (Some(want), Some((Some(why), _))) => {
+                        why.contains(want) && why.contains("public.t")
+                    }
+                    (None, Some((None, RivetValue::Null))) => true,
+                    _ => false,
+                };
+            if !ok {
+                diverged.push(format!(
+                    "{tag}: want {refused:?}, got {first:?} of {} events",
+                    got.len()
+                ));
+            }
+            assert!(
+                got[1].poison.is_none(),
+                "{tag}: the row written after the change is delivered"
+            );
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: a bytea domain renamed or moved while a session is open decodes as the bytes it holds, by the name it bears now.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_domain_renamed_or_moved_under_an_open_session_decodes_by_the_name_it_bears_now() {
+        let setup = format!(
+            "CREATE DOMAIN d_bin AS bytea; CREATE TABLE t (id int PRIMARY KEY, b d_bin); {RF}"
+        );
+        for (tag, ddl) in [
+            ("rename", "ALTER DOMAIN d_bin RENAME TO d_bin2"),
+            ("move", "CREATE SCHEMA s; ALTER DOMAIN d_bin SET SCHEMA s"),
+        ] {
+            let after = format!(
+                "INSERT INTO t VALUES (1, '\\x0102ff'); {ddl}; INSERT INTO t VALUES (2, '\\x03')"
+            );
+            let (got, _) = scenario_read(&format!("dom_{tag}"), "", &setup, &after, false, false);
+            let cells: Vec<_> = got
+                .iter()
+                .map(|(_, a)| a.as_ref().and_then(|a| a.last()).cloned())
+                .collect();
+            assert_eq!(
+                cells,
+                [
+                    Some(RivetValue::Bytes(vec![1, 2, 255])),
+                    Some(RivetValue::Bytes(vec![3]))
+                ],
+                "{tag}"
+            );
+        }
+    }
+
+    /// Live: a user domain that shadows a built-in name through the search_path resolves as the domain, and the built-in it hides as the built-in.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_domain_shadowing_a_built_in_name_is_resolved_by_what_the_server_prints() {
+        let got = events_after(
+            "shadow_text",
+            "search_path = public, pg_catalog",
+            &format!(
+                "CREATE DOMAIN public.text AS bytea; CREATE TABLE t (id int PRIMARY KEY, b public.text); {RF}"
+            ),
+            "INSERT INTO t VALUES (1, '\\x0102ff'); ALTER TABLE t ALTER COLUMN b TYPE bytea; INSERT INTO t VALUES (2, '\\x03')",
+        );
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|e| e.poison.is_none()));
+        assert_eq!(last_cell(&got[0]), RivetValue::Bytes(vec![1, 2, 255]));
+        assert_eq!(last_cell(&got[1]), RivetValue::Bytes(vec![3]));
+    }
+
+    /// Live: a label read by name resolves to the type that bears it with the types it decodes through, decided or not, and to nothing for a missing type.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_label_is_resolved_by_name_to_the_type_that_bears_it() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_named_{}", std::process::id());
         admin
@@ -5055,14 +5599,9 @@ mod tests {
         let mut c = Client::connect(&conn, NoTls).unwrap();
         c.batch_execute("CREATE DOMAIN d_bin AS bytea; CREATE DOMAIN d_chain AS d_bin")
             .unwrap();
-        let none = std::collections::HashSet::new();
         let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let got = read_named_types(
-            &mut c,
-            &labels(&["d_chain", "inet[]", "gone", "integer"]),
-            &none,
-        )
-        .unwrap();
+        let got =
+            read_named_types(&mut c, &labels(&["d_chain", "inet[]", "gone", "integer"])).unwrap();
         let mut seen: Vec<(String, Option<String>)> =
             got.into_iter().map(|t| (t.label, t.base)).collect();
         seen.sort();
@@ -5072,15 +5611,11 @@ mod tests {
                 ("bytea".to_string(), None),
                 ("d_bin".to_string(), Some("bytea".to_string())),
                 ("d_chain".to_string(), Some("d_bin".to_string())),
+                ("inet".to_string(), None),
+                ("inet[]".to_string(), None),
+                ("integer".to_string(), None),
             ]
         );
-        let oid: u32 = c
-            .query_one("SELECT 'd_chain'::regtype::oid", &[])
-            .unwrap()
-            .get(0);
-        let decided: std::collections::HashSet<u32> = [oid].into();
-        let got = read_named_types(&mut c, &labels(&["d_chain"]), &decided).unwrap();
-        assert!(got.iter().all(|t| t.label != "d_chain"), "{}", got.len());
         drop(c);
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))

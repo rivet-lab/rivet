@@ -6865,7 +6865,7 @@ seeds:
     switch: pg-cdc-retyped-column-label-decoded-as-text
     engines:
       postgres:
-        cells: ["lib:live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does", "lib:a_label_is_read_by_name_only_while_the_reached_types_left_it_unmet"]
+        cells: ["lib:live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does", "lib:live_a_domain_renamed_or_moved_under_an_open_session_decodes_by_the_name_it_bears_now"]
       mysql:
         na: "MySQL binlog rows carry no domain types, so no label outlives its column"
       mssql:
@@ -6874,6 +6874,40 @@ seeds:
         na: "a MongoDB change stream carries no column types to resolve"
       oracle:
         na: "an Oracle mining row carries no domain types, so no label outlives its column"
+
+  - name: pg-cdc-unresolved-label-decoded-as-text
+    class: "the PostgreSQL CDC reader decodes a value whose type label no catalog type bears as the server's text, which delivers wrong bytes for a binary type, where it refuses the cell with a coded error naming the column and the label"
+    history: "found 2026-12-06 by the coordinator on #1379: a bytea domain dropped, renamed or moved to another schema after the write delivered the eight ASCII bytes of its text, on main and on the branch"
+    scope: source
+    switch: pg-cdc-unresolved-label-decoded-as-text
+    engines:
+      postgres:
+        cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "lib:live_a_value_under_a_type_the_catalog_no_longer_bears_is_refused_not_read_as_text"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
+  - name: pg-cdc-left-array-label-decoded-by-label
+    class: "the PostgreSQL CDC reader decodes a value written under an array label the column has since left by the label, so a column retyped to another array type is delivered as the server's text literal where the list it holds now is the value"
+    history: "found 2026-12-06 by the coordinator on #1379 head 0d26b89c: a bytea-domain array column retyped to bytea[] delivered the text bytes of the array literal where main refused"
+    scope: source
+    switch: pg-cdc-left-array-label-decoded-by-label
+    engines:
+      postgres:
+        cells: ["lib:a_server_text_array_label_the_column_left_decodes_as_the_array_it_holds_now", "lib:live_an_array_value_the_column_left_is_read_as_the_column_holds_it"]
+      mysql:
+        na: "MySQL binlog rows carry no array labels, so no label outlives its column"
+      mssql:
+        na: "SQL Server has no array column type, so no array label outlives its column"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
   - name: pg-cdc-new-column-type-not-read-after-open
     class: "the PostgreSQL CDC reader never reads a captured table's column types again after the session open, so a domain or an array type that a column added after the open uses is delivered as the generic text where the type's own decode (the domain's base type, the server's text of an array) is the value"

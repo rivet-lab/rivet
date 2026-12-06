@@ -545,10 +545,13 @@ exclude_re = [
     "replace load_domains -> Result<TypeKnowledge> with ",
     # 2026-12-06 learn_types re-reads the captured columns' types, then the unmet labels by name, on a live Client; witness: live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it and live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does, RED under the Ok(()) stub; its decisions are graded offline (unmet_labels, unreached_labels, settle_types).
     "replace PgChangeStream::learn_types -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-06 the three catalog reads of the narrowed type statement run on a live Client; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does for read_reached_types and run_types_query, live_a_label_is_resolved_by_name_to_a_domain_only for read_named_types, RED under the Ok(vec![]) stubs.
+    # 2026-12-06 the three catalog reads of the narrowed type statement run on a live Client; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does for read_reached_types and run_types_query, live_a_label_is_resolved_by_name_to_the_type_that_bears_it for read_named_types, RED under the Ok(vec![]) stubs.
     "replace read_reached_types -> Result<Vec<ReachedType>> with ",
     "replace read_named_types -> Result<Vec<ReachedType>> with ",
     "replace run_types_query -> Result<Vec<ReachedType>> with ",
+    # 2026-12-06 learn_current_columns reads the changed table's column types on a live Client and read_column_types runs that statement; witness: live_an_array_value_the_column_left_is_read_as_the_column_holds_it, RED under both stubs; the decision to read is graded offline (names_a_server_text_array).
+    "replace PgChangeStream::learn_current_columns -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace read_column_types -> Result<HashMap<String, String>> with ",
     # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
     "replace search_path_schema -> Result<Option<String>> with ",
     "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
