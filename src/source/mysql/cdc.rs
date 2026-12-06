@@ -19,7 +19,7 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
 use crate::source::column_grants as grants;
 use crate::source::mysql::column_grants::NAMES_MATCH;
-use crate::source::mysql::statement::{SqlMode, Tok, tokens};
+use crate::source::mysql::statement::{SqlMode, Tok, lexed_as_sent, tokens};
 
 /// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
 type CachedTableMap = (
@@ -2118,6 +2118,20 @@ fn replaced_by_rename(
     })
 }
 
+/// Whether a RENAME or ALTER statement naming a captured table (any table when none is configured) is in bytes the lexer may misread.
+fn rename_unread(
+    text: &QueryText<'_>,
+    sql: &str,
+    mode: SqlMode,
+    configured: &[String],
+    fold: bool,
+) -> bool {
+    let toks = significant(sql, mode);
+    !lexed_as_sent(text.raw, text.collation)
+        && (word_is(&toks, 0, "rename") || word_is(&toks, 0, "alter"))
+        && (configured.is_empty() || !statement_mentions_all(fold, text.raw, configured).is_empty())
+}
+
 /// The `(schema, table)` of a column rename a run that projects (`columns_from.
 fn refused_column_rename(
     projecting: bool,
@@ -2365,6 +2379,9 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::TableReplaced(t));
     }
+    if by_text && renames.stops() && rename_unread(text, sql, mode, configured, fold.is_some()) {
+        return Some(QueryRefusal::TableReplaced(None));
+    }
     if let Some(t) = drop_table_targets(sql, event_db, mode)
         .filter(|_| by_text)
         .and_then(|ts| ts.into_iter().find_map(|t| ours(t.as_ref())))
@@ -2398,11 +2415,11 @@ pub(crate) fn query_refusal(
     named.then_some(QueryRefusal::Mention(mention))
 }
 
-/// Whether a statement naming a captured table may wait for the catalog compare: no executable comment, and leading words that make it an ALTER TABLE whose every specification keeps stored values, CREATE or DROP INDEX, GRANT, REVOKE, CREATE, ALTER or DROP USER, CREATE or DROP ROLE, or ANALYZE or OPTIMIZE TABLE.
+/// Whether a statement naming a captured table may wait for the catalog compare: bytes the lexer reads as the server does, no executable comment, and leading words that make it an ALTER TABLE whose every specification keeps stored values, CREATE or DROP INDEX, GRANT, REVOKE, CREATE, ALTER or DROP USER, CREATE or DROP ROLE, or ANALYZE or OPTIMIZE TABLE.
 pub(crate) fn mention_may_wait(text: &QueryText<'_>, mode: SqlMode) -> bool {
     use super::folded_name::{Spelling, lossless_text};
     let (sql, _) = lossless_text(text.raw, Spelling::of_collation(text.collation));
-    if sql.contains("/*!") {
+    if !lexed_as_sent(text.raw, text.collation) || sql.contains("/*!") {
         return false;
     }
     let toks = significant(&sql, mode);

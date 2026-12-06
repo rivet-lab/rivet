@@ -71,3 +71,13 @@
   place (a multi-table `UPDATE` or `DELETE`, `WITH ... UPDATE` or `DELETE`, an `INSERT` or
   `REPLACE ... SELECT` into a view of the table, a write inside `/*!080000 ... */` on 8.4)
   changes rows without a row event and leaves the catalog unchanged, so it must not wait.
+  A statement sent in a client character set that can hide an ASCII byte inside a multibyte
+  character (gbk, sjis, cp932, big5, gb18030, euckr) with any byte above 0x7F also stops at once:
+  rivet does not decode that character set, and under `SET NAMES gbk` a second byte `\` can
+  hide an `ADD CONSTRAINT ... FOREIGN KEY ... ON DELETE CASCADE` inside what rivet reads as a
+  string. An all-ASCII statement, and one in utf8mb4, utf8mb3, latin1 or another character set
+  that keeps ASCII bytes whole, waits as above. Under `cdc.on_table_rename: fail` a `RENAME`
+  or `ALTER` naming a captured table in such a character set with a byte above 0x7F stops too.
+  Not seen, as in 0.34.0: a `DELETE` or `UPDATE` of an uncaptured parent that cascades into a
+  captured table through a foreign key that existed before the record logs no statement
+  naming the captured table.

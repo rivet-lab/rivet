@@ -820,3 +820,166 @@ fn only_an_index_privilege_account_or_statistics_mention_waits_for_the_catalog_u
         }
     }
 }
+
+/// The reviewer's statement of 2026-12-06: under gbk the bytes E4 B8 AD 5C are two characters, so the server closes the first comment after AD 5C and adds the cascading foreign key, while a byte reading sees `\'` and one `ADD INDEX`.
+const HIDDEN_FOREIGN_KEY: &[u8] = b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xe4\xb8\xad\\', ADD CONSTRAINT zz_fk FOREIGN KEY (id) REFERENCES other(id) ON DELETE CASCADE, ADD INDEX zz_j (name, id) COMMENT '#'";
+
+/// 2026-12-06: statements naming the captured `shop.kinds` with the client collation id of their QUERY event, and whether the reader under the grants policy stops at once (`true`) or lets them wait for the catalog compare (`false`); a character set that can hide an ASCII byte inside a multibyte character (big5 1/84, sjis 13/88, euckr 19/85, gbk 28/87, cp932 95/96, gb18030 248-250, measured with `CHAR_LENGTH(CONVERT(... USING cs))` on 8.0.46 and 8.4.13) stops any statement with a byte above 0x7F; under utf8mb4 the reviewer's bytes are one `ADD INDEX` with a long comment on both servers, which adds no foreign key.
+const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
+    (Some(28), HIDDEN_FOREIGN_KEY, true),
+    (Some(87), HIDDEN_FOREIGN_KEY, true),
+    (Some(13), HIDDEN_FOREIGN_KEY, true),
+    (Some(1), HIDDEN_FOREIGN_KEY, true),
+    (Some(95), HIDDEN_FOREIGN_KEY, true),
+    (Some(248), HIDDEN_FOREIGN_KEY, true),
+    (Some(19), HIDDEN_FOREIGN_KEY, true),
+    (None, HIDDEN_FOREIGN_KEY, true),
+    (Some(251), HIDDEN_FOREIGN_KEY, true),
+    (
+        Some(28),
+        b"ALTER TABLE kinds ADD INDEX i (name) COMMENT '\x81\\', DROP COLUMN name, ADD INDEX j (id) COMMENT '#'",
+        true,
+    ),
+    (
+        Some(13),
+        b"ALTER TABLE kinds ADD INDEX i (name) COMMENT '\x95\\', DROP COLUMN name, ADD INDEX j (id) COMMENT '#'",
+        true,
+    ),
+    (
+        Some(1),
+        b"ALTER TABLE kinds ADD INDEX i (name) COMMENT '\xa5\\', DROP COLUMN name, ADD INDEX j (id) COMMENT '#'",
+        true,
+    ),
+    (
+        Some(248),
+        b"ALTER TABLE kinds ADD INDEX `i\x81` (name), DROP COLUMN name, ADD INDEX `j` (id)",
+        true,
+    ),
+    (Some(28), b"CREATE INDEX \xd6\xd0 ON kinds (name)", true),
+    (Some(255), HIDDEN_FOREIGN_KEY, false),
+    (Some(45), HIDDEN_FOREIGN_KEY, false),
+    (
+        Some(45),
+        b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xe4\xb8\xad', ADD CONSTRAINT zz_fk FOREIGN KEY (id) REFERENCES other(id) ON DELETE CASCADE",
+        true,
+    ),
+    (
+        Some(255),
+        b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xe4\xb8\xad'",
+        false,
+    ),
+    (
+        Some(8),
+        b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xe9\\''",
+        false,
+    ),
+    (
+        Some(12),
+        b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT '\xa4\xa2'",
+        false,
+    ),
+    (
+        Some(28),
+        b"ALTER TABLE kinds ADD INDEX zz_i (name) COMMENT 'a\\', DROP COLUMN name'",
+        false,
+    ),
+    (Some(28), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (Some(95), b"GRANT SELECT (id) ON shop.kinds TO 'u'@'%'", false),
+    (None, b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+];
+
+#[test]
+fn a_statement_in_a_character_set_that_can_hide_ascii_waits_for_the_catalog_only_when_every_byte_is_ascii()
+ {
+    let configured = ["shop.kinds".to_string()];
+    let record = std::collections::HashMap::from([(
+        "shop.kinds".to_string(),
+        super::table_print::TablePrint {
+            table_id: 1,
+            row_versions: 0,
+            columns: Vec::new(),
+        },
+    )]);
+    for &(collation, raw, stops) in CHARSET_LEDGER {
+        let text = QueryText {
+            raw,
+            db: b"shop",
+            collation,
+        };
+        let shown = String::from_utf8_lossy(raw);
+        let refusal = query_refusal(
+            true,
+            false,
+            RenameRule::Read,
+            &text,
+            SqlMode::default(),
+            &configured,
+            &["shop".to_string()],
+        )
+        .unwrap_or_else(|| panic!("{collation:?} {shown}: names the captured table"));
+        let stopped = catalog_deferral(refusal, &text, SqlMode::default(), &record);
+        assert_eq!(
+            stopped.is_err(),
+            stops,
+            "{collation:?} {shown}: {stopped:?}"
+        );
+    }
+}
+
+/// 2026-12-06: renames under `on_table_rename: fail` with no grants policy, with the client collation id of their QUERY event, and whether the reader stops (`true`); a rename or `ALTER` naming the captured table in a character set that can hide an ASCII byte stops when any byte is above 0x7F, since the lexer may miss the `RENAME` or misread a cut-over.
+const RENAME_CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
+    (
+        Some(28),
+        b"ALTER TABLE kinds COMMENT '\x81\\', RENAME TO kinds_old, COMMENT '#'",
+        true,
+    ),
+    (
+        Some(13),
+        b"RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds /* \x95\x5c */",
+        true,
+    ),
+    (
+        Some(45),
+        b"ALTER TABLE kinds COMMENT '\xe4\xb8\xad\\', RENAME TO kinds_old, COMMENT '#'",
+        false,
+    ),
+    (
+        Some(45),
+        b"RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds /* \xe4\xb8\xad */",
+        false,
+    ),
+    (
+        Some(28),
+        b"RENAME TABLE kinds TO _kinds_del, _kinds_gho TO kinds",
+        false,
+    ),
+    (Some(28), b"ALTER TABLE other COMMENT '\x81\\'", false),
+];
+
+#[test]
+fn a_rename_in_a_character_set_that_can_hide_ascii_stops_under_the_stop_rule_when_any_byte_is_not_ascii()
+ {
+    let configured = ["shop.kinds".to_string()];
+    for &(collation, raw, stops) in RENAME_CHARSET_LEDGER {
+        let text = QueryText {
+            raw,
+            db: b"shop",
+            collation,
+        };
+        let refusal = query_refusal(
+            false,
+            false,
+            RenameRule::Stop,
+            &text,
+            SqlMode::default(),
+            &configured,
+            &["shop".to_string()],
+        );
+        assert_eq!(
+            matches!(refusal, Some(QueryRefusal::TableReplaced(_))),
+            stops,
+            "{collation:?} {}: {refusal:?}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+}
