@@ -74,10 +74,64 @@ impl SqlMode {
     }
 }
 
+/// Collation ids of `information_schema.COLLATIONS` on 8.0.46 and 8.4.13 whose character set is utf8mb3, utf8mb4 or ascii: the only ones where the server reads no byte above 0x7F as a blank and hides no ASCII byte inside a multibyte character.
+const UTF8_OR_ASCII_COLLATIONS: &[(u16, u16)] = &[
+    (11, 11),
+    (33, 33),
+    (45, 46),
+    (65, 65),
+    (76, 76),
+    (83, 83),
+    (192, 215),
+    (223, 247),
+    (255, 271),
+    (273, 275),
+    (277, 294),
+    (296, 298),
+    (300, 300),
+    (303, 323),
+];
+
+/// Collation ids of `information_schema.COLLATIONS` on 8.0.46 and 8.4.13 whose character set reads no ASCII punctuation as a letter: every id but swe7's 10 and 82, where `[ ] ^ { } ~` join an identifier.
+const ASCII_AS_ASCII_COLLATIONS: &[(u16, u16)] = &[
+    (1, 9),
+    (11, 16),
+    (18, 81),
+    (83, 99),
+    (101, 124),
+    (128, 151),
+    (159, 183),
+    (192, 215),
+    (223, 250),
+    (255, 271),
+    (273, 275),
+    (277, 294),
+    (296, 298),
+    (300, 300),
+    (303, 323),
+];
+
+/// Whether a collation id falls in one of `ranges`.
+fn collation_in(ranges: &[(u16, u16)], collation: Option<u16>) -> bool {
+    collation.is_some_and(|id| ranges.iter().any(|&(a, b)| (a..=b).contains(&id)))
+}
+
+/// Whether the lexer reads a statement's bytes as the server does: its character set is utf8mb3, utf8mb4 or ascii, or every byte is ASCII under a known character set that reads ASCII punctuation as punctuation.
+pub(crate) fn lexed_as_sent(raw: &[u8], collation: Option<u16>) -> bool {
+    collation_in(UTF8_OR_ASCII_COLLATIONS, collation)
+        || raw.is_ascii() && collation_in(ASCII_AS_ASCII_COLLATIONS, collation)
+}
+
 const VERSION_DIGITS: usize = 5;
 
+/// Whether the server reads `c` inside an identifier: an ASCII letter, digit, `_` or `$`, or any non-ASCII character, Unicode spaces included (measured under utf8mb4 on 8.0.46 and 8.4.13).
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii() && !c.is_whitespace()
+    c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
+}
+
+/// Whether the server reads `c` as a blank: ASCII space, tab, newline, vertical tab, form feed or carriage return.
+fn blank_char(c: char) -> bool {
+    c.is_ascii() && c.is_whitespace()
 }
 
 fn char_at(sql: &str, i: usize) -> Option<char> {
@@ -119,19 +173,28 @@ fn line_comment_starts(rest: &str) -> bool {
 
 /// The statement cut into pieces the way the server lexes it: `/*!
 pub(crate) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
+    lex(sql, mode).0
+}
+
+/// Whether the statement holds an executable comment `/*!` outside quotes and comments.
+pub(crate) fn has_executable_comment(sql: &str, mode: SqlMode) -> bool {
+    lex(sql, mode).1
+}
+
+/// The pieces of [`tokens`] and whether an executable comment opened among them.
+fn lex(sql: &str, mode: SqlMode) -> (Vec<Tok<'_>>, bool) {
     let b = sql.as_bytes();
-    let (mut out, mut i, mut executable) = (Vec::new(), 0usize, 0usize);
+    let (mut out, mut i, mut executable, mut opened) = (Vec::new(), 0usize, 0usize, false);
     while let Some(c) = char_at(sql, i) {
         let rest = &sql[i..];
         let line_end = |from: usize| sql[from..].find('\n').map_or(sql.len(), |n| from + n);
-        if c.is_whitespace() {
-            let n = rest
-                .find(|ch: char| !ch.is_whitespace())
-                .unwrap_or(rest.len());
+        if blank_char(c) {
+            let n = rest.find(|ch: char| !blank_char(ch)).unwrap_or(rest.len());
             out.push(Tok::Blank(&rest[..n]));
             i += n;
         } else if rest.starts_with("/*!") {
             executable += 1;
+            opened = true;
             let digits = b[i + 3..]
                 .iter()
                 .take(VERSION_DIGITS)
@@ -166,7 +229,7 @@ pub(crate) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
             i += c.len_utf8();
         }
     }
-    out
+    (out, opened)
 }
 
 /// A statement text as the server executes it: `/*!
@@ -322,6 +385,59 @@ mod tests {
         assert_eq!(toks[0].identifier().as_deref(), Some("x\\"));
         let toks = tokens("\"x\\\" INT, y", SqlMode::default());
         assert_eq!(toks[0].identifier(), None);
+    }
+
+    #[test]
+    fn every_non_ascii_character_is_part_of_a_word_and_only_an_ascii_space_is_a_blank() {
+        let words = |sql: &str| {
+            tokens(sql, SqlMode::default())
+                .into_iter()
+                .filter_map(|t| match t {
+                    Tok::Word(w) => Some(w.to_string()),
+                    Tok::Blank(_) => None,
+                    _ => Some("?".to_string()),
+                })
+                .collect::<Vec<_>>()
+        };
+        for (sql, want) in [
+            ("RENAME INDEX\u{a0}x", vec!["RENAME", "INDEX\u{a0}x"]),
+            ("KEY\u{3000}x", vec!["KEY\u{3000}x"]),
+            (
+                "a\u{85}b \u{2028}c\u{feff}",
+                vec!["a\u{85}b", "\u{2028}c\u{feff}"],
+            ),
+            ("a\u{200b}b \u{e9}", vec!["a\u{200b}b", "\u{e9}"]),
+            (
+                "a\tb\x0bc\x0cd\re\nf g",
+                vec!["a", "b", "c", "d", "e", "f", "g"],
+            ),
+            ("KEY[x", vec!["KEY", "?", "x"]),
+        ] {
+            assert_eq!(words(sql), want, "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn an_all_ascii_statement_is_lexed_as_sent_only_under_a_known_character_set_but_swe7() {
+        for (raw, collation, want) in [
+            (&b"RENAME KEY[x"[..], Some(8), true),
+            (b"RENAME KEY[x", Some(255), true),
+            (b"RENAME KEY[x", Some(11), true),
+            (b"RENAME KEY[x", Some(10), false),
+            (b"RENAME KEY[x", Some(82), false),
+            (b"RENAME KEY[x", None, false),
+            (b"RENAME KEY[x", Some(17), false),
+            (b"RENAME KEY[x", Some(400), false),
+            (b"RENAME KEY\xc2\xa0x", Some(255), true),
+            (b"RENAME KEY\xa0x", Some(8), false),
+        ] {
+            assert_eq!(
+                lexed_as_sent(raw, collation),
+                want,
+                "{collation:?} {}",
+                String::from_utf8_lossy(raw)
+            );
+        }
     }
 
     #[test]

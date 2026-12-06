@@ -634,6 +634,8 @@ pub(crate) enum CdcEngineOpts {
         configured_tables: Vec<String>,
         /// The grants the run resolved before its anchor.
         resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
+        /// `cdc.on_table_rename`: whether a rename onto or away from a captured table stops the stream.
+        renames: crate::source::mysql::cdc::RenameRule,
     },
     /// PostgreSQL logical slot name.
     Postgres {
@@ -895,6 +897,7 @@ impl CdcEngine {
     }
 
     /// Ensure the resume anchor EXISTS — `initial.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_anchor(
         self,
         url: &str,
@@ -903,6 +906,7 @@ impl CdcEngine {
         checkpoint: Option<&std::path::Path>,
         tls: Option<&crate::config::TlsConfig>,
         prior: PriorRun,
+        grants: Option<&std::collections::HashMap<String, ReadableColumns>>,
     ) -> Result<()> {
         match self {
             Self::Postgres => {
@@ -945,7 +949,7 @@ impl CdcEngine {
                 match self {
                     Self::Mysql => {
                         crate::source::mysql::cdc::MysqlChangeStream::pin_checkpoint_at_current(
-                            url, ckpt, tls,
+                            url, ckpt, tls, grants,
                         )
                     }
                     Self::Mssql => crate::source::mssql::cdc::pin_checkpoint_at_max_lsn(
@@ -1094,6 +1098,7 @@ pub(crate) fn create_change_stream(
             server_id,
             configured_tables,
             resolved_grants,
+            renames,
         } => {
             if let Some(p) = cfg.checkpoint.as_deref() {
                 let pos = Position::load(std::path::Path::new(p))?;
@@ -1112,6 +1117,7 @@ pub(crate) fn create_change_stream(
                     configured_tables.clone(),
                     resolved_grants.clone(),
                     spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                    *renames,
                 )
                 .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
             ))
@@ -2433,6 +2439,7 @@ mod setup_hint {
             vec![],
             None,
             None,
+            Default::default(),
         );
         assert_names_refused_port(open.map(drop), super::MYSQL_CDC_HINT);
     }
@@ -2475,6 +2482,7 @@ mod engine_identity {
                     server_id: 1,
                     configured_tables: t(&["a"]),
                     resolved_grants: None,
+                    renames: Default::default(),
                 },
                 SourceType::Mysql,
                 "mysql://h/d",
@@ -2678,6 +2686,7 @@ mod tests {
                 server_id: 4321,
                 configured_tables: Vec::new(),
                 resolved_grants: None,
+                renames: Default::default(),
             },
         };
         let err = match create_change_stream(&cfg, PeekBound::Unbounded) {
@@ -2711,6 +2720,7 @@ mod tests {
                     server_id: 4321,
                     configured_tables: Vec::new(),
                     resolved_grants: None,
+                    renames: Default::default(),
                 },
             };
             let Err(err) = create_change_stream(&cfg, PeekBound::Unbounded) else {
@@ -2828,6 +2838,7 @@ mod tests {
                         checkpoint: false,
                         snapshot: true,
                     },
+                    None,
                 )
                 .expect_err("missing checkpoint + evidence must bail, not re-pin");
             let msg = err.to_string();

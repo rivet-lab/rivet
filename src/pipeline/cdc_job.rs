@@ -682,6 +682,7 @@ pub(super) fn initial_snapshot_pending(
         ckpt_path.as_deref(),
         tls,
         prior,
+        grants.map(|g| g.as_ref()),
     )?;
     state.record_captured_tables(&capture, &capture_dest)?;
 
@@ -823,6 +824,16 @@ fn mongo_engine_opts(
     }
 }
 
+/// The MySQL reader's rename rule for `cdc.on_table_rename`; absent reads on.
+fn rename_rule(
+    policy: Option<crate::config::TableRenamePolicy>,
+) -> crate::source::mysql::cdc::RenameRule {
+    match policy.unwrap_or_default() {
+        crate::config::TableRenamePolicy::Continue => crate::source::mysql::cdc::RenameRule::Read,
+        crate::config::TableRenamePolicy::Fail => crate::source::mysql::cdc::RenameRule::Stop,
+    }
+}
+
 /// The engine-specific options of a CDC capture, from the config and the tables it routes.
 fn cdc_engine_opts(
     config: &Config,
@@ -838,6 +849,7 @@ fn cdc_engine_opts(
                 .unwrap_or(crate::config::DEFAULT_MYSQL_SERVER_ID),
             configured_tables,
             resolved_grants: grants,
+            renames: rename_rule(cdc.on_table_rename),
         },
         crate::config::SourceType::Postgres => CdcEngineOpts::Postgres {
             slot: cdc

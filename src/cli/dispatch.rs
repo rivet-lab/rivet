@@ -345,6 +345,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
                 server_id: a.server_id,
                 configured_tables: a.table.clone(),
                 resolved_grants: None,
+                renames: crate::source::mysql::cdc::RenameRule::Read,
             },
             CdcEngine::Postgres => CdcEngineOpts::Postgres {
                 slot: a.slot,
