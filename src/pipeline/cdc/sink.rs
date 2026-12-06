@@ -935,8 +935,7 @@ fn flush(
     } else {
         RecordBatch::try_new(schema.clone(), arrays)?
     };
-    crate::source::refuse_decimal_overflow(&batch)?;
-    crate::source::refuse_non_json(&batch, |c| overridden.contains(c))?;
+    crate::source::refuse_unrepresentable_values(&batch, |c| overridden.contains(c))?;
 
     let slices = match partition
         .and_then(|r| crate::pipeline::batch_partition_buckets(&batch, r).map(|b| (r, b)))

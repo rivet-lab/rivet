@@ -915,8 +915,7 @@ impl BatchSink for ExportSink {
         let dest_batch: &RecordBatch = stripped.as_ref().unwrap_or(batch);
 
         self.check_value_ceiling(dest_batch)?;
-        crate::source::refuse_decimal_overflow(dest_batch)?;
-        crate::source::refuse_non_json(dest_batch, |c| {
+        crate::source::refuse_unrepresentable_values(dest_batch, |c| {
             self.override_columns.iter().any(|o| o == c)
         })?;
 

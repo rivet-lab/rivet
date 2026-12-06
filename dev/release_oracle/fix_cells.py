@@ -87,10 +87,6 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "bd36fb3d",
         "2026-11-25: expectation edit: the fixture drops the unparsable text and float4 becomes float8; the cell passes on 0.33.0; closes when the baseline moves past 0.33.0",
     ),
-    "zero_and_one_under_a_bool_override_are_delivered_as_flags_mysql": (
-        "64312e43",
-        "2026-11-25: control: the batch read of 0 and 1 as flags is the behaviour the stream fix (#995) matches; the non-flag refusal cells are red on 0.33.0; closes when the baseline moves past 0.33.0",
-    ),
     "parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres": (
         "b9a515e6",
         "2026-11-25: the fix adds ANALYZE to the fixture only; the sampler cells of #1062 are red on 0.33.0; closes when the baseline moves past 0.33.0",
@@ -110,10 +106,6 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
     "parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is_refused": (
         "7bdbad7d",
         "2026-12-04: control: the declared microsecond landing keeps the refusal 0.33.0 gave without the override; the delivery cells of #1083 are red there; closes when the baseline moves past 0.33.0",
-    ),
-    "zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_mysql": (
-        "64312e43",
-        "2026-12-04: control: 0.33.0 already streamed 0 and 1 as flags; the non-flag refusal cells of #995 are red there; closes when the baseline moves past 0.33.0",
     ),
 }  # ratchet-pin: end
 #: Fix commit (short sha) → pattern of the only cells it is the fix for, with its reason. Shrink-only.

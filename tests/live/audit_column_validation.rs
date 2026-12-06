@@ -120,7 +120,7 @@ fn audit_run_rejects_quality_on_nonexistent_column() {
 
 // ─── #32: lossy scale reduction must not be reported 'exact' ──────────────────
 
-/// `check --type-report` labels a scale-reducing override `lossy` when the value the check reads fits it.
+/// A scale-reducing override is refused by its two types whatever the value the check reads, so no report ever calls it exact.
 #[test]
 #[ignore = "live: postgres"]
 fn audit_type_report_flags_lossy_scale_reduction() {
@@ -141,25 +141,9 @@ fn audit_type_report_flags_lossy_scale_reduction() {
 
     let result = rig.cli(&["check", "--export", &export_name, "--type-report", "--json"]);
 
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    let stderr = String::from_utf8_lossy(&result.stderr);
-
-    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
-        panic!("check --type-report --json must emit valid JSON ({e}); stdout:\n{stdout}\nstderr:\n{stderr}")
-    });
-    let cols = json["columns"]
-        .as_array()
-        .expect("'columns' must be a JSON array");
-    let amount = cols
-        .iter()
-        .find(|c| c["column"].as_str() == Some("amount"))
-        .unwrap_or_else(|| panic!("type-report must include the `amount` column; got:\n{stdout}"));
-    let fidelity = amount["fidelity"].as_str().unwrap_or("<missing>");
-
-    assert_eq!(
-        fidelity, "lossy",
-        "scale-reduction numeric(12,2)->decimal(20,0) must be reported 'lossy'; \
-         reported fidelity={fidelity:?}\nstdout:\n{stdout}"
+    assert_refused(
+        &result,
+        Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
     );
 }
 
@@ -231,7 +215,7 @@ fn audit_scale_zero_override_must_not_silently_truncate() {
     if !run.status.success() {
         assert_refused(
             &run,
-            Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+            Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
         );
         return;
     }

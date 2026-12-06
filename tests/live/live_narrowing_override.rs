@@ -252,7 +252,7 @@ fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
     }
 }
 
-/// A SQL Server CDC override is graded as the batch one: `datetime2(7)` and `datetimeoffset(7)` under a microsecond type are lossy, under their nanosecond type and over `datetime2(3)` exact; the change row holds what the verdict says.
+/// A SQL Server CDC override is graded as the batch one: `datetime2(7)` and `datetimeoffset(7)` under a microsecond type are lossy, `datetime2(7)` under its nanosecond type and over `datetime2(3)` exact, and `datetimeoffset(7)` under `timestamp_tz_ns`, which the batch table refuses, is refused on `check` and the run before any row; the change row holds what the verdict says.
 #[test]
 #[ignore = "live: requires docker compose mssql (CDC)"]
 fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
@@ -285,13 +285,6 @@ fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
             Verdict::Lossy,
             "o7",
             "2024-01-02T03:04:05.123456Z",
-        ),
-        (
-            "nso_cdc_mson",
-            "o7: timestamp_tz_ns",
-            Verdict::Exact,
-            "o7",
-            "2024-01-02T03:04:05.123456700Z",
         ),
     ];
     for (label, decl, want, col, value) in cases {
@@ -327,4 +320,10 @@ fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
             label,
         );
     }
+    let scn = CdcScenario::mssql_with(
+        "nso_cdc_mson",
+        "id INT PRIMARY KEY, d7 DATETIME2(7), d3 DATETIME2(3), o7 DATETIMEOFFSET(7)",
+        |r, _| r.export_line("columns: {o7: timestamp_tz_ns}"),
+    );
+    refused_on_check_and_run(&scn.rig, PAIR_REFUSAL, "nso_cdc_mson");
 }

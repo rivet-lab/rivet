@@ -2727,9 +2727,9 @@ fn an_ltz_value_outside_the_range_is_refused_by_code_under_every_override_that_r
         (ceiling.name(), "text", value),
         (ceiling.name(), "json", type_level),
         (ceiling.name(), "timestamp_ns", value),
-        (ceiling.name(), "date", value),
+        (ceiling.name(), "date", type_level),
         (floor.name(), "text", value),
-        (floor.name(), "date", value),
+        (floor.name(), "date", type_level),
     ] {
         let out = tempfile::tempdir().unwrap();
         let rig = Rig::oracle_batch(table)
@@ -2864,7 +2864,7 @@ fn a_nine_digit_interval_holding_microseconds_is_delivered_not_refused() {
 }
 
 /// The `columns:` override types beyond the autodetected ones, one column each.
-const OVERRIDE_DECODERS: &str = "columns: {N_SMALL: int16, D: date, TS9: timestamp_ns, \
+const OVERRIDE_DECODERS: &str = "columns: {N_SMALL: int16, TS9: timestamp_ns, \
     TS6: timestamp_tz, DT: text, T9TXT: text, BD: text, BF: float64, BFT: text, B: text, RW: uuid, R8: text, \
     N_F4: float64, TZ9: timestamp_tz_ns}";
 
@@ -2917,9 +2917,8 @@ fn every_override_decoder_round_trips_against_oracles_rendering() {
     };
     let ident: Canon = |s| s.to_string();
     let (ts, num): (Canon, Canon) = (canon_ts, canon_num);
-    let cases: [(&str, String, Canon); 10] = [
+    let cases: [(&str, String, Canon); 9] = [
         ("N_SMALL", "TO_CHAR(n_small)".into(), num),
-        ("D", "TO_CHAR(d, 'YYYY-MM-DD')".into(), ident),
         (
             "TS9",
             "TO_CHAR(ts9, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9')".into(),
@@ -2998,10 +2997,10 @@ fn every_override_decoder_round_trips_against_oracles_rendering() {
     );
 }
 
-/// A `date` override on a DATE holding a time of day fails naming the column, instead of dropping the time.
+/// A `date` override on a DATE column fails by type naming the column, whatever it holds, instead of dropping a time of day.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn a_date_override_refuses_a_value_with_a_time_of_day() {
+fn a_date_override_over_a_date_column_is_refused_by_type_not_by_its_time_of_day() {
     require_alive(LiveService::Oracle);
     let t = OracleTable::create("ora_ovd", "id NUMBER(10) PRIMARY KEY, dt DATE");
     ora_exec(&format!(
@@ -3011,7 +3010,7 @@ fn a_date_override_refuses_a_value_with_a_time_of_day() {
     let rig = Rig::oracle_batch(t.name()).export_line("columns: {DT: date}");
     let said = rig.run_expect_fail();
     assert!(
-        said.contains("column DT = ") && said.contains("has a time of day"),
+        said.contains("column `DT` is date") && said.contains("never by the rows"),
         "the refusal names the column:\n{said}"
     );
     assert!(
@@ -3025,18 +3024,17 @@ fn a_date_override_refuses_a_value_with_a_time_of_day() {
 #[ignore = "live: requires docker compose oracle"]
 fn a_chunked_run_refused_on_a_later_chunk_keeps_the_earlier_parts_and_a_failed_manifest() {
     require_alive(LiveService::Oracle);
-    let t = OracleTable::create("ora_ovc", "id NUMBER(10) PRIMARY KEY, dt DATE");
+    let t = OracleTable::create("ora_ovc", "id NUMBER(10) PRIMARY KEY, dt RAW(16)");
     ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, CASE WHEN LEVEL = 45 THEN \
-         TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS') \
-         ELSE TO_DATE('2024-02-29','YYYY-MM-DD') END FROM dual CONNECT BY LEVEL <= 50",
+        "INSERT INTO {} SELECT LEVEL, CASE WHEN LEVEL = 45 THEN HEXTORAW('00') \
+         ELSE HEXTORAW('11111111111111111111111111111111') END FROM dual CONNECT BY LEVEL <= 50",
         t.name()
     ));
     let rig = Rig::oracle_batch(t.name())
         .mode("chunked")
         .export_line("chunk_column: ID")
         .export_line("chunk_size: 10")
-        .export_line("columns: {DT: date}")
+        .export_line("columns: {DT: uuid}")
         .a_failed_run_may_leave(
             &[
                 Leftover::OrphanPart,
@@ -3049,7 +3047,7 @@ fn a_chunked_run_refused_on_a_later_chunk_keeps_the_earlier_parts_and_a_failed_m
     let err = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(5), "stderr:\n{err}");
     assert!(
-        err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("column DT = "),
+        err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("column DT"),
         "stderr:\n{err}"
     );
     assert_eq!(

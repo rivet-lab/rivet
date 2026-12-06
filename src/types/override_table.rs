@@ -217,6 +217,163 @@ fn decimal_fits(engine: Engine, tgt: &RivetType) -> bool {
     }
 }
 
+/// The whole numbers a column of `engine` declared `native` and read as `src` holds, as an inclusive range (an Oracle `number(p,0)` holds p digits, a MySQL integer its own size, a MySQL `tinyint(1)` flag a signed or unsigned byte), `None` for a column that is not whole numbers.
+fn whole_range(engine: Engine, native: &str, src: &RivetType) -> Option<(i128, i128)> {
+    let nines = |digits: u32| 10_i128.checked_pow(digits).map_or(i128::MAX, |n| n - 1);
+    let by_type = match src {
+        RivetType::Bool => (0, 1),
+        RivetType::Int16 => (i16::MIN.into(), i16::MAX.into()),
+        RivetType::Int32 => (i32::MIN.into(), i32::MAX.into()),
+        RivetType::Int64 => (i64::MIN.into(), i64::MAX.into()),
+        RivetType::UInt64 => (0, u64::MAX.into()),
+        RivetType::Decimal {
+            precision,
+            scale: 0,
+        } => (-nines(u32::from(*precision)), nines(u32::from(*precision))),
+        _ => return None,
+    };
+    let native = native.to_ascii_lowercase();
+    let by_native = match engine {
+        Engine::Oracle => oracle_number_digits(&native).map(|d| (-nines(d), nines(d))),
+        Engine::Mysql => mysql_integer_range(&native),
+        Engine::Mssql => mssql_integer_range(&native),
+        _ => None,
+    };
+    Some(by_native.unwrap_or(by_type))
+}
+
+/// The range of a MySQL integer column by its own name, `None` for any other type.
+fn mysql_integer_range(native: &str) -> Option<(i128, i128)> {
+    if native == "tinyint(1)" {
+        return Some((i8::MIN.into(), u8::MAX.into()));
+    }
+    let (name, unsigned) = match native.strip_suffix(" unsigned") {
+        Some(name) => (name, true),
+        None => (native, false),
+    };
+    let bits: u32 = match name {
+        "tinyint" => 8,
+        "smallint" => 16,
+        "mediumint" => 24,
+        "int" => 32,
+        _ => return None,
+    };
+    Some(if unsigned {
+        (0, (1_i128 << bits) - 1)
+    } else {
+        (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+    })
+}
+
+/// The range of a SQL Server integer column by its own name, `None` for any other type.
+fn mssql_integer_range(native: &str) -> Option<(i128, i128)> {
+    Some(match native {
+        "tinyint" | "int1" => (0, u8::MAX.into()),
+        "smallint" | "int2" => (i16::MIN.into(), i16::MAX.into()),
+        "int" | "int4" => (i32::MIN.into(), i32::MAX.into()),
+        "bigint" | "int8" => (i64::MIN.into(), i64::MAX.into()),
+        _ => return None,
+    })
+}
+
+/// The precision of an Oracle `number(p,0)` native type, `None` for any other.
+fn oracle_number_digits(native: &str) -> Option<u32> {
+    let inner = native.strip_prefix("number(")?.strip_suffix(')')?;
+    let (precision, scale) = inner.split_once(',')?;
+    (scale.trim() == "0")
+        .then(|| precision.trim().parse().ok())
+        .flatten()
+}
+
+/// The whole numbers a column declared `tgt` holds exactly, as an inclusive range, `None` for a declaration that no whole number overflows.
+fn exact_capacity(tgt: &RivetType) -> Option<(i128, i128)> {
+    match tgt {
+        RivetType::Bool => Some((0, 1)),
+        RivetType::Int16 => Some((i16::MIN.into(), i16::MAX.into())),
+        RivetType::Int32 => Some((i32::MIN.into(), i32::MAX.into())),
+        RivetType::Int64 => Some((i64::MIN.into(), i64::MAX.into())),
+        RivetType::UInt64 => Some((0, u64::MAX.into())),
+        RivetType::Float32 => Some((-(1 << 24), 1 << 24)),
+        RivetType::Float64 => Some((-(1 << 53), 1 << 53)),
+        RivetType::Decimal { precision, scale } => {
+            let whole = u32::from(*precision).saturating_sub(u32::try_from(*scale).ok()?);
+            let top = 10_i128.checked_pow(whole).map_or(i128::MAX, |n| n - 1);
+            Some((-top, top))
+        }
+        _ => None,
+    }
+}
+
+/// Whether every value of a decimal column fits a decimal declaration: no digit of the fraction is cut and no digit of the whole part is lost.
+fn decimal_holds(src: &RivetType, tgt: &RivetType) -> bool {
+    match (src, tgt) {
+        (
+            RivetType::Decimal {
+                precision: p,
+                scale: s,
+            },
+            RivetType::Decimal {
+                precision: tp,
+                scale: ts,
+            },
+        ) => ts >= s && i16::from(*tp) - i16::from(*ts) >= i16::from(*p) - i16::from(*s),
+        _ => true,
+    }
+}
+
+/// Whether every value of a `src` column fits a `tgt` declaration: false for a whole number the declaration cannot hold, a decimal rescaled to fewer digits, and a date-time under `date`.
+fn holds_every_value(engine: Engine, native: &str, src: &RivetType, tgt: &RivetType) -> bool {
+    match (kind_of(src), kind_of(tgt)) {
+        (Dec, _) if is_unsized_decimal(native) => true,
+        (I64, _) if is_unsized_integer(native) => true,
+        (Naive | Utc | NaiveNs | UtcNs, Date) => false,
+        (Dec, Dec) => decimal_holds(src, tgt),
+        _ => match (whole_range(engine, native, src), exact_capacity(tgt)) {
+            (Some((lo, hi)), Some((min, max))) => min <= lo && hi <= max,
+            _ => true,
+        },
+    }
+}
+
+/// Whether a `src` column declared `tgt` is refused by its types alone, because some value of the column does not fit the declaration.
+pub(crate) fn is_decided_by_type(
+    engine: Engine,
+    native: &str,
+    src: &RivetType,
+    tgt: &RivetType,
+) -> bool {
+    !holds_every_value(engine, native, src, tgt)
+}
+
+/// Whether `native` is a SQL Server decimal read off the wire, whose precision and scale the wire does not carry: its type claims `decimal(38,0)` whatever the column holds.
+pub(crate) fn is_unsized_decimal(native: &str) -> bool {
+    matches!(
+        native.to_ascii_lowercase().as_str(),
+        "decimaln" | "numericn"
+    )
+}
+
+/// Whether `native` is a SQL Server nullable integer read off the wire, whose size the wire does not carry: it is read at 64 bits whether the column is `tinyint`, `smallint`, `int` or `bigint`.
+pub(crate) fn is_unsized_integer(native: &str) -> bool {
+    native.eq_ignore_ascii_case("intn")
+}
+
+/// Whether a pair the table admits still reads the value: any column declared `json` (a PostgreSQL `json` column too, which holds text the sink refuses), a text column parsed to another kind, a binary column under any other kind, a SQL Server nullable integer under a decimal, a decimal read as a float, or a date-time at microseconds under a nanosecond timestamp, whose range is 1677 to 2262.
+pub(crate) fn reads_values(engine: Engine, native: &str, src: &RivetType, tgt: &RivetType) -> bool {
+    let (s, t) = (kind_of(src), kind_of(tgt));
+    t == Json && engine == Engine::Postgres && native.eq_ignore_ascii_case("json")
+        || src != tgt
+            && (t == Json && s != Json
+                || match s {
+                    Text => t != Text,
+                    Binary => t != Binary,
+                    I64 => is_unsized_integer(native) && t != Text,
+                    Dec => matches!(t, F32 | F64) || is_unsized_decimal(native) && t != Text,
+                    Naive | Utc => matches!(t, NaiveNs | UtcNs),
+                    _ => false,
+                })
+}
+
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
 fn narrows(src: &RivetType, t: Kind) -> bool {
     match src {
@@ -334,17 +491,6 @@ fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
         || is_never_json_bytes(engine, native, t)
 }
 
-/// Whether a json override over this column mapping is the table's pair on the CDC legs: a never-JSON type, an `xml`, UDT, `sql_variant` or XMLTYPE, bytes on any engine, a MySQL `bit`, or a MySQL `TIME` delivered as duration text.
-pub(crate) fn is_never_json_mapping(engine: Option<Engine>, m: &super::TypeMapping) -> bool {
-    is_never_json_type(&m.rivet_type)
-        || is_opaque_text_native(&m.source_native_type)
-        || is_xml_native(&m.source_native_type)
-        || (m.rivet_type == RivetType::Binary
-            || engine == Some(Engine::Mysql) && native_class(&m.source_native_type) == Native::Bit)
-            && seeded!("json-override-skips-bytes-routing", false, true)
-        || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
-}
-
 /// Whether `engine` converts a column it autodetects as `src` (native type `native`) to the overridden `tgt`.
 pub(crate) fn override_is_read(
     engine: Engine,
@@ -397,7 +543,8 @@ pub(crate) fn override_is_read(
     ) {
         return true;
     }
-    if !decimal_fits(engine, tgt) || narrows(src, t) {
+    if !decimal_fits(engine, tgt) || narrows(src, t) || !holds_every_value(engine, native, src, tgt)
+    {
         return false;
     }
     if seeded!(
@@ -616,6 +763,77 @@ pub fn text_remedy(column: &str) -> String {
     )
 }
 
+/// The select-list expression of `engine` whose result rivet maps to `target` over the integer or date-time column `column`, `None` where `engine` has no such expression or its cast clips a value in silence.
+pub(crate) fn derive_expression(
+    engine: Engine,
+    column: &str,
+    target: &RivetType,
+) -> Option<String> {
+    let c = column;
+    match (engine, target) {
+        (Engine::Postgres, RivetType::Bool) => Some(format!("{c} <> 0")),
+        (Engine::Mssql, RivetType::Bool) => {
+            Some(format!("CAST(CASE WHEN {c} <> 0 THEN 1 ELSE 0 END AS bit)"))
+        }
+        (Engine::Oracle, RivetType::Bool) => Some(format!(
+            "CAST(CASE WHEN {c} <> 0 THEN 1 ELSE 0 END AS BOOLEAN)"
+        )),
+        (Engine::Postgres, RivetType::Int16) | (Engine::Mssql, RivetType::Int16) => {
+            Some(format!("CAST({c} AS smallint)"))
+        }
+        (Engine::Postgres, RivetType::Int32) => Some(format!("CAST({c} AS integer)")),
+        (Engine::Mssql, RivetType::Int32) => Some(format!("CAST({c} AS int)")),
+        (Engine::Postgres | Engine::Mssql, RivetType::Int64) => {
+            Some(format!("CAST({c} AS bigint)"))
+        }
+        (Engine::Oracle, RivetType::Int32) => Some(format!("CAST({c} AS NUMBER(9,0))")),
+        (Engine::Oracle, RivetType::Int64) => Some(format!("CAST({c} AS NUMBER(18,0))")),
+        (Engine::Postgres | Engine::Mysql | Engine::Mssql, RivetType::Date) => {
+            Some(format!("CAST({c} AS DATE)"))
+        }
+        _ => None,
+    }
+}
+
+/// The remedy for a pair refused because a value may not fit: keep the source's type, declare a decimal that holds every value, or derive the declared type in the query where the engine can.
+fn keep_or_derive_remedy(
+    engine: Engine,
+    column: &str,
+    native: &str,
+    detected: &RivetType,
+    target: &RivetType,
+) -> String {
+    let wide = whole_range(engine, native, detected)
+        .filter(|_| !matches!(detected, RivetType::Bool | RivetType::Decimal { .. }))
+        .filter(|_| exact_capacity(target).is_some() && *target != RivetType::Bool)
+        .map(|(lo, hi)| lo.unsigned_abs().max(hi.unsigned_abs()).to_string().len())
+        .map_or(String::new(), |digits| {
+            format!(", or declare `decimal({digits},0)`, which holds every value")
+        });
+    let derive = match derive_expression(engine, column, target) {
+        Some(expr) => format!(
+            "derive it in the export's `query:` with `{expr} AS {column}`{} (a `mode: cdc` export has no `query:`: remove the override)",
+            if engine == Engine::Oracle && *target == RivetType::Bool {
+                " (`AS BOOLEAN` needs Oracle 23ai or later)"
+            } else {
+                ""
+            }
+        ),
+        None => format!(
+            "{engine:?} has no query expression that returns that type{}; a `mode: cdc` export has no `query:` either",
+            if matches!(
+                target,
+                RivetType::Float32 | RivetType::Float64 | RivetType::Decimal { .. }
+            ) {
+                " without rounding"
+            } else {
+                ""
+            }
+        ),
+    };
+    format!("Instead: keep the source's own type (remove the override){wide}; {derive}.")
+}
+
 /// The refusal text for a pair the table does not read: names the column, both types and the two remedies.
 pub fn refusal_message(
     engine: Engine,
@@ -669,6 +887,9 @@ pub fn refusal_message(
         )
         }
         RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
+        _ if is_decided_by_type(engine, native, detected, target) => {
+            keep_or_derive_remedy(engine, column, native, detected, target)
+        }
         _ => "Remove the override, or CAST the column to the declared type in the export's `query:` \
               (a `mode: cdc` export has no `query:`: remove the override)."
             .to_string(),
@@ -679,6 +900,8 @@ pub fn refusal_message(
         "and would deliver MySQL's internal SRID and WKB bytes, not that type"
     } else if matches!(target, RivetType::Json) && is_never_json_column(engine, native, detected) {
         "and its text is never JSON"
+    } else if is_decided_by_type(engine, native, detected, target) {
+        "and a value of the column may not fit it, which rivet decides by the two types, never by the rows"
     } else {
         "and writing it as NULL would lose every value"
     };
@@ -988,7 +1211,7 @@ mod tests {
                 Engine::Mssql,
                 "bigint",
                 RivetType::Int64,
-                decimal(18, 4),
+                decimal(23, 4),
                 true,
             ),
             (
@@ -1251,6 +1474,42 @@ mod tests {
         }
     }
 
+    /// A MySQL `tinyint(1)` flag holds a whole byte, so a decimal of fewer than three whole digits is refused by type; any other engine's flag and a `bit(1)` keep 0 and 1.
+    #[test]
+    fn a_mysql_tinyint_flag_is_judged_by_its_byte_and_a_bit_flag_by_its_bit() {
+        let read = |native: &str, tgt: &RivetType| {
+            override_is_read(Engine::Mysql, native, &RivetType::Bool, tgt)
+        };
+        for narrow in [dec(1, 0), dec(2, 0), dec(4, 2)] {
+            assert!(!read("tinyint(1)", &narrow), "{narrow:?}");
+        }
+        for wide in [
+            dec(3, 0),
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Float32,
+            RivetType::Bool,
+        ] {
+            assert!(read("tinyint(1)", &wide), "{wide:?}");
+        }
+        assert_eq!(
+            whole_range(Engine::Mysql, "tinyint(1)", &RivetType::Bool),
+            Some((-128, 255))
+        );
+        for (engine, native) in [
+            (Engine::Mysql, "bit(1)"),
+            (Engine::Postgres, "bool"),
+            (Engine::Mssql, "bit"),
+            (Engine::Oracle, "boolean"),
+        ] {
+            assert_eq!(
+                whole_range(engine, native, &RivetType::Bool),
+                Some((0, 1)),
+                "{engine:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_pairs_main_delivered_whole_stay_read() {
         let read = [
@@ -1270,7 +1529,7 @@ mod tests {
                 RivetType::String,
                 RivetType::Uuid,
             ),
-            (Engine::Mssql, "int", RivetType::Int32, dec(10, 2)),
+            (Engine::Mssql, "int", RivetType::Int32, dec(12, 2)),
             (Engine::Mssql, "bigint", RivetType::Int64, dec(19, 0)),
             (
                 Engine::Oracle,
@@ -1279,15 +1538,6 @@ mod tests {
                 RivetType::Text,
             ),
             (Engine::Mssql, "smallint", RivetType::Int16, dec(10, 2)),
-            (
-                Engine::Oracle,
-                "DATE",
-                RivetType::Timestamp {
-                    unit: TimeUnit::Microsecond,
-                    timezone: None,
-                },
-                RivetType::Date,
-            ),
             (Engine::Oracle, "BOOLEAN", RivetType::Bool, RivetType::Text),
             (
                 Engine::Oracle,
@@ -1336,19 +1586,16 @@ mod tests {
         ));
     }
 
+    /// No engine reads an integer as a flag: only 0 and 1 fit, which no type tells.
     #[test]
-    fn an_integer_is_read_as_a_flag_only_where_the_engine_checks_each_value() {
+    fn an_integer_is_never_read_as_a_flag_on_any_engine() {
         for (native, ty) in [
             ("tinyint", RivetType::Int16),
             ("int", RivetType::Int32),
             ("bigint", RivetType::Int64),
-            ("bigint unsigned", RivetType::Int64),
+            ("bigint unsigned", RivetType::UInt64),
         ] {
-            assert!(
-                override_is_read(Engine::Mysql, native, &ty, &RivetType::Bool),
-                "mysql {native}"
-            );
-            for engine in [Engine::Postgres, Engine::Mssql, Engine::Oracle] {
+            for engine in ENGINES {
                 assert!(
                     !override_is_read(engine, native, &ty, &RivetType::Bool),
                     "{engine:?} {native}"
@@ -1656,45 +1903,6 @@ mod tests {
     }
 
     #[test]
-    fn a_json_override_routes_to_the_table_over_an_xml_document_and_bytes_on_the_cdc_legs() {
-        let mapping = |native: &str, t: RivetType| {
-            crate::types::TypeMapping::from_source(
-                &crate::types::SourceColumn::simple("v", native.to_string(), true),
-                t,
-            )
-        };
-        let unsupported = RivetType::Unsupported {
-            native_type: "xml".into(),
-            reason: "no mapping".into(),
-        };
-        for (native, t) in [
-            ("xml", unsupported.clone()),
-            ("XMLTYPE", unsupported),
-            ("bytea", RivetType::Binary),
-            ("varbinary", RivetType::Binary),
-        ] {
-            assert!(is_never_json_mapping(None, &mapping(native, t)), "{native}");
-        }
-        for (native, t) in [
-            ("text", RivetType::Text),
-            ("int4", RivetType::Int32),
-            (
-                "numeric",
-                RivetType::Decimal {
-                    precision: 10,
-                    scale: 2,
-                },
-            ),
-            ("jsonb", RivetType::Json),
-        ] {
-            assert!(
-                !is_never_json_mapping(None, &mapping(native, t)),
-                "{native}"
-            );
-        }
-    }
-
-    #[test]
     fn sql_server_refuses_json_over_xml_a_clr_udt_and_a_sql_variant_and_names_the_text_remedy() {
         for native in ["xml", "udt", "ssvariant", "XML", "Udt"] {
             let src = RivetType::String;
@@ -1910,34 +2118,6 @@ mod tests {
         assert!(remedy(Engine::Mysql, "date", &RivetType::Date));
     }
 
-    /// The CDC routing names bytes on every engine and a bit on MySQL only.
-    #[test]
-    fn the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only() {
-        let m = |native: &str, t: RivetType| {
-            crate::types::TypeMapping::from_source(
-                &crate::types::SourceColumn::simple("v", native, true),
-                t,
-            )
-        };
-        let bytes = m("varbinary", RivetType::Binary);
-        let bit = m("bit", RivetType::Bool);
-        for engine in [
-            Some(Engine::Mysql),
-            Some(Engine::Oracle),
-            Some(Engine::Mssql),
-            Some(Engine::Postgres),
-            Some(Engine::Mongo),
-            None,
-        ] {
-            assert!(is_never_json_mapping(engine, &bytes), "{engine:?}");
-            assert_eq!(
-                is_never_json_mapping(engine, &bit),
-                engine == Some(Engine::Mysql),
-                "{engine:?} bit"
-            );
-        }
-    }
-
     fn us_stamp() -> RivetType {
         ts(TimeUnit::Microsecond, false)
     }
@@ -2087,7 +2267,7 @@ mod tests {
         }
         for native in ["bit", "BIT", "Bit(1)", "bit(64)"] {
             assert!(
-                !override_is_read(Engine::Mysql, native, &RivetType::Int64, &RivetType::Bool),
+                !override_is_read(Engine::Mysql, native, &RivetType::Int64, &dec(19, 0)),
                 "{native}"
             );
             assert!(
@@ -2097,7 +2277,7 @@ mod tests {
         }
         for native in ["bi", "tinyint", "xbit"] {
             assert!(
-                override_is_read(Engine::Mysql, native, &RivetType::Int64, &RivetType::Bool),
+                override_is_read(Engine::Mysql, native, &RivetType::Int64, &dec(19, 0)),
                 "{native}"
             );
             assert!(
@@ -2189,5 +2369,632 @@ mod tests {
         assert_eq!(named(Engine::Postgres, &text(&["absent"])), None);
         assert_eq!(named(Engine::Postgres, &ColumnOverrides::new()), None);
         assert_eq!(named(Engine::Mysql, &text(&["d"])), None);
+    }
+
+    fn micros() -> RivetType {
+        RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        }
+    }
+
+    fn nanos() -> RivetType {
+        RivetType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            timezone: None,
+        }
+    }
+
+    fn decided(engine: Engine, native: &str, src: &RivetType, tgt: &RivetType) -> bool {
+        is_decided_by_type(engine, native, src, tgt)
+    }
+
+    /// An integer into a flag or a narrower integer, an unsigned 64-bit into a signed integer and a date-time into a date are decided by type; a pair every value fits is not.
+    #[test]
+    fn a_pair_some_value_does_not_fit_is_decided_by_type() {
+        let ints = [
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Int64,
+            RivetType::UInt64,
+        ];
+        let pg = Engine::Postgres;
+        for (i, from) in ints.iter().enumerate() {
+            assert!(decided(pg, "n", from, &RivetType::Bool), "{from:?} -> bool");
+            assert!(
+                !decided(pg, "n", &RivetType::Bool, from),
+                "bool -> {from:?}"
+            );
+            for (j, to) in ints.iter().enumerate() {
+                let narrower = j < i
+                    || *from == RivetType::UInt64 && *to != RivetType::UInt64
+                    || *to == RivetType::UInt64 && *from != RivetType::UInt64;
+                assert_eq!(decided(pg, "n", from, to), narrower, "{from:?} -> {to:?}");
+            }
+        }
+        assert!(decided(pg, "n", &micros(), &RivetType::Date));
+        assert!(!decided(pg, "n", &RivetType::Date, &micros()));
+        assert!(!decided(pg, "n", &RivetType::String, &RivetType::Int64));
+    }
+
+    /// An integer under a decimal is decided by the decimal's whole digits, an integer under a float by the float's exact range, the two precisions of a decimal pair by their digits.
+    #[test]
+    fn an_integer_under_a_decimal_or_a_float_is_decided_by_digits() {
+        let pg = Engine::Postgres;
+        for (src, digits) in [
+            (RivetType::Int16, 5),
+            (RivetType::Int32, 10),
+            (RivetType::Int64, 19),
+            (RivetType::UInt64, 20),
+        ] {
+            assert!(!decided(pg, "n", &src, &dec(digits, 0)), "{src:?} {digits}");
+            assert!(decided(pg, "n", &src, &dec(digits - 1, 0)), "{src:?}");
+            assert!(!decided(pg, "n", &src, &dec(digits + 2, 2)), "{src:?}");
+            assert!(decided(pg, "n", &src, &dec(digits + 1, 2)), "{src:?}");
+        }
+        assert!(!decided(pg, "n", &RivetType::Int16, &RivetType::Float32));
+        for src in [RivetType::Int32, RivetType::Int64, RivetType::UInt64] {
+            assert!(decided(pg, "n", &src, &RivetType::Float32), "{src:?}");
+        }
+        assert!(!decided(pg, "n", &RivetType::Int32, &RivetType::Float64));
+        for src in [RivetType::Int64, RivetType::UInt64] {
+            assert!(decided(pg, "n", &src, &RivetType::Float64), "{src:?}");
+        }
+        assert!(!decided(pg, "n", &dec(10, 2), &dec(12, 4)));
+        assert!(decided(pg, "n", &dec(10, 2), &dec(9, 2)));
+        assert!(decided(pg, "n", &dec(10, 2), &dec(12, 1)));
+        assert!(decided(pg, "n", &dec(10, 2), &dec(11, 4)));
+        assert!(!decided(pg, "n", &dec(4, 0), &RivetType::Int16));
+        assert!(decided(pg, "n", &dec(5, 0), &RivetType::Int16));
+        assert!(!decided(pg, "n", &dec(9, 0), &RivetType::Int32));
+        assert!(decided(pg, "n", &dec(10, 0), &RivetType::Int32));
+        assert!(!decided(pg, "n", &dec(18, 0), &RivetType::Int64));
+        assert!(decided(pg, "n", &dec(19, 0), &RivetType::Int64));
+    }
+
+    /// An Oracle `number(p,0)` holds p digits, whatever the width of the type it is read as.
+    #[test]
+    fn a_native_integer_range_decides_by_its_digits_not_its_width() {
+        let ora = |native: &str, src: &RivetType, tgt: &RivetType| {
+            override_is_read(Engine::Oracle, native, src, tgt)
+        };
+        for p in 1..=4 {
+            assert!(ora(
+                &format!("number({p},0)"),
+                &RivetType::Int32,
+                &RivetType::Int16
+            ));
+        }
+        assert!(!ora("number(5,0)", &RivetType::Int32, &RivetType::Int16));
+        assert!(ora("number(9,0)", &RivetType::Int32, &RivetType::Int32));
+        assert!(!ora("number(10,0)", &RivetType::Int64, &RivetType::Int32));
+        assert!(ora("number(9,0)", &RivetType::Int32, &RivetType::Int64));
+        assert!(ora("number(18,0)", &RivetType::Int64, &RivetType::Int64));
+        assert!(ora("number(7,0)", &RivetType::Int32, &RivetType::Float64));
+        assert!(!ora("number(19,0)", &dec(19, 0), &RivetType::Int64));
+        assert!(!ora("number(38,0)", &dec(38, 0), &RivetType::Int64));
+        assert!(ora("number(5,0)", &RivetType::Int32, &RivetType::Float64));
+        assert_eq!(oracle_number_digits("number(12,0)"), Some(12));
+        assert_eq!(oracle_number_digits("number(12,2)"), None);
+        assert_eq!(oracle_number_digits("number"), None);
+        assert_eq!(oracle_number_digits("number(x,0)"), None);
+    }
+
+    /// Every engine refuses a pair decided by type, whatever the engine's own list says.
+    #[test]
+    fn no_engine_reads_a_pair_decided_by_type() {
+        let sources = [
+            (RivetType::Int16, "smallint"),
+            (RivetType::Int32, "int"),
+            (RivetType::Int64, "bigint"),
+            (RivetType::UInt64, "bigint unsigned"),
+            (micros(), "timestamp"),
+        ];
+        let targets = [
+            RivetType::Bool,
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Int64,
+            RivetType::Float32,
+            RivetType::Float64,
+            dec(5, 0),
+            dec(19, 0),
+            RivetType::Date,
+        ];
+        for engine in ENGINES {
+            for (src, native) in &sources {
+                for tgt in targets.iter().filter(|t| decided(engine, native, src, t)) {
+                    assert!(
+                        !override_is_read(engine, native, src, tgt),
+                        "{engine:?} {native} -> {tgt:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pairs of issue 995 are refused on MySQL, and the pairs every value fits stay read.
+    #[test]
+    fn mysql_refuses_the_unsigned_bit_and_timestamp_pairs_and_keeps_the_exact_ones() {
+        let read = |native, src: RivetType, tgt: RivetType| {
+            override_is_read(Engine::Mysql, native, &src, &tgt)
+        };
+        assert!(!read("bigint unsigned", RivetType::UInt64, RivetType::Bool));
+        assert!(!read(
+            "bigint unsigned",
+            RivetType::UInt64,
+            RivetType::Int64
+        ));
+        assert!(!read("bit", RivetType::UInt64, RivetType::Int64));
+        assert!(!read("bit", RivetType::UInt64, RivetType::Int32));
+        assert!(!read("int", RivetType::Int32, RivetType::Bool));
+        assert!(!read("bigint", RivetType::Int64, RivetType::Float64));
+        assert!(!read("bigint", RivetType::Int64, RivetType::Float32));
+        assert!(!read("int", RivetType::Int32, RivetType::Float32));
+        assert!(!read("bigint", RivetType::Int64, dec(18, 0)));
+        assert!(!read("timestamp", micros(), RivetType::Date));
+        assert!(read("bit", RivetType::Int64, RivetType::Int64));
+        assert!(read("int", RivetType::Int32, RivetType::Int64));
+        assert!(read("int", RivetType::Int32, RivetType::Float64));
+        assert!(read("smallint", RivetType::Int16, RivetType::Float32));
+        assert!(read("bigint", RivetType::Int64, dec(19, 0)));
+        assert!(read("bigint unsigned", RivetType::UInt64, dec(20, 0)));
+        assert!(read("bigint unsigned", RivetType::UInt64, RivetType::Text));
+        assert!(read("tinyint", RivetType::Bool, RivetType::Int64));
+    }
+
+    /// Oracle refuses a date-time under `date` by type; PostgreSQL refuses a wider integer under a narrower one.
+    #[test]
+    fn oracle_postgres_and_mssql_refuse_what_some_value_does_not_fit() {
+        let oracle =
+            |tgt: RivetType| override_is_read(Engine::Oracle, "timestamp(6)", &micros(), &tgt);
+        assert!(!oracle(RivetType::Date));
+        assert!(oracle(nanos()));
+        assert!(oracle(micros()));
+        let pg = |native, src: RivetType, tgt: RivetType| {
+            override_is_read(Engine::Postgres, native, &src, &tgt)
+        };
+        assert!(!pg("int8", RivetType::Int64, RivetType::Int32));
+        assert!(!pg("int4", RivetType::Int32, RivetType::Int16));
+        assert!(!pg("int8", RivetType::Int64, dec(18, 0)));
+        assert!(pg("int4", RivetType::Int32, RivetType::Int64));
+        assert!(pg("int2", RivetType::Int16, RivetType::Int32));
+        assert!(pg("int8", RivetType::Int64, dec(19, 0)));
+        assert!(override_is_read(
+            Engine::Mssql,
+            "datetime2",
+            &micros(),
+            &nanos()
+        ));
+    }
+
+    /// A MySQL byte string or an Oracle RAW declared text still reads the value, since the run refuses a MySQL cell that is not UTF-8; one declared binary does not.
+    #[test]
+    fn reads_values_reads_a_binary_column_under_text() {
+        for tgt in [RivetType::Text, RivetType::String] {
+            assert!(reads_values(
+                Engine::Mysql,
+                "varbinary",
+                &RivetType::Binary,
+                &tgt
+            ));
+            assert!(reads_values(
+                Engine::Mysql,
+                "blob",
+                &RivetType::Binary,
+                &tgt
+            ));
+            assert!(reads_values(
+                Engine::Oracle,
+                "RAW",
+                &RivetType::Binary,
+                &tgt
+            ));
+        }
+        assert!(!reads_values(
+            Engine::Mysql,
+            "varbinary",
+            &RivetType::Binary,
+            &RivetType::Binary
+        ));
+    }
+
+    /// A text or binary column retyped to another kind, a decimal read as a float and a microsecond date-time under a nanosecond one still read the value; every other pair and a decimal pair decided by digits do not.
+    #[test]
+    fn reads_values_is_a_parse_of_text_or_binary_or_a_decimal_read_as_a_float() {
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::String,
+            &RivetType::Int64
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::Text,
+            &RivetType::Json
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::Binary,
+            &RivetType::Uuid
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "n",
+            &dec(19, 4),
+            &RivetType::Float64
+        ));
+        assert!(!reads_values(Engine::Postgres, "n", &dec(2, 0), &dec(4, 0)));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &dec(2, 0),
+            &RivetType::Int64
+        ));
+        assert!(reads_values(
+            Engine::Mssql,
+            "decimaln",
+            &dec(38, 0),
+            &RivetType::Int64
+        ));
+        assert!(reads_values(
+            Engine::Mssql,
+            "Numericn",
+            &dec(38, 0),
+            &dec(10, 2)
+        ));
+        assert!(!reads_values(
+            Engine::Mssql,
+            "decimaln",
+            &dec(38, 0),
+            &RivetType::Text
+        ));
+        assert!(!decided(
+            Engine::Mssql,
+            "decimaln",
+            &dec(38, 0),
+            &dec(10, 2)
+        ));
+        assert!(!decided(
+            Engine::Mssql,
+            "numericn",
+            &dec(38, 0),
+            &RivetType::Int32
+        ));
+        assert!(decided(Engine::Mssql, "decimal", &dec(38, 0), &dec(10, 2)));
+        assert!(!reads_values(Engine::Postgres, "n", &dec(2, 2), &dec(2, 2)));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &dec(2, 2),
+            &RivetType::Text
+        ));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::String,
+            &RivetType::Text
+        ));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &RivetType::Int64,
+            &RivetType::Int32
+        ));
+        assert!(!reads_values(
+            Engine::Postgres,
+            "n",
+            &micros(),
+            &RivetType::Date
+        ));
+        assert!(reads_values(Engine::Postgres, "n", &micros(), &nanos()));
+        assert!(!reads_values(Engine::Postgres, "n", &nanos(), &nanos()));
+    }
+
+    /// A column of any kind but `json` declared `json` is read per value, the pair of a PostgreSQL enum or unmapped type, a MySQL enum and an Oracle double; a PostgreSQL `json` column declared `json` is too, a MySQL or Oracle one, which validate on write, is not.
+    #[test]
+    fn every_column_declared_json_but_a_json_one_is_read_per_value() {
+        let unmapped = RivetType::Unsupported {
+            native_type: "tsrange".into(),
+            reason: "no mapping".into(),
+        };
+        let json = RivetType::Json;
+        assert!(reads_values(
+            Engine::Postgres,
+            "enum",
+            &RivetType::Enum,
+            &json
+        ));
+        assert!(reads_values(Engine::Postgres, "tsrange", &unmapped, &json));
+        assert!(reads_values(
+            Engine::Postgres,
+            "binary_double",
+            &RivetType::Float64,
+            &json
+        ));
+        assert!(reads_values(
+            Engine::Postgres,
+            "numeric",
+            &dec(38, 0),
+            &json
+        ));
+        assert!(!reads_values(Engine::Postgres, "jsonb", &json, &json));
+        assert!(reads_values(Engine::Postgres, "json", &json, &json));
+        for engine in [Engine::Mysql, Engine::Oracle, Engine::Mssql, Engine::Mongo] {
+            assert!(!reads_values(engine, "json", &json, &json), "{engine:?}");
+            assert!(!reads_values(engine, "JSON", &json, &json), "{engine:?}");
+        }
+        assert!(!reads_values(
+            Engine::Postgres,
+            "enum",
+            &RivetType::Enum,
+            &RivetType::Text
+        ));
+    }
+
+    /// A SQL Server integer is judged by its own size: a nullable one (read at 64 bits) too when the catalog named it, and per value when it did not.
+    #[test]
+    fn a_sql_server_integer_is_judged_by_its_own_size_or_per_value() {
+        let own =
+            |native: &str, tgt: RivetType| decided(Engine::Mssql, native, &RivetType::Int64, &tgt);
+        assert!(!own("int", dec(12, 2)));
+        assert!(own("int", dec(9, 0)));
+        assert!(!own("smallint", dec(7, 2)));
+        assert!(own("smallint", dec(4, 0)));
+        assert!(!own("tinyint", dec(5, 2)));
+        assert!(own("tinyint", dec(2, 0)));
+        assert!(own("bigint", dec(18, 0)));
+        assert!(!own("bigint", dec(19, 0)));
+        assert!(!own("intn", dec(2, 0)));
+        assert!(reads_values(
+            Engine::Mssql,
+            "intn",
+            &RivetType::Int64,
+            &dec(2, 0)
+        ));
+        assert!(!reads_values(
+            Engine::Mssql,
+            "int",
+            &RivetType::Int64,
+            &dec(2, 0)
+        ));
+        assert!(!reads_values(
+            Engine::Mssql,
+            "intn",
+            &RivetType::Int64,
+            &RivetType::Text
+        ));
+        for tgt in [
+            RivetType::Bool,
+            RivetType::Int16,
+            RivetType::Int32,
+            RivetType::Float64,
+        ] {
+            assert!(!decided(Engine::Mssql, "intn", &RivetType::Int64, &tgt));
+            assert!(
+                reads_values(Engine::Mssql, "intn", &RivetType::Int64, &tgt),
+                "{tgt:?}"
+            );
+        }
+        let tiny = decided(Engine::Mssql, "int1", &RivetType::Int16, &dec(3, 0));
+        assert!(!tiny);
+        let refused = refusal_message(Engine::Mssql, "c", "tinyint", &RivetType::Int64, &dec(2, 0));
+        assert!(refused.contains("declare `decimal(3,0)`"), "{refused}");
+    }
+
+    /// A MySQL integer is judged by its own size, not the width rivet reads it at: an unsigned or medium integer is delivered under every type that holds its range and refused under every one that does not.
+    #[test]
+    fn a_mysql_integer_is_judged_by_its_own_size() {
+        let int = |native: &str, src: RivetType, tgt: RivetType| {
+            override_is_read(Engine::Mysql, native, &src, &tgt)
+        };
+        let (i16_, i32_, i64_) = (RivetType::Int16, RivetType::Int32, RivetType::Int64);
+        assert!(int("int unsigned", i64_.clone(), RivetType::Float64));
+        assert!(!int("int unsigned", i64_.clone(), RivetType::Float32));
+        assert!(!int("int unsigned", i64_.clone(), i32_.clone()));
+        assert!(int("mediumint unsigned", i64_.clone(), i32_.clone()));
+        assert!(int("mediumint unsigned", i64_.clone(), RivetType::Float32));
+        assert!(!int("mediumint unsigned", i64_.clone(), i16_.clone()));
+        assert!(int("mediumint", i32_.clone(), RivetType::Float32));
+        assert!(!int("mediumint", i32_.clone(), i16_.clone()));
+        assert!(int("smallint unsigned", i32_.clone(), RivetType::Float32));
+        assert!(!int("smallint unsigned", i32_.clone(), i16_.clone()));
+        assert!(int("smallint", i16_.clone(), RivetType::Float32));
+        assert!(!int("int", i32_.clone(), RivetType::Float32));
+        assert!(int("int", i32_, RivetType::Float64));
+        assert!(!int("bigint", i64_, RivetType::Float64));
+    }
+
+    /// The Oracle flag remedy says which release has the type it names.
+    #[test]
+    fn the_oracle_flag_remedy_names_the_release_that_has_boolean() {
+        let said = refusal_message(
+            Engine::Oracle,
+            "c",
+            "number(1,0)",
+            &RivetType::Int32,
+            &RivetType::Bool,
+        );
+        assert!(said.contains("AS BOOLEAN"), "{said}");
+        assert!(said.contains("Oracle 23ai or later"), "{said}");
+        let pg = refusal_message(
+            Engine::Postgres,
+            "c",
+            "int4",
+            &RivetType::Int32,
+            &RivetType::Bool,
+        );
+        assert!(!pg.contains("23ai"), "{pg}");
+    }
+
+    /// The expression an engine derives a flag, an integer or a date with is the one its own server checks and rivet maps to the declared type.
+    #[test]
+    fn derive_expression_names_the_engines_checked_cast() {
+        let d = |engine, target: RivetType| derive_expression(engine, "c", &target);
+        assert_eq!(d(Engine::Postgres, RivetType::Bool).unwrap(), "c <> 0");
+        assert_eq!(
+            d(Engine::Mssql, RivetType::Bool).unwrap(),
+            "CAST(CASE WHEN c <> 0 THEN 1 ELSE 0 END AS bit)"
+        );
+        assert_eq!(
+            d(Engine::Oracle, RivetType::Bool).unwrap(),
+            "CAST(CASE WHEN c <> 0 THEN 1 ELSE 0 END AS BOOLEAN)"
+        );
+        assert_eq!(d(Engine::Mysql, RivetType::Bool), None);
+        for (engine, int16, int32, int64) in [
+            (
+                Engine::Postgres,
+                Some("CAST(c AS smallint)"),
+                Some("CAST(c AS integer)"),
+                Some("CAST(c AS bigint)"),
+            ),
+            (
+                Engine::Mssql,
+                Some("CAST(c AS smallint)"),
+                Some("CAST(c AS int)"),
+                Some("CAST(c AS bigint)"),
+            ),
+            (
+                Engine::Oracle,
+                None,
+                Some("CAST(c AS NUMBER(9,0))"),
+                Some("CAST(c AS NUMBER(18,0))"),
+            ),
+            (Engine::Mysql, None, None, None),
+        ] {
+            assert_eq!(d(engine, RivetType::Int16).as_deref(), int16, "{engine:?}");
+            assert_eq!(d(engine, RivetType::Int32).as_deref(), int32, "{engine:?}");
+            assert_eq!(d(engine, RivetType::Int64).as_deref(), int64, "{engine:?}");
+        }
+        for engine in [Engine::Postgres, Engine::Mysql, Engine::Mssql] {
+            assert_eq!(
+                d(engine, RivetType::Date).as_deref(),
+                Some("CAST(c AS DATE)")
+            );
+        }
+        assert_eq!(d(Engine::Oracle, RivetType::Date), None);
+        assert_eq!(d(Engine::Postgres, RivetType::Float64), None);
+    }
+
+    /// The refusal of a pair decided by type names an engine's own remedies, each of which the table reads or the engine's query yields.
+    #[test]
+    fn the_refusal_of_a_pair_decided_by_type_names_the_engines_remedies() {
+        let said = |engine, native, src: RivetType, tgt: RivetType| {
+            refusal_message(engine, "c", native, &src, &tgt)
+        };
+        let my = said(
+            Engine::Mysql,
+            "bigint unsigned",
+            RivetType::UInt64,
+            RivetType::Bool,
+        );
+        assert!(
+            my.contains("keep the source's own type (remove the override)"),
+            "{my}"
+        );
+        assert!(my.contains("never by the rows"), "{my}");
+        assert!(my.contains("Mysql has no query expression"), "{my}");
+        assert!(!my.contains("<> 0"), "{my}");
+        assert!(!my.contains("decimal(20,0)"), "{my}");
+        let my_int = said(
+            Engine::Mysql,
+            "bigint unsigned",
+            RivetType::UInt64,
+            RivetType::Int64,
+        );
+        assert!(my_int.contains("declare `decimal(20,0)`"), "{my_int}");
+        let pg = said(Engine::Postgres, "int4", RivetType::Int32, RivetType::Bool);
+        assert!(pg.contains("`c <> 0 AS c`"), "{pg}");
+        let ms = said(Engine::Mssql, "int", RivetType::Int32, RivetType::Bool);
+        assert!(
+            ms.contains("`CAST(CASE WHEN c <> 0 THEN 1 ELSE 0 END AS bit) AS c`"),
+            "{ms}"
+        );
+        let ms_int = said(Engine::Mssql, "bigint", RivetType::Int64, RivetType::Int32);
+        assert!(ms_int.contains("`CAST(c AS int) AS c`"), "{ms_int}");
+        assert!(ms_int.contains("declare `decimal(19,0)`"), "{ms_int}");
+        let ora = said(Engine::Oracle, "timestamp(6)", micros(), RivetType::Date);
+        assert!(ora.contains("Oracle has no query expression"), "{ora}");
+        let date = said(Engine::Mysql, "timestamp", micros(), RivetType::Date);
+        assert!(date.contains("`CAST(c AS DATE) AS c`"), "{date}");
+        assert!(
+            date.contains("a `mode: cdc` export has no `query:`"),
+            "{date}"
+        );
+        let float = said(
+            Engine::Mysql,
+            "bigint",
+            RivetType::Int64,
+            RivetType::Float64,
+        );
+        assert!(float.contains("declare `decimal(19,0)`"), "{float}");
+        assert!(
+            float.contains("no query expression that returns that type without rounding"),
+            "{float}"
+        );
+        assert!(
+            !my.contains("without rounding"),
+            "a flag is not a rounding: {my}"
+        );
+        let other = said(
+            Engine::Mysql,
+            "double",
+            RivetType::Float64,
+            RivetType::Float32,
+        );
+        assert!(!other.contains("keep the source's own type"), "{other}");
+    }
+
+    /// The decimal a refusal names holds every value of the source, and each engine reads that decimal over the source.
+    #[test]
+    fn the_decimal_a_refusal_names_is_read_by_every_engine_that_reads_the_source() {
+        for (engine, native, src, digits) in [
+            (Engine::Mysql, "bigint", RivetType::Int64, 19),
+            (Engine::Mysql, "bigint unsigned", RivetType::UInt64, 20),
+            (Engine::Mysql, "int", RivetType::Int32, 10),
+            (Engine::Postgres, "int8", RivetType::Int64, 19),
+            (Engine::Mssql, "bigint", RivetType::Int64, 19),
+            (Engine::Mssql, "int", RivetType::Int32, 10),
+            (Engine::Oracle, "number(9,0)", RivetType::Int32, 9),
+            (Engine::Oracle, "number(18,0)", RivetType::Int64, 18),
+        ] {
+            let said = refusal_message(engine, "c", native, &src, &RivetType::Float32);
+            assert!(
+                said.contains(&format!("declare `decimal({digits},0)`")),
+                "{engine:?} {native}: {said}"
+            );
+            assert!(
+                override_is_read(engine, native, &src, &dec(digits, 0)),
+                "{engine:?} {native}"
+            );
+        }
+    }
+
+    /// `resolve_column` refuses a pair decided by type with the table's code, and passes the pair every value fits.
+    #[test]
+    fn resolve_column_refuses_a_pair_decided_by_type_by_code() {
+        let err = resolve_column(
+            Engine::Mysql,
+            &one("c", RivetType::Bool),
+            "c",
+            "bigint unsigned",
+            || RivetType::UInt64,
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
+        );
+        let kept = resolve_column(
+            Engine::Mysql,
+            &one("c", RivetType::Int64),
+            "c",
+            "int",
+            || RivetType::Int32,
+        )
+        .unwrap();
+        assert_eq!(kept, RivetType::Int64);
     }
 }

@@ -76,24 +76,57 @@ fn ops(v: &[(i64, &str)]) -> Vec<(i64, String)> {
     v.iter().map(|(i, o)| (*i, o.to_string())).collect()
 }
 
-/// An `int4` override on an integer NUMBER holding a value past int32 fails the CDC run by column, like batch.
+/// An `int4` override on an `int64` NUMBER is refused by type on the CDC run and on batch alike, whatever the column holds; the remedy delivers.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() {
+fn oracle_cdc_an_int_override_on_a_wider_number_is_refused_by_type_not_by_value() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cover", "id NUMBER(18) PRIMARY KEY, amount NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
     let over = r#"columns: { AMOUNT: int4 }"#;
+    let want = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+    assert_refused(
+        &Rig::oracle_batch(t.name()).export_line(over).run_args(&[]),
+        want,
+    );
+    let out = rig(&t, &ckpt, &d.path().join("anchor"))
+        .export_line(over)
+        .run_args(&[]);
+    assert_refused(&out, want);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        err.contains("column `AMOUNT` is number(18,0)") && err.contains("never by the rows"),
+        "CDC must refuse by the two types, naming the column: {err}"
+    );
+    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    ora_exec(&format!("INSERT INTO {} VALUES (1, 5000000000)", t.name()));
+    rig(&t, &ckpt, &d.path().join("out")).run_ok();
+    assert!(
+        dir_parquet_display(&d.path().join("out"), "AMOUNT")
+            .iter()
+            .any(|v| v.as_deref() == Some("5000000000")),
+        "the remedy delivers the value the override refused"
+    );
+}
+
+/// A `uuid` override on a RAW column refuses a stream row holding fewer than 16 bytes by the value code, naming the column, and never checkpoints it.
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_a_uuid_override_on_a_raw_refuses_a_short_value_by_code_and_never_checkpoints() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_craw", "id NUMBER(18) PRIMARY KEY, r RAW(16)");
+    let ckpt = d.path().join("cdc.ckpt");
+    let over = r#"columns: { R: uuid }"#;
     rig(&t, &ckpt, &d.path().join("anchor"))
         .export_line(over)
         .run_ok();
     let anchored = std::fs::read(&ckpt).unwrap();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 5000000000)", t.name()));
-
-    let batch = Rig::oracle_batch(t.name())
-        .export_line(over)
-        .run_expect_fail();
+    ora_exec(&format!(
+        "INSERT INTO {} VALUES (1, HEXTORAW('00'))",
+        t.name()
+    ));
     let out = rig(&t, &ckpt, &d.path().join("out"))
         .export_line(over)
         .run_args(&[]);
@@ -103,8 +136,8 @@ fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() 
     );
     let err = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        err.contains("column 'AMOUNT' is Int32") && err.contains("\"5000000000\""),
-        "CDC must refuse naming the column, its type and the value: {err}\nbatch: {batch}"
+        err.contains("column 'R'"),
+        "CDC must refuse naming the column: {err}"
     );
     assert_eq!(
         std::fs::read(&ckpt).unwrap(),
@@ -113,37 +146,40 @@ fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() 
     );
 }
 
-/// A `date` override on a DATE holding 13:14 refuses the flush by column instead of dropping the time, and never checkpoints.
+/// A `date` override on a DATE column is refused by type on the CDC run whatever it holds; the remedy delivers the time of day.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it() {
+fn oracle_cdc_a_date_override_over_a_date_is_refused_by_type_not_by_value() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cdate", "id NUMBER(18) PRIMARY KEY, dt DATE");
     let ckpt = d.path().join("cdc.ckpt");
     let over = r#"columns: { DT: date }"#;
-    rig(&t, &ckpt, &d.path().join("anchor"))
+    let out = rig(&t, &ckpt, &d.path().join("anchor"))
         .export_line(over)
-        .run_ok();
-    let anchored = std::fs::read(&ckpt).unwrap();
+        .run_args(&[]);
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
+    );
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        err.contains("column `DT` is date") && err.contains("never by the rows"),
+        "CDC must refuse by the two types, naming the column: {err}"
+    );
+    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
     ora_exec(&format!(
         "INSERT INTO {} VALUES (1, TO_DATE('2024-03-15 13:14:00', 'YYYY-MM-DD HH24:MI:SS'))",
         t.name()
     ));
-
-    let err = rig(&t, &ckpt, &d.path().join("out"))
-        .export_line(over)
-        .run_expect_fail();
+    rig(&t, &ckpt, &d.path().join("out")).run_ok();
     assert!(
-        err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE")
-            && err.contains("column 'DT' is Date32")
-            && err.contains("has a time of day, which a `date` override would drop"),
-        "CDC must refuse naming the column and the dropped time: {err}"
-    );
-    assert_eq!(
-        std::fs::read(&ckpt).unwrap(),
-        anchored,
-        "a refused flush must not advance the checkpoint past the row"
+        dir_parquet_display(&d.path().join("out"), "DT")
+            .iter()
+            .any(|v| v
+                .as_deref()
+                .is_some_and(|s| s.starts_with("2024-03-15T13:14:00"))),
+        "the remedy delivers the time of day the override would drop"
     );
 }
 
