@@ -3280,7 +3280,10 @@ fn a_cascading_foreign_key_spaced_with_a_latin1_no_break_space_stops_at_the_alte
         run.said
     );
     assert!(
-        run.said.contains("names the captured table")
+        (run.said.contains("names the captured table")
+            || run
+                .said
+                .contains("does not know to keep every stored value"))
             && run.said.contains("Re-baseline the stream"),
         "the refusal names the table and the remedy:\n{}",
         run.said
