@@ -6960,6 +6960,40 @@ seeds:
       oracle:
         na: "an Oracle mining row carries no type labels, so no label outlives its type"
 
+  - name: pg-cdc-unresolved-label-refused-under-a-text-array-column
+    class: "the PostgreSQL CDC reader refuses an array under a type label no catalog type bears even when its column now holds an array the server prints as text, so a renamed domain array, a varchar or int domain array, or a citext domain array moved to citext[] stops the run where main delivered the server's text"
+    history: "found 2026-12-06 by the fifth verifier on #1379 head c5bf8330: column_now marked text false whenever the column was an array, so d_t[], a varchar(10) domain array, d_i[] and dc[] retyped to citext[] exited 5 on the branch and failed on main"
+    scope: source
+    switch: pg-cdc-unresolved-label-refused-under-a-text-array-column
+    engines:
+      postgres:
+        cells: ["lib:an_array_value_under_a_label_no_type_bears_is_the_server_text_under_a_text_array_column", "lib:live_an_array_under_a_label_no_type_bears_is_delivered_as_the_server_text_under_a_text_array_column"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
+  - name: pg-cdc-refusal-remedy-omits-the-changes-truncate
+    class: "the refusal for a value under a type label no catalog type bears does not say to truncate the stream's __changes table when a warehouse load consumes it, so the re-baseline the text names is refused by the load with RIVET_LOAD_REBASELINE_OVER_CHANGES"
+    history: "found 2026-12-06 by the fifth verifier on #1379 head c5bf8330: the sibling remedies (STATE_CDC_TABLE_REJOINED, the log-gap warning) say it, this one did not"
+    scope: source
+    switch: pg-cdc-refusal-remedy-omits-the-changes-truncate
+    engines:
+      postgres:
+        cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
   - name: pg-cdc-refusal-remedy-omits-the-slot-drop
     class: "the refusal for a value under a type label no catalog type bears prints a remedy that leaves the slot in place, so the re-baseline it names reads the same log from the same position and refuses again"
     history: "found 2026-12-06 by a verifier on #1379 head fd996358: the printed remedy (delete the checkpoint, empty the destination, cdc.initial: snapshot) re-refused from the refused state; only dropping the slot first delivers"

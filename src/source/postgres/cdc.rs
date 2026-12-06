@@ -1884,6 +1884,11 @@ fn unresolved_label_refusal(
                  refuses again; then "
             )
         );
+        let truncate = seeded!(
+            "pg-cdc-refusal-remedy-omits-the-changes-truncate",
+            "",
+            "truncate its `<table>__changes` table if a warehouse load consumes the stream, "
+        );
         let late = seeded!(
             "pg-cdc-refusal-remedy-omits-the-late-drop-recovery",
             "",
@@ -1899,8 +1904,8 @@ fn unresolved_label_refusal(
              definition, so rivet cannot tell how the value is to be read, and refuses rather \
              than reading it as text, which delivers wrong bytes for a binary type. Re-baseline the \
              stream in this order: {drop_slot}move every file out of the export's destination, \
-             delete the export's `cdc_snapshot` rows, give it `cdc.initial: snapshot`, and \
-             re-run. The new baseline reads the table as it is now, under the column's current \
+             delete the export's `cdc_snapshot` rows, {truncate}give it `cdc.initial: snapshot`, \
+             and re-run. The new baseline reads the table as it is now, under the column's current \
              type.{late}",
             bad.join(", ")
         )
@@ -2048,12 +2053,21 @@ const COLUMN_TYPES_SQL: &str = "\
       FROM col JOIN pg_type b ON b.oid = col.oid AND b.typtype <> 'd' \
       LEFT JOIN pg_type e ON e.oid = b.typelem";
 
-/// What a column of this label, wire type and element kind (set for an array) is delivered as.
+/// What a column of this label, wire type and element kind (set for an array) is delivered as: a list, the server's text, or neither.
 fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) -> ColumnNow {
     let list = elem_typtype.is_some_and(|e| !array_is_server_text(oid, e));
-    let text = elem_typtype.is_none()
-        && postgres::types::Type::from_oid(oid)
-            .is_none_or(|t| super::arrow_convert::pg_text_delivered(&t));
+    let text = match elem_typtype {
+        None => postgres::types::Type::from_oid(oid)
+            .is_none_or(|t| super::arrow_convert::pg_text_delivered(&t)),
+        Some(e) => {
+            array_is_server_text(oid, e)
+                && !seeded!(
+                    "pg-cdc-unresolved-label-refused-under-a-text-array-column",
+                    true,
+                    false
+                )
+        }
+    };
     let text_elems = list
         && match postgres::types::Type::from_oid(oid)
             .as_ref()
@@ -3419,17 +3433,17 @@ mod tests {
         assert!(!wanted(&read, &[], ips), "read once, not per row");
     }
 
-    /// A column is a list when batch delivers its array type as a list, text when batch delivers it as text, and neither when it is an array of text-delivered elements.
+    /// A column is a list when batch delivers its array type as a list, and text when batch delivers the column or its array as the server's text.
     #[test]
     fn a_column_type_is_a_list_or_text_by_what_batch_delivers() {
         let now = |oid: u32, elem: Option<&str>| column_now("x".to_string(), oid, elem);
         let (int4_arr, int4) = (1007, 23);
         for (oid, elem, list, text) in [
             (int4_arr, Some("b"), true, false),
-            (1041, Some("b"), false, false),
+            (1041, Some("b"), false, true),
             (1015, Some("b"), true, false),
             (90_000, Some("e"), true, false),
-            (90_001, Some("d"), false, false),
+            (90_001, Some("d"), false, true),
             (int4, None, false, false),
             (25, None, false, true),
             (17, None, false, false),
@@ -3719,6 +3733,7 @@ mod tests {
         for (now, text) in [
             (column("text", false, true), true),
             (column("mood", false, true), true),
+            (column("d_t[]", false, true), true),
             (column("integer", false, false), false),
             (column("bytea", false, false), false),
             (column("text[]", true, false), false),
@@ -3737,6 +3752,40 @@ mod tests {
             assert_eq!(ev.poison.is_none(), text, "{now:?}");
             if text {
                 assert_eq!(ev.after.unwrap()[1], RivetValue::Bytes(b"abc".to_vec()));
+            }
+        }
+    }
+
+    /// An array value under a label no type bears is the server's text when its column now holds an array the server prints as text, and a refusal when the column holds a list.
+    #[test]
+    fn an_array_value_under_a_label_no_type_bears_is_the_server_text_under_a_text_array_column() {
+        let line = "table public.t: INSERT: id[integer]:1 b[d_t[]]:'{a,NULL,\"c,d\"}'";
+        let mut d = Domains::new();
+        d.unresolved.insert("d_t[]".to_string());
+        for (now, text) in [
+            (column_now("d_t[]".to_string(), 90_001, Some("d")), true),
+            (column_now("citext[]".to_string(), 90_003, Some("b")), true),
+            (column_now("text[]".to_string(), 1009, Some("b")), false),
+            (column_now("integer[]".to_string(), 1007, Some("b")), false),
+            (column_now("mood[]".to_string(), 90_000, Some("e")), false),
+        ] {
+            d.columns.insert(
+                ("public".to_string(), "t".to_string()),
+                HashMap::from([("b".to_string(), now.clone())]),
+            );
+            let ev = parse_test_decoding("0/1", line, &d)
+                .unwrap()
+                .expect("an insert");
+            if text {
+                assert!(ev.poison.is_none(), "{now:?}");
+                assert_eq!(
+                    ev.after.unwrap()[1],
+                    RivetValue::Bytes(b"{a,NULL,\"c,d\"}".to_vec())
+                );
+            } else if now.text_elems {
+                assert!(ev.poison.is_none(), "{now:?}");
+            } else {
+                assert!(ev.poison.is_some(), "{now:?}");
             }
         }
     }
@@ -3825,6 +3874,10 @@ mod tests {
                 && why.contains("resumes from its slot, not from a checkpoint file")
                 && why.contains("move every file out of the export's destination")
                 && why.contains("delete the export's `cdc_snapshot` rows")
+                && why.contains(
+                    "delete the export's `cdc_snapshot` rows, truncate its `<table>__changes` table \
+                     if a warehouse load consumes the stream, give it `cdc.initial: snapshot`"
+                )
                 && why.contains("`cdc.initial: snapshot`")
                 && why.contains("If a re-baseline already ran before the slot was dropped")
                 && why.contains("RIVET_SOURCE_CDC_LOG_GAP")
@@ -6007,6 +6060,75 @@ mod tests {
             {
                 diverged.push(format!(
                     "{tag}: want {first:?} then {second:?}, got {cells:?} of {} events",
+                    got.len()
+                ));
+            }
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: an array under a label no type bears, whose column now holds an array the server prints as text, is delivered as the server's text; a domain over a list column still refuses.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_an_array_under_a_label_no_type_bears_is_delivered_as_the_server_text_under_a_text_array_column()
+     {
+        let table = |dom: &str, base: &str, col: &str| {
+            format!(
+                "CREATE EXTENSION IF NOT EXISTS citext; CREATE DOMAIN {dom} AS {base}; CREATE TABLE t (id int PRIMARY KEY, m {col}); {RF}"
+            )
+        };
+        let text_dom = table("d_t", "text", "d_t[]");
+        let varchar_dom = table("d_v", "varchar(10)", "d_v[]");
+        let int_dom = table("d_i", "int", "d_i[]");
+        let citext_dom = table("dc", "citext", "dc[]");
+        let list_dom = table("d_ta", "text[]", "d_ta");
+        let scenarios: [(&str, &String, &str, Option<&[u8]>); 5] = [
+            (
+                "n_dom_text_arr_renamed",
+                &text_dom,
+                "INSERT INTO t VALUES (1, ARRAY['a',NULL,'b']::d_t[]); ALTER DOMAIN d_t RENAME TO d_t2; INSERT INTO t VALUES (2, ARRAY['z']::d_t2[])",
+                Some(b"{a,NULL,b}"),
+            ),
+            (
+                "n_dom_varchar_arr_renamed",
+                &varchar_dom,
+                "INSERT INTO t VALUES (1, ARRAY['ab',NULL,'c,d']::d_v[]); ALTER DOMAIN d_v RENAME TO d_v2; INSERT INTO t VALUES (2, ARRAY['z']::d_v2[])",
+                Some(b"{ab,NULL,\"c,d\"}"),
+            ),
+            (
+                "n_dom_int_arr_renamed",
+                &int_dom,
+                "INSERT INTO t VALUES (1, ARRAY[1,NULL,2]::d_i[]); ALTER DOMAIN d_i RENAME TO d_i2; INSERT INTO t VALUES (2, ARRAY[3]::d_i2[])",
+                Some(b"{1,NULL,2}"),
+            ),
+            (
+                "n_dom_citext_arr_dropped_citextarr",
+                &citext_dom,
+                "INSERT INTO t VALUES (1, ARRAY['Ab','x,y']::dc[]); ALTER TABLE t ALTER COLUMN m TYPE citext[] USING m::citext[]; DROP DOMAIN dc; INSERT INTO t VALUES (2, ARRAY['q']::citext[])",
+                Some(b"{Ab,\"x,y\"}"),
+            ),
+            (
+                "vf_dom_over_textarr_renamed",
+                &list_dom,
+                "INSERT INTO t VALUES (1, ARRAY['a','b']::d_ta); ALTER DOMAIN d_ta RENAME TO d_ta2; INSERT INTO t VALUES (2, ARRAY['z']::d_ta2)",
+                None,
+            ),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, setup, after, want) in scenarios {
+            let got = events_after(tag, "", setup, after);
+            let first = got.first().map(|e| (e.poison.is_some(), last_cell(e)));
+            let ok = got.len() == 2
+                && match (want, &first) {
+                    (Some(bytes), Some((false, cell))) => {
+                        *cell == RivetValue::Bytes(bytes.to_vec())
+                    }
+                    (None, Some((refused, _))) => *refused,
+                    _ => false,
+                };
+            if !ok {
+                diverged.push(format!(
+                    "{tag}: want {want:?}, got {first:?} of {} events",
                     got.len()
                 ));
             }

@@ -296,6 +296,14 @@ scenarios:
     mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
     oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
 
+  - id: cdc_value_under_a_type_no_catalog_bears_remedy_into_a_warehouse
+    what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source"
+    postgres: { test: a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
+
   - id: cdc_truncate_code
     what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source"
     postgres: { test: a_cdc_truncate_is_refused_by_code_postgres }
