@@ -2394,6 +2394,7 @@ struct Backlog {
     changes: Vec<(String, i64, String)>,
     rows_kept: i64,
     names: Vec<String>,
+    source: Vec<String>,
 }
 
 impl Backlog {
@@ -2554,6 +2555,12 @@ fn statements_in_the_backlog_as(
             .ok()
             .flatten()
             .unwrap_or(-1),
+        source: c
+            .query_map(
+                format!("SELECT COALESCE(name, 'NULL') FROM rivet.{table} ORDER BY id"),
+                |n: String| n,
+            )
+            .unwrap_or_default(),
     }
 }
 
@@ -3040,7 +3047,7 @@ fn a_type_change_or_a_moved_column_stops_under_the_policy_mysql() {
     for (i, (ddl, said)) in [
         (
             "ALTER TABLE rivet.{t} MODIFY name VARCHAR(30), ALGORITHM=INPLACE",
-            "changed type from varchar(20) to varchar(30)",
+            "had a column dropped, changed or modified",
         ),
         (
             "ALTER TABLE rivet.{t} ADD COLUMN z INT FIRST, ALGORITHM=INSTANT",
@@ -3062,6 +3069,55 @@ fn a_type_change_or_a_moved_column_stops_under_the_policy_mysql() {
             run.said
         );
     }
+}
+
+/// Asserts `run` stopped at a statement that dropped or changed a readable column, showing what the source holds and what was delivered.
+fn assert_stopped_at_a_column_drop(run: &Backlog, what: &str) {
+    assert_eq!(
+        run.line(),
+        REFUSED_UNDECODABLE,
+        "{what}: the source now holds name = {:?} and the run delivered {:?}:\n{}",
+        run.source,
+        run.changes,
+        run.said
+    );
+    assert!(
+        run.said.contains("dropped, changed or modified")
+            && run.said.contains("Re-baseline the stream"),
+        "{what}: the refusal names the column change and the remedy:\n{}",
+        run.said
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn an_instant_drop_and_re_add_of_a_readable_column_in_one_statement_stops_mysql() {
+    let run = statements_under_the_record(
+        "cg_dropadd1",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} DROP COLUMN name, ADD COLUMN name VARCHAR(20) AFTER id, ALGORITHM=INSTANT",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_stopped_at_a_column_drop(&run, "one statement");
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn an_instant_drop_then_re_add_of_a_readable_column_in_two_statements_stops_mysql() {
+    let run = statements_under_the_record(
+        "cg_dropadd2",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "ALTER TABLE rivet.{t} DROP COLUMN name, ALGORITHM=INSTANT",
+            "ALTER TABLE rivet.{t} ADD COLUMN name VARCHAR(20) AFTER id, ALGORITHM=INSTANT",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_stopped_at_a_column_drop(&run, "two statements");
 }
 
 #[test]

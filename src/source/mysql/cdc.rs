@@ -1892,6 +1892,39 @@ pub(crate) fn column_rename_target(
         .then_some(table)
 }
 
+/// Whether the `ALTER TABLE` specification at `start` keeps every stored value: an `ADD`, an `ALTER` of a column default or visibility, of an index or a check, an index, key or constraint dropped or renamed, or an algorithm, lock, force or comment clause.
+fn alter_spec_keeps_values(tokens: &[AlterToken], start: usize) -> bool {
+    let then = |words: &[&str]| words.iter().any(|w| alter_word(tokens, start + 1, w));
+    ["add", "alter", "algorithm", "lock", "force", "comment"]
+        .iter()
+        .any(|w| alter_word(tokens, start, w))
+        || (alter_word(tokens, start, "drop")
+            && then(&["index", "key", "foreign", "primary", "check", "constraint"]))
+        || (alter_word(tokens, start, "rename") && then(&["index", "key"]))
+}
+
+/// The table an `ALTER TABLE` names when one of its specifications is not known to keep every stored value (`None` inside when the name cannot be read); `None` for any other statement.
+pub(crate) fn value_changing_alter(
+    sql: &str,
+    event_db: &str,
+    mode: SqlMode,
+) -> Option<Option<TableName>> {
+    let Some(tokens) = alter_tokens(sql, mode) else {
+        return word_is(&significant(sql, mode), 0, "alter").then_some(None);
+    };
+    let table_at = 1 + usize::from(alter_word(&tokens, 1, "ignore"));
+    if !alter_word(&tokens, 0, "alter") || !alter_word(&tokens, table_at, "table") {
+        return None;
+    }
+    let Some((table, at)) = alter_header(&tokens, event_db) else {
+        return Some(None);
+    };
+    let keeps = alter_spec_starts(&tokens, at)
+        .into_iter()
+        .all(|start| alter_spec_keeps_values(&tokens, start));
+    (!keeps).then_some(Some(table))
+}
+
 /// A `(schema, table)` name as a statement spells it.
 type TableName = (String, String);
 
@@ -2090,6 +2123,7 @@ pub(crate) enum QueryRefusal {
     DropDatabase(Option<String>),
     PartitionRows(Option<(String, String)>),
     StatementWrite(Option<(String, String)>),
+    ColumnChange(Option<(String, String)>),
     Mention(Vec<String>),
 }
 
@@ -2112,6 +2146,7 @@ impl QueryRefusal {
             QueryRefusal::StatementWrite(t) => {
                 undecodable(statement_dml_refusal_message(t.as_ref()))
             }
+            QueryRefusal::ColumnChange(t) => undecodable(column_change_refusal_message(t.as_ref())),
             QueryRefusal::Mention(tables) => {
                 undecodable(statement_mention_refusal_message(&tables.join("`, `")))
             }
@@ -2301,6 +2336,12 @@ pub(crate) fn query_refusal(
     {
         return Some(QueryRefusal::StatementWrite(t));
     }
+    if let Some(t) = value_changing_alter(sql, event_db, mode)
+        .filter(|_| named)
+        .and_then(|t| ours(t.as_ref()))
+    {
+        return Some(QueryRefusal::ColumnChange(t));
+    }
     named.then_some(QueryRefusal::Mention(mention))
 }
 
@@ -2339,6 +2380,24 @@ pub(crate) fn catalog_moved_refusal_message(
          anchored with: {why}. A rebuild, a moved, retyped or recomputed column, a rename or a \
          drop stops the stream, because the rows logged before it and after it could be read \
          through different columns. Nothing past the statement was delivered. Then: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// Refuse an `ALTER TABLE` of a captured table under `columns_from: grants` that may drop or rewrite stored values without a row event.
+pub(crate) fn column_change_refusal_message(target: Option<&(String, String)>) -> String {
+    let what = match target {
+        Some((schema, table)) if !schema.is_empty() => format!("`{schema}.{table}`"),
+        Some((_, table)) => format!("`{table}`"),
+        None => "a table this reader could not identify".to_string(),
+    };
+    format!(
+        "mysql cdc: {what} had a column dropped, changed or modified, or another ALTER TABLE \
+         change this reader does not know to keep every stored value, in the log being read, \
+         under `columns_from: grants`. MySQL logs no row event for the values such a change \
+         erases or rewrites (a column dropped and added again under its name, even in place, \
+         holds NULL or its default in every row), so the destination would keep values the \
+         table no longer holds. Nothing past the statement was delivered. Then: {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -3133,6 +3192,42 @@ mod tests {
             "say WHY no catalog check warned them, or the next reader adds one and it \
              does not fire either: {why}"
         );
+    }
+
+    #[test]
+    fn an_alter_with_a_specification_not_known_to_keep_values_names_its_table() {
+        let t = |sql: &str| value_changing_alter(sql, "shop", SqlMode::default());
+        let orders = Some(Some(("shop".to_string(), "orders".to_string())));
+        assert_eq!(t("ALTER TABLE orders DROP COLUMN name"), orders);
+        assert_eq!(t("alter ignore table orders add x int, drop name"), orders);
+        assert_eq!(t("ALTER TABLE orders MODIFY name INT"), orders);
+        assert_eq!(t("ALTER TABLE orders CHANGE name name INT"), orders);
+        assert_eq!(
+            t("ALTER TABLE orders /*!080000 DROP name, */ ADD name INT"),
+            orders
+        );
+        assert_eq!(t("ALTER TABLE orders DROP `key`"), orders);
+        assert_eq!(t("ALTER TABLE `orders` RENAME COLUMN a TO b"), orders);
+        assert_eq!(t("ALTER TABLE 'orders"), Some(None));
+        assert_eq!(t("ALTER TABLE"), Some(None));
+        assert_eq!(
+            t("ALTER TABLE orders ADD x INT, ADD INDEX i (x), ALGORITHM=INSTANT"),
+            None
+        );
+        assert_eq!(
+            t("ALTER TABLE orders ALTER COLUMN x SET DEFAULT 1, LOCK=NONE"),
+            None
+        );
+        assert_eq!(
+            t("ALTER TABLE orders DROP INDEX i, RENAME KEY a TO b, FORCE"),
+            None
+        );
+        assert_eq!(
+            t("ALTER TABLE orders COMMENT 'drop x', ADD y DECIMAL(5, 2)"),
+            None
+        );
+        assert_eq!(t("ALTER VIEW v AS SELECT 1"), None);
+        assert_eq!(t("DROP TABLE orders"), None);
     }
 
     #[test]
@@ -5578,6 +5673,7 @@ mod tests {
     fn print() -> super::super::table_print::TablePrint {
         super::super::table_print::TablePrint {
             table_id: 1,
+            row_versions: 0,
             columns: Vec::new(),
         }
     }
