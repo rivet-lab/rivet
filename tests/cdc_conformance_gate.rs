@@ -947,9 +947,11 @@ const PIN_INDEPENDENT: usize = 129; // ratchet-pin: cdc-census-independent (revi
 // 133 -> 134 (2026-11-03, TF-2): the MySQL ENUM/SET label cell reads the stream and snapshot parts with arrow against the labels the test created; the rig oracle grades both legs against the source.
 // 134 -> 138 (2026-11-11): the PG relation-name, column-name and server-text cells and the bit-column remedy cell read the delivered parts with arrow against the rows the test wrote; the rig oracle grades each run.
 // 138 -> 139 (2026-11-11): the MySQL zero and partial date cell counts the NULL cells of the batch and the CDC part with arrow; the WARN text is its subject.
-// 139 -> 140 (2026-11-16, #714): the Oracle whole-table cell reads the delivered parts with arrow against the rows the test wrote; the rig oracle grades each run.
+// 139 -> 141 (2026-11-18, #1042): the SQL Server char-codepage cells.
+// 141 -> 142 (2026-11-18, #1058): the Oracle whole-table grants cell.
 // 142 -> 147 (2026-11-16, #715): the MongoDB column-grants cells read the delivered parts with arrow against the fields the view lists and the values the test wrote; the hidden bytes are asserted absent.
 // 147 -> 155 (2026-11-19, #713): the SQL Server column-grants cells read the delivered parts with arrow against the rows and values the test wrote; the hidden bytes are asserted absent.
+// 155 -> 154 (2026-11-21, #1145): one cell left the bucket.
 // 154 -> 155 (2026-11-22, #1163): the PG CDC added-column cell reads the delivered id set with arrow; the rig oracle grades the first run.
 // 155 -> 160 (2026-11-22, #1162): the MySQL and PostgreSQL stream-text cells, the two SQL Server datetime2 cells and the Oracle DATE text and open-defect cells compare the verdicts of the stream and batch legs, read back with arrow, against the text the test names.
 // 160 -> 161 (2026-11-22, #1149): the Oracle CDC time-override cell reads the delivered change ids and values with arrow against the rows the test wrote; the verdict is graded by `check` and `--strict`.
@@ -986,7 +988,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 115 -> 117 (2026-11-19, #712): two PostgreSQL column-grants cells whose oracle is a coded refusal (a sealed plan after a revoke, a BIT column the role may not read).
 // 117 -> 122 (2026-11-19, #713): five SQL Server column-grants cells whose oracle is a coded refusal, the server's own refusal text, or an unmoved checkpoint.
 // 122 -> 121 (2026-11-20, MYSQL_TIME_RANGE_REFUSED): the MySQL TIME refusal-text capture cell now compares the stream text with the source, so it left the presence bucket.
-// 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
+// 121 -> 119 (2026-11-21, #1145): two cells left the bucket.
+// 119 -> 118 (2026-11-27, #1242): the SQL Server undecodable-xml refusal cell left; xml is delivered as text.
 const PIN_PRESENCE: usize = 118; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
