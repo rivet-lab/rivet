@@ -77,16 +77,28 @@
   `ADD CONSTRAINT ... FOREIGN KEY ... ON DELETE CASCADE` inside what rivet reads as a string,
   and under `SET NAMES latin1` (also latin2, latin5, latin7, cp1250, armscii8, dec8, geostd8,
   greek, hebrew) the server reads 0xA0 as a space (0xFF in cp852, cp866, keybcs2), so
-  `FOREIGN<0xA0>KEY` is two words to the server and one to rivet. Under utf8mb3 and utf8mb4 no
-  byte from 0x80 to 0xFF and no Unicode space (U+0085, U+00A0, U+1680, U+2000 to U+200A,
-  U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF) between keywords acts as a space on 8.0.46
-  or 8.4.13. An all-ASCII statement in any character set, and a non-ASCII one in utf8mb4,
-  utf8mb3 or ascii, waits as above. Under `cdc.on_table_rename: fail` an `ALTER`, or any
-  statement holding the letters `rename`, that names a captured table with a byte above 0x7F
-  in another character set stops too. Without the policy the reader of `TRUNCATE`, `DROP`,
+  `FOREIGN<0xA0>KEY` is two words to the server and one to rivet. Under utf8mb3 and utf8mb4
+  every non-ASCII character, a Unicode space included, is part of a name on 8.0.46 and 8.4.13,
+  to the server and to rivet, so an `ALTER TABLE` specification with such a character outside
+  quotes stops at once. Under swe7 the ASCII bytes `[ ] ^ { } ~` are letters (no other client
+  character set reads ASCII punctuation as a letter), so an all-ASCII statement under swe7, or
+  with no or an unknown character set in the event, stops at once too. An all-ASCII statement
+  in any other character set, and a non-ASCII one in utf8mb4, utf8mb3 or ascii, waits as above.
+  A `RENAME INDEX` or `KEY` waits only when it is exactly `RENAME INDEX|KEY <name> TO <name>`
+  with plain ASCII or quoted names. Under `cdc.on_table_rename: fail` an `ALTER`, or any
+  statement holding the letters `rename`, that names a captured table stops when it has a byte
+  above 0x7F in another character set, or is all-ASCII under swe7 or no or an unknown
+  character set; and an `ALTER TABLE` of a captured table stops at a `RENAME INDEX`, `KEY` or
+  `COLUMN` that is not exactly `RENAME INDEX|KEY|COLUMN <name> TO <name>`. So
+  `ALTER TABLE t RENAME INDEX<U+00A0>x`, which renames `t` to `index x`, and
+  `SET NAMES swe7; ALTER TABLE t RENAME KEY[x`, which renames it to `key[x`, both stop. Without the policy the reader of `TRUNCATE`, `DROP`,
   partition statements and statement-format writes keeps the high-byte blind spot of 0.34.1
   (`TRUNCATE<0xA0>TABLE orders` under latin1 is not read as a `TRUNCATE`): existing behaviour,
   unchanged.
   Not seen, as in 0.34.0: a `DELETE` or `UPDATE` of an uncaptured parent that cascades into a
   captured table through a foreign key that existed before the record logs no statement
-  naming the captured table.
+  naming the captured table. Not seen either, as in 0.34.1: a statement-format write to a
+  table that is not captured, whose trigger or stored function writes the captured table,
+  does not name it and reads on. A DDL statement inside a stored routine is logged with the
+  session's character set but was parsed in the routine's creation character set; the
+  `CREATE PROCEDURE` that holds it names the table and stops at once under the policy.

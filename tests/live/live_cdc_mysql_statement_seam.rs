@@ -522,6 +522,67 @@ fn a_rename_spaced_with_a_latin1_no_break_space_stops_the_stream_when_renames_st
     stops(&s, "kinds", "(1,10),(2,20)", &steps, TRUNCATED);
 }
 
+/// The statements `steps` (a rename of `table` the server reads as `RENAME <one new name>`), then `table` made again and written to.
+fn glued_rename(table: &str, steps: &[&str]) -> Vec<String> {
+    let again = [
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY, v INT)"),
+        format!("INSERT INTO {table} VALUES (3,30)"),
+    ];
+    steps.iter().map(|s| s.to_string()).chain(again).collect()
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_rename_glued_to_its_new_name_by_a_unicode_space_stops_the_stream_when_renames_stop_mysql() {
+    for (label, rename) in [
+        ("seam_gu", "ALTER TABLE kinds RENAME INDEX\u{a0}x"),
+        ("seam_gi", "ALTER TABLE kinds RENAME KEY\u{3000}x"),
+    ] {
+        let s = Seam::new(label).stopping_on_rename();
+        stops(
+            &s,
+            "kinds",
+            "(1,10),(2,20)",
+            &glued_rename("kinds", &[rename]),
+            TRUNCATED,
+        );
+    }
+}
+
+/// The table's name is its own: a statement the lexer cannot read stops every run on the server that captures a table of that bare name.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_rename_glued_to_its_new_name_by_a_swe7_letter_stops_the_stream_when_renames_stop_mysql() {
+    let s = Seam::new("seam_gs").stopping_on_rename();
+    s.conn()
+        .query_drop("CREATE TABLE glued_swe7 (id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    let steps = glued_rename(
+        "glued_swe7",
+        &[
+            "SET NAMES swe7",
+            "ALTER TABLE glued_swe7 RENAME KEY[x",
+            "SET NAMES utf8mb4",
+        ],
+    );
+    stops(&s, "glued_swe7", "(1,10),(2,20)", &steps, TRUNCATED);
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn an_index_renamed_by_plain_names_leaves_the_stream_running_when_renames_stop_mysql() {
+    let s = Seam::new("seam_ri").stopping_on_rename();
+    passes(
+        &s,
+        "kinds",
+        &[
+            "ALTER TABLE kinds ADD INDEX i (v)".to_string(),
+            "ALTER TABLE kinds RENAME INDEX i TO j".to_string(),
+            "ALTER TABLE kinds RENAME KEY j TO `k x`".to_string(),
+        ],
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
 fn a_rename_between_tables_the_export_does_not_capture_leaves_the_stream_running_mysql() {

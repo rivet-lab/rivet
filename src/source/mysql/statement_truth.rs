@@ -834,7 +834,7 @@ const CP852_BLANK_FOREIGN_KEY: &[u8] = b"ALTER TABLE kinds ADD CONSTRAINT\xfff F
 const ASCII_FOREIGN_KEY: &[u8] =
     b"ALTER TABLE kinds ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES other(id) ON DELETE CASCADE";
 
-/// 2026-12-06: statements naming the captured `shop.kinds` with the client collation id of their QUERY event, and whether the reader under the grants policy stops at once (`true`) or lets them wait for the catalog compare (`false`); a statement with a byte above 0x7F waits only under utf8mb3, utf8mb4 or ascii, since gbk, sjis, big5, cp932, gb18030 and euckr can hide an ASCII byte inside a multibyte character and latin1, latin2, cp1250 and other single-byte sets read 0xA0 or 0xFF as a blank (measured on 8.0.46 and 8.4.13); under utf8mb4 no byte or Unicode space between keywords acts as a blank on either server, and the reviewer's bytes are one `ADD INDEX` with a long comment, which adds no foreign key.
+/// 2026-12-06: statements naming the captured `shop.kinds` with the client collation id of their QUERY event, and whether the reader under the grants policy stops at once (`true`) or lets them wait for the catalog compare (`false`); a statement with a byte above 0x7F waits only under utf8mb3, utf8mb4 or ascii, since gbk, sjis, big5, cp932, gb18030 and euckr can hide an ASCII byte inside a multibyte character and latin1, latin2, cp1250 and other single-byte sets read 0xA0 or 0xFF as a blank, and an all-ASCII one waits under any known character set but swe7, where `[ ] ^ { } ~` are letters (measured on 8.0.46 and 8.4.13); under utf8mb4 every non-ASCII character, Unicode spaces included, is part of a name on both servers and to the reader, so an ALTER specification with such a character outside quotes stops, and the reviewer's bytes are one `ADD INDEX` with a long comment, which adds no foreign key.
 const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     (Some(28), HIDDEN_FOREIGN_KEY, true),
     (Some(87), HIDDEN_FOREIGN_KEY, true),
@@ -902,8 +902,8 @@ const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     (Some(9), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
     (Some(40), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
     (Some(51), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
-    (Some(255), LATIN_BLANK_FOREIGN_KEY, false),
-    (Some(33), LATIN_BLANK_FOREIGN_KEY, false),
+    (Some(255), LATIN_BLANK_FOREIGN_KEY, true),
+    (Some(33), LATIN_BLANK_FOREIGN_KEY, true),
     (
         Some(255),
         b"ALTER TABLE kinds ADD CONSTRAINT\xc2\xa0f FOREIGN\xc2\xa0KEY (id) REFERENCES\xc2\xa0other(id) ON DELETE CASCADE",
@@ -921,7 +921,27 @@ const CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     ),
     (Some(28), b"ALTER TABLE kinds ADD INDEX ix (name)", false),
     (Some(95), b"GRANT SELECT (id) ON shop.kinds TO 'u'@'%'", false),
-    (None, b"ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (None, b"ALTER TABLE kinds ADD INDEX ix (name)", true),
+    (Some(10), b"ALTER TABLE kinds ADD INDEX ix (name)", true),
+    (Some(82), b"ALTER TABLE kinds ADD INDEX ix (name)", true),
+    (Some(255), b"ALTER TABLE kinds ADD COLUMN \xc3\xa9 INT", true),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX\xc2\xa0x", true),
+    (Some(255), b"ALTER TABLE kinds RENAME KEY\xe3\x80\x80x", true),
+    (Some(10), b"ALTER TABLE kinds RENAME KEY[x", true),
+    (None, b"ALTER TABLE kinds RENAME KEY[x", true),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX i TO j junk", true),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX i TO j x", true),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX i TO 12", true),
+    (Some(255), b"ALTER TABLE kinds RENAME COLUMN a TO b", true),
+    (Some(10), b"ALTER TABLE kinds RENAME INDEX i TO j", true),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX i TO j", false),
+    (Some(8), b"ALTER TABLE kinds RENAME INDEX i TO j;", false),
+    (Some(255), b"ALTER TABLE kinds RENAME KEY `i x` TO `j`", false),
+    (
+        Some(255),
+        b"ALTER TABLE kinds RENAME INDEX i TO j, RENAME KEY k$1 TO `l`",
+        false,
+    ),
 ];
 
 #[test]
@@ -961,7 +981,7 @@ fn a_statement_with_a_byte_above_0x7f_waits_for_the_catalog_only_under_utf8mb3_u
     }
 }
 
-/// 2026-12-06: renames under `on_table_rename: fail` with no grants policy, with the client collation id of their QUERY event, and whether the reader stops (`true`); an `ALTER`, or a statement holding the letters `rename`, naming the captured table with a byte above 0x7F stops unless its character set is utf8mb3, utf8mb4 or ascii, since the lexer may miss a `RENAME` hidden by a multibyte character or by a high byte the server reads as a blank.
+/// 2026-12-06: renames under `on_table_rename: fail` with no grants policy, with the client collation id of their QUERY event, and whether the reader stops (`true`); an `ALTER`, or a statement holding the letters `rename`, naming the captured table with a byte above 0x7F stops unless its character set is utf8mb3, utf8mb4 or ascii, and all-ASCII under swe7 or no character set, since the lexer may miss a `RENAME` hidden by a multibyte character, a high byte the server reads as a blank or a swe7 letter; under utf8mb4 a Unicode space after `INDEX`, `KEY` or `COLUMN` makes one new table name, as `[` does under swe7 (measured on 8.0.46 and 8.4.13), so a `RENAME` spec stops unless it is exactly `RENAME INDEX|KEY|COLUMN <name> TO <name>` with plain or quoted names, and a Unicode space glued to `RENAME` makes a word the server rejects.
 const RENAME_CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
     (
         Some(28),
@@ -1014,7 +1034,49 @@ const RENAME_CHARSET_LEDGER: &[(Option<u16>, &[u8], bool)] = &[
         b"ALTER TABLE kinds_new RENAME\xa0TO kinds",
         false,
     ),
-    (Some(255), b"RENAME\xc2\xa0TABLE kinds TO kinds_old", true),
+    (Some(255), b"RENAME\xc2\xa0TABLE kinds TO kinds_old", false),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX\xc2\xa0x", true),
+    (
+        Some(255),
+        b"ALTER TABLE kinds RENAME KEY\xe3\x80\x80x",
+        true,
+    ),
+    (Some(45), b"ALTER TABLE kinds RENAME COLUMN\xc2\xa0x", true),
+    (Some(10), b"ALTER TABLE kinds RENAME KEY[x", true),
+    (Some(82), b"ALTER TABLE kinds RENAME KEY[x", true),
+    (None, b"ALTER TABLE kinds RENAME KEY[x", true),
+    (Some(10), b"ALTER TABLE kinds RENAME INDEX i TO j", true),
+    (
+        Some(255),
+        b"ALTER TABLE kinds RENAME INDEX i TO j junk",
+        true,
+    ),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX i TO 12", true),
+    (Some(255), b"ALTER TABLE kinds RENAME KEY i", true),
+    (
+        Some(255),
+        b"ALTER TABLE kinds ADD INDEX ix (name), RENAME COLUMN a TO b c",
+        true,
+    ),
+    (Some(255), b"ALTER TABLE kinds RENAME INDEX i TO j", false),
+    (Some(255), b"ALTER TABLE kinds RENAME COLUMN a TO b", false),
+    (
+        Some(255),
+        b"ALTER TABLE kinds RENAME KEY `i x` TO `j`",
+        false,
+    ),
+    (Some(8), b"ALTER TABLE kinds RENAME INDEX i TO j;", false),
+    (Some(255), b"ALTER TABLE other RENAME INDEX\xc2\xa0x", false),
+    (
+        Some(255),
+        b"ALTER TABLE other RENAME INDEX i TO j junk",
+        false,
+    ),
+    (
+        Some(255),
+        b"ALTER TABLE other RENAME KEY\xe3\x80\x80x",
+        false,
+    ),
 ];
 
 #[test]

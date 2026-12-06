@@ -1926,9 +1926,49 @@ pub(crate) fn column_rename_target(
         .then_some(table)
 }
 
-/// Whether the `ALTER TABLE` specification `spec` keeps every stored value: an index added or a column defined with no `FOREIGN` or `REFERENCES` word, an `ALTER`, an index, key or constraint dropped or renamed, an algorithm, lock or force clause, or a lone comment.
+/// The comma-separated specifications of an `ALTER TABLE` from `at` on, without the commas and the semicolons that end the statement.
+fn alter_specs(tokens: &[AlterToken], at: usize) -> Vec<&[AlterToken]> {
+    let mut end = tokens.len();
+    while end > at && tokens[end - 1] == AlterToken::Punct(';') {
+        end -= 1;
+    }
+    let starts = alter_spec_starts(&tokens[..end], at);
+    let ends = starts.iter().skip(1).map(|next| next - 1).chain([end]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&a, b)| &tokens[a..b])
+        .collect()
+}
+
+/// Whether `spec` is exactly `RENAME <kind> <name> TO <name>` for one of `kinds`, each name a quoted name or a plain ASCII word that is not all digits.
+fn plain_rename_spec(spec: &[AlterToken], kinds: &[&str]) -> bool {
+    let name = |i: usize| match spec.get(i) {
+        Some(AlterToken::Word(_, true)) => true,
+        Some(AlterToken::Word(w, false)) => {
+            w.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                && !w.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    };
+    spec.len() == 5
+        && alter_word(spec, 0, "rename")
+        && kinds.iter().any(|k| alter_word(spec, 1, k))
+        && name(2)
+        && alter_word(spec, 3, "to")
+        && name(4)
+}
+
+/// Whether the `ALTER TABLE` specification `spec` keeps every stored value: its unquoted words are ASCII, and it is an index added or a column defined with no `FOREIGN` or `REFERENCES` word, an `ALTER`, an index, key or constraint dropped, an index or key renamed by plain names, an algorithm, lock or force clause, or a lone comment.
 fn alter_spec_keeps_values(spec: &[AlterToken]) -> bool {
     let is = |i: usize, words: &[&str]| words.iter().any(|w| alter_word(spec, i, w));
+    if spec
+        .iter()
+        .any(|t| matches!(t, AlterToken::Word(w, false) if !w.is_ascii()))
+    {
+        return false;
+    }
     if is(0, &["add"]) {
         let name = 1 + usize::from(is(1, &["column"]));
         let column = alter_name(spec, name).is_some()
@@ -1946,7 +1986,7 @@ fn alter_spec_keeps_values(spec: &[AlterToken]) -> bool {
                 1,
                 &["index", "key", "foreign", "primary", "check", "constraint"],
             ))
-        || (is(0, &["rename"]) && is(1, &["index", "key"]))
+        || plain_rename_spec(spec, &["index", "key"])
 }
 
 /// The table an `ALTER TABLE` names when one of its specifications is not known to keep every stored value (`None` inside when the name cannot be read); `None` for any other statement.
@@ -1965,16 +2005,9 @@ pub(crate) fn value_changing_alter(
     let Some((table, at)) = alter_header(&tokens, event_db) else {
         return Some(None);
     };
-    let starts = alter_spec_starts(&tokens, at);
-    let ends = starts
-        .iter()
-        .skip(1)
-        .map(|next| next - 1)
-        .chain([tokens.len()]);
-    let keeps = starts
-        .iter()
-        .zip(ends)
-        .all(|(&start, end)| alter_spec_keeps_values(&tokens[start..end]));
+    let keeps = alter_specs(&tokens, at)
+        .into_iter()
+        .all(alter_spec_keeps_values);
     (!keeps).then_some(Some(table))
 }
 
@@ -2015,23 +2048,38 @@ pub(crate) fn renamed_pairs(
     }
     let (table, at) = alter_header(&tokens, event_db)?;
     let mut out = Vec::new();
-    for start in alter_spec_starts(&tokens, at) {
-        if !alter_word(&tokens, start, "rename") {
+    for spec in alter_specs(&tokens, at) {
+        if !alter_word(spec, 0, "rename") {
             continue;
         }
-        let mut from = start + 1;
-        if alter_word(&tokens, from, "to") || alter_word(&tokens, from, "as") {
+        let mut from = 1;
+        if alter_word(spec, from, "to") || alter_word(spec, from, "as") {
             from += 1;
         } else if ["column", "index", "key"]
             .iter()
-            .any(|k| alter_word(&tokens, from, k))
+            .any(|k| alter_word(spec, from, k))
         {
             continue;
         }
-        let to = alter_table_name(&tokens, from, event_db).map(|(to, _)| to);
+        let to = alter_table_name(spec, from, event_db).map(|(to, _)| to);
         out.push((Some(table.clone()), to));
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The table an `ALTER TABLE` names when one of its index, key or column renames is not exactly `RENAME <kind> <name> TO <name>`.
+fn unplain_rename_target(sql: &str, event_db: &str, mode: SqlMode) -> Option<TableName> {
+    let kinds = ["column", "index", "key"];
+    let tokens = alter_tokens(sql, mode)?;
+    let (table, at) = alter_header(&tokens, event_db)?;
+    alter_specs(&tokens, at)
+        .into_iter()
+        .any(|spec| {
+            alter_word(spec, 0, "rename")
+                && kinds.iter().any(|k| alter_word(spec, 1, k))
+                && !plain_rename_spec(spec, &kinds)
+        })
+        .then_some(table)
 }
 
 /// Every table a `RENAME TABLE` or an `ALTER TABLE ... RENAME` names, old and new.
@@ -2391,6 +2439,12 @@ pub(crate) fn query_refusal(
         .and_then(|pairs| replaced_by_rename(&pairs, configured, fold))
     {
         return Some(QueryRefusal::TableReplaced(t));
+    }
+    if let Some(t) = unplain_rename_target(sql, event_db, mode)
+        .filter(|_| by_text && renames.stops())
+        .and_then(|t| ours(Some(&t)).flatten())
+    {
+        return Some(QueryRefusal::TableReplaced(Some(t)));
     }
     if by_text && renames.stops() && rename_unread(text, sql, mode, configured, fold.is_some()) {
         return Some(QueryRefusal::TableReplaced(None));
