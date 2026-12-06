@@ -1126,16 +1126,11 @@ impl MysqlChangeStream {
 
     /// The refusal this run's reader gives a QUERY event.
     fn refusal_of(&self, qe: &QueryEvent<'_>) -> Option<QueryRefusal> {
-        let text = QueryText {
-            raw: qe.query_raw(),
-            db: qe.schema_raw(),
-            collation: client_collation(qe.status_vars_raw()),
-        };
         query_refusal(
             self.readable.is_some(),
             self.fold_names,
             self.renames,
-            &text,
+            &query_text(qe),
             event_mode(qe),
             &self.configured_tables,
             &self.captured_databases,
@@ -1145,7 +1140,7 @@ impl MysqlChangeStream {
     /// The error a refused statement stops the stream with; a statement that only names captured tables the record holds waits for the catalog compare.
     fn stop_for(&mut self, qe: &QueryEvent<'_>, log_pos: u64) -> Option<anyhow::Error> {
         let refusal = self.refusal_of(qe)?;
-        match catalog_deferral(refusal, &self.record) {
+        match catalog_deferral(refusal, &query_text(qe), event_mode(qe), &self.record) {
             Ok(tables) => {
                 self.mention_pending.extend(tables);
                 self.grants_pending
@@ -2200,6 +2195,15 @@ pub(crate) struct QueryText<'a> {
     pub(crate) collation: Option<u16>,
 }
 
+/// The text of a QUERY event.
+fn query_text<'a>(qe: &'a QueryEvent<'_>) -> QueryText<'a> {
+    QueryText {
+        raw: qe.query_raw(),
+        db: qe.schema_raw(),
+        collation: client_collation(qe.status_vars_raw()),
+    }
+}
+
 /// The collation id of the client character set among the raw status variables of a QUERY event.
 pub(crate) fn client_collation(status_vars: &[u8]) -> Option<u16> {
     StatusVarsIterator::new(status_vars).find_map(|var| match var.get_value() {
@@ -2384,22 +2388,50 @@ pub(crate) fn query_refusal(
     named.then_some(QueryRefusal::Mention(mention))
 }
 
-/// Whether a refusal waits for the catalog compare instead of stopping now: only a mention, and only when the record holds every table it names.
-pub(crate) fn defers_to_catalog(refusal: &QueryRefusal, has_record: bool) -> bool {
-    matches!(refusal, QueryRefusal::Mention(_)) && has_record
+/// Whether a statement naming a captured table may wait for the catalog compare: no executable comment, and leading words that make it an ALTER TABLE whose every specification keeps stored values, CREATE or DROP INDEX, GRANT, REVOKE, CREATE, ALTER or DROP USER, CREATE or DROP ROLE, or ANALYZE or OPTIMIZE TABLE.
+pub(crate) fn mention_may_wait(text: &QueryText<'_>, mode: SqlMode) -> bool {
+    use super::folded_name::{Spelling, lossless_text};
+    let (sql, _) = lossless_text(text.raw, Spelling::of_collation(text.collation));
+    if sql.contains("/*!") {
+        return false;
+    }
+    let toks = significant(&sql, mode);
+    let any = |at: usize, words: &[&str]| words.iter().any(|w| word_is(&toks, at, w));
+    let after = |at: usize, words: &[&str]| at + usize::from(any(at, words));
+    if any(0, &["alter"]) && any(after(1, &["ignore"]), &["table"]) {
+        return value_changing_alter(&sql, "", mode).is_none();
+    }
+    (any(0, &["create"]) && any(after(1, &["unique", "fulltext", "spatial"]), &["index"]))
+        || (any(0, &["drop"]) && any(1, &["index", "role"]))
+        || any(0, &["grant", "revoke"])
+        || (any(0, &["create", "alter", "drop"]) && any(1, &["user"]))
+        || (any(0, &["create"]) && any(1, &["role"]))
+        || (any(0, &["analyze", "optimize"])
+            && any(
+                after(1, &["no_write_to_binlog", "local"]),
+                &["table", "tables"],
+            ))
+}
+
+/// Whether a refusal waits for the catalog compare instead of stopping now: only a mention whose statement may wait, and only when the record holds every table it names.
+pub(crate) fn defers_to_catalog(refusal: &QueryRefusal, may_wait: bool, has_record: bool) -> bool {
+    matches!(refusal, QueryRefusal::Mention(_)) && may_wait && has_record
 }
 
 /// The captured tables a refusal defers to the catalog compare, or the refusal itself when it stops the stream now.
 pub(crate) fn catalog_deferral(
     refusal: QueryRefusal,
+    text: &QueryText<'_>,
+    mode: SqlMode,
     record: &HashMap<String, super::table_print::TablePrint>,
 ) -> std::result::Result<Vec<String>, QueryRefusal> {
     let named = match &refusal {
         QueryRefusal::Mention(tables) => tables.clone(),
         _ => Vec::new(),
     };
+    let may_wait = !named.is_empty() && mention_may_wait(text, mode);
     let has_record = named.iter().all(|t| record.contains_key(t));
-    if defers_to_catalog(&refusal, has_record) {
+    if defers_to_catalog(&refusal, may_wait, has_record) {
         Ok(named)
     } else {
         Err(refusal)
@@ -5955,8 +5987,21 @@ mod tests {
     #[test]
     fn only_a_mention_the_record_holds_every_table_of_waits_for_the_catalog() {
         let mention = || QueryRefusal::Mention(vec!["a".to_string(), "b".to_string()]);
-        assert!(defers_to_catalog(&mention(), true));
-        assert!(!defers_to_catalog(&mention(), false));
+        assert!(defers_to_catalog(&mention(), true, true));
+        assert!(!defers_to_catalog(&mention(), true, false));
+        assert!(!defers_to_catalog(&mention(), false, true));
+        let text = |sql: &'static str| QueryText {
+            raw: sql.as_bytes(),
+            db: b"shop",
+            collation: Some(45),
+        };
+        let (waits, stops_now) = (
+            text("GRANT SELECT ON a TO u"),
+            text("UPDATE x JOIN a SET a.n=1"),
+        );
+        let deferral = |refusal, text: &QueryText<'_>, record: &HashMap<String, _>| {
+            catalog_deferral(refusal, text, SqlMode::default(), record)
+        };
         let t = || Some(("shop".to_string(), "a".to_string()));
         let stops = [
             QueryRefusal::Truncate(("shop".to_string(), "a".to_string())),
@@ -5969,19 +6014,20 @@ mod tests {
             QueryRefusal::StatementWrite(t()),
         ];
         for refusal in &stops {
-            assert!(!defers_to_catalog(refusal, true), "{refusal:?}");
+            assert!(!defers_to_catalog(refusal, true, true), "{refusal:?}");
         }
         let both = HashMap::from([("a".to_string(), print()), ("b".to_string(), print())]);
         let only_a = HashMap::from([("a".to_string(), print())]);
         assert_eq!(
-            catalog_deferral(mention(), &both),
+            deferral(mention(), &waits, &both),
             Ok(vec!["a".to_string(), "b".to_string()])
         );
-        assert_eq!(catalog_deferral(mention(), &only_a), Err(mention()));
-        assert_eq!(catalog_deferral(mention(), &HashMap::new()), Err(mention()));
+        assert_eq!(deferral(mention(), &stops_now, &both), Err(mention()));
+        assert_eq!(deferral(mention(), &waits, &only_a), Err(mention()));
+        assert_eq!(deferral(mention(), &waits, &HashMap::new()), Err(mention()));
         for refusal in stops {
             let expected = format!("{refusal:?}");
-            let got = catalog_deferral(refusal, &both).unwrap_err();
+            let got = deferral(refusal, &waits, &both).unwrap_err();
             assert_eq!(format!("{got:?}"), expected);
         }
     }

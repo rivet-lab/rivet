@@ -56,4 +56,12 @@
   `GRANT PROCESS ON *.* TO` the replication account (it can then read other sessions'
   statement text in the process list, which may hold hidden values: an opt-in trade-off). A
   checkpoint from an earlier release gets the record on the first run that reads the binlog
-  through its open and saves a position.
+  through its open and saves a position. Only these statements wait for the compare: an
+  `ALTER TABLE` whose every specification is in the list above, `CREATE` or `DROP INDEX`,
+  `GRANT`, `REVOKE`, `CREATE`, `ALTER` or `DROP USER`, `CREATE` or `DROP ROLE`, and `ANALYZE`
+  or `OPTIMIZE TABLE`, told by their leading words and holding no executable comment
+  (`/*! ... */`). Every other statement that names a captured table stops at once with
+  `RIVET_SOURCE_CDC_UNDECODABLE`, as in 0.34.0: a statement-format write the reader cannot
+  place (a multi-table `UPDATE` or `DELETE`, `WITH ... UPDATE` or `DELETE`, an `INSERT` or
+  `REPLACE ... SELECT` into a view of the table, a write inside `/*!080000 ... */` on 8.4)
+  changes rows without a row event and leaves the catalog unchanged, so it must not wait.

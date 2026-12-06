@@ -2,20 +2,32 @@
 
 use super::cdc::{
     QueryRefusal, QueryText, RenameRule, captured_databases, catalog_deferral, defers_to_catalog,
-    query_refusal, statement_frame,
+    mention_may_wait, query_refusal, statement_frame,
 };
 use super::statement::SqlMode;
 use crate::source::statement_truth::{Class, Direction, Known, Row, corpora, ledger_failures};
+
+/// The QUERY-event text of one logged statement.
+fn text_of<'a>(row: &'a Row, raw: &'a [u8]) -> QueryText<'a> {
+    QueryText {
+        raw,
+        db: row.db.as_bytes(),
+        collation: Some(row.cs),
+    }
+}
+
+/// Whether a refusal of one logged statement waits for the catalog compare when the record holds every table it names.
+fn waits(row: &Row, refusal: &QueryRefusal) -> bool {
+    let raw = row.bytes();
+    let may_wait = mention_may_wait(&text_of(row, &raw), SqlMode::from_bits(row.mode));
+    defers_to_catalog(refusal, may_wait, true)
+}
 
 /// The refusal the event loop gives one logged statement.
 fn refusal(row: &Row, policy: bool, fold: bool, configured: &[String]) -> Option<QueryRefusal> {
     let raw = row.bytes();
     let mode = SqlMode::from_bits(row.mode);
-    let text = QueryText {
-        raw: &raw,
-        db: row.db.as_bytes(),
-        collation: Some(row.cs),
-    };
+    let text = text_of(row, &raw);
     let databases = captured_databases(configured, &std::collections::HashMap::new(), "");
     query_refusal(
         policy,
@@ -68,10 +80,20 @@ fn read_without_policy(row: &Row, fold: bool, configured: &[String]) -> Class {
     }
 }
 
-/// Whether a run under `columns_from: grants` stops on the statement or marks a grants re-read for a privilege change.
+/// Whether a run under `columns_from: grants` stops on the statement or marks a grants re-read for a privilege change; a row change answered only by a mention that waits for the catalog compare is not caught, since the compare sees the table unchanged.
 fn caught_with_policy(row: &Row, fold: bool, configured: &[String]) -> bool {
-    refusal(row, true, fold, configured).is_some()
-        || (row.owed() == Class::Privilege && statement_frame(false, &row.bytes()).1)
+    match refusal(row, true, fold, configured) {
+        Some(r) => !(owes_a_row_change(row.owed()) && waits(row, &r)),
+        None => row.owed() == Class::Privilege && statement_frame(false, &row.bytes()).1,
+    }
+}
+
+/// Whether a class changes rows of the table it names, which the catalog compare cannot see.
+fn owes_a_row_change(class: Class) -> bool {
+    matches!(
+        class,
+        Class::StatementWrite | Class::DataChange | Class::Truncate
+    )
 }
 
 /// The class a run under `columns_from: grants` gives a statement.
@@ -473,13 +495,23 @@ fn only_a_mention_in_any_server_fixture_waits_for_the_catalog_and_every_other_re
                 let Some(r) = refusal(row, policy, c.header.fold, &c.header.captured) else {
                     continue;
                 };
+                let may_wait = waits(row, &QueryRefusal::Mention(Vec::new()));
                 assert_eq!(
-                    defers_to_catalog(&r, true),
-                    matches!(r, QueryRefusal::Mention(_)),
+                    waits(row, &r),
+                    may_wait && matches!(r, QueryRefusal::Mention(_)),
                     "{}: {r:?}",
                     row.describe()
                 );
-                assert!(!defers_to_catalog(&r, false), "{}", row.describe());
+                assert!(
+                    !defers_to_catalog(&r, may_wait, false),
+                    "{}",
+                    row.describe()
+                );
+                assert!(
+                    !(policy && waits(row, &r) && owes_a_row_change(row.owed())),
+                    "{}: a row change waits for the catalog compare",
+                    row.describe()
+                );
                 assert!(
                     policy || !matches!(r, QueryRefusal::Mention(_)),
                     "{}: a mention without the policy",
@@ -569,7 +601,6 @@ const COLUMN_VALUE_LEDGER: &[(&str, bool)] = &[
         "ALTER TABLE kinds ADD COLUMN x INT /*!90000 , DROP COLUMN name*/",
         true,
     ),
-    ("ALTER TABLE other DROP COLUMN kinds", false),
 ];
 
 #[test]
@@ -604,7 +635,7 @@ fn every_alter_that_may_erase_or_rewrite_a_captured_value_stops_at_once_under_th
                 &["shop".to_string()],
             )
             .unwrap_or_else(|| panic!("{spelled}: names the captured table"));
-            let stopped = catalog_deferral(refusal, &record);
+            let stopped = catalog_deferral(refusal, &text, SqlMode::default(), &record);
             assert_eq!(
                 stopped.is_err(),
                 *stops,
@@ -616,6 +647,109 @@ fn every_alter_that_may_erase_or_rewrite_a_captured_value_stops_at_once_under_th
                     "fold={fold} {spelled}: {stopped:?}"
                 );
             }
+        }
+    }
+}
+
+/// 2026-12-06: statements that name the captured `shop.kinds` (or `shop.vk`, a view of it) but that `query_refusal` reads only as a mention (`true`: the reader under the grants policy stops at once, as 0.34.0 did) and the index, privilege, account and statistics statements that write no row of it (`false`: they wait for the catalog compare); measured on 8.0.46 and 8.4.13 with `binlog_format=STATEMENT`, each `true` write changed the table's rows and logged only QUERY events.
+const MENTION_LEDGER: &[(&str, bool)] = &[
+    (
+        "UPDATE other o JOIN kinds k ON o.id = k.id SET k.name = 'lost'",
+        true,
+    ),
+    ("DELETE k FROM kinds k JOIN other o ON o.id = k.id", true),
+    (
+        "WITH c AS (SELECT 1 AS id) UPDATE kinds SET name = 'x' WHERE id IN (SELECT id FROM c)",
+        true,
+    ),
+    (
+        "WITH c AS (SELECT 2 AS id) DELETE FROM kinds WHERE id IN (SELECT id FROM c)",
+        true,
+    ),
+    (
+        "/*!080000 UPDATE kinds SET name = 'x' WHERE id = 1 */",
+        true,
+    ),
+    ("/*!80000 UPDATE kinds SET name = 'x' WHERE id = 1 */", true),
+    (
+        "INSERT INTO vk SELECT id + 10, name FROM kinds WHERE id = 1",
+        true,
+    ),
+    (
+        "REPLACE INTO vk SELECT o.id + 20, 'r' FROM other o JOIN kinds k ON o.id <> k.id LIMIT 1",
+        true,
+    ),
+    (
+        "UPDATE other SET id = id + 1 WHERE id IN (SELECT id FROM kinds)",
+        true,
+    ),
+    ("CALL refill_kinds()", true),
+    ("DO (SELECT COUNT(*) FROM kinds)", true),
+    ("SET @n = (SELECT name FROM kinds LIMIT 1)", true),
+    ("HANDLER kinds OPEN", true),
+    ("CREATE TABLE kinds_copy LIKE kinds", true),
+    ("ALTER TABLE other DROP COLUMN kinds", true),
+    ("/*!80000 GRANT SELECT ON shop.kinds TO 'u'@'%' */", true),
+    ("ALTER TABLE kinds ADD INDEX ix (name) /*!80000 */", true),
+    ("kinds", true),
+    ("ALTER TABLE kinds ADD INDEX ix (name)", false),
+    (
+        "/* deploy */ ALTER IGNORE TABLE kinds ALGORITHM=INSTANT",
+        false,
+    ),
+    ("CREATE INDEX ix ON kinds (name)", false),
+    ("create unique index ix on kinds (name, id)", false),
+    ("-- deploy\nDROP INDEX ix ON kinds", false),
+    ("GRANT SELECT (id, name) ON shop.kinds TO 'u'@'%'", false),
+    ("REVOKE SELECT (id, name) ON shop.kinds FROM 'u'@'%'", false),
+    ("CREATE USER 'kinds_u'@'%' IDENTIFIED BY 'x'", false),
+    ("ALTER USER 'kinds_u'@'%' IDENTIFIED BY 'y'", false),
+    ("DROP USER 'kinds_u'@'%'", false),
+    ("CREATE ROLE 'kinds_r'", false),
+    ("DROP ROLE 'kinds_r'", false),
+    ("ANALYZE TABLE kinds", false),
+    ("ANALYZE NO_WRITE_TO_BINLOG TABLE kinds", false),
+    ("OPTIMIZE TABLE kinds", false),
+];
+
+#[test]
+fn only_an_index_privilege_account_or_statistics_mention_waits_for_the_catalog_under_the_policy() {
+    let configured = ["shop.kinds".to_string()];
+    let record = std::collections::HashMap::from([(
+        "shop.kinds".to_string(),
+        super::table_print::TablePrint {
+            table_id: 1,
+            row_versions: 0,
+            columns: Vec::new(),
+        },
+    )]);
+    for (sql, stops) in MENTION_LEDGER {
+        for (fold, spelled) in [
+            (false, sql.to_string()),
+            (true, sql.to_string()),
+            (true, sql.replace("kinds", "KINDS")),
+        ] {
+            let text = QueryText {
+                raw: spelled.as_bytes(),
+                db: b"shop",
+                collation: Some(45),
+            };
+            let refusal = query_refusal(
+                true,
+                fold,
+                RenameRule::Read,
+                &text,
+                SqlMode::default(),
+                &configured,
+                &["shop".to_string()],
+            )
+            .unwrap_or_else(|| panic!("{spelled}: names the captured table"));
+            let stopped = catalog_deferral(refusal, &text, SqlMode::default(), &record);
+            assert_eq!(
+                stopped.is_err(),
+                *stops,
+                "fold={fold} {spelled}: {stopped:?}"
+            );
         }
     }
 }

@@ -3038,6 +3038,61 @@ fn a_grant_on_a_captured_table_that_keeps_the_readable_set_reads_on_mysql() {
     assert_eq!(run.line(), BOTH_DELIVERED, "{}", run.said);
 }
 
+/// Asserts `run` stopped at a statement-format write it could not read as one, showing what the source holds and what was delivered.
+fn assert_stopped_at_a_statement_write(run: &Backlog, what: &str) {
+    assert_eq!(
+        run.line(),
+        REFUSED_UNDECODABLE,
+        "{what}: the source now holds {} rows, name = {:?}, and the run delivered {:?}:\n{}",
+        run.rows_kept,
+        run.source,
+        run.changes,
+        run.said
+    );
+    assert!(
+        run.said.contains("names the captured table")
+            && run.said.contains("Re-baseline the stream"),
+        "{what}: the refusal names the table and the remedy:\n{}",
+        run.said
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_statement_format_update_through_an_uncaptured_first_table_stops_under_the_record_mysql() {
+    let run = statements_under_the_record(
+        "cg_mtupd",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "CREATE TABLE rivet.{u} (id INT PRIMARY KEY)",
+            "INSERT INTO rivet.{u} VALUES (2)",
+            "SET SESSION binlog_format = STATEMENT",
+            "UPDATE rivet.{u} o JOIN rivet.{t} k ON o.id = k.id SET k.name = 'lost'",
+            "SET SESSION binlog_format = ROW",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_stopped_at_a_statement_write(&run, "multi-table UPDATE");
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_statement_format_delete_after_a_with_clause_stops_under_the_record_mysql() {
+    let run = statements_under_the_record(
+        "cg_withdel",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "SET SESSION binlog_format = STATEMENT",
+            "WITH c AS (SELECT 2 AS id) DELETE FROM rivet.{t} WHERE id IN (SELECT id FROM c)",
+            "SET SESSION binlog_format = ROW",
+            UPDATED_AFTER,
+        ],
+    );
+    assert_stopped_at_a_statement_write(&run, "WITH ... DELETE");
+}
+
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn a_rebuilding_alter_stops_under_the_policy_mysql() {
@@ -3144,7 +3199,7 @@ fn an_instant_drop_then_re_add_of_a_readable_column_in_two_statements_stops_mysq
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn a_rename_the_lexer_misses_is_stopped_by_the_catalog_mysql() {
+fn a_rename_inside_a_six_digit_version_comment_stops_mysql() {
     let version: String = root().query_first("SELECT @@version").unwrap().unwrap();
     if !version.starts_with("8.4") {
         skip_live(&format!(
