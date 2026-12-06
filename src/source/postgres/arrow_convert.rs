@@ -370,6 +370,14 @@ pub(super) fn pg_server_text(t: &Type) -> bool {
     unmapped(&pg_type_to_rivet(t))
 }
 
+/// Whether wire type `t` is delivered as text: a text, enum or JSON column, or a type with no Rivet mapping of its own.
+pub(super) fn pg_text_delivered(t: &Type) -> bool {
+    matches!(
+        pg_type_to_rivet(t),
+        RivetType::String | RivetType::Text | RivetType::Enum | RivetType::Json
+    ) || pg_server_text(t)
+}
+
 /// Whether a `columns:` override declares `name` text over a date, time, timestamp or array wire type, which the server renders.
 fn pg_text_declared(t: &Type, name: &str, column_overrides: &ColumnOverrides) -> bool {
     let declared = matches!(
@@ -1568,7 +1576,8 @@ mod cell_refusal_tests {
 mod server_text_projection_tests {
     use super::{
         ColumnOverrides, HashMap, RivetType, TypeMapping, pg_delivery, pg_server_text,
-        pg_server_text_query, pg_text_columns, pg_text_projected, pg_text_render,
+        pg_server_text_query, pg_text_columns, pg_text_delivered, pg_text_projected,
+        pg_text_render,
     };
     use postgres::types::Type;
 
@@ -1589,6 +1598,50 @@ mod server_text_projection_tests {
         }
         for t in [Type::INT4, Type::TEXT, Type::INT4_ARRAY, Type::TEXT_ARRAY] {
             assert!(!pg_server_text(&t), "{t} is not server text");
+        }
+    }
+
+    /// A text, enum, JSON, numeric or unmapped type is delivered as text; a number, bool, date, time, uuid or bytea is not.
+    #[test]
+    fn a_text_enum_json_or_unmapped_type_is_delivered_as_text() {
+        use postgres::types::Kind;
+        let mood = Type::new(
+            "mood".into(),
+            90_200,
+            Kind::Enum(vec!["a".into()]),
+            "public".into(),
+        );
+        let comp = Type::new(
+            "comp".into(),
+            90_201,
+            Kind::Composite(vec![]),
+            "public".into(),
+        );
+        for t in [
+            Type::TEXT,
+            Type::VARCHAR,
+            Type::BPCHAR,
+            Type::NAME,
+            Type::JSONB,
+            Type::INET,
+            Type::NUMERIC,
+            mood,
+            comp,
+        ] {
+            assert!(pg_text_delivered(&t), "{t} is delivered as text");
+        }
+        for t in [
+            Type::INT4,
+            Type::INT8,
+            Type::BOOL,
+            Type::FLOAT8,
+            Type::DATE,
+            Type::TIMESTAMP,
+            Type::TIME,
+            Type::UUID,
+            Type::BYTEA,
+        ] {
+            assert!(!pg_text_delivered(&t), "{t} is not delivered as text");
         }
     }
 

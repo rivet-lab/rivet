@@ -280,6 +280,14 @@ scenarios:
     mongo:    { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_mongo }
     oracle:   { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_oracle }
 
+  - id: cdc_value_under_a_type_no_catalog_bears
+    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (slot dropped, then the re-baseline) delivers the source"
+    postgres: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
+
   - id: cdc_truncate_code
     what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source"
     postgres: { test: a_cdc_truncate_is_refused_by_code_postgres }

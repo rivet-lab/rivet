@@ -6909,6 +6909,40 @@ seeds:
       oracle:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
+  - name: pg-cdc-left-array-decoded-though-column-is-text
+    class: "the PostgreSQL CDC reader decodes a value written under an array label the column has since left as a list when the column's array type is delivered as the server's text, so the sink refuses the list where main delivered the text"
+    history: "found 2026-12-06 by a verifier on #1379 head fd996358: an inet[] column retyped to cidr[], a macaddr[] to macaddr8[] and a bytea-domain array to another domain array stopped the run with exit 5 where main delivered"
+    scope: source
+    switch: pg-cdc-left-array-decoded-though-column-is-text
+    engines:
+      postgres:
+        cells: ["lib:a_server_text_array_label_the_column_left_decodes_as_the_array_it_holds_now", "lib:live_an_array_value_the_column_left_is_read_as_the_column_holds_it"]
+      mysql:
+        na: "MySQL binlog rows carry no array labels, so no label outlives its column"
+      mssql:
+        na: "SQL Server has no array column type, so no array label outlives its column"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
+
+  - name: pg-cdc-unresolved-label-refused-under-a-text-column
+    class: "the PostgreSQL CDC reader refuses a value under a type label no catalog type bears even when its column now holds a type delivered as text, so a dropped or renamed enum, composite, range or text domain stops the run where main delivered the server's text"
+    history: "found 2026-12-06 by a verifier on #1379 head fd996358: a dropped or renamed enum, a renamed composite, a dropped custom range, a dropped domain over an array of domain and a dropped text domain stopped the run with exit 5 where main delivered"
+    scope: source
+    switch: pg-cdc-unresolved-label-refused-under-a-text-column
+    engines:
+      postgres:
+        cells: ["lib:a_value_under_a_label_no_type_bears_is_text_only_under_a_text_column", "lib:live_a_value_under_a_label_no_type_bears_is_delivered_as_text_under_a_text_column"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
   - name: pg-cdc-new-column-type-not-read-after-open
     class: "the PostgreSQL CDC reader never reads a captured table's column types again after the session open, so a domain or an array type that a column added after the open uses is delivered as the generic text where the type's own decode (the domain's base type, the server's text of an array) is the value"
     history: "found 2026-12-05 while narrowing the session open to the captured tables' column types (#1379): the open no longer lists every domain, so a column added to a captured table after the open needs its type read when its label first appears"

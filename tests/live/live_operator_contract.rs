@@ -1832,15 +1832,19 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     );
 }
 
-/// Move the slot named in the rig's config to the server's current WAL position.
-fn advance_the_slot(rig: &mut Rig) {
+/// The slot the rig's config names.
+fn slot_of(rig: &Rig) -> String {
     let yaml = std::fs::read_to_string(rig.config_path()).expect("the rendered config");
-    let slot = yaml
-        .split("slot: ")
+    yaml.split("slot: ")
         .nth(1)
         .and_then(|rest| rest.split([',', '}', '\n', ' ']).next())
         .expect("fixture: the config names its slot")
-        .to_string();
+        .to_string()
+}
+
+/// Move the slot named in the rig's config to the server's current WAL position.
+fn advance_the_slot(rig: &mut Rig) {
+    let slot = slot_of(rig);
     postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
@@ -4384,6 +4388,60 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
                     apply_rebaseline_remedy(r, true)
                 },
             ),
+        ],
+    );
+}
+
+/// Drops the domains a PostgreSQL cell created, under either name.
+struct PgDomains(Vec<String>);
+
+impl Drop for PgDomains {
+    fn drop(&mut self) {
+        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+            let _ = c.batch_execute(&format!(
+                "DROP DOMAIN IF EXISTS {} CASCADE",
+                self.0.join(", ")
+            ));
+        }
+    }
+}
+
+/// A value under a bytea domain renamed after it was written is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; dropping the slot first, as the refusal says, delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+    let dom = unique_name("oc_dom");
+    let renamed = format!("{dom}_r");
+    let _domains = PgDomains(vec![dom.clone(), renamed.clone()]);
+    let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+        r.cdc("initial: snapshot")
+    });
+    let table = s.table.clone();
+    s.sql(&format!(
+        "CREATE DOMAIN {dom} AS bytea; ALTER TABLE {table} ADD COLUMN b {dom}"
+    ));
+    s.insert(1);
+    s.rig.run_ok();
+    s.sql(&format!(
+        "INSERT INTO {table} VALUES (2, 2, '\\x0102ff'); ALTER DOMAIN {dom} RENAME TO {renamed}; INSERT INTO {table} VALUES (3, 3, '\\x03')"
+    ));
+    let slot = slot_of(&s.rig);
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence = format!("SELECT pg_drop_replication_slot('{slot}')");
+    let drop_slot = slot.clone();
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(&sentence, Then::DeliversTheSource, move |r| {
+                postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+                    .expect("connect postgres-cdc")
+                    .execute("SELECT pg_drop_replication_slot($1)", &[&drop_slot])
+                    .expect("drop the cell's own slot");
+                apply_rebaseline_remedy(r, true)
+            }),
         ],
     );
 }
