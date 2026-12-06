@@ -305,9 +305,6 @@ exclude_re = [
     "delete match arm \"mssql\" in scan_tables",
     # 2026-11-05 witness: init_mongo_schema_wide_lists_collections_in_rivets_order.
     "delete match arm \"mongo\" in scan_tables",
-    # 2026-11-25 learn_arrays and load_arrays read the PG catalog over a live slot; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does and live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under each stub (hand run 2026-11-25).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::learn_arrays -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace load_arrays -> Result<Vec<\\(u32, String, String\\)>> with ",
     # 2026-11-05 witness: init_oracle_schema_wide_discovers_seeded_table.
     "delete match arm \"oracle\" in scan_tables",
     # 2026-11-05 witness: init_discover_names_the_oracle_table_scope.
