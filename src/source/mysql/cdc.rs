@@ -2127,7 +2127,7 @@ fn replaced_by_rename(
     })
 }
 
-/// Whether a RENAME or ALTER statement naming a captured table (any table when none is configured) is in bytes the lexer may misread.
+/// Whether an ALTER statement, or one holding the bytes `rename` in any case, names a captured table (any table when none is configured) in bytes the lexer may misread.
 fn rename_unread(
     text: &QueryText<'_>,
     sql: &str,
@@ -2137,7 +2137,11 @@ fn rename_unread(
 ) -> bool {
     let toks = significant(sql, mode);
     !lexed_as_sent(text.raw, text.collation)
-        && (word_is(&toks, 0, "rename") || word_is(&toks, 0, "alter"))
+        && (word_is(&toks, 0, "alter")
+            || text
+                .raw
+                .windows(6)
+                .any(|w| w.eq_ignore_ascii_case(b"rename")))
         && (configured.is_empty() || !statement_mentions_all(fold, text.raw, configured).is_empty())
 }
 
