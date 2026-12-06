@@ -426,8 +426,11 @@ Under `fail` these stop, as any other rename of a captured table does: gh-ost's
 `--cut-over=two-step` (two statements), a copy named by gh-ost's
 `--force-table-names` or pt-osc's `--new-table-name`, pt-osc's extra leading
 underscores when `_t_new` already exists (`__t_new`), a copy in another database,
-a name longer than 59 characters (its copy name would pass MySQL's 64), and
-`ALTER TABLE ... RENAME`. A server with `lower_case_table_names` other than 0
+a name longer than 59 characters (its copy name would pass MySQL's 64),
+`ALTER TABLE ... RENAME`, and a pt-osc run on a table whose `SHOW CREATE TABLE`
+holds an executable comment (`/*!50100 PARTITION BY ... */`, `/*!80023 INVISIBLE */`):
+pt-osc copies that text into the `CREATE TABLE _<t>_new` it logs, which names the
+captured table, so the stream stops there, before the cut-over. A server with `lower_case_table_names` other than 0
 compares the names in its own case fold. Under `fail`, an `ALTER`
 statement, or any statement holding the letters `rename` in any case, that contains a
 captured name and has a byte above 0x7F stops unless its client character set is
