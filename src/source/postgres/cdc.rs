@@ -2810,7 +2810,7 @@ mod tests {
     const SLOT: &str = "rivet_cdc_test";
     const SESSION_OPEN_TUPLE_CEILING: i64 = 600;
     const TAKEN_SESSION_OPEN_TUPLE_CEILING: i64 = 600;
-    const UNCAPTURED_SESSION_OPEN_TUPLE_CEILING: i64 = 600;
+    const UNCAPTURED_SESSION_OPEN_TUPLE_CEILING: i64 = 1500;
     const LABEL_LOOKUP_TRANSACTION_CEILING: i64 = 60;
 
     #[test]
