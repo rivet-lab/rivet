@@ -897,6 +897,7 @@ impl CdcEngine {
     }
 
     /// Ensure the resume anchor EXISTS — `initial.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_anchor(
         self,
         url: &str,
@@ -905,6 +906,7 @@ impl CdcEngine {
         checkpoint: Option<&std::path::Path>,
         tls: Option<&crate::config::TlsConfig>,
         prior: PriorRun,
+        grants: Option<&std::collections::HashMap<String, ReadableColumns>>,
     ) -> Result<()> {
         match self {
             Self::Postgres => {
@@ -947,7 +949,7 @@ impl CdcEngine {
                 match self {
                     Self::Mysql => {
                         crate::source::mysql::cdc::MysqlChangeStream::pin_checkpoint_at_current(
-                            url, ckpt, tls,
+                            url, ckpt, tls, grants,
                         )
                     }
                     Self::Mssql => crate::source::mssql::cdc::pin_checkpoint_at_max_lsn(
@@ -2836,6 +2838,7 @@ mod tests {
                         checkpoint: false,
                         snapshot: true,
                     },
+                    None,
                 )
                 .expect_err("missing checkpoint + evidence must bail, not re-pin");
             let msg = err.to_string();

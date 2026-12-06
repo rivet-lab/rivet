@@ -682,6 +682,7 @@ pub(super) fn initial_snapshot_pending(
         ckpt_path.as_deref(),
         tls,
         prior,
+        grants.map(|g| g.as_ref()),
     )?;
     state.record_captured_tables(&capture, &capture_dest)?;
 

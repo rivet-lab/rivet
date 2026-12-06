@@ -956,7 +956,8 @@ const PIN_INDEPENDENT: usize = 130; // ratchet-pin: cdc-census-independent (revi
 // 160 -> 161 (2026-11-22, #1149): the Oracle CDC time-override cell reads the delivered change ids and values with arrow against the rows the test wrote; the verdict is graded by `check` and `--strict`.
 // 161 -> 162 (2026-11-22, #1183): the Oracle CDC cell for an LTZ value outside Oracle's range reads the delivered in-range snapshot value with arrow and compares the refusal codes of the batch, snapshot and stream legs; closes when the census reads it as independent.
 // 162 -> 163 (2026-11-23): the PG CDC numeric-declared-text cell reads the snapshot and stream strings with arrow against the server's n::text; the rig oracle grades each run.
-const PIN_SHARED_CODEC: usize = 163; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 163 -> 164 (2026-12-06, #1374): the MySQL grants rollback cell reads the delivered names with arrow after the previous release and this one resume the catalog-record checkpoint in turn.
+const PIN_SHARED_CODEC: usize = 164; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.
@@ -989,7 +990,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 122 -> 121 (2026-11-20, MYSQL_TIME_RANGE_REFUSED): the MySQL TIME refusal-text capture cell now compares the stream text with the source, so it left the presence bucket.
 // 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
 // 118 -> 129 (2026-12-04, #1356): eleven cells for a captured table renamed away, dropped or replaced (PostgreSQL, Oracle, SQL Server, MongoDB, MySQL), whose oracle is the coded refusal, or, for the uncaptured-rename and upgrade cells, the delivered ids read back from the parts; every run is also graded by the rig oracle.
-const PIN_PRESENCE: usize = 129; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 129 -> 131 (2026-12-06, #1374): the MySQL grants catalog-compare cells (benign DDL reads on, rebuild, type, ordinal, column-rename, cut-over and set stops, the record-less checkpoint), whose oracle is the coded refusal or the delivered change line; every run is also graded by the rig oracle where it is on.
+const PIN_PRESENCE: usize = 131; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely

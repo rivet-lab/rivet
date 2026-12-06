@@ -1,7 +1,8 @@
 //! Replays the MySQL statement-truth corpus through the QUERY-event readers of the binlog reader, with and without the grants policy.
 
 use super::cdc::{
-    QueryRefusal, QueryText, RenameRule, captured_databases, query_refusal, statement_frame,
+    QueryRefusal, QueryText, RenameRule, captured_databases, defers_to_catalog, query_refusal,
+    statement_frame,
 };
 use super::statement::SqlMode;
 use crate::source::statement_truth::{Class, Direction, Known, Row, corpora, ledger_failures};
@@ -99,7 +100,7 @@ macro_rules! follow_up {
 
 macro_rules! benign {
     () => {
-        "accepted: the policy stops on any statement that names a captured table, a benign one continues after .claude/handoff/2026-10-30/issue-grants-benign-ddl-continues.md"
+        "accepted: the seam refuses any statement that names a captured table as a mention; the reader continues past it only when the checkpoint holds a catalog record of every table it names and the catalog shows each table and its readable columns unchanged, and stops otherwise"
     };
 }
 
@@ -461,5 +462,30 @@ fn every_server_fixture_has_no_ascii_statement_that_passes_under_the_policy() {
             "{}: ASCII statements owed a stop that pass under the policy",
             c.header.server
         );
+    }
+}
+
+#[test]
+fn only_a_mention_in_any_server_fixture_waits_for_the_catalog_and_every_other_refusal_stops() {
+    for c in corpora("mysql") {
+        for row in c.rows.iter().filter(|r| reaches_reader(r)) {
+            for policy in [false, true] {
+                let Some(r) = refusal(row, policy, c.header.fold, &c.header.captured) else {
+                    continue;
+                };
+                assert_eq!(
+                    defers_to_catalog(&r, true),
+                    matches!(r, QueryRefusal::Mention(_)),
+                    "{}: {r:?}",
+                    row.describe()
+                );
+                assert!(!defers_to_catalog(&r, false), "{}", row.describe());
+                assert!(
+                    policy || !matches!(r, QueryRefusal::Mention(_)),
+                    "{}: a mention without the policy",
+                    row.describe()
+                );
+            }
+        }
     }
 }
