@@ -1926,15 +1926,27 @@ pub(crate) fn column_rename_target(
         .then_some(table)
 }
 
-/// Whether the `ALTER TABLE` specification at `start` keeps every stored value: an `ADD`, an `ALTER` of a column default or visibility, of an index or a check, an index, key or constraint dropped or renamed, or an algorithm, lock, force or comment clause.
-fn alter_spec_keeps_values(tokens: &[AlterToken], start: usize) -> bool {
-    let then = |words: &[&str]| words.iter().any(|w| alter_word(tokens, start + 1, w));
-    ["add", "alter", "algorithm", "lock", "force", "comment"]
-        .iter()
-        .any(|w| alter_word(tokens, start, w))
-        || (alter_word(tokens, start, "drop")
-            && then(&["index", "key", "foreign", "primary", "check", "constraint"]))
-        || (alter_word(tokens, start, "rename") && then(&["index", "key"]))
+/// Whether the `ALTER TABLE` specification `spec` keeps every stored value: an index added or a column defined with no `FOREIGN` or `REFERENCES` word, an `ALTER`, an index, key or constraint dropped or renamed, an algorithm, lock or force clause, or a lone comment.
+fn alter_spec_keeps_values(spec: &[AlterToken]) -> bool {
+    let is = |i: usize, words: &[&str]| words.iter().any(|w| alter_word(spec, i, w));
+    if is(0, &["add"]) {
+        let name = 1 + usize::from(is(1, &["column"]));
+        let column = alter_name(spec, name).is_some()
+            && !is(name, &["constraint", "primary", "check", "partition"])
+            && matches!(spec.get(name + 1), Some(AlterToken::Word(..)));
+        let index = is(1, &["index", "key", "unique", "fulltext", "spatial"]);
+        return (index || column) && !(0..spec.len()).any(|i| is(i, &["foreign", "references"]));
+    }
+    let lone_comment = spec.len() == 2 + usize::from(spec.get(1) == Some(&AlterToken::Punct('=')))
+        && spec.last() == Some(&AlterToken::Text);
+    (is(0, &["comment"]) && lone_comment)
+        || is(0, &["alter", "algorithm", "lock", "force"])
+        || (is(0, &["drop"])
+            && is(
+                1,
+                &["index", "key", "foreign", "primary", "check", "constraint"],
+            ))
+        || (is(0, &["rename"]) && is(1, &["index", "key"]))
 }
 
 /// The table an `ALTER TABLE` names when one of its specifications is not known to keep every stored value (`None` inside when the name cannot be read); `None` for any other statement.
@@ -1953,9 +1965,16 @@ pub(crate) fn value_changing_alter(
     let Some((table, at)) = alter_header(&tokens, event_db) else {
         return Some(None);
     };
-    let keeps = alter_spec_starts(&tokens, at)
-        .into_iter()
-        .all(|start| alter_spec_keeps_values(&tokens, start));
+    let starts = alter_spec_starts(&tokens, at);
+    let ends = starts
+        .iter()
+        .skip(1)
+        .map(|next| next - 1)
+        .chain([tokens.len()]);
+    let keeps = starts
+        .iter()
+        .zip(ends)
+        .all(|(&start, end)| alter_spec_keeps_values(&tokens[start..end]));
     (!keeps).then_some(Some(table))
 }
 

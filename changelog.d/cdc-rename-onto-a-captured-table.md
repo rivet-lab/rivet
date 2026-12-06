@@ -47,10 +47,16 @@
   `PROCESS`, MySQL 8.0.29 or later and a checkpoint written by this release; rebuilds,
   type/ordinal/expression changes, renames and drops still stop, as does the gh-ost or pt-osc
   cut-over. An `ALTER TABLE` of a captured table that drops, changes or modifies a column, or
-  carries any specification other than `ADD`, `ALTER`, an index, key or constraint drop or
-  rename, `ALGORITHM`, `LOCK`, `FORCE` or `COMMENT`, stops at once: a column dropped and added
-  again under its name (`ALGORITHM=INSTANT`, in one statement or two) keeps the table id, its
-  position, type and grant, while every value it held becomes NULL. On a table whose readable
+  carries any specification other than `ADD INDEX`, `KEY`, `UNIQUE`, `FULLTEXT` or `SPATIAL`,
+  `ADD [COLUMN] name type`, `ALTER`, an index, key or constraint drop or rename, `ALGORITHM`,
+  `LOCK`, `FORCE` or a lone `COMMENT [=] '...'`, or whose `ADD` holds a `FOREIGN` or
+  `REFERENCES` word, stops at once: a column dropped and added again under its name
+  (`ALGORITHM=INSTANT`, in one statement or two) keeps the table id, its position, type and
+  grant, while every value it held becomes NULL; a foreign key with `ON DELETE CASCADE` added
+  under `foreign_key_checks=0` keeps the table id, and the parent's later deletes then remove
+  captured rows with no row event. `ADD CONSTRAINT`, `ADD PRIMARY KEY`, `ADD CHECK`,
+  `ADD PARTITION`, `ADD (...)` and a table option after `COMMENT` with no comma stop at once
+  too. On a table whose readable
   columns include one that was itself added instantly, any later instant column change stops
   too (an over-stop). **What to do:** nothing to keep the earlier behaviour. To read on past benign DDL,
   `GRANT PROCESS ON *.* TO` the replication account (it can then read other sessions'
