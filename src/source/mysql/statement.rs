@@ -173,8 +173,18 @@ fn line_comment_starts(rest: &str) -> bool {
 
 /// The statement cut into pieces the way the server lexes it: `/*!
 pub(crate) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
+    lex(sql, mode).0
+}
+
+/// Whether the statement holds an executable comment `/*!` outside quotes and comments.
+pub(crate) fn has_executable_comment(sql: &str, mode: SqlMode) -> bool {
+    lex(sql, mode).1
+}
+
+/// The pieces of [`tokens`] and whether an executable comment opened among them.
+fn lex(sql: &str, mode: SqlMode) -> (Vec<Tok<'_>>, bool) {
     let b = sql.as_bytes();
-    let (mut out, mut i, mut executable) = (Vec::new(), 0usize, 0usize);
+    let (mut out, mut i, mut executable, mut opened) = (Vec::new(), 0usize, 0usize, false);
     while let Some(c) = char_at(sql, i) {
         let rest = &sql[i..];
         let line_end = |from: usize| sql[from..].find('\n').map_or(sql.len(), |n| from + n);
@@ -184,6 +194,7 @@ pub(crate) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
             i += n;
         } else if rest.starts_with("/*!") {
             executable += 1;
+            opened = true;
             let digits = b[i + 3..]
                 .iter()
                 .take(VERSION_DIGITS)
@@ -218,7 +229,7 @@ pub(crate) fn tokens(sql: &str, mode: SqlMode) -> Vec<Tok<'_>> {
             i += c.len_utf8();
         }
     }
-    out
+    (out, opened)
 }
 
 /// A statement text as the server executes it: `/*!

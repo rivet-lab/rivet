@@ -452,6 +452,18 @@ statement holding `rename`, that contains a captured name stops too. And an
 specification unless it is exactly `RENAME INDEX|KEY|COLUMN <name> TO <name>`, each
 name a plain ASCII word (letters, digits, `_` and `$`, not all digits) or a quoted
 name, up to a comma or the end of the statement.
+Under `fail` any statement with an executable comment (`/*! ... */` outside quotes and
+plain comments) that contains a captured name stops too: MySQL 8.4 runs a comment with
+a six-digit version (`ALTER TABLE /*!080000 t */ RENAME TO t_old`,
+`/*!080000 RENAME TABLE t TO t_old, u TO t */`) and logs it as sent, while rivet reads
+five version digits and cannot tell what the comment renames. A five-digit one stops
+the same way, and so does a mysqldump `/*!40000 ALTER TABLE t DISABLE KEYS */` on a
+captured table (an over-stop). Each of these byte matches on a statement rivet does not
+read, here and above, takes the captured table's bare name in any database: such a
+statement naming a table `t` in another database stops a stream that captures `t` too.
+Without `fail` and without `columns_from: grants`, a six-digit comment on 8.4 hides a
+`TRUNCATE`, `DROP`, partition statement or statement-format write from the reader, as
+in 0.34.1 (unchanged).
 Under `columns_from: grants` every rename
 of a captured table stops with `RIVET_SOURCE_CDC_UNDECODABLE` (below), the cut-over
 included, and the key has no effect.

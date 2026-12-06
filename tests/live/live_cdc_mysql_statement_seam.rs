@@ -504,22 +504,26 @@ fn a_captured_table_renamed_away_or_swapped_stops_the_stream_when_renames_stop_m
     }
 }
 
+/// The table's name is its own: a statement the lexer cannot read stops every run on the server that captures a table of that bare name.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
 fn a_rename_spaced_with_a_latin1_no_break_space_stops_the_stream_when_renames_stop_mysql() {
     let s = Seam::new("seam_nb").stopping_on_rename();
+    s.conn()
+        .query_drop("CREATE TABLE spaced_latin1 (id INT PRIMARY KEY, v INT)")
+        .unwrap();
     let steps: Vec<String> = [
         "SET NAMES latin1",
-        "SET @s = CONCAT('ALTER TABLE kinds RENAME', 0xA0, 'TO kinds_old')",
+        "SET @s = CONCAT('ALTER TABLE spaced_latin1 RENAME', 0xA0, 'TO spaced_latin1_old')",
         "PREPARE seam_raw FROM @s",
         "EXECUTE seam_raw",
         "SET NAMES utf8mb4",
-        CREATE_KINDS,
+        "CREATE TABLE spaced_latin1 (id INT PRIMARY KEY, v INT)",
     ]
     .into_iter()
     .map(str::to_string)
     .collect();
-    stops(&s, "kinds", "(1,10),(2,20)", &steps, TRUNCATED);
+    stops(&s, "spaced_latin1", "(1,10),(2,20)", &steps, TRUNCATED);
 }
 
 /// The statements `steps` (a rename of `table` the server reads as `RENAME <one new name>`), then `table` made again and written to.
@@ -566,6 +570,59 @@ fn a_rename_glued_to_its_new_name_by_a_swe7_letter_stops_the_stream_when_renames
         ],
     );
     stops(&s, "glued_swe7", "(1,10),(2,20)", &steps, TRUNCATED);
+}
+
+/// The tables' names are their own: a statement with an executable comment stops every run on the server that captures a table of a bare name it holds.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_rename_inside_a_six_digit_version_comment_stops_the_stream_when_renames_stop_mysql() {
+    let version: String = admin(&base_url(false))
+        .query_first("SELECT @@version")
+        .unwrap()
+        .unwrap();
+    if !version.starts_with("8.4") {
+        skip_live(&format!(
+            "the six-digit version comment /*!080000 */ runs only on 8.4; this stand is {version}"
+        ));
+        return;
+    }
+    let s = Seam::new("seam_v6a").stopping_on_rename();
+    s.conn()
+        .query_drop("CREATE TABLE six_away (id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    let steps = glued_rename(
+        "six_away",
+        &["ALTER TABLE /*!080000 six_away */ RENAME TO six_away_old"],
+    );
+    stops(&s, "six_away", "(1,10),(2,20)", &steps, TRUNCATED);
+    let s = Seam::new("seam_v6b").stopping_on_rename();
+    let mut c = s.conn();
+    for ddl in ["six_onto", "six_from"] {
+        c.query_drop(format!("CREATE TABLE {ddl} (id INT PRIMARY KEY, v INT)"))
+            .unwrap();
+    }
+    let steps = [
+        "INSERT INTO six_from VALUES (7,70)",
+        "/*!080000 RENAME TABLE six_onto TO six_onto_old, six_from TO six_onto */",
+        "INSERT INTO six_onto VALUES (8,80)",
+    ]
+    .map(str::to_string);
+    stops(&s, "six_onto", "(1,10),(2,20)", &steps, TRUNCATED);
+}
+
+/// The table's name is its own: a statement with an executable comment stops every run on the server that captures a table of that bare name.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+fn a_rename_inside_a_five_digit_version_comment_stops_the_stream_when_renames_stop_mysql() {
+    let s = Seam::new("seam_v5").stopping_on_rename();
+    s.conn()
+        .query_drop("CREATE TABLE five_away (id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    let steps = glued_rename(
+        "five_away",
+        &["/*!80000 RENAME TABLE five_away TO five_away_old */"],
+    );
+    stops(&s, "five_away", "(1,10),(2,20)", &steps, TRUNCATED);
 }
 
 #[test]

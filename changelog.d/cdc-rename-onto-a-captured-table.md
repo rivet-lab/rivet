@@ -34,7 +34,14 @@
   onto `t` in the same statement that renames `t` away), which reads on: rivet trusts that such
   a table is a complete copy of `t` the tool kept in step, and a table that is not such a copy
   makes the destination silently diverge. A two-step gh-ost cut-over, a copy under another name
-  or in another database, and `ALTER TABLE ... RENAME` stop. The key is refused on other
+  or in another database, and `ALTER TABLE ... RENAME` stop. So does any statement with an
+  executable comment (`/*! ... */`) that names a captured table: MySQL 8.4 runs
+  `ALTER TABLE /*!080000 t */ RENAME TO t_old` with its six-digit version and rivet reads
+  five, so it cannot tell what the comment renames (a mysqldump
+  `/*!40000 ALTER TABLE t DISABLE KEYS */` on a captured table stops too, an over-stop).
+  Without `fail` and without `columns_from: grants`, a six-digit comment on 8.4 hides a
+  `TRUNCATE`, `DROP`, partition statement or statement-format write from the reader, as in
+  0.34.1 (unchanged). The key is refused on other
   engines (`RIVET_CONFIG_CDC_SHAPE_INVALID`), which always stop. **Remove the key before
   rolling back:** earlier releases refuse an unknown `cdc` key at config load.
 - **MySQL under `columns_from: grants`: an `ALTER TABLE ... ADD INDEX` on a captured table
