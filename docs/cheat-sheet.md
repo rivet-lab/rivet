@@ -254,7 +254,7 @@ rivet run -c rivet.yaml --resume                # continue a crashed chunked run
 rivet plan  -c rivet.yaml                       # read-only schedule
 rivet plan  -c rivet.yaml --annotate-waves      # write wave:/parallel_safe: into the config
 rivet apply rivet.yaml                          # wave by wave
-rivet apply rivet.yaml --resume                 # skip exports with _SUCCESS, resume the rest.
+rivet apply rivet.yaml --resume                 # skip finished snapshot exports, run the rest.
                                                 #   WITHOUT it a re-run appends fresh parts beside the old
                                                 #   ones and rewrites manifest.json for this run only — a
                                                 #   glob reader then double-counts. Clear the prefix first.

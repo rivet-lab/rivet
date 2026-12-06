@@ -49,7 +49,8 @@ that put a part at the destination and then failed removes `_SUCCESS` and writes
 the marker described. `--resume` therefore reads the run journal beside the marker: an
 export whose last journaled run failed is run again by `rivet apply <config> --resume`
 and is not refused by `rivet run --resume`, even though an earlier run's `_SUCCESS` is
-still at its prefix.
+still at its prefix. A finished snapshot prefix whose manifest names a part that is gone
+or changed size is refused by `--resume` with `RIVET_DEST_COMMITTED_PART_GONE`.
 
 The contract is *atomic at write boundaries*, not at the prefix:
 `manifest.json` is written before `_SUCCESS`, so an Airflow / CI sensor

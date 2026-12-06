@@ -481,6 +481,22 @@ impl ExportConfig {
         self.chunk_by_key.as_ref().map(ChunkKey::lead)
     }
 
+    /// Whether `--resume` over a finished run still has rows to deliver: a cursor or CDC export, never `mode: full`.
+    pub(crate) fn delivers_a_delta(&self) -> bool {
+        match self.mode {
+            ExportMode::Incremental | ExportMode::Cdc => true,
+            ExportMode::Chunked => self.keyset_incremental,
+            ExportMode::Full | ExportMode::TimeWindow => false,
+        }
+    }
+
+    /// The name the CLI takes for this export: a `partition_by` child answers with its parent.
+    pub fn declared_name(&self) -> &str {
+        self.partition_window
+            .as_ref()
+            .map_or(&self.name, |w| &w.parent)
+    }
+
     /// The export FAMILY this export's runs belong to.
     pub fn family(&self) -> String {
         if let Some(s) = &self.split {
