@@ -601,6 +601,73 @@ const COLUMN_VALUE_LEDGER: &[(&str, bool)] = &[
         "ALTER TABLE kinds ADD COLUMN x INT /*!90000 , DROP COLUMN name*/",
         true,
     ),
+    (
+        "ALTER TABLE kinds ADD CONSTRAINT fk FOREIGN KEY (id) REFERENCES other(id) ON DELETE CASCADE",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD FOREIGN KEY (id) REFERENCES other(id) ON UPDATE CASCADE",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD CONSTRAINT fk FOREIGN KEY (name) REFERENCES other(name) ON DELETE SET NULL",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD INDEX ix (id), ADD FOREIGN KEY (id) REFERENCES other(id)",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD COLUMN x INT REFERENCES other(id)",
+        true,
+    ),
+    (
+        "ALTER TABLE kinds ADD x INT REFERENCES other(id) ON DELETE CASCADE",
+        true,
+    ),
+    ("ALTER TABLE kinds ADD CONSTRAINT c CHECK (id > 0)", true),
+    ("ALTER TABLE kinds ADD CHECK (id > 0)", true),
+    ("ALTER TABLE kinds ADD PRIMARY KEY (id)", true),
+    ("ALTER TABLE kinds ADD CONSTRAINT pk PRIMARY KEY (id)", true),
+    ("ALTER TABLE kinds ADD CONSTRAINT u UNIQUE (name)", true),
+    (
+        "ALTER TABLE kinds ADD PARTITION (PARTITION p1 VALUES LESS THAN (10))",
+        true,
+    ),
+    ("ALTER TABLE kinds ADD (x INT, y INT)", true),
+    ("ALTER TABLE kinds ADD whatever", true),
+    ("ALTER TABLE kinds COMMENT = 'x' ENGINE = BLACKHOLE", true),
+    ("ALTER TABLE kinds COMMENT 'x' COMMENT 'y'", true),
+    (
+        "ALTER TABLE kinds ADD KEY k (name), ADD UNIQUE (name), ADD UNIQUE INDEX u (name)",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ADD UNIQUE KEY u (name), ADD FULLTEXT (name), ADD FULLTEXT INDEX f (name)",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ADD FULLTEXT KEY f (name), ADD SPATIAL INDEX s (g), ADD SPATIAL KEY s2 (g)",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ADD x INT, ADD `references` INT, ADD COLUMN `foreign` INT",
+        false,
+    ),
+    ("ALTER TABLE kinds ADD COLUMN x INT DEFAULT (id + 1)", false),
+    (
+        "ALTER TABLE kinds ADD COLUMN x INT GENERATED ALWAYS AS (id * 2) STORED",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ADD COLUMN x VARCHAR(40) COMMENT 'references other(id)'",
+        false,
+    ),
+    (
+        "ALTER TABLE kinds ALTER COLUMN name SET DEFAULT (UPPER('x')), ALTER name SET INVISIBLE",
+        false,
+    ),
+    ("ALTER TABLE kinds COMMENT 'x'", false),
 ];
 
 #[test]

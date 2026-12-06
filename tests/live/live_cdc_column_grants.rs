@@ -3177,6 +3177,41 @@ fn an_instant_drop_then_re_add_of_a_readable_column_in_two_statements_stops_mysq
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_cascading_foreign_key_added_in_place_stops_at_the_alter_mysql() {
+    let run = statements_under_the_record(
+        "cg_fkcascade",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "CREATE TABLE rivet.{u} (id INT PRIMARY KEY)",
+            "INSERT INTO rivet.{u} VALUES (1), (2), (3)",
+            "SET SESSION foreign_key_checks = 0",
+            "ALTER TABLE rivet.{t} ADD CONSTRAINT {t}_fk FOREIGN KEY (id) REFERENCES rivet.{u}(id) ON DELETE CASCADE",
+            "SET SESSION foreign_key_checks = 1",
+            "DELETE FROM rivet.{u} WHERE id = 2",
+            UPDATED_AFTER,
+            "ALTER TABLE rivet.{t} DROP FOREIGN KEY {t}_fk",
+        ],
+    );
+    assert_eq!(
+        run.line(),
+        REFUSED_UNDECODABLE,
+        "the source now holds name = {:?} and the run delivered {:?}:\n{}",
+        run.source,
+        run.changes,
+        run.said
+    );
+    assert!(
+        run.said
+            .contains("does not know to keep every stored value")
+            && run.said.contains("Re-baseline the stream"),
+        "the refusal names the ALTER and the remedy:\n{}",
+        run.said
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn a_rename_inside_a_six_digit_version_comment_stops_mysql() {
     let version: String = root().query_first("SELECT @@version").unwrap().unwrap();
     if !version.starts_with("8.4") {
