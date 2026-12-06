@@ -344,6 +344,13 @@ class Ledger:
         self.bad(msg)
         self.add(engine, version, scenario, store, Status.FAIL, detail or msg)
 
+    def failed_findings(self, engine: str, version: str, scenario: str, store: str, label: str, findings: Sequence[str], shown: str) -> None:
+        """A FAIL whose row names the findings that failed it before the readings they were drawn from, so the table says why."""
+        if not findings:
+            raise ValueError(f"{label}: a FAIL names at least one finding")
+        what = f"{'; '.join(findings)} ({shown})"
+        self.failed(engine, version, scenario, store, f"{label}: {what}", what)
+
     def cell_passed(self, cell: str) -> None:
         """A passing live cell: the known-red entry written for its failure (`<cell> — <symptom>`) is fixed, not unexercised."""
         from . import known_red
