@@ -909,7 +909,7 @@ fn a_json_column_declared_json_is_judged_by_the_probe_postgres() {
     assert!(said.contains("not JSON"), "{said}");
 }
 
-/// `check` reads each export's probe row once: a column the source cannot order, declared `json`, is warned about once, not once per probe.
+/// `check` reads each export's probe row once: a column the source cannot order, declared `json`, is warned about once, not once per probe, and the run delivers it.
 #[test]
 #[ignore = "live: postgres"]
 fn check_reads_the_probe_row_of_an_export_once_postgres() {
@@ -928,6 +928,12 @@ fn check_reads_the_probe_row_of_an_export_once_postgres() {
         said.matches("cannot be ordered by the source").count(),
         1,
         "{said}"
+    );
+    let ran = rig.cli(&["run", "--export", rig.export_name()]);
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
     );
 }
 
