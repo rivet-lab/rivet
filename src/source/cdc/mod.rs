@@ -971,15 +971,18 @@ impl CdcEngine {
 pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str) -> Vec<String> {
     let slot = slot.to_string();
     let mut out = Vec::new();
-    if let Ok(Some(row)) = client.query_opt(
-        "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
-         FROM pg_replication_slots WHERE slot_name = $1",
-        &[&slot],
-    ) && let Some(w) =
-        crate::preflight::cdc_health::pg_retained_wal_warning(&slot, row.get(1), row.get(0))
-    {
-        out.push(w);
-    }
+    let own = client
+        .query_opt(
+            "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
+             FROM pg_replication_slots WHERE slot_name = $1",
+            &[&slot],
+        )
+        .ok()
+        .flatten()
+        .and_then(|row| {
+            crate::preflight::cdc_health::pg_retained_wal_warning(&slot, row.get(1), row.get(0))
+        });
+    out.extend(own);
     let ours = vec![slot];
     if let Ok(rows) = client.query(
         "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8, \

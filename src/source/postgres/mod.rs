@@ -339,15 +339,15 @@ fn nullable_through_views(
         true,
         matches!(kind.as_str(), "r" | "p")
     ) {
-        return Ok(Some(!row.get::<_, bool>(0)));
+        return Ok(Some(column_may_be_null(row.get::<_, bool>(0))));
     }
-    let traced = !seeded!(
+    let traced = seeded!(
         "cursor-nullability-not-traced-to-its-source-column",
-        true,
-        false
+        false,
+        true
     );
     let definition: Option<String> = row.get(3);
-    let Some(sql) = definition.filter(|_| traced && depth < VIEW_DEPTH) else {
+    let Some(sql) = view_to_follow(definition, traced, depth) else {
         return Ok(None);
     };
     let name: String = row.get(2);
@@ -357,6 +357,30 @@ fn nullable_through_views(
         &name,
         depth + 1,
     )
+}
+
+/// Whether a base-table column with this `attnotnull` may hold NULL.
+fn column_may_be_null(attnotnull: bool) -> bool {
+    !attnotnull
+}
+
+/// The view definition to ask again, when tracing is on and the depth allows it.
+fn view_to_follow(definition: Option<String>, traced: bool, depth: usize) -> Option<String> {
+    definition.filter(|_| traced && depth < VIEW_DEPTH)
+}
+
+/// The primary-key column when the key is one column of an integer type.
+fn single_int_pk_of(pk_rows: &[(String, String)], qualified: &str) -> Option<String> {
+    let [(col, pg_type)] = pk_rows else {
+        return None;
+    };
+    if matches!(pg_type.as_str(), "int2" | "int4" | "int8") {
+        return Some(col.clone());
+    }
+    log::debug!(
+        "introspect_pg_table: PK '{col}' on {qualified} has non-int type '{pg_type}' — skipping auto-resolve"
+    );
+    None
 }
 
 fn introspect_pg_on(
@@ -395,20 +419,8 @@ fn introspect_pg_on(
         PK_SQL.to_string()
     );
     let pk_rows = client.query(&pk_sql, &[&schema, &table])?;
-    let single_int_pk = if pk_rows.len() == 1 {
-        let col: String = pk_rows[0].get(0);
-        let pg_type: String = pk_rows[0].get(1);
-        if matches!(pg_type.as_str(), "int2" | "int4" | "int8") {
-            Some(col)
-        } else {
-            log::debug!(
-                "introspect_pg_table: PK '{col}' on {schema}.{table} has non-int type '{pg_type}' — skipping auto-resolve"
-            );
-            None
-        }
-    } else {
-        None
-    };
+    let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let single_int_pk = single_int_pk_of(&pk_pairs, &format!("{schema}.{table}"));
 
     let keyset_rows = client.query(
         "SELECT a.attname::pg_catalog.text, i.indisprimary \
@@ -820,31 +832,34 @@ fn pg_fetch_numeric_catalog_hints(
         &[&schema, &table],
     )?;
 
-    let mut map = HashMap::new();
-    for row in rows {
-        let col: String = row.get(0);
-        let dt: String = row.get(1);
-        if !is_pg_numeric_information_type(&dt) {
-            continue;
-        }
-        let p: Option<i32> = row.get(2);
-        let s: Option<i32> = row.get(3);
-        if let (Some(p), Some(s)) = (p, s)
-            && let Some(pair) = catalog_numeric_to_decimal_params(p, s)
-        {
-            map.insert(col, pair);
-        }
-    }
-
-    if map.is_empty() {
-        Ok(None)
-    } else {
+    let columns: Vec<(String, String, Option<i32>, Option<i32>)> = rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    let map = numeric_hints_of(&columns);
+    if let Some(found) = &map {
         log::debug!(
             "PG numeric catalog: resolved {} DECIMAL/NUMERIC column(s) for relation {regclass_lit}",
-            map.len(),
+            found.len(),
         );
-        Ok(Some(map))
     }
+    Ok(map)
+}
+
+/// The DECIMAL parameters of each numeric column in `(name, data_type, precision, scale)` rows, or none when no column has them.
+fn numeric_hints_of(
+    columns: &[(String, String, Option<i32>, Option<i32>)],
+) -> Option<HashMap<String, (u8, i8)>> {
+    let mut map = HashMap::new();
+    for (col, dt, p, s) in columns {
+        if is_pg_numeric_information_type(dt)
+            && let (Some(p), Some(s)) = (p, s)
+            && let Some(pair) = catalog_numeric_to_decimal_params(*p, *s)
+        {
+            map.insert(col.clone(), pair);
+        }
+    }
+    if map.is_empty() { None } else { Some(map) }
 }
 
 fn is_pg_numeric_information_type(dt: &str) -> bool {
@@ -910,6 +925,66 @@ fn unreadable_probe(pg_type: &str, sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A NOT NULL column cannot be null and a nullable one can.
+    #[test]
+    fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
+        assert!(!super::column_may_be_null(true));
+        assert!(super::column_may_be_null(false));
+    }
+
+    /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.
+    #[test]
+    fn a_view_is_followed_only_while_traced_and_under_the_depth_bound() {
+        let def = || Some("SELECT 1".to_string());
+        assert_eq!(
+            super::view_to_follow(def(), true, 0).as_deref(),
+            Some("SELECT 1")
+        );
+        assert!(super::view_to_follow(def(), true, super::VIEW_DEPTH - 1).is_some());
+        assert!(super::view_to_follow(def(), true, super::VIEW_DEPTH).is_none());
+        assert!(super::view_to_follow(def(), false, 0).is_none());
+        assert!(super::view_to_follow(None, true, 0).is_none());
+    }
+
+    /// Only a one-column primary key of an integer type is auto-resolved.
+    #[test]
+    fn a_primary_key_resolves_only_when_it_is_one_integer_column() {
+        let key = |c: &str, t: &str| (c.to_string(), t.to_string());
+        for ty in ["int2", "int4", "int8"] {
+            assert_eq!(
+                super::single_int_pk_of(&[key("id", ty)], "public.t").as_deref(),
+                Some("id")
+            );
+        }
+        assert!(super::single_int_pk_of(&[key("id", "uuid")], "public.t").is_none());
+        assert!(super::single_int_pk_of(&[key("id", "text")], "public.t").is_none());
+        assert!(
+            super::single_int_pk_of(&[key("a", "int4"), key("b", "int4")], "public.t").is_none()
+        );
+        assert!(super::single_int_pk_of(&[], "public.t").is_none());
+    }
+
+    /// Numeric columns with a valid precision and scale are hinted; every other column is left out.
+    #[test]
+    fn numeric_hints_keep_only_numeric_columns_with_valid_parameters() {
+        let col =
+            |n: &str, t: &str, p: Option<i32>, s: Option<i32>| (n.to_string(), t.to_string(), p, s);
+        let hints = super::numeric_hints_of(&[
+            col("price", "numeric", Some(12), Some(2)),
+            col("rate", "decimal", Some(5), Some(4)),
+            col("id", "integer", Some(32), Some(0)),
+            col("free", "numeric", None, None),
+            col("half", "numeric", Some(10), None),
+            col("wide", "numeric", Some(77), Some(0)),
+        ])
+        .expect("two hinted columns");
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints["price"], (12, 2));
+        assert_eq!(hints["rate"], (5, 4));
+        assert!(super::numeric_hints_of(&[col("id", "integer", Some(32), Some(0))]).is_none());
+        assert!(super::numeric_hints_of(&[]).is_none());
+    }
+
     /// The primary-key read names the catalog, the key order and the table it resolves, quoting a quote in the name.
     #[test]
     fn the_primary_key_read_resolves_the_table_by_its_quoted_name_in_key_order() {
