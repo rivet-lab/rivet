@@ -1919,3 +1919,16 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| ora_exec(&op.sql(t)),
     );
 }
+
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_first_snapshot_whose_manifest_write_failed_keeps_its_checkpoint() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let (tables, t) = ora_trio("ora_mfirst");
+    crate::live_operator_contract::failed_manifest_first_snapshot_keeps_its_anchor(
+        Rig::oracle_cdc(tables[0].name()),
+        "ID",
+        &mut |op| ora_exec(&op.sql(&t[0])),
+        &[],
+    );
+}

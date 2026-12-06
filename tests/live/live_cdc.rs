@@ -9290,3 +9290,31 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );
 }
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_first_snapshot_whose_manifest_write_failed_keeps_its_slot() {
+    for args in [&[][..], &["--validate"][..]] {
+        let (t, _guards, mut c) = pg_trio("cdc_mfirst");
+        let slot = unique_name("rivet_mfirst_slot");
+        let _slot = Slot::new(slot.clone());
+        crate::live_operator_contract::failed_manifest_first_snapshot_keeps_its_anchor(
+            Rig::pg_cdc(&t[0], &slot),
+            "id",
+            &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+            args,
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_first_snapshot_whose_manifest_write_failed_keeps_its_checkpoint() {
+    let (t, _guards, mut c) = mysql_trio("cdc_mfirst");
+    crate::live_operator_contract::failed_manifest_first_snapshot_keeps_its_anchor(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+        &[],
+    );
+}
