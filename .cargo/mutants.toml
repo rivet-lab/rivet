@@ -543,10 +543,12 @@ exclude_re = [
     "replace <impl CatalogRows for Client>::text_rows -> Result<Vec<Vec<Option<String>>>> with Ok\\(vec!\\[",
     # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
     "replace load_domains -> Result<TypeKnowledge> with ",
-    # 2026-12-05 learn_types re-reads the captured columns' types on a live Client; witness: live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it, RED under the Ok(()) stub; its decisions are graded offline (unmet_labels, settle_types).
+    # 2026-12-06 learn_types re-reads the captured columns' types, then the unmet labels by name, on a live Client; witness: live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it and live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does, RED under the Ok(()) stub; its decisions are graded offline (unmet_labels, unreached_labels, settle_types).
     "replace PgChangeStream::learn_types -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-05 read_reached_types runs the narrowed catalog statement on a live Client; witness: live_a_session_open_does_not_read_the_types_of_uncaptured_tables and live_arrays_met_after_open_decode_as_the_whole_catalog_map_does, RED under the Ok(vec![]) stub.
+    # 2026-12-06 the three catalog reads of the narrowed type statement run on a live Client; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does for read_reached_types and run_types_query, live_a_label_is_resolved_by_name_to_a_domain_only for read_named_types, RED under the Ok(vec![]) stubs.
     "replace read_reached_types -> Result<Vec<ReachedType>> with ",
+    "replace read_named_types -> Result<Vec<ReachedType>> with ",
+    "replace run_types_query -> Result<Vec<ReachedType>> with ",
     # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
     "replace search_path_schema -> Result<Option<String>> with ",
     "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",

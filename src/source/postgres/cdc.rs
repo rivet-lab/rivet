@@ -864,7 +864,7 @@ impl PgChangeStream {
         decode_line(lsn, line, &self.domains, Some(&keep))
     }
 
-    /// Read the captured columns' types again, once, when a captured table's change shows a type label the session has not met.
+    /// Read the captured columns' types again, then a label they left unmet by name, once, when a captured table's change shows a label the session has not met.
     fn learn_types(&mut self, line: &td_line::Line<'_>) -> Result<()> {
         let unmet = unmet_labels(
             line,
@@ -881,11 +881,27 @@ impl PgChangeStream {
             &self.bare_schema,
             &self.decided_oids,
         )?;
-        settle_types(
+        absorb_types(
             &mut self.domains,
             &mut self.known_labels,
             &mut self.decided_oids,
             reached,
+        );
+        let unreached = seeded!(
+            "pg-cdc-retyped-column-label-decoded-as-text",
+            Vec::new(),
+            unreached_labels(&unmet, &self.known_labels)
+        );
+        let named = if unreached.is_empty() {
+            Vec::new()
+        } else {
+            read_named_types(&mut self.client, &unreached, &self.decided_oids)?
+        };
+        settle_types(
+            &mut self.domains,
+            &mut self.known_labels,
+            &mut self.decided_oids,
+            named,
             &unmet,
         );
         Ok(())
@@ -1798,6 +1814,9 @@ const REACHED_TYPES_SQL: &str = "\
             SELECT a.atttypid FROM pg_attribute a \
              WHERE a.attrelid = cap.oid AND a.attnum > 0 AND NOT a.attisdropped OFFSET 0) a \
         UNION \
+        SELECT d.oid FROM unnest($5::pg_catalog.text[]) AS l CROSS JOIN LATERAL ( \
+            SELECT t.oid FROM pg_type t WHERE t.oid = pg_catalog.to_regtype(l)::pg_catalog.oid AND t.typtype = 'd' OFFSET 0) d \
+        UNION \
         SELECT n.oid FROM reached r CROSS JOIN LATERAL ( \
             SELECT CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.typelem END AS oid FROM pg_type t \
              WHERE t.oid = r.oid AND ((t.typtype = 'd' AND t.typbasetype <> 0) OR (t.typcategory = 'A' AND t.typelem <> 0)) OFFSET 0) n) \
@@ -1845,6 +1864,36 @@ fn read_reached_types(
 ) -> Result<Vec<ReachedType>> {
     let (schemas, relations) = captured_relations(configured, bare_schema);
     let all = reads_whole_catalog(configured);
+    run_types_query(client, &schemas, &relations, all, &[], decided)
+}
+
+/// The domains the catalog holds under these labels, each with the types it decodes through, though no captured column has them now.
+fn read_named_types(
+    client: &mut Client,
+    labels: &[String],
+    decided: &std::collections::HashSet<u32>,
+) -> Result<Vec<ReachedType>> {
+    run_types_query(client, &[], &[], false, labels, decided)
+}
+
+/// The labels of a change that the types just read did not decide: a type its column no longer has, or one the catalog does not hold.
+fn unreached_labels(unmet: &[&str], known: &std::collections::HashSet<String>) -> Vec<String> {
+    unmet
+        .iter()
+        .filter(|l| !known.contains(**l))
+        .map(|l| (*l).to_string())
+        .collect()
+}
+
+/// One run of the types statement over captured relations and type labels.
+fn run_types_query(
+    client: &mut Client,
+    schemas: &[Option<String>],
+    relations: &[String],
+    all: bool,
+    labels: &[String],
+    decided: &std::collections::HashSet<u32>,
+) -> Result<Vec<ReachedType>> {
     let decided: Vec<u32> = seeded!(
         "pg-cdc-array-map-decided-at-read-time",
         Vec::new(),
@@ -1855,7 +1904,7 @@ fn read_reached_types(
         std::borrow::Cow::Owned(REACHED_TYPES_SQL.replace("::pg_catalog.", "::")),
         std::borrow::Cow::Borrowed(REACHED_TYPES_SQL)
     );
-    let rows = client.query(&*sql, &[&schemas, &relations, &all, &decided])?;
+    let rows = client.query(&*sql, &[&schemas, &relations, &all, &decided, &labels])?;
     Ok(rows
         .iter()
         .map(|r| ReachedType {
@@ -3053,6 +3102,21 @@ mod tests {
         ] {
             assert_eq!(is_malformed_lsn(lsn), want, "{lsn:?}");
         }
+    }
+
+    /// A label still unmet after the types a table reaches is asked of the catalog by name; a label already decided is not.
+    #[test]
+    fn a_label_is_read_by_name_only_while_the_reached_types_left_it_unmet() {
+        let known: std::collections::HashSet<String> = ["integer[]", "bytea"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            unreached_labels(&["d_bin", "integer[]", "gone"], &known),
+            ["d_bin", "gone"]
+        );
+        assert!(unreached_labels(&["bytea", "integer[]"], &known).is_empty());
+        assert!(unreached_labels(&[], &known).is_empty());
     }
 
     /// A re-read holds the labels that triggered it even when the catalog returned nothing for them.
@@ -4723,6 +4787,18 @@ mod tests {
         after: &str,
         map_after_the_ddl: bool,
     ) -> (Vec<DecodedImage>, Vec<DecodedImage>) {
+        scenario_read(tag, db_set, setup, after, map_after_the_ddl, false)
+    }
+
+    /// One scratch database as above, with the stream that reads opened again after `after` when `reopen` is set.
+    fn scenario_read(
+        tag: &str,
+        db_set: &str,
+        setup: &str,
+        after: &str,
+        map_after_the_ddl: bool,
+        reopen: bool,
+    ) -> (Vec<DecodedImage>, Vec<DecodedImage>) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_sc_{tag}_{}", std::process::id());
         let slot = format!("{db}_slot");
@@ -4758,6 +4834,22 @@ mod tests {
         c.batch_execute(after).unwrap();
         if map_after_the_ddl {
             whole = whole_map(&mut oracle);
+        }
+        if reopen {
+            drop(stream);
+            stream = PgChangeStream::open(
+                &conn,
+                &slot,
+                PriorRun::default(),
+                None,
+                crate::source::cdc::PeekBound::Sized(10_000),
+                DrainMode::Continuous,
+                &["public.t".to_string()],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         }
         let mut got = Vec::new();
         while let Some(ev) = stream.next_change() {
@@ -4900,6 +4992,99 @@ mod tests {
             "scenarios of {} decode differently from the open-time whole map",
             scenarios.len()
         );
+    }
+
+    /// Live: a change written under a domain its column has since left decodes through that domain's base for a session opened after the retype, as the whole map decodes it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does() {
+        let scenarios = [
+            ("dom_bytea", "bytea", "'\\x0102ff'", "'\\x03'"),
+            ("dom_bool", "boolean", "true", "false"),
+            (
+                "dom_ts",
+                "timestamp",
+                "'2024-01-02 03:04:05.123456'",
+                "'2025-01-01'",
+            ),
+            ("dom_date", "date", "'2024-01-02'", "'2025-01-01'"),
+            (
+                "dom_uuid",
+                "uuid",
+                "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+                "'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12'",
+            ),
+            ("dom_int", "integer", "7", "8"),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, base, first, second) in scenarios {
+            let setup = format!(
+                "CREATE DOMAIN d_x AS {base}; CREATE TABLE t (id int primary key, v d_x); ALTER TABLE t REPLICA IDENTITY FULL;"
+            );
+            let after = format!(
+                "INSERT INTO t VALUES (1, {first}); ALTER TABLE t ALTER COLUMN v TYPE {base}; INSERT INTO t VALUES (2, {second})"
+            );
+            let (got, want) = scenario_read(tag, "", &setup, &after, false, true);
+            if got.len() != 2 || got != want {
+                diverged.push(format!("{tag}:\n  stream {got:?}\n  main   {want:?}"));
+            }
+            if tag == "dom_bytea" {
+                assert_eq!(
+                    got[0].1.as_ref().and_then(|a| a.last()),
+                    Some(&RivetValue::Bytes(vec![1, 2, 255])),
+                    "{got:?}"
+                );
+            }
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: a label read by name resolves to a domain with its base, and to nothing for a built-in array, a missing type or a type already decided.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_label_is_resolved_by_name_to_a_domain_only() {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let db = format!("rivet_pgd_named_{}", std::process::id());
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db}"))
+            .unwrap();
+        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+        let mut c = Client::connect(&conn, NoTls).unwrap();
+        c.batch_execute("CREATE DOMAIN d_bin AS bytea; CREATE DOMAIN d_chain AS d_bin")
+            .unwrap();
+        let none = std::collections::HashSet::new();
+        let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let got = read_named_types(
+            &mut c,
+            &labels(&["d_chain", "inet[]", "gone", "integer"]),
+            &none,
+        )
+        .unwrap();
+        let mut seen: Vec<(String, Option<String>)> =
+            got.into_iter().map(|t| (t.label, t.base)).collect();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                ("bytea".to_string(), None),
+                ("d_bin".to_string(), Some("bytea".to_string())),
+                ("d_chain".to_string(), Some("d_bin".to_string())),
+            ]
+        );
+        let oid: u32 = c
+            .query_one("SELECT 'd_chain'::regtype::oid", &[])
+            .unwrap()
+            .get(0);
+        let decided: std::collections::HashSet<u32> = [oid].into();
+        let got = read_named_types(&mut c, &labels(&["d_chain"]), &decided).unwrap();
+        assert!(got.iter().all(|t| t.label != "d_chain"), "{}", got.len());
+        drop(c);
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
     }
 
     /// Live: a composite type created after the open and used by a column added to a captured table decodes as the catalog holds it: the server's text, as batch delivers it.

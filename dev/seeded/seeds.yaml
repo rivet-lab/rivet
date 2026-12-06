@@ -6858,6 +6858,23 @@ seeds:
       oracle:
         na: "an Oracle collection type is refused at the mining schema, never read as an array literal"
 
+  - name: pg-cdc-retyped-column-label-decoded-as-text
+    class: "the PostgreSQL CDC reader decodes a change by the type its column has now, so a change written under a domain the column has since left is delivered as the server's text, or refused as a value the column cannot hold"
+    history: "found 2026-12-06 by the coordinator on #1379 head f25890e7: a bytea domain retyped to bytea delivered the eight ASCII bytes of its text, and a boolean, timestamp or date domain retyped to its base type stopped the run with exit 5 where main delivered"
+    scope: source
+    switch: pg-cdc-retyped-column-label-decoded-as-text
+    engines:
+      postgres:
+        cells: ["lib:live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does", "lib:a_label_is_read_by_name_only_while_the_reached_types_left_it_unmet"]
+      mysql:
+        na: "MySQL binlog rows carry no domain types, so no label outlives its column"
+      mssql:
+        na: "SQL Server CDC rows carry no domain types, so no label outlives its column"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no domain types, so no label outlives its column"
+
   - name: pg-cdc-new-column-type-not-read-after-open
     class: "the PostgreSQL CDC reader never reads a captured table's column types again after the session open, so a domain or an array type that a column added after the open uses is delivered as the generic text where the type's own decode (the domain's base type, the server's text of an array) is the value"
     history: "found 2026-12-05 while narrowing the session open to the captured tables' column types (#1379): the open no longer lists every domain, so a column added to a captured table after the open needs its type read when its label first appears"
