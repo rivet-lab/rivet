@@ -977,7 +977,7 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
     let names: Vec<&str> = real.iter().map(|(n, _, _)| n.as_str()).collect();
     for expect in [
         "run_pool",
-        "capture_load_units",
+        "mysql_run_export",
         "density_probe",
         "pg_run_export",
         "append_renamed",
@@ -1001,11 +1001,11 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
     }
     let load_units_ret = real
         .iter()
-        .find(|(n, _, _)| n == "capture_load_units")
+        .find(|(n, _, _)| n == "mysql_run_export")
         .and_then(|(_, r, _)| r.clone());
     assert_eq!(
         load_units_ret.as_deref(),
-        Some("Result<Vec<CapturedUnit>>"),
-        "the `capture_load_units` exclusion's return-type discriminator was not decoded"
+        Some("Result<usize>"),
+        "the `mysql_run_export` exclusion's return-type discriminator was not decoded"
     );
 }
