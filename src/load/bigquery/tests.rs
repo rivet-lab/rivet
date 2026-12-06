@@ -845,7 +845,7 @@ fn materialize_refuses_too_many_cluster_columns() {
         "e".into(),
     ]);
     let err = l
-        .materialize("t", &[spec("id", None, TargetStatus::Ok)], &uris(), None)
+        .stage("t", &[spec("id", None, TargetStatus::Ok)], &uris())
         .unwrap_err()
         .to_string();
     assert!(err.contains("clustering"), "{err}");
@@ -855,7 +855,7 @@ fn materialize_refuses_too_many_cluster_columns() {
 fn materialize_refuses_a_non_identifier_cluster_column() {
     let l = BigQueryLoader::new("p", "d").clustered_on(vec!["id) FROM secrets; --".into()]);
     let err = l
-        .materialize("t", &[spec("id", None, TargetStatus::Ok)], &uris(), None)
+        .stage("t", &[spec("id", None, TargetStatus::Ok)], &uris())
         .unwrap_err()
         .to_string();
     assert!(
@@ -1248,23 +1248,6 @@ fn a_renamed_column_loads_under_its_file_name_then_renames_and_appends_by_name()
         Some("ALTER TABLE `p.d.t__staging` RENAME COLUMN `\u{441}omment` TO `comment`;")
     );
     assert_eq!(build_rename_columns_sql("p.d.t__staging", &[]), None);
-}
-
-#[test]
-fn only_one_job_with_nothing_to_rename_loads_straight_into_the_target() {
-    let one = vec![vec!["gs://b/p0.parquet".to_string()]];
-    let two = vec![one[0].clone(), vec!["gs://b/p1.parquet".to_string()]];
-    let renames = vec![("\u{441}omment".to_string(), "comment".to_string())];
-    assert!(loads_directly(&[], &one));
-    assert!(loads_directly(&[], &[]));
-    assert!(
-        !loads_directly(&[], &two),
-        "several jobs cannot OVERWRITE one table"
-    );
-    assert!(
-        !loads_directly(&renames, &one),
-        "a rename needs the staging table"
-    );
 }
 
 #[test]
@@ -1880,4 +1863,75 @@ fn a_bigquery_load_whose_grant_is_refused_stays_invalid_credentials() {
     let err = row_count_as_named_key(&stand, "grant-refused").expect_err("the grant is refused");
     crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
     assert_eq!(stand.asked("/grant-refused/token"), 1);
+}
+
+/// A stand whose `t__staging` holds `staged` rows and whose target `t` does not exist yet.
+fn staging_stand(staged: u64) -> Stand {
+    Stand::start(move |seen, _| {
+        let table = seen
+            .path
+            .strip_prefix("/bigquery/v2/projects/p/datasets/d/tables/");
+        match (seen.method.as_str(), table) {
+            ("GET", Some("t__staging")) => {
+                return json(200, &format!(r#"{{"type":"TABLE","numRows":"{staged}"}}"#));
+            }
+            ("GET", Some(_)) => return json(404, r#"{"error":{"message":"Not found"}}"#),
+            _ => {}
+        }
+        let id = seen.body["jobReference"]["jobId"]
+            .as_str()
+            .unwrap_or("none")
+            .to_string();
+        json(
+            200,
+            &format!(
+                r#"{{"jobReference":{{"projectId":"p","jobId":"{id}"}},"status":{{"state":"DONE"}}}}"#
+            ),
+        )
+    })
+}
+
+/// A whole-table load is staged, counted on BigQuery, and cloned over the target only when the count matches; a mismatch drops the staging table and never touches the target.
+#[test]
+fn a_whole_table_load_replaces_the_target_only_after_the_staged_count_matches() {
+    let specs = [spec("id", None, TargetStatus::Ok)];
+    let short = staging_stand(2);
+    let err =
+        crate::load::replace_whole_table(&on(&short), "t", &specs, &uris(), Some(3)).unwrap_err();
+    assert_eq!(
+        crate::error::error_code(&err),
+        Some("RIVET_LOAD_COUNT_MISMATCH"),
+        "{err:#}"
+    );
+    let sent = statements(&short);
+    assert!(
+        sent.iter()
+            .any(|s| s.contains("LOAD DATA") && s.contains("`p.d.t__staging`")),
+        "{sent:#?}"
+    );
+    assert!(
+        sent.iter()
+            .all(|s| !s.contains("CLONE") && !s.contains("INTO `p.d.t`")),
+        "a disputed count never reaches the target: {sent:#?}"
+    );
+    assert_eq!(
+        sent.last().map(String::as_str),
+        Some("DROP TABLE IF EXISTS `p.d.t__staging`;"),
+        "{sent:#?}"
+    );
+
+    let whole = staging_stand(3);
+    let rows =
+        crate::load::replace_whole_table(&on(&whole), "t", &specs, &uris(), Some(3)).unwrap();
+    assert_eq!(rows, 3);
+    let sent = statements(&whole);
+    let load = sent
+        .iter()
+        .position(|s| s.contains("LOAD DATA"))
+        .expect("a load");
+    let clone = sent
+        .iter()
+        .position(|s| s == "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__staging`;")
+        .expect("the clone");
+    assert!(load < clone, "{sent:#?}");
 }

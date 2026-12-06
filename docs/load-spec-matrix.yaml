@@ -204,7 +204,7 @@ scenarios:
     clickhouse: { na: "no per-job partition cap; ClickHouse itself fails an insert block over 100 partitions (ADR-0035 CH8)" }
 
   - id: span_over_the_job_cap_loads_in_batches
-    what: "files that are each narrow but together wide are packed, by their lowest value, into LOAD DATA jobs of at most 4,000 partitions each (a keyset export over an autoincrement key is date-local without chunking by date); a whole-table load that needs several jobs fills `<table>__staging` and swaps it in with one CLONE, an append load runs its batches into `__changes`. Measured live: 5,000 daily partitions read by keyset → two jobs, DAY partitions kept; the same rows with dates permuted → refused by file name, ledger `refused`, nothing in the warehouse"
+    what: "files that are each narrow but together wide are packed, by their lowest value, into LOAD DATA jobs of at most 4,000 partitions each (a keyset export over an autoincrement key is date-local without chunking by date); a whole-table load fills `<table>__staging` (in as many jobs as it needs), checks its count, and swaps it in with one CLONE, an append load runs its batches into `__changes`. Measured live: 5,000 daily partitions read by keyset → two jobs, DAY partitions kept; the same rows with dates permuted → refused by file name, ledger `refused`, nothing in the warehouse"
     bigquery:   { test: a_wide_history_read_by_keyset_loads_daily_partitions_in_batches }
     snowflake:  { na: "no per-job partition cap — one COPY" }
     clickhouse: { na: "no per-job partition cap; ClickHouse itself fails an insert block over 100 partitions (ADR-0035 CH8)" }
