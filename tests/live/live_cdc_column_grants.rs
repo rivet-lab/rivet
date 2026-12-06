@@ -3234,6 +3234,42 @@ fn a_cascading_foreign_key_added_in_place_stops_at_the_alter_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_cascading_foreign_key_hidden_behind_a_gbk_second_byte_stops_at_the_alter_mysql() {
+    let run = statements_under_the_record(
+        "cg_fkgbk",
+        &[],
+        &[
+            UPDATED_BEFORE,
+            "CREATE TABLE rivet.{u} (id INT PRIMARY KEY)",
+            "INSERT INTO rivet.{u} VALUES (1), (2), (3)",
+            "SET SESSION foreign_key_checks = 0",
+            "SET NAMES gbk",
+            "ALTER TABLE rivet.{t} ADD INDEX {t}_i (name) COMMENT '\u{4e2d}\\', ADD CONSTRAINT {t}_fk FOREIGN KEY (id) REFERENCES rivet.{u}(id) ON DELETE CASCADE, ADD INDEX {t}_j (name, id) COMMENT '#'",
+            "SET NAMES utf8mb4",
+            "SET SESSION foreign_key_checks = 1",
+            "DELETE FROM rivet.{u} WHERE id = 2",
+            UPDATED_AFTER,
+            "ALTER TABLE rivet.{t} DROP FOREIGN KEY {t}_fk",
+        ],
+    );
+    assert_eq!(
+        run.line(),
+        REFUSED_UNDECODABLE,
+        "the source now holds name = {:?} and the run delivered {:?}:\n{}",
+        run.source,
+        run.changes,
+        run.said
+    );
+    assert!(
+        run.said.contains("names the captured table")
+            && run.said.contains("Re-baseline the stream"),
+        "the refusal names the table and the remedy:\n{}",
+        run.said
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn a_rename_inside_a_six_digit_version_comment_stops_mysql() {
     let version: String = root().query_first("SELECT @@version").unwrap().unwrap();
     if !version.starts_with("8.4") {
