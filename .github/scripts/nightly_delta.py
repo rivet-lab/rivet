@@ -228,6 +228,8 @@ def self_test() -> int:
         assert perf(ora_line.rstrip("\n") + f"; {tail}\n")["verdict"] == NEW, f"a held counter reading beside leftover text stays NEW: {tail}"
     foreign = perf(ora_line + "  mssql      -      perf_regression  full     FAIL x\n")
     assert foreign["verdict"] == NEW and foreign["new"] == ["nightly[gate|mssql/perf_regression/full] FAIL"], "a perf row is explained by its own cell's line only"
+    batch = perf(ora_line + "  oracle     -      perf_regression  batch    FAIL run failed\n")
+    assert batch["verdict"] == NEW and batch["new"] == ["nightly[gate|oracle/perf_regression/batch] FAIL"], "a perf row is explained by its own cell's line, not another cell of its engine"
     assert perf(ora_line, dt.date(2026, 12, 16))["verdict"] == NEW, "an expired perf entry blocks again"
     assert g(2, "  oracle     -      no_silent_null   -        FAIL x\n  oracle     -      no_silent_null   x        FAIL x\n")["new"] == [
         "nightly[gate|oracle/no_silent_null/x] FAIL", "nightly[gate|oracle/no_silent_null] FAIL"], "a gate row of another scenario carries its cell when it names one"

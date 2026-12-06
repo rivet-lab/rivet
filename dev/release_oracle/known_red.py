@@ -43,7 +43,7 @@ _CELL = re.compile(r"^(?P<cell>[A-Za-z_]\w*::\w[\w:]*) — ")
 _PERF_LINE = re.compile(r"^perf\[(?P<engine>[^\]/]+)/(?P<cell>[^\]]+)\]: (?P<body>.+)$", re.S)
 _PERF_RATIO = r"[\d.e+\-]+"
 _PERF_ITEM = re.compile(
-    rf"(?P<counter>[A-Za-z]\w*) -?\d+ (?:(?P<gt>>) -?\d+×{_PERF_RATIO}\+\d+"
+    rf"(?P<counter>[A-Za-z]\w*) -?\d+ (?:(?P<gt>>) -?\d+×{_PERF_RATIO}\+-?\d+"
     rf"|(?P<lt><) -?\d+/{_PERF_RATIO}: either the counter lost the run's cursors or the run improved more than {_PERF_RATIO}x; "
     rf"run again, and when the reading holds raise RIVET_LOSS_RATIO above {_PERF_RATIO})"
 )
@@ -341,15 +341,16 @@ def _perf_entries_hold_the_stage_messages() -> None:
         def passed(self, engine, version, scenario, store, msg, detail="") -> None:
             """A passed cell prints no failure."""
 
-    def printed(engine: str, path: str, prev: dict[str, int], cur: dict[str, int], wall: float = 1.0, loss: str = "") -> str:
-        """The failure line of one graded cell, whatever its counters."""
+    def printed(engine: str, path: str, prev: dict[str, int], cur: dict[str, int], wall: float = 1.0, **env: str) -> str:
+        """The failure line of one graded cell, whatever its counters, under the given RIVET_* settings."""
         led = Recorder()
-        before = os.environ.get("RIVET_LOSS_RATIO")
-        os.environ["RIVET_LOSS_RATIO"] = loss
+        before = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
         try:
             _grade(led, engine, path, Sample(True, 1.0, 0.1, 0, prev), Sample(True, wall, 0.1, 0, cur))
         finally:
-            os.environ.pop("RIVET_LOSS_RATIO", None) if before is None else os.environ.__setitem__("RIVET_LOSS_RATIO", before)
+            for k, v in before.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         assert len(led.msgs) == 1, led.msgs
         return led.msgs[0]
 
@@ -379,8 +380,12 @@ def _perf_entries_hold_the_stage_messages() -> None:
         line = printed("oracle", "cdc", prev, cur)
         assert (f"not measured on {side}" in line) == bool(side), line
         assert held(line) == (None if side else oracle) and (perf_key(line) is None) == bool(side), f"a counter reading beside a not-measured finding stays red: {line}"
-    bad = printed("oracle", "cdc", ora(6497), ora(8994), loss="abc")
+    bad = printed("oracle", "cdc", ora(6497), ora(8994), RIVET_LOSS_RATIO="abc")
     assert "does not parse as a finite ratio" in bad and held(bad) is None and perf_key(bad) is None, f"a counter reading beside the loss-ratio refusal stays red: {bad}"
+    signed = printed("oracle", "cdc", ora(6497), ora(8994), RIVET_HARM_SLACK="-5")
+    assert "×1.25+-5" in signed and held(signed) == oracle, f"a negative harm slack is a whole counter reading: {signed}"
+    for mark in ("✓", "⊘"):
+        assert perf_red(f"  {mark} perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200") is None, "a passed or skipped perf line is never a red class"
     failed = "perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200; harm not measured: no counters from host"
     assert held(failed) is None and perf_key(failed) is None, "a counter reading beside any leftover text stays red"
     assert held(failed.replace("; harm not measured: no counters from host", "; ")) is None, "a trailing separator is leftover text"
