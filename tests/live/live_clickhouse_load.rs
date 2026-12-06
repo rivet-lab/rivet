@@ -4820,6 +4820,84 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     );
 }
 
+/// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused.
+#[test]
+#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate() {
+    require_alive(LiveService::ClickHouse);
+    require_alive(LiveService::FakeGcs);
+    ensure_gcs_bucket(BUCKET);
+    let tbl = unique_name("rivet_ch_pglabel");
+    let slot = unique_name("rivet_ch_label_slot");
+    let dom = unique_name("rivet_ch_dom");
+    let _slot = Slot::new(slot.clone());
+    let pg = || postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    pg().batch_execute(&format!(
+        "CREATE DOMAIN {dom} AS text[]; \
+         CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, m {dom}); \
+         ALTER TABLE {tbl} REPLICA IDENTITY FULL; \
+         INSERT INTO {tbl} SELECT g, g, ARRAY['a'] FROM generate_series(1, 3) g"
+    ))
+    .expect("seed");
+    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let db = Db::new("rivet_chtest");
+    let prefix = unique_name("chlabel");
+    let rig =
+        into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+    let view = format!("{}.{tbl}", db.0);
+    rig.run_ok();
+    load(&rig);
+    clickhouse_rows_match_source(&view, pg_rows(&mut pg(), &tbl), "");
+    pg().batch_execute(&format!("UPDATE {tbl} SET v = 10 WHERE id = 1"))
+        .expect("a streamed change");
+    rig.run_ok();
+    load(&rig);
+    clickhouse_rows_match_source(&view, pg_rows(&mut pg(), &tbl), "");
+
+    pg().batch_execute(&format!(
+        "INSERT INTO {tbl} VALUES (4, 4, ARRAY['b']); \
+         ALTER DOMAIN {dom} RENAME TO {dom}_renamed; \
+         INSERT INTO {tbl} VALUES (5, 5, ARRAY['c'])"
+    ))
+    .expect("rename under the open slot");
+    let refused = rig.run();
+    let said = String::from_utf8_lossy(&refused.stderr).to_string();
+    assert_eq!(refused.status.code(), Some(5), "{said}");
+    assert!(
+        said.contains("RIVET_SOURCE_CDC_CELL_UNSUPPORTED")
+            && said.contains(
+                "truncate its `<table>__changes` table if a warehouse load consumes the stream"
+            ),
+        "the refusal names the changes truncate: {said}"
+    );
+
+    pg().execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .expect("remedy 1: drop the slot");
+    assert!(
+        rig.empty_fake_gcs_destination() > 0,
+        "remedy 2: the destination files"
+    );
+    assert!(
+        clear_cdc_snapshot(
+            &rig.config_path(),
+            rig.export_name(),
+            &format!("{BUCKET}/{prefix}")
+        ) > 0,
+        "remedy 3: the export had `cdc_snapshot` rows to clear"
+    );
+    rig.run_ok();
+    let untruncated = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
+    assert_refused(
+        &untruncated,
+        Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5),
+    );
+    ch(&format!("TRUNCATE TABLE {view}__changes"));
+    load(&rig);
+    let want = pg_rows(&mut pg(), &tbl);
+    assert_eq!(want.len(), 5);
+    clickhouse_rows_match_source(&view, want, "");
+}
+
 /// SQL Server: the re-baseline anchors past a delete it never streams; the load waits for the printed TRUNCATE.
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
