@@ -1183,12 +1183,7 @@ fn plan_rejection_error(export_name: &str, rejected: &[String]) -> Option<anyhow
     ))
 }
 
-/// The two `--resume` / `--force` gates, pure.
-fn resume_success_gate_applies(resume: bool, force: bool) -> bool {
-    resume && !force
-}
-
-/// Sibling of [`resume_success_gate_applies`].
+/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`.
 fn rerun_warning_applies(resume: bool, force: bool) -> bool {
     !resume && !force
 }
@@ -1821,8 +1816,8 @@ fn run_export_job_inner(
     };
     let (plan, diags) = (planned.plan, planned.diags);
 
-    if resume_success_gate_applies(opts.resume, opts.force)
-        && let Err(e) = check_success_gate_for_resume(&plan, state)
+    if let Err(e) =
+        check_prefix_before_a_run(config, &plan, export, state, (opts.resume, opts.force))
     {
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
@@ -1876,8 +1871,8 @@ fn run_export_job_inner(
 }
 
 use super::finalize::{
-    check_success_gate_for_resume, finalize_manifest, finalize_run_report,
-    finalize_validate_manifest, warn_if_prefix_has_completed_run,
+    check_prefix_before_a_run, finalize_manifest, finalize_run_report, finalize_validate_manifest,
+    warn_if_prefix_has_completed_run,
 };
 
 /// Execute a pre-resolved plan with a caller-supplied `ChunkSource`.
@@ -2999,24 +2994,14 @@ mod tests {
         assert_eq!(awaited_column(&ExtractionStrategy::Snapshot), None);
     }
 
-    /// The resume/force policy as ONE truth table.
+    /// The rerun warning applies only to a plain run.
     #[test]
-    fn resume_and_rerun_gates_are_opposite_halves_disabled_by_force() {
-        use super::{rerun_warning_applies, resume_success_gate_applies};
-        assert!(resume_success_gate_applies(true, false));
-        assert!(!rerun_warning_applies(true, false));
-        assert!(!resume_success_gate_applies(false, false));
+    fn rerun_warning_applies_only_without_resume_and_force() {
+        use super::rerun_warning_applies;
         assert!(rerun_warning_applies(false, false));
-        for resume in [true, false] {
-            assert!(
-                !resume_success_gate_applies(resume, true),
-                "--force must disable the resume refusal (resume={resume})"
-            );
-            assert!(
-                !rerun_warning_applies(resume, true),
-                "--force must disable the rerun warning (resume={resume})"
-            );
-        }
+        assert!(!rerun_warning_applies(true, false));
+        assert!(!rerun_warning_applies(false, true));
+        assert!(!rerun_warning_applies(true, true));
     }
 
     /// The CDC dispatch fork.

@@ -438,7 +438,7 @@ impl StateStore {
     }
 
     /// Move the legacy (unscoped) row to `scope` if this scope has none yet.
-    fn claim_legacy_row(&self, export_name: &str, scope: &str) -> Result<()> {
+    pub(super) fn claim_legacy_row(&self, export_name: &str, scope: &str) -> Result<()> {
         self.adopt_respelled_source(export_name, scope)?;
         if scope.is_empty() {
             return Ok(());
