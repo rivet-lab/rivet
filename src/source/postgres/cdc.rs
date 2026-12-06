@@ -5862,7 +5862,7 @@ mod tests {
         );
         let int_dom =
             format!("CREATE DOMAIN d_i AS int; CREATE TABLE t (id int PRIMARY KEY, b d_i); {RF}");
-        let scenarios: [(&str, &String, &str, Option<&str>); 7] = [
+        let scenarios: [(&str, &String, &str, Option<&str>); 6] = [
             (
                 "int_renamed",
                 &int_dom,
@@ -5891,12 +5891,6 @@ mod tests {
                 "array_dropped",
                 &arr,
                 "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER TABLE t ALTER COLUMN b TYPE bytea[] USING b::bytea[]; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, ARRAY['\\x03'::bytea])",
-                Some("b (type d_bin[])"),
-            ),
-            (
-                "array_renamed",
-                &arr,
-                "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER DOMAIN d_bin RENAME TO d_bin2; INSERT INTO t VALUES (2, ARRAY['\\x03'::d_bin2])",
                 Some("b (type d_bin[])"),
             ),
             (
@@ -6082,7 +6076,8 @@ mod tests {
         let int_dom = table("d_i", "int", "d_i[]");
         let citext_dom = table("dc", "citext", "dc[]");
         let list_dom = table("d_ta", "text[]", "d_ta");
-        let scenarios: [(&str, &String, &str, Option<&[u8]>); 5] = [
+        let bytea_dom = table("d_bin", "bytea", "d_bin[]");
+        let scenarios: [(&str, &String, &str, Option<&[u8]>); 6] = [
             (
                 "n_dom_text_arr_renamed",
                 &text_dom,
@@ -6106,6 +6101,12 @@ mod tests {
                 &citext_dom,
                 "INSERT INTO t VALUES (1, ARRAY['Ab','x,y']::dc[]); ALTER TABLE t ALTER COLUMN m TYPE citext[] USING m::citext[]; DROP DOMAIN dc; INSERT INTO t VALUES (2, ARRAY['q']::citext[])",
                 Some(b"{Ab,\"x,y\"}"),
+            ),
+            (
+                "n_dom_bytea_arr_renamed",
+                &bytea_dom,
+                "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER DOMAIN d_bin RENAME TO d_bin2; INSERT INTO t VALUES (2, ARRAY['\\x03'::d_bin2])",
+                Some(b"{\"\\\\x0102ff\"}"),
             ),
             (
                 "vf_dom_over_textarr_renamed",
