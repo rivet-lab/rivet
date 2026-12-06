@@ -1,6 +1,8 @@
 //! Replays the MySQL statement-truth corpus through the QUERY-event readers of the binlog reader, with and without the grants policy.
 
-use super::cdc::{QueryRefusal, QueryText, captured_databases, query_refusal, statement_frame};
+use super::cdc::{
+    QueryRefusal, QueryText, RenameRule, captured_databases, query_refusal, statement_frame,
+};
 use super::statement::SqlMode;
 use crate::source::statement_truth::{Class, Direction, Known, Row, corpora, ledger_failures};
 
@@ -14,7 +16,15 @@ fn refusal(row: &Row, policy: bool, fold: bool, configured: &[String]) -> Option
         collation: Some(row.cs),
     };
     let databases = captured_databases(configured, &std::collections::HashMap::new(), "");
-    query_refusal(policy, fold, &text, mode, configured, &databases)
+    query_refusal(
+        policy,
+        fold,
+        RenameRule::Read,
+        &text,
+        mode,
+        configured,
+        &databases,
+    )
 }
 
 /// The class of a refusal.

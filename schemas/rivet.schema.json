@@ -976,6 +976,18 @@
             "null"
           ]
         },
+        "on_table_rename": {
+          "description": "MySQL only: `continue` (default) reads on past a `RENAME TABLE` or `ALTER TABLE ... RENAME` that moves a captured table away or another table onto its name; `fail` stops it with `RIVET_SOURCE_CDC_TRUNCATED`, except a gh-ost or pt-online-schema-change cut-over (`_<t>_gho` or `_<t>_new` renamed onto `t` in the statement that renames `t` away), which reads on.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableRenamePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "capture_instance": {
           "description": "SQL Server CDC capture instance, e.g. `dbo_orders` — required for\n`sqlserver://` sources.",
           "type": [
@@ -1005,6 +1017,21 @@
           "description": "Anchor-then-snapshot: create the resume anchor (PostgreSQL slot /\nMySQL binlog checkpoint / SQL Server LSN checkpoint) FIRST, then run a\nfull batch snapshot of each table into `<destination>[/<table>]/snapshot/`,\nthen drain CDC. Because the anchor predates the snapshot read, anything\nchanged during the snapshot also appears in the change stream — an\noverlap (dedupe by PK + `__op`), never a gap. The safe switch ordering,\nenforced by construction instead of operator discipline.",
           "type": "string",
           "const": "snapshot"
+        }
+      ]
+    },
+    "TableRenamePolicy": {
+      "description": "What a MySQL stream does at a rename that moves a captured table away or another onto its name.",
+      "oneOf": [
+        {
+          "description": "Read on, as every earlier release did.",
+          "type": "string",
+          "const": "continue"
+        },
+        {
+          "description": "Stop with `RIVET_SOURCE_CDC_TRUNCATED`, except a gh-ost or pt-online-schema-change cut-over.",
+          "type": "string",
+          "const": "fail"
         }
       ]
     },
