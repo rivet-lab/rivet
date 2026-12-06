@@ -4848,6 +4848,11 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
     rig.run_ok();
     load(&rig);
     clickhouse_rows_match_source(&view, pg_rows(&mut pg(), &tbl), "");
+    pg().batch_execute(&format!("UPDATE {tbl} SET v = 10 WHERE id = 1"))
+        .expect("a streamed change");
+    rig.run_ok();
+    load(&rig);
+    clickhouse_rows_match_source(&view, pg_rows(&mut pg(), &tbl), "");
 
     pg().batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (4, 4, ARRAY['b']); \
