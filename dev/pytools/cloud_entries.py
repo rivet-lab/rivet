@@ -74,6 +74,7 @@ ENTRIES: dict[str, str] = {
     "tests/live/live_cdc_full_cycle.rs": "switch: skips without the warehouse env",
     "tests/live/live_cdc_multi_table_cycle.rs": "switch: skips without the warehouse env",
     "tests/live/live_clickhouse_load.rs": "switch: the GCS pull cell skips without the warehouse env",
+    "tests/live/live_partition_cloud.rs": "switch: the real-GCS partition-key cell skips without the staging bucket env",
     "tests/live/live_shared_state_same_name.rs": "switch: skips without the warehouse env",
     "tests/offline/harness_env_hygiene_guard.rs": "inert: a guard over env reads",
     "tests/offline/skip_is_not_a_pass_guard.rs": "inert: a guard over skip wording",

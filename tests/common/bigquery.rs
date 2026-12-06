@@ -377,6 +377,11 @@ impl Drop for ConfigGcsPrefixes {
     }
 }
 
+/// Every object name under `gs://bucket/prefix/`, read by the GCS JSON API as a second client.
+pub fn gcs_object_names(bucket: &str, prefix: &str) -> Vec<String> {
+    gcs_list(bucket, prefix)
+}
+
 /// Every object name under `gs://bucket/prefix/`.
 pub(super) fn gcs_list(bucket: &str, prefix: &str) -> Vec<String> {
     let list = format!("https://storage.googleapis.com/storage/v1/b/{bucket}/o");

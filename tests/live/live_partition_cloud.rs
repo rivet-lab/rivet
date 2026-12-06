@@ -162,3 +162,47 @@ fn partition_to_gcs_with_reconcile() {
         PART_DAYS.len()
     );
 }
+
+/// A `partition_by` export to a real GCS bucket stores its objects under the `col=value` key it names, and its manifest and `_SUCCESS` read back by that key.
+#[test]
+#[ignore = "live+gate-only: requires postgres and a real GCS bucket through the ambient Google credential"]
+fn partition_to_real_gcs_keeps_the_hive_key() {
+    require_alive(LiveService::Postgres);
+    let Some(bucket) = staging_bucket_or_skip("part_gcs_live") else {
+        return;
+    };
+    let (table, _guard) = seed_partition_source();
+    let base = format!("rivet-live/{}", unique_name("part_gcs_live"));
+    let (ok, stderr) = run_partitioned_reconcile(
+        &table,
+        |r: Rig| r.dest_gcs_live(&bucket, &format!("{base}/{{partition}}")),
+        &[],
+    );
+    let names = gcs_object_names(&bucket, &base);
+    gcs_delete_prefix(&bucket, &base);
+    assert!(
+        !names.is_empty(),
+        "fixture: the export left objects under gs://{bucket}/{base}\n{stderr}"
+    );
+    let escaped: Vec<&String> = names.iter().filter(|n| n.contains("%3D")).collect();
+    assert!(
+        escaped.is_empty(),
+        "objects were stored under an escaped partition key, not `created_at=...`: {escaped:?}\n{stderr}"
+    );
+    for day in PART_DAYS {
+        let dir = format!("{base}/{day}/");
+        for file in ["manifest.json", "_SUCCESS"] {
+            let found = names
+                .iter()
+                .any(|n| n.starts_with(&dir) && n.ends_with(&format!("/{file}")));
+            assert!(
+                found,
+                "no {file} under gs://{bucket}/{dir}: {names:?}\n{stderr}"
+            );
+        }
+    }
+    assert!(
+        ok,
+        "the partitioned export with --reconcile exits 0 on a real GCS bucket\n{stderr}"
+    );
+}
