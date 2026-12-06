@@ -1873,15 +1873,22 @@ fn unresolved_label_refusal(
         })
         .collect();
     (!bad.is_empty()).then(|| {
+        let drop_slot = seeded!(
+            "pg-cdc-refusal-remedy-omits-the-slot-drop",
+            String::new(),
+            format!(
+                "drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source), \
+                 because a re-baseline that keeps the slot reads the same log from the same \
+                 position and refuses again; then "
+            )
+        );
         format!(
             "pg cdc: {schema}.{table}: column(s) [{}] hold a value written under a type that no \
              catalog type bears under that name now: it was dropped, renamed or moved to another \
              schema after the change was written. The log records only a type's name, never its \
              definition, so rivet cannot tell how the value is to be read, and refuses rather \
              than reading it as text, which delivers wrong bytes for a binary type. Re-baseline the \
-             stream in this order: drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on \
-             the source), because a re-baseline that keeps the slot reads the same log from the \
-             same position and refuses again; then delete the checkpoint, empty the export's \
+             stream in this order: {drop_slot}delete the checkpoint, empty the export's \
              destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, and \
              re-run. The new baseline reads the table as it is now, under the column's current type.",
             bad.join(", ")

@@ -6943,6 +6943,23 @@ seeds:
       oracle:
         na: "an Oracle mining row carries no type labels, so no label outlives its type"
 
+  - name: pg-cdc-refusal-remedy-omits-the-slot-drop
+    class: "the refusal for a value under a type label no catalog type bears prints a remedy that leaves the slot in place, so the re-baseline it names reads the same log from the same position and refuses again"
+    history: "found 2026-12-06 by a verifier on #1379 head fd996358: the printed remedy (delete the checkpoint, empty the destination, cdc.initial: snapshot) re-refused from the refused state; only dropping the slot first delivers"
+    scope: source
+    switch: pg-cdc-refusal-remedy-omits-the-slot-drop
+    engines:
+      postgres:
+        cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
   - name: pg-cdc-new-column-type-not-read-after-open
     class: "the PostgreSQL CDC reader never reads a captured table's column types again after the session open, so a domain or an array type that a column added after the open uses is delivered as the generic text where the type's own decode (the domain's base type, the server's text of an array) is the value"
     history: "found 2026-12-05 while narrowing the session open to the captured tables' column types (#1379): the open no longer lists every domain, so a column added to a captured table after the open needs its type read when its label first appears"
