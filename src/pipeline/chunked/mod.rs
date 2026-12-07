@@ -452,7 +452,12 @@ pub(crate) fn recover_checkpoint_run(
 }
 
 /// Render the `--config <path>` argument used in user-facing recovery hints, or a `<CONFIG>` placeholder when the config path is not available (e.g.
-fn chunk_run_unfinished(export: &str, rid: &str, config_path: &str, raced: bool) -> anyhow::Error {
+pub(super) fn chunk_run_unfinished(
+    export: &str,
+    rid: &str,
+    config_path: &str,
+    raced: bool,
+) -> anyhow::Error {
     let raced = if raced {
         " (a concurrent run won the race)"
     } else {
@@ -481,6 +486,51 @@ pub(super) fn chunk_failures(export: &str, runner: &str, lines: &[String]) -> an
         crate::error::codes::RUN_UNITS_FAILED,
         format!("export '{export}': {runner} errors:\n{}", lines.join("\n")),
     )
+}
+
+/// Unit failures by label, as a runner collects them.
+type UnitFailures = Vec<(String, anyhow::Error)>;
+
+/// Settle chunk run `run_id`: its pending count, its tasks, and `failures` without those a re-claim in the run made good.
+pub(super) fn settle_after_reclaims(
+    state: &StateStore,
+    run_id: &str,
+    planned: usize,
+    failures: UnitFailures,
+) -> Result<(i64, Vec<crate::state::ChunkTaskInfo>, UnitFailures)> {
+    let (pending, tasks) = state.settle_chunk_run(run_id, planned)?;
+    let failures = without_completed_chunks(failures, &tasks);
+    Ok((pending, tasks, failures))
+}
+
+/// The part kind of a chunked runner's unit.
+pub(super) fn chunk_part_kind(_: usize, unit: super::commit::UnitId) -> super::commit::PartKind {
+    match unit {
+        super::commit::UnitId::Chunk(chunk_index) => super::commit::PartKind::Chunk { chunk_index },
+        other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
+    }
+}
+
+/// `failures` without those of a chunk the settled `tasks` show completed: a failed attempt a re-claim in the same run made good.
+pub(super) fn without_completed_chunks(
+    failures: Vec<(String, anyhow::Error)>,
+    tasks: &[crate::state::ChunkTaskInfo],
+) -> Vec<(String, anyhow::Error)> {
+    let completed: std::collections::HashSet<String> = tasks
+        .iter()
+        .filter(|t| t.status == "completed")
+        .map(|t| format!("chunk {}", t.chunk_index))
+        .collect();
+    failures
+        .into_iter()
+        .filter(|(label, _)| {
+            !seeded!(
+                "reclaimed-chunk-failure-fails-the-run",
+                false,
+                completed.contains(label)
+            )
+        })
+        .collect()
 }
 
 /// The end of a checkpointed run once no chunk is claimable.
@@ -1566,6 +1616,53 @@ mod incomplete_run_tests {
             rows_written: None,
             file_name: None,
         }
+    }
+
+    /// Settling after a re-claim counts the chunk still pending, lists every task, and keeps only the failures no completion made good.
+    #[test]
+    fn settling_after_a_reclaim_drops_only_the_failure_it_made_good() {
+        let s = crate::state::StateStore::open_in_memory().unwrap();
+        s.create_chunk_run("run_1", "orders", "h", 3).unwrap();
+        s.insert_chunk_tasks("run_1", &[(0, 9), (10, 19)]).unwrap();
+        s.claim_next_chunk_task("run_1").unwrap();
+        s.fail_chunk_task("run_1", 0, "connection closed", true)
+            .unwrap();
+        s.claim_next_chunk_task("run_1").unwrap();
+        s.complete_chunk_task("run_1", 0, 10, Some("f.parquet"))
+            .unwrap();
+        let failures = vec![
+            ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
+            ("chunk 1".to_string(), anyhow::anyhow!("never reached")),
+        ];
+        let (pending, tasks, kept) =
+            super::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
+        assert_eq!((pending, tasks.len()), (1, 2));
+        let kept: Vec<String> = kept.into_iter().map(|(label, _)| label).collect();
+        assert_eq!(kept, ["chunk 1"]);
+    }
+
+    /// A failure of a chunk the settled tasks show completed is dropped; one of a chunk still failed, and a state failure of a completed chunk, stay.
+    #[test]
+    fn only_the_failure_of_a_chunk_completed_later_is_dropped() {
+        let failures = vec![
+            ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
+            ("chunk 0 state".to_string(), anyhow::anyhow!("state down")),
+            ("chunk 1".to_string(), anyhow::anyhow!("still failed")),
+            (
+                "chunk 10".to_string(),
+                anyhow::anyhow!("never claimed again"),
+            ),
+        ];
+        let tasks = [
+            task(0, "completed", None),
+            task(1, "failed", Some("still failed")),
+            task(10, "failed", None),
+        ];
+        let kept: Vec<String> = super::without_completed_chunks(failures, &tasks)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(kept, ["chunk 0 state", "chunk 1", "chunk 10"]);
     }
 
     /// What the sequential runner hands in: its chunk failures raised through the FanIn seam.
