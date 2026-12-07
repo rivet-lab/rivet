@@ -592,6 +592,71 @@ fn decimal_refusal(v: &RivetValue) -> FixRefusal {
     }
 }
 
+/// The Arrow types `build_column` has no builder for.
+macro_rules! unbuilt_column_types {
+    () => {
+        DataType::Null
+            | DataType::Float16
+            | DataType::Timestamp(..)
+            | DataType::Date64
+            | DataType::Time32(_)
+            | DataType::Time64(_)
+            | DataType::Duration(_)
+            | DataType::Interval(_)
+            | DataType::BinaryView
+            | DataType::Utf8View
+            | DataType::ListView(_)
+            | DataType::FixedSizeList(..)
+            | DataType::LargeList(_)
+            | DataType::LargeListView(_)
+            | DataType::Struct(_)
+            | DataType::Union(..)
+            | DataType::Dictionary(..)
+            | DataType::Decimal32(..)
+            | DataType::Decimal64(..)
+            | DataType::Map(..)
+            | DataType::RunEndEncoded(..)
+    };
+}
+
+/// The list element types `build_list_column` has no builder for.
+macro_rules! unbuilt_list_types {
+    () => {
+        DataType::Null
+            | DataType::Int8
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float16
+            | DataType::Timestamp(..)
+            | DataType::Date64
+            | DataType::Time32(_)
+            | DataType::Time64(_)
+            | DataType::Duration(_)
+            | DataType::Interval(_)
+            | DataType::FixedSizeBinary(_)
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::LargeUtf8
+            | DataType::Utf8View
+            | DataType::List(_)
+            | DataType::ListView(_)
+            | DataType::FixedSizeList(..)
+            | DataType::LargeList(_)
+            | DataType::LargeListView(_)
+            | DataType::Struct(_)
+            | DataType::Union(..)
+            | DataType::Dictionary(..)
+            | DataType::Decimal32(..)
+            | DataType::Decimal64(..)
+            | DataType::Decimal128(..)
+            | DataType::Decimal256(..)
+            | DataType::Map(..)
+            | DataType::RunEndEncoded(..)
+    };
+}
+
 /// Build one Arrow column of exactly `dt` from typed cells (one per row; `None` ⇒ null).
 #[allow(clippy::redundant_closure_call)]
 pub(crate) fn build_column(
@@ -686,35 +751,10 @@ pub(crate) fn build_column(
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
-        DataType::Binary => Arc::new(typed_col!(
-            BinaryBuilder::with_capacity(n, 0),
-            |v: &RivetValue| match v {
-                V::Bytes(by) => Ok(by.clone()),
-                V::Null
-                | V::Bool(_)
-                | V::Int(_)
-                | V::UInt(_)
-                | V::Float(_)
-                | V::DateTime(_)
-                | V::TimeMicros(_)
-                | V::TimeNanos(_)
-                | V::Array(_) => Err(NO_READING.to_string()),
-            }
-        )),
+        DataType::Binary => Arc::new(typed_col!(BinaryBuilder::with_capacity(n, 0), binary_value)),
         DataType::LargeBinary => Arc::new(typed_col!(
             LargeBinaryBuilder::with_capacity(n, 0),
-            |v: &RivetValue| match v {
-                V::Bytes(by) => Ok(by.clone()),
-                V::Null
-                | V::Bool(_)
-                | V::Int(_)
-                | V::UInt(_)
-                | V::Float(_)
-                | V::DateTime(_)
-                | V::TimeMicros(_)
-                | V::TimeNanos(_)
-                | V::Array(_) => Err(NO_READING.to_string()),
-            }
+            binary_value
         )),
         DataType::FixedSizeBinary(w) => {
             let mut b = FixedSizeBinaryBuilder::with_capacity(n, *w);
@@ -753,30 +793,26 @@ pub(crate) fn build_column(
             LargeStringBuilder::with_capacity(n, 0),
             text_value
         )),
-        other @ (DataType::Null
-        | DataType::Float16
-        | DataType::Timestamp(..)
-        | DataType::Date64
-        | DataType::Time32(_)
-        | DataType::Time64(_)
-        | DataType::Duration(_)
-        | DataType::Interval(_)
-        | DataType::BinaryView
-        | DataType::Utf8View
-        | DataType::ListView(_)
-        | DataType::FixedSizeList(..)
-        | DataType::LargeList(_)
-        | DataType::LargeListView(_)
-        | DataType::Struct(_)
-        | DataType::Union(..)
-        | DataType::Dictionary(..)
-        | DataType::Decimal32(..)
-        | DataType::Decimal64(..)
-        | DataType::Map(..)
-        | DataType::RunEndEncoded(..)) => {
+        other @ unbuilt_column_types!() => {
             unreachable!("build_column({other}): the sink asserts is_buildable first")
         }
     })
+}
+
+/// The bytes a Binary column stores for `v`; only a byte value has that reading.
+fn binary_value(v: &RivetValue) -> Result<Vec<u8>, String> {
+    match v {
+        RivetValue::Bytes(by) => Ok(by.clone()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => Err(NO_READING.to_string()),
+    }
 }
 
 /// The text a Utf8 column stores for `v`; an array has no text reading here.
@@ -1032,17 +1068,22 @@ fn build_list_column(
             FixedSizeBinaryBuilder::new(16),
             |e: &RivetValue| match e {
                 V::Bytes(by) => fixed_binary_bytes(by, 16).ok_or_else(|| NO_READING.to_string()),
-                V::Null | V::Bool(_) | V::Int(_) | V::UInt(_) | V::Float(_) | V::DateTime(_) | V::TimeMicros(_) | V::TimeNanos(_) | V::Array(_) => Err(NO_READING.to_string()),
+                V::Null
+                | V::Bool(_)
+                | V::Int(_)
+                | V::UInt(_)
+                | V::Float(_)
+                | V::DateTime(_)
+                | V::TimeMicros(_)
+                | V::TimeNanos(_)
+                | V::Array(_) => Err(NO_READING.to_string()),
             },
             b,
             x => b.append_value(&x)
         ),
         DataType::Binary => list_mapped!(
             BinaryBuilder::new(),
-            |e: &RivetValue| match e {
-                V::Bytes(by) => Ok(by.clone()),
-                V::Null | V::Bool(_) | V::Int(_) | V::UInt(_) | V::Float(_) | V::DateTime(_) | V::TimeMicros(_) | V::TimeNanos(_) | V::Array(_) => Err(NO_READING.to_string()),
-            },
+            binary_value,
             b,
             x => {
                 b.append_value(x);
@@ -1059,38 +1100,7 @@ fn build_list_column(
             b.append_value(x);
             Ok(())
         }),
-        other @ (DataType::Null
-        | DataType::Int8
-        | DataType::UInt8
-        | DataType::UInt16
-        | DataType::UInt32
-        | DataType::UInt64
-        | DataType::Float16
-        | DataType::Timestamp(..)
-        | DataType::Date64
-        | DataType::Time32(_)
-        | DataType::Time64(_)
-        | DataType::Duration(_)
-        | DataType::Interval(_)
-        | DataType::FixedSizeBinary(_)
-        | DataType::LargeBinary
-        | DataType::BinaryView
-        | DataType::LargeUtf8
-        | DataType::Utf8View
-        | DataType::List(_)
-        | DataType::ListView(_)
-        | DataType::FixedSizeList(..)
-        | DataType::LargeList(_)
-        | DataType::LargeListView(_)
-        | DataType::Struct(_)
-        | DataType::Union(..)
-        | DataType::Dictionary(..)
-        | DataType::Decimal32(..)
-        | DataType::Decimal64(..)
-        | DataType::Decimal128(..)
-        | DataType::Decimal256(..)
-        | DataType::Map(..)
-        | DataType::RunEndEncoded(..)) => {
+        other @ unbuilt_list_types!() => {
             unreachable!("list of {other}: the sink asserts is_buildable first")
         }
     })
