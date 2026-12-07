@@ -1,6 +1,7 @@
 use super::HealthVerdict;
 use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
+use crate::plan::explain::{nearest_f64, nearest_f64_usize, saturating_trunc_i64};
 
 /// B1: Human-readable strategy name derived from mode + config.
 pub(crate) fn derive_strategy(export: &ExportConfig) -> String {
@@ -376,6 +377,11 @@ pub(crate) struct ChunkSparsityInfo {
     pub row_count: i64,
 }
 
+/// The whole percent `x` holds, for `x` in 0..=100 (NaN as 0): what `x as u32` gives there.
+fn floor_percent(x: f64) -> u32 {
+    (0..=100u32).rev().find(|&p| f64::from(p) <= x).unwrap_or(0)
+}
+
 pub(crate) fn chunk_sparsity_from_counts(
     row_count: i64,
     min_i: i64,
@@ -383,7 +389,7 @@ pub(crate) fn chunk_sparsity_from_counts(
     chunk_size: usize,
 ) -> ChunkSparsityInfo {
     let range_span = Knob::range_span(min_i, max_i);
-    let density = row_count as f64 / range_span as f64;
+    let density = nearest_f64(row_count) / nearest_f64(range_span);
     let logical_windows = Knob::logical_windows(range_span, chunk_size);
     let is_sparse = row_count > 0 && density < 0.1 && logical_windows > 10;
     ChunkSparsityInfo {
@@ -431,7 +437,7 @@ pub(crate) fn check_sparse_range(
         return None;
     }
 
-    let empty_pct = ((1.0 - info.density).clamp(0.0, 1.0) * 100.0) as u32;
+    let empty_pct = floor_percent((1.0 - info.density).clamp(0.0, 1.0) * 100.0);
     Some(format!(
         "Sparse key range: ~{}% of chunk windows will be empty (range {}..{}, ~{} rows). \
          Switch to keyset pagination (`chunk_by_key: <unique key>`) — it pages by ROWS and is \
@@ -466,7 +472,7 @@ pub(crate) fn check_oversized_chunk(
         let min_i: i64 = cursor_min?.parse().ok()?;
         let max_i: i64 = cursor_max?.parse().ok()?;
         let info = chunk_sparsity_from_counts(rows, min_i, max_i, export.chunk_size);
-        (info.density * export.chunk_size as f64).round() as i64
+        saturating_trunc_i64((info.density * nearest_f64_usize(export.chunk_size)).round())
     };
     let rows_per_chunk = rows_per_chunk.clamp(1, rows);
 
@@ -527,7 +533,7 @@ pub(crate) fn check_connection_limit(
              then verify your parallel setting manually."
                 .to_string(),
         ),
-        Some(max_conn) if parallel as u32 >= max_conn => Some(format!(
+        Some(max_conn) if u32::try_from(parallel).map_or(true, |p| p >= max_conn) => Some(format!(
             "parallel={parallel} meets or exceeds DB max_connections={max_conn} — \
              workers will compete for connections and some may fail. \
              Reduce parallel to at most {} (leave headroom for other connections).",
@@ -568,7 +574,7 @@ pub(crate) fn recommend_parallelism(
     if export.chunk_by_key.is_some() {
         return match export.parallel {
             n if n > 1 => (
-                n as u32,
+                u32::try_from(n).unwrap_or(u32::MAX),
                 "keyset fans key-range workers — each seeks a disjoint slice",
             ),
             _ => (
@@ -759,7 +765,10 @@ pub(crate) fn build_suggestion(
                     ExportMode::Chunked if export.parallel <= 1 => {
                         msg.push_str(" Add parallel > 1 to speed up chunked extraction.");
                     }
-                    _ => {
+                    ExportMode::Incremental
+                    | ExportMode::Chunked
+                    | ExportMode::TimeWindow
+                    | ExportMode::Cdc => {
                         msg.push_str(" Use 'safe' tuning profile to limit database impact.");
                     }
                 }
@@ -797,7 +806,11 @@ pub(crate) fn build_suggestion(
                         col
                     ));
                 }
-                _ => {
+                ExportMode::Full
+                | ExportMode::Incremental
+                | ExportMode::Chunked
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => {
                     if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked)
                     {
                         parts.push(

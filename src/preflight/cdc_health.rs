@@ -18,7 +18,10 @@ fn retained_wal_bar() -> i64 {
 }
 
 fn mib(bytes: i64) -> String {
-    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    format!(
+        "{:.1} MiB",
+        crate::plan::explain::nearest_f64(bytes) / (1024.0 * 1024.0)
+    )
 }
 
 fn check(name: String, ok: bool, detail: Option<String>, hint: Option<String>) -> DoctorCheck {
@@ -427,8 +430,9 @@ fn mysql_ckpt_verdict(export: &str, ckpt: MysqlCkpt, logs: &[(String, u64)]) -> 
                     )),
                 );
             };
-            let lag: i64 = (logs[idx].1 as i64 - pos as i64).max(0)
-                + logs[idx + 1..].iter().map(|(_, s)| *s as i64).sum::<i64>();
+            let signed = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
+            let lag: i64 = (signed(logs[idx].1) - signed(pos)).max(0)
+                + logs[idx + 1..].iter().map(|(_, s)| signed(*s)).sum::<i64>();
             check(
                 name,
                 true,

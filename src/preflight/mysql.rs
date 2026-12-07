@@ -119,7 +119,7 @@ fn diagnose_mysql(
             let val: Option<mysql::Value> = r.get("rows");
             match val {
                 Some(mysql::Value::Int(v)) => Some(v),
-                Some(mysql::Value::UInt(v)) => Some(v as i64),
+                Some(mysql::Value::UInt(v)) => i64::try_from(v).ok(),
                 Some(mysql::Value::Bytes(ref b)) => {
                     std::str::from_utf8(b).ok().and_then(|s| s.parse().ok())
                 }

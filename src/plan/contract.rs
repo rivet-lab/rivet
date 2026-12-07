@@ -331,7 +331,9 @@ impl ExtractionStrategy {
         match self {
             ExtractionStrategy::Chunked(cp) => Some(cp.column.as_str()),
             ExtractionStrategy::Keyset(kp) => Some(kp.key_column.as_str()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -340,7 +342,9 @@ impl ExtractionStrategy {
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.cursor_identity()),
             ExtractionStrategy::Keyset(k) => Some(k.cursor_identity()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -354,7 +358,10 @@ impl ExtractionStrategy {
     pub fn cursor_column(&self) -> Option<&str> {
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.primary_column.as_str()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -370,7 +377,9 @@ impl ExtractionStrategy {
             ExtractionStrategy::TimeWindow { .. } => {
                 Some("time_window — pulls only the bounded window")
             }
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_) => None,
         }
     }
 
@@ -378,7 +387,10 @@ impl ExtractionStrategy {
     pub fn incremental_plan(&self) -> Option<&IncrementalCursorPlan> {
         match self {
             ExtractionStrategy::Incremental(p) => Some(p),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -387,7 +399,9 @@ impl ExtractionStrategy {
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.column_for_storage_extract()),
             ExtractionStrategy::Keyset(k) => Some(k.key_column.as_str()),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -428,13 +442,10 @@ pub fn build_time_window_query(
     let quoted_col = crate::sql::quote_ident(source_type, time_column);
 
     let now = chrono::Utc::now();
-    let window_start = chrono::Duration::try_days(days_window as i64)
+    let window_start = chrono::Duration::try_days(i64::from(days_window))
         .and_then(|d| now.checked_sub_signed(d))
         .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-    let truncated = window_start
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight is always valid");
+    let truncated = window_start.date_naive().and_time(chrono::NaiveTime::MIN);
 
     let condition = match time_type {
         TimeColumnType::Timestamp => {
@@ -445,7 +456,11 @@ pub fn build_time_window_query(
                 crate::config::SourceType::Oracle => {
                     format!("TIMESTAMP '{}'", truncated.format("%Y-%m-%d %H:%M:%S"))
                 }
-                _ => format!("'{}'", truncated.format("%Y-%m-%d %H:%M:%S")),
+                crate::config::SourceType::Postgres
+                | crate::config::SourceType::Mysql
+                | crate::config::SourceType::Mongo => {
+                    format!("'{}'", truncated.format("%Y-%m-%d %H:%M:%S"))
+                }
             };
             format!("{quoted_col} >= {lit}")
         }

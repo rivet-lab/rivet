@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::plan::explain::{nearest_f64, nearest_f64_usize};
 use crate::state::ExportMetric;
 
 /// Aggregated signals from recent runs of one export.
@@ -35,7 +36,8 @@ impl HistorySnapshot {
             .filter(|m| matches!(m.status.as_str(), "completed" | "skipped"))
             .count();
         let total_retries: i64 = metrics.iter().map(|m| m.retries).sum();
-        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / n as i64;
+        let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>()
+            / i64::try_from(n).unwrap_or(i64::MAX);
         let last_status = match metrics[0].status.as_str() {
             "completed" => Some(LastStatus::Succeeded),
             "skipped" => Some(LastStatus::Skipped),
@@ -44,8 +46,8 @@ impl HistorySnapshot {
         };
         Self {
             sample_size: n,
-            success_rate: successes as f64 / n as f64,
-            retry_rate: total_retries as f64 / n as f64,
+            success_rate: nearest_f64_usize(successes) / nearest_f64_usize(n),
+            retry_rate: nearest_f64(total_retries) / nearest_f64_usize(n),
             avg_duration_ms,
             last_status,
         }

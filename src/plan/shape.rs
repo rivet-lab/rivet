@@ -72,7 +72,9 @@ fn canonical(value: &Value) -> String {
             let items: Vec<String> = items.iter().map(canonical).collect();
             format!("[{}]", items.join(","))
         }
-        other => other.to_string(),
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
+            other.to_string()
+        }
     }
 }
 
@@ -85,9 +87,7 @@ fn digest(value: Option<&Value>) -> String {
 impl ResolvedRunPlan {
     /// What shapes the bytes this plan writes: a digest per field that is not listed as non-shaping, by the config key that sets it.
     pub(crate) fn run_shape(&self) -> RunShape {
-        let Value::Object(mut fields) = serde_json::to_value(self)
-            .expect("a plan serializes: sealed plans hold the same bytes")
-        else {
+        let Ok(Value::Object(mut fields)) = serde_json::to_value(self) else {
             unreachable!("a plan serializes as an object");
         };
         fields.insert(

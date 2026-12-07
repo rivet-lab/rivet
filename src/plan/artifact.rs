@@ -399,7 +399,8 @@ impl PlanArtifact {
                         println!("  Row group: fixed {} rows", format_number(rows));
                     }
                 }
-                _ => {
+                crate::config::RowGroupStrategy::Auto
+                | crate::config::RowGroupStrategy::FixedMemory => {
                     let target_mb = pc
                         .target_row_group_mb
                         .unwrap_or(crate::config::ParquetConfig::DEFAULT_TARGET_ROW_GROUP_MB);
@@ -458,7 +459,10 @@ fn canonicalize_value(value: &mut serde_json::Value) {
                 canonicalize_value(item);
             }
         }
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }
 
@@ -478,7 +482,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
@@ -492,7 +496,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
-        out.push(b as char);
+        out.push(char::from(b));
     }
     out
 }
