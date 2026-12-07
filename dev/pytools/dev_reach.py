@@ -49,7 +49,7 @@ ROOT_GLOBS = (
     "Makefile", ".github/*", ".githooks/*", "pyproject.toml", "docker-compose.yaml", "Dockerfile", "build.rs",
     ".config/nextest.toml", ".cargo/mutants.toml", "scripts/*", "tests/*.rs", "src/*.rs",
 )
-NAMED_IN = (".py", ".sh", ".rs", ".yml", ".yaml", ".toml", ".js")
+NAMED_IN = (".py", ".sh", ".rs", ".yml", ".yaml", ".toml")
 NAMED_IN_FILES = ("Makefile", ".githooks/*")
 KINDS = ("manual", "dead")
 FIELDS = ("path", "name", "kind", "reason", "runner", "review")
@@ -59,7 +59,7 @@ TOKEN = re.compile(r"[\w./-]+")
 DEF = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w+)", re.M)
 WORD = re.compile(r"\w+")
 RUST_PROSE = re.compile(r'r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[^\']*|[^\'\\])\'|(//[^\n]*|/\*[\s\S]*?\*/)')
-HASH_COMMENT = re.compile(r"(?m)(^|\s)#[^\n]*")
+HASH_COMMENT = re.compile(r"(?m)^[ \t]*#[^\n]*")
 
 
 def tracked(root: Path) -> list[str]:
@@ -89,7 +89,7 @@ def python_code(text: str) -> str:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             if tok.type == tokenize.COMMENT:
                 spans.append((*tok.start, *tok.end))
-            elif tok.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            elif tok.type == tokenize.NEWLINE:
                 if stmt and all(t.type == tokenize.STRING for t in stmt):
                     spans += [(*t.start, *t.end) for t in stmt]
                 stmt = []
@@ -106,7 +106,7 @@ def code_text(path: str, text: str) -> str:
         return python_code(text)
     if path.endswith(".rs"):
         return RUST_PROSE.sub(lambda m: m.group(0) if m.group(2) is None else " ", text)
-    return HASH_COMMENT.sub(r"\1", text)
+    return HASH_COMMENT.sub("", text)
 
 
 class Tree:
@@ -229,7 +229,7 @@ def import_edges(tree: Tree, path: str, source: str) -> set[str]:
 
 
 def selftest_files(tree: Tree) -> list[str]:
-    """The dev files the tree's own gate_self_tests.py would run with `--self-test`, by its own listing."""
+    """The files the tree's own gate_self_tests.py would run with `--self-test`, by its own listing."""
     script = tree.root / GATE_SELF_TESTS
     if not script.exists():
         return []
@@ -238,7 +238,7 @@ def selftest_files(tree: Tree) -> list[str]:
         raise RuntimeError(f"{GATE_SELF_TESTS} cannot be loaded")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return sorted(name for name, _ in mod.discovered(tree.root) if name in tree.dev_set)
+    return sorted(name for name, _ in mod.discovered(tree.root))
 
 
 def reached(tree: Tree, start: list[str] | None = None) -> set[str]:
@@ -433,6 +433,9 @@ def self_test() -> int:
         tree = crafted({**files, **({LEDGER: ledger} if ledger else {})}, Path(scratch.name))
         return problems(tree, today, expiry)[0]
 
+    def counts(files: dict[str, str]) -> str:
+        return problems(crafted(files, Path(scratch.name)), today)[1]
+
     def red(files: dict[str, str], needle: str, ledger: str = "", expiry: bool = True) -> None:
         got = graded(files, ledger, expiry)
         assert any(needle in b for b in got), f"want a problem naming {needle!r}, got {got}"
@@ -474,10 +477,22 @@ def self_test() -> int:
     red({**base, **orphan, "Makefile": base["Makefile"] + f"\t# {mention}\n"}, "dev/pytools/c.py: unreached")
     red({**base, **orphan, "src/main.rs": f"// {mention}\n/* {mention} */\nfn main() {{}}\n"}, "dev/pytools/c.py: unreached")
     green({**base, **orphan, "src/main.rs": 'fn main() { let u = "http://x"; run("dev/pytools/c.py"); }\n'})
+    red({**base, **orphan, "src/main.rs": f'fn main() {{ let q = \'"\'; }} // {mention} "x"\n'}, "dev/pytools/c.py: unreached")
     green({**base, **orphan, "dev/pytools/b.py": base["dev/pytools/b.py"] + f'CMD = "{mention}"  # not a comment: a string\n'})
     red({**base, **orphan, "dev/pytools/a.py": f'x = """\n{mention}\n'}, "dev/pytools/c.py: unreached")
-    selftested = {"dev/pytools/e.py": 'import sys\n\nif sys.argv[1:] == ["--self-test"]:\n    print("ok")\n', GATE_SELF_TESTS: (ROOT / GATE_SELF_TESTS).read_text()}
+    red({**base, **orphan, "dev/pytools/b.py": f'"""\nrun {mention}\n"""\n' + base["dev/pytools/b.py"]}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, "dev/pytools/b.py": f'def helper():\n        return 1\n    x = "{mention}"\n'}, "dev/pytools/c.py: unreached")
+    green({**base, **orphan, ".github/workflows/w.yml": f'run: echo "step #1" && {mention}\n'})
+    gate = {GATE_SELF_TESTS: (ROOT / GATE_SELF_TESTS).read_text(), ".githooks/pre-commit": "#!/bin/sh\n"}
+    selftested = {**gate, "dev/pytools/e.py": 'import sys\n\nimport b\n\nif sys.argv[1:] == ["--self-test"]:\n    print("ok")\n'}
     red({**base, **selftested}, "dev/pytools/e.py: self-tested only")
+    assert counts({**base, **selftested}) == "3 modules, 2 reached, 1 self-tested only, 0 unreached, 0 dead defs, 0 ledger rows"
+    try:
+        graded({**base, GATE_SELF_TESTS: gate[GATE_SELF_TESTS]})
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("a tree without a gate directory must fail, not skip it")
     red({**base, "dev/pytools/e.py": selftested["dev/pytools/e.py"]}, "dev/pytools/e.py: unreached")
     green({**base, **selftested}, row_text("dev/pytools/e.py"))
     green({**base, **selftested, "Makefile": base["Makefile"] + "\tpython3 dev/pytools/e.py\n"})

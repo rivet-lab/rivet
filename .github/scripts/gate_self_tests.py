@@ -21,8 +21,6 @@ def discovered(root: Path = ROOT) -> list[tuple[str, list[str]]]:
     """`(path, argv)` for every script under the gate directories of `root` that handles `--self-test`."""
     found = []
     for rel in (".github/scripts", ".githooks", "dev/pytools"):
-        if not (root / rel).is_dir():
-            continue
         for path in sorted((root / rel).iterdir()):
             if not path.is_file() or path.suffix not in ("", ".py") or path.name == Path(__file__).name:
                 continue

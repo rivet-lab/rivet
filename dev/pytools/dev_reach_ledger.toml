@@ -66,7 +66,7 @@ review = "2027-03-07"
 [[row]]
 path = "dev/pytools/extraction_sweep.py"
 kind = "manual"
-reason = "2026-12-07: only a docstring and the dead state_concurrency.py name it, so no entry point runs it; owner decision: keep or delete"
+reason = "2026-12-07: only state_concurrency.py (dead, deleted in #1432) names it, so no entry point runs it; owner decision: keep or delete"
 runner = "owner, by hand: python3 -m dev.pytools.extraction_sweep"
 review = "2027-03-07"
 
