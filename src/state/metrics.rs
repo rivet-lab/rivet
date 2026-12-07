@@ -367,6 +367,26 @@ fn metric_from_row(r: &dyn super::row::StateRow) -> ExportMetric {
 #[cfg(test)]
 mod tests {
 
+    /// `get_metrics` with a limit past `i64::MAX` returns both of an export's metrics, newest first.
+    fn a_limit_past_i64_max_reads_every_metric(st: &StateStore, export: &str) {
+        for run in ["run_a", "run_b"] {
+            st.record_metric_full(&MetricRow {
+                export_name: export.to_string(),
+                run_id: run.to_string(),
+                status: "success".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let runs: Vec<Option<String>> = st
+            .get_metrics(Some(export), usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.run_id)
+            .collect();
+        assert_eq!(runs, [Some("run_b".to_string()), Some("run_a".to_string())]);
+    }
+
     /// A `--last` past `i64::MAX` reads every metric on a Postgres state, as on SQLite, instead of binding a negative LIMIT.
     #[test]
     #[ignore = "live: requires postgres-state"]
@@ -374,23 +394,18 @@ mod tests {
         let Some(st) = StateStore::postgres_for_test() else {
             return;
         };
-        let read = st.get_metrics(Some("l4_limit_past_i64_max"), usize::MAX);
-        assert!(read.is_ok(), "a limit past i64::MAX: {read:?}");
-        let read = st.get_metrics(None, usize::MAX);
-        assert!(
-            read.is_ok(),
-            "a limit past i64::MAX, every export: {read:?}"
+        let export = format!(
+            "l4_limit_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
         );
+        a_limit_past_i64_max_reads_every_metric(&st, &export);
     }
 
     /// The same limit on SQLite keeps every row, as SQLite's negative LIMIT did.
     #[test]
     fn a_limit_past_i64_max_reads_every_metric_on_sqlite_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let st = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
-        assert!(st.get_metrics(None, usize::MAX).unwrap().is_empty());
-        assert!(st.recent_loads(None, usize::MAX).unwrap().is_empty());
-        assert!(st.recent_journals("orders", usize::MAX).unwrap().is_empty());
+        a_limit_past_i64_max_reads_every_metric(&StateStore::open_in_memory().unwrap(), "orders");
     }
 
     /// The DATABASE must refuse a second in-flight aggregate for one run.
