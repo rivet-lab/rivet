@@ -42,7 +42,7 @@ impl Knob {
     };
 
     /// The largest value a count knob takes: a window or a page past it is not countable in a signed 64-bit key.
-    pub const MAX: u64 = i64::MAX as u64;
+    pub const MAX: u64 = i64::MAX.unsigned_abs();
 
     fn check(&self, scope: &str, name: &str, field: &str, value: usize) -> Result<()> {
         if seeded!("config-knob-range-unchecked", false, true) && value == 0 {
@@ -54,7 +54,8 @@ impl Knob {
                 .replace("{default}", &DEFAULT_COUNT.to_string());
             return Err(coded(self.zero, text));
         }
-        if seeded!("config-knob-range-unchecked", false, true) && value as u128 > Self::MAX as u128
+        if seeded!("config-knob-range-unchecked", false, true)
+            && !u64::try_from(value).is_ok_and(|v| v <= Self::MAX)
         {
             return Err(coded(
                 codes::CONFIG_VALUE_OUT_OF_RANGE,
@@ -113,8 +114,8 @@ impl Knob {
     pub fn key_span(min: i64, max: i64) -> u128 {
         seeded!(
             "key-span-read-in-i64",
-            (max - min).max(0) as u128 + 1,
-            (i128::from(max) - i128::from(min)).max(0) as u128 + 1
+            u128::from((max - min).max(0).unsigned_abs()) + 1,
+            (i128::from(max) - i128::from(min)).max(0).unsigned_abs() + 1
         )
     }
 
@@ -123,20 +124,21 @@ impl Knob {
         if last < first {
             return 0;
         }
-        Self::key_span(first, last).min(Self::MAX as u128) as i64
+        i64::try_from(Self::key_span(first, last)).unwrap_or(i64::MAX)
     }
 
     /// The keys one window holds: `chunk_count` windows over `span` keys, else `chunk_size` keys.
     pub fn window_size(chunk_size: usize, chunk_count: Option<usize>, span: u128) -> u128 {
         match chunk_count {
-            Some(count) => span.div_ceil(count.max(1) as u128),
-            None => chunk_size as u128,
+            Some(count) => span.div_ceil(wide(count.max(1))),
+            None => wide(chunk_size),
         }
     }
 
     /// The distance `min` to `max`, from 1 up to `i64::MAX`, for a sparsity estimate.
     pub fn range_span(min: i64, max: i64) -> i64 {
-        (i128::from(max) - i128::from(min)).clamp(1, i128::from(i64::MAX)) as i64
+        i64::try_from((i128::from(max) - i128::from(min)).clamp(1, i128::from(i64::MAX)))
+            .unwrap_or(i64::MAX)
     }
 
     /// How many windows of `chunk_size` keys cover `range_span`, 0 for a zero size.
@@ -144,15 +146,19 @@ impl Knob {
         if chunk_size == 0 {
             return 0;
         }
-        (range_span.max(0) as u128)
-            .div_ceil(chunk_size as u128)
-            .min(Self::MAX as u128) as i64
+        i64::try_from(u128::from(range_span.max(0).unsigned_abs()).div_ceil(wide(chunk_size)))
+            .unwrap_or(i64::MAX)
     }
 
     /// A count as the `i64` a figure or an estimate is kept in, saturating at `i64::MAX`.
     pub fn saturating_i64(value: usize) -> i64 {
-        value.min(Self::MAX as usize) as i64
+        i64::try_from(value).unwrap_or(i64::MAX)
     }
+}
+
+/// A `usize` widened to `u128`, which holds every `usize`.
+fn wide(value: usize) -> u128 {
+    u128::try_from(value).unwrap_or(u128::MAX)
 }
 
 #[cfg(test)]

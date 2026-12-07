@@ -8,8 +8,8 @@ use serde::Deserialize;
 /// BigQuery's cap on partitions per table.
 pub(crate) const MAX_TABLE_PARTITIONS: i64 = 10_000;
 
-/// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`].
-pub(crate) const HOURLY_LIFETIME_DAYS: u32 = (MAX_TABLE_PARTITIONS / 24) as u32;
+/// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`]: `MAX_TABLE_PARTITIONS / 24`.
+pub(crate) const HOURLY_LIFETIME_DAYS: u32 = 416;
 
 /// The top-level `load:` block: one warehouse for every export, plus the per-table defaults an export's own `load:` overrides.
 #[derive(Debug, Clone, Deserialize)]
@@ -794,8 +794,12 @@ impl RawPartition {
                 end: r.end,
                 interval: r.interval,
             }
+        } else if let Some(granularity) = self.ingestion {
+            PartitionForm::Ingestion(granularity)
         } else {
-            PartitionForm::Ingestion(self.ingestion.expect("one form is present"))
+            return Err(
+                "`partition` takes exactly one of `column`, `range` or `ingestion`".to_string(),
+            );
         };
         Ok(PartitionSpec {
             form,
@@ -815,7 +819,11 @@ fn partition_setting<'de, D: serde::Deserializer<'de>>(
         serde_json::Value::String(w) => Err(D::Error::custom(format!(
             "expected `none` or a partition block, got `{w}`"
         ))),
-        block => {
+        block @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => {
             let raw: RawPartition = serde_json::from_value(block).map_err(D::Error::custom)?;
             raw.into_spec().map(Some).map_err(D::Error::custom)
         }
@@ -1132,6 +1140,7 @@ mod tests {
         assert_eq!(Granularity::Day.as_sql(), "DAY");
         assert_eq!(Granularity::Day.as_str(), "day");
         assert_eq!(HOURLY_LIFETIME_DAYS, 416);
+        assert_eq!(i64::from(HOURLY_LIFETIME_DAYS), MAX_TABLE_PARTITIONS / 24);
     }
 
     /// Every `target:` the schema accepts is named where the recipe lists `rivet load`'s targets.

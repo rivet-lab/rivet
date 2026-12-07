@@ -65,11 +65,11 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
         conn.exec_first(TABLE_STATS_SQL, (table,))?;
     let (row_estimate, total_bytes) = match row_and_size {
         Some((rows, data, idx)) => {
-            let r = rows.map(|n| n as i64).unwrap_or(0);
+            let r = rows.map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
             let bytes = match (data, idx) {
-                (Some(d), Some(i)) => Some((d + i) as i64),
-                (Some(d), None) => Some(d as i64),
-                (None, Some(i)) => Some(i as i64),
+                (Some(d), Some(i)) => Some(i64::try_from(d + i).unwrap_or(i64::MAX)),
+                (Some(d), None) => Some(i64::try_from(d).unwrap_or(i64::MAX)),
+                (None, Some(i)) => Some(i64::try_from(i).unwrap_or(i64::MAX)),
                 (None, None) => None,
             };
             (r, bytes.filter(|v| *v > 0))

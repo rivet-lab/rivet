@@ -2,6 +2,7 @@
 
 use crate::error::Result;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
+use bigdecimal::num_traits::ToPrimitive;
 
 use super::{InitYamlDestination, TableInfo};
 
@@ -118,9 +119,15 @@ pub(super) fn scaffold_table(
         format!("{}.{}", info.schema, info.table)
     };
     let row_note = if info.row_estimate > 1_000_000 {
-        format!("~{:.1}M rows", info.row_estimate as f64 / 1_000_000.0)
+        format!(
+            "~{:.1}M rows",
+            info.row_estimate.to_f64().unwrap_or(0.0) / 1_000_000.0
+        )
     } else if info.row_estimate > 1_000 {
-        format!("~{:.0}K rows", info.row_estimate as f64 / 1_000.0)
+        format!(
+            "~{:.0}K rows",
+            info.row_estimate.to_f64().unwrap_or(0.0) / 1_000.0
+        )
     } else {
         format!("~{} rows", info.row_estimate)
     };
@@ -609,10 +616,10 @@ fn yaml_double_quote(v: &str) -> String {
             '\n' => s.push_str("\\n"),
             '\r' => s.push_str("\\r"),
             '\t' => s.push_str("\\t"),
-            c if is_yaml_special(c) && (c as u32) <= 0xFF => {
-                s.push_str(&format!("\\x{:02X}", c as u32));
+            c if is_yaml_special(c) && u32::from(c) <= 0xFF => {
+                s.push_str(&format!("\\x{:02X}", u32::from(c)));
             }
-            c if is_yaml_special(c) => s.push_str(&format!("\\u{:04X}", c as u32)),
+            c if is_yaml_special(c) => s.push_str(&format!("\\u{:04X}", u32::from(c))),
             c => s.push(c),
         }
     }
@@ -1074,10 +1081,7 @@ fn export_block_lines(
                     "    # keyset is sequential; for a DENSE key where you want parallel workers, use `chunk_column: <key>` + `chunk_size` instead"
                         .to_string(),
                 );
-            } else {
-                let chunk_col = info
-                    .best_chunk_column()
-                    .expect("no_chunk_key downgrades a keyless table to full");
+            } else if let Some(chunk_col) = info.best_chunk_column() {
                 let parallel =
                     suggest_parallel(info.row_estimate, info.avg_row_bytes(), source_type);
                 lines.push(format!(
@@ -1471,7 +1475,7 @@ fn unique_cdc_idents(names: &[&str]) -> Vec<String> {
             if base.iter().filter(|o| o.to_lowercase() == key).count() > 1 {
                 format!(
                     "{b}_{:08x}",
-                    xxhash_rust::xxh3::xxh3_64(raw.as_bytes()) as u32
+                    xxhash_rust::xxh3::xxh3_64(raw.as_bytes()) & u64::from(u32::MAX)
                 )
             } else {
                 b.clone()
@@ -1518,12 +1522,12 @@ fn slot_name(stem: Option<&str>, ident: &str) -> String {
 fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
     let first = match stem {
         Some(s) => {
-            SERVER_ID_BASE
-                + (xxhash_rust::xxh3::xxh3_64(s.as_bytes()) % u64::from(SERVER_ID_SPAN)) as u32
+            let offset = xxhash_rust::xxh3::xxh3_64(s.as_bytes()) % u64::from(SERVER_ID_SPAN);
+            SERVER_ID_BASE + u32::try_from(offset).unwrap_or(0)
         }
         None => SERVER_ID_DEFAULT,
     };
-    first + ordinal as u32
+    first.saturating_add(u32::try_from(ordinal).unwrap_or(u32::MAX))
 }
 
 /// `, <ONE_PER_CLUSTER>` for a scaffold without an `-o` stem, else nothing.
@@ -1670,7 +1674,9 @@ pub(crate) struct ParallelChoice {
 fn memory_capped_parallel(suggested: usize, avg_row_bytes: i64, budget_mb: u64) -> usize {
     const PROCESS_BASE_MB: u64 = 16;
     let per_worker = per_worker_rss_mb(avg_row_bytes).max(1);
-    let max_by_mem = (budget_mb.saturating_sub(PROCESS_BASE_MB) / per_worker).max(1) as usize;
+    let max_by_mem =
+        usize::try_from((budget_mb.saturating_sub(PROCESS_BASE_MB) / per_worker).max(1))
+            .unwrap_or(usize::MAX);
     suggested.min(max_by_mem)
 }
 
@@ -4552,7 +4558,7 @@ pub(crate) fn decided_strategy(
     };
     match mode.as_str() {
         "chunked" => {
-            let size = info.suggest_chunk_size() as i64;
+            let size = i64::try_from(info.suggest_chunk_size()).unwrap_or(i64::MAX);
             if let Some(pk) = info.keysettable_pk_column().filter(|_| keyset_form) {
                 DecidedStrategy {
                     mode,

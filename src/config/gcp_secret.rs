@@ -18,7 +18,9 @@ const ENDPOINT: &str = "https://secretmanager.googleapis.com/v1";
 /// The value of the secret version `reference` names, fetched at most once per process.
 pub(crate) fn gcp_secret(reference: &str) -> Result<Secret> {
     let name = version_name(reference)?;
-    let mut cache = cache().lock().expect("secret cache poisoned");
+    let mut cache = cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(value) = cache.get(&name) {
         return Ok(value.clone());
     }

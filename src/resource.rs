@@ -30,12 +30,9 @@ impl RssPeakSampler {
                 let r = get_rss_mb();
                 peak_c.fetch_max(r, Ordering::Relaxed);
             })
-            .expect("spawn rss peak sampler");
-        Self {
-            peak,
-            stop,
-            handle: Some(handle),
-        }
+            .inspect_err(|e| log::warn!("rss peak sampler not started: {e}"))
+            .ok();
+        Self { peak, stop, handle }
     }
 
     /// Stops sampling and returns the highest RSS (MB) seen, including a final read.

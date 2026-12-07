@@ -439,7 +439,10 @@ const TRANSIENT_STOP_MEMORY: Duration = Duration::from_secs(5 * 60);
 impl SharedToken {
     /// The remembered stop to hand back instead of asking the endpoint again, if one is still in force at `now`.
     fn replay_stop(&self, now: Instant) -> Option<anyhow::Error> {
-        let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
+        let stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
             || now.saturating_duration_since(stop.at) < TRANSIENT_STOP_MEMORY;
@@ -459,7 +462,10 @@ impl SharedToken {
         }) else {
             return;
         };
-        *self.stopped.lock().expect("ADC stop memory poisoned") = Some(Stopped {
+        *self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Stopped {
             at: now,
             code,
             message: err.to_string(),
@@ -468,7 +474,10 @@ impl SharedToken {
 
     /// Forget the remembered stop after a mint succeeded.
     fn forget_stop(&self) {
-        *self.stopped.lock().expect("ADC stop memory poisoned") = None;
+        *self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -504,7 +513,11 @@ impl AdcUserTokenLoader {
     }
 
     fn cached_token(&self, now: Instant) -> Option<GoogleToken> {
-        let cache = self.minted.token.lock().expect("ADC token cache poisoned");
+        let cache = self
+            .minted
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, now))
@@ -538,7 +551,11 @@ impl AdcUserTokenLoader {
             GCS_SCOPE,
         );
         {
-            let mut cache = self.minted.token.lock().expect("ADC token cache poisoned");
+            let mut cache = self
+                .minted
+                .token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *cache = Some(MintedToken {
                 token: token.clone(),
                 minted_at: Instant::now(),
@@ -734,7 +751,7 @@ fn per_identity<V>(
     let mut map = registry
         .get_or_init(Default::default)
         .lock()
-        .expect("per-identity registry poisoned");
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(map.entry(key).or_insert_with(|| Arc::new(make())))
 }
 
@@ -796,7 +813,7 @@ fn urlenc(s: &str) -> String {
     s.bytes()
         .flat_map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                vec![b as char]
+                vec![char::from(b)]
             }
             _ => format!("%{:02X}", b).chars().collect(),
         })
@@ -975,7 +992,10 @@ impl BlockingAdcTokenSource {
     /// [`REFRESH_THRESHOLD`] of life left, otherwise a fresh refresh_token grant.
     /// A fresh token, minted at most once however many threads ask concurrently.
     pub(crate) fn access_token(&self) -> Result<Secret> {
-        let mut cache = self.minted.lock().expect("ADC token cache poisoned");
+        let mut cache = self
+            .minted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(fresh) = cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, Instant::now()))

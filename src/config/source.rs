@@ -427,7 +427,9 @@ impl SourceConfig {
                 .resolve_url()
                 .map(|u| url_search_path(u.expose()))
                 .unwrap_or_default(),
-            _ => String::new(),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                String::new()
+            }
         }
     }
 

@@ -103,12 +103,16 @@ where
                         log::error!("worker item {i} panicked: {}", panic_text(&*payload));
                         Err(on_lost(item))
                     });
-                    done.lock().unwrap().push((i, outcome));
+                    done.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push((i, outcome));
                 }
             });
         }
     });
-    let mut out = done.into_inner().unwrap();
+    let mut out = done
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // EVERY item gets an answer, even one no worker ever reached — a `init` panic
     // that retires a worker (or all of them) must not silently return a SHORTER
     // vector than the caller handed in: the caller folds these into the run's
