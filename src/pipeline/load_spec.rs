@@ -83,7 +83,31 @@ fn delivered_at_nanoseconds(
                         unit: TimeUnit::Nanosecond,
                         ..
                     } => recorded.declare != "time",
-                    _ => false,
+                    RivetType::Time {
+                        unit: TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Microsecond,
+                    }
+                    | RivetType::Timestamp {
+                        unit: TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Microsecond,
+                        ..
+                    }
+                    | RivetType::Bool
+                    | RivetType::Int16
+                    | RivetType::Int32
+                    | RivetType::Int64
+                    | RivetType::UInt64
+                    | RivetType::Float32
+                    | RivetType::Float64
+                    | RivetType::Decimal { .. }
+                    | RivetType::Date
+                    | RivetType::String
+                    | RivetType::Text
+                    | RivetType::Binary
+                    | RivetType::Json
+                    | RivetType::Uuid
+                    | RivetType::Enum
+                    | RivetType::Interval
+                    | RivetType::List { .. }
+                    | RivetType::Unsupported { .. } => false,
                 }
         })
 }
@@ -130,7 +154,31 @@ fn recorded_microseconds(
                     unit: TimeUnit::Microsecond,
                     ..
                 } => "timestamp_tz",
-                _ => return None,
+                RivetType::Time {
+                    unit: TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Nanosecond,
+                }
+                | RivetType::Timestamp {
+                    unit: TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Nanosecond,
+                    ..
+                }
+                | RivetType::Bool
+                | RivetType::Int16
+                | RivetType::Int32
+                | RivetType::Int64
+                | RivetType::UInt64
+                | RivetType::Float32
+                | RivetType::Float64
+                | RivetType::Decimal { .. }
+                | RivetType::Date
+                | RivetType::String
+                | RivetType::Text
+                | RivetType::Binary
+                | RivetType::Json
+                | RivetType::Uuid
+                | RivetType::Enum
+                | RivetType::Interval
+                | RivetType::List { .. }
+                | RivetType::Unsupported { .. } => return None,
             };
             (!declared.contains_key(&c.name)).then(|| Recorded {
                 table: unit.clone(),

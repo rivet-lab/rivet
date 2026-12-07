@@ -75,7 +75,23 @@ fn holds_fractions(t: &crate::types::RivetType) -> bool {
     match t {
         T::Float32 | T::Float64 => true,
         T::Decimal { scale, .. } => *scale > 0,
-        _ => false,
+        T::Bool
+        | T::Int16
+        | T::Int32
+        | T::Int64
+        | T::UInt64
+        | T::Date
+        | T::Time { .. }
+        | T::Timestamp { .. }
+        | T::String
+        | T::Text
+        | T::Binary
+        | T::Json
+        | T::Uuid
+        | T::Enum
+        | T::Interval
+        | T::List { .. }
+        | T::Unsupported { .. } => false,
     }
 }
 
@@ -226,11 +242,12 @@ fn sparse_chunk_action(
     let cs = chunk_size.max(1);
     match row_estimate.filter(|&r| r > 0) {
         Some(rows) => {
-            let row_windows = (rows as usize).div_ceil(cs).max(1);
+            let rows_n = usize::try_from(rows).unwrap_or(usize::MAX);
+            let row_windows = rows_n.div_ceil(cs).max(1);
             if chunk_count < row_windows.saturating_mul(4) {
                 return None;
             }
-            let avg = (rows as usize) / chunk_count.max(1);
+            let avg = rows_n / chunk_count.max(1);
             Some(SparseAction::Bail(format!(
                 "refusing to run a sparse range plan — {chunk_count} chunk windows for \
                  ~{rows} rows (~{avg} rows/window vs chunk_size {cs}). `chunk_size` divides \
@@ -302,11 +319,11 @@ pub(crate) fn detect_and_generate_chunks(
             ))
         })?;
 
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+        let epoch = chrono::DateTime::UNIX_EPOCH.date_naive();
         let min_days = (min_date - epoch).num_days();
         let max_days = (max_date - epoch).num_days();
         let total_days = (max_days - min_days).max(0);
-        let chunks = generate_chunks(min_days, max_days, days_per_chunk as i64);
+        let chunks = generate_chunks(min_days, max_days, i64::from(days_per_chunk));
         log::info!(
             "export '{}': date chunk_column `{}` range {} .. {} ({} days, {} days/chunk → {} chunk(s))",
             export_name,

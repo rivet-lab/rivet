@@ -91,7 +91,9 @@ pub(crate) fn run_mongo_parallel(
         None,
         |_, unit| match unit {
             commit::UnitId::Chunk(chunk_index) => commit::PartKind::Chunk { chunk_index },
-            other => unreachable!("mongo parts are recorded under a chunk unit, not {other:?}"),
+            other @ (commit::UnitId::Run | commit::UnitId::Page(_) | commit::UnitId::Range(_)) => {
+                unreachable!("mongo parts are recorded under a chunk unit, not {other:?}")
+            }
         },
         |errs| {
             crate::error::coded(
@@ -132,7 +134,13 @@ fn range_worker_pages(
     ext: &str,
     fan: &super::fan_in::FanIn,
 ) -> Result<()> {
-    let unit = commit::UnitId::Chunk(worker as i64);
+    let worker_index = i64::try_from(worker).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("mongo parallel: worker {worker} does not fit an i64"),
+        )
+    })?;
+    let unit = commit::UnitId::Chunk(worker_index);
     let src = MongoSource::connect(url, plan.source.tls.as_ref(), plan.source.mongo.as_ref())?
         .with_id_range(lo, hi);
     let mut src = seeded!(
@@ -146,7 +154,7 @@ fn range_worker_pages(
 
     loop {
         if let Err(e) =
-            crate::test_hook::maybe_error_at_index("mongo_parallel_worker", worker as i64)
+            crate::test_hook::maybe_error_at_index("mongo_parallel_worker", worker_index)
         {
             return Err(crate::error::recoded(
                 &e,

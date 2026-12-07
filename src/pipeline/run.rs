@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
+use bigdecimal::num_traits::ToPrimitive as _;
+
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::state::StateStore;
@@ -748,10 +750,9 @@ pub(crate) fn run_waves(
 
 /// Arch-roast follow-up (2026-08-21): the representative-failure fold, written once.
 fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::error::Result<()> {
-    if failures.is_empty() {
+    let Some(primary_idx) = representative_failure_idx(&failures) else {
         return Ok(());
-    }
-    let primary_idx = representative_failure_idx(&failures).unwrap();
+    };
     let primary = failures.remove(primary_idx);
     if failures.is_empty() {
         return Err(primary);
@@ -966,7 +967,7 @@ pub(super) fn run_mode_label(peak: usize, processes: bool) -> &'static str {
 
 /// Does this export DOMINATE the pool floor (more than its fair share of the predicted total across `m` slots) while being heavy (not `parallel_safe`)?
 fn dominates_as_heavy(predicted_secs: f64, total: f64, m: usize, parallel_safe: bool) -> bool {
-    predicted_secs > total / (m.max(1) as f64) && !parallel_safe
+    predicted_secs > total / m.max(1).to_f64().unwrap_or(f64::INFINITY) && !parallel_safe
 }
 
 /// Signed error of the actual makespan against the prediction, in percent (0 when there was no prediction).
@@ -976,7 +977,7 @@ fn wave_header(label: &str, total: usize, pending: usize) -> Option<String> {
 
 /// The pool's closing line: the actual makespan (`actual_ms`) against the predicted one, in minutes.
 fn makespan_graded(actual_ms: i64, predicted_secs: f64) -> String {
-    let actual_secs = actual_ms as f64 / 1000.0;
+    let actual_secs = actual_ms.to_f64().unwrap_or(f64::INFINITY) / 1000.0;
     format!(
         "  Pool: actual makespan {:.1} min vs predicted {:.1} min ({:+.0}%) — the model grades itself every run",
         actual_secs / 60.0,
@@ -1191,14 +1192,15 @@ fn pool_worker(w: &PoolWorker<'_>) {
     } = *w;
     loop {
         let export = {
-            let mut q = queue.lock().unwrap();
+            let mut q = queue.lock().unwrap_or_else(|p| p.into_inner());
             if q.is_empty() {
                 break;
             }
             let flags: Vec<bool> = q.iter().map(|e| is_parallel_safe(e)).collect();
-            match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst)) {
-                Some(i) => {
-                    let e = q.remove(i).unwrap();
+            match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst))
+                .and_then(|i| q.remove(i))
+            {
+                Some(e) => {
                     if !is_parallel_safe(e) {
                         heavy_running.store(true, AtomicOrdering::SeqCst);
                     }
@@ -1245,7 +1247,10 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
         let (res, summary) = pair;
-        collected.lock().unwrap().push((res, summary, window));
+        collected
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((res, summary, window));
     }
 }
 
@@ -1492,7 +1497,7 @@ pub(crate) fn run_pool(
         failures,
         pool_windows,
         oks,
-    } = PoolTally::from_outcomes(collected.into_inner().unwrap());
+    } = PoolTally::from_outcomes(collected.into_inner().unwrap_or_else(|p| p.into_inner()));
     if let Some(r) = &realized {
         super::split::seal(r, summaries.iter().zip(oks.iter().copied()));
     }

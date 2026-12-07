@@ -231,10 +231,13 @@ pub(crate) fn completed_units_tile(
     if !latest.keys().copied().eq(0..n) {
         return false;
     }
-    let windows: Vec<_> = latest
+    let Some(windows) = latest
         .values()
-        .map(|m| m.split_window.clone().expect("filtered Some"))
-        .collect();
+        .map(|m| m.split_window.clone())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
     if windows[0].lo.is_some() || windows[n - 1].hi.is_some() {
         return false;
     }
@@ -422,7 +425,12 @@ pub(crate) fn realize(
     let base = effective
         .iter()
         .find(|e| e.name == giant)
-        .expect("advise_split names an export in the set")
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("split: the advised export '{giant}' is not in the export set"),
+            )
+        })?
         .clone();
     if let Some(token) = split_unsafe_placeholder(&base.destination) {
         return Err(unstable_split_prefix(&base.name, token));
@@ -467,7 +475,9 @@ pub(crate) fn realize(
                 .find(|(i, _)| i.name == giant)
                 .map(|(i, f)| (i.predicted_secs, Some(f.clone())))
                 .unwrap_or((0.0, None));
-            let share = giant_secs / realized.max(1) as f64;
+            let share = giant_secs
+                / bigdecimal::num_traits::ToPrimitive::to_f64(&realized.max(1))
+                    .unwrap_or(f64::INFINITY);
             let unit_from = match &giant_from {
                 Some(f) => crate::pipeline::pool::split_unit_from(f, share),
                 None => crate::pipeline::pool::PredictedFrom::SeededSplit(share),

@@ -1,5 +1,7 @@
 //! Bounded work-stealing POOL scheduling (#166) — the makespan-optimal alternative to barrier waves.
 
+use bigdecimal::num_traits::ToPrimitive as _;
+
 /// One export the pool schedules, by its predicted duration.
 #[derive(Debug, Clone)]
 pub(crate) struct PoolItem {
@@ -57,7 +59,7 @@ fn predict_history(
     name: &str,
 ) -> (PredictedFrom, Option<i64>, Option<String>) {
     if let Some(m) = state.get_last_success_metric(name).ok().flatten() {
-        let secs = (m.duration_ms as f64 / 1000.0).max(0.001);
+        let secs = (m.duration_ms.to_f64().unwrap_or(f64::INFINITY) / 1000.0).max(0.001);
         return (PredictedFrom::Measured(secs), m.peak_rss_mb, Some(m.run_at));
     }
     let attempts: Vec<crate::state::ExportMetric> = state
@@ -71,7 +73,7 @@ fn predict_history(
     match longest {
         Some(m) => (
             PredictedFrom::FailedAttemptFloor(
-                (m.duration_ms as f64 / 1000.0)
+                (m.duration_ms.to_f64().unwrap_or(f64::INFINITY) / 1000.0)
                     .max(0.001)
                     .max(POOL_PLACEHOLDER_SECS),
             ),
@@ -101,7 +103,9 @@ pub(crate) fn split_unit_from(giant: &PredictedFrom, share_secs: f64) -> Predict
 pub(crate) fn reconcile_split_seed(seed: &PredictedFrom, own: &PredictedFrom) -> PredictedFrom {
     match own {
         PredictedFrom::Placeholder(_) => seed.clone(),
-        _ => own.clone(),
+        PredictedFrom::Measured(_)
+        | PredictedFrom::FailedAttemptFloor(_)
+        | PredictedFrom::SeededSplit(_) => own.clone(),
     }
 }
 
@@ -130,7 +134,8 @@ pub(crate) fn repartitioned_unit_prediction(
     if prior_n <= realized {
         return None;
     }
-    let share = cohort.iter().map(|u| u.from.secs()).sum::<f64>() / realized as f64;
+    let share = cohort.iter().map(|u| u.from.secs()).sum::<f64>()
+        / realized.to_f64().unwrap_or(f64::INFINITY);
     if cohort.iter().all(|u| {
         matches!(
             u.from,
@@ -221,8 +226,7 @@ pub(crate) fn lower_bound_hedge(attempt_n: usize, placeholder_n: usize) -> Optio
         format!(
             "prediction is a LOWER BOUND: {unmeasured} export(s) have no successful run to \
              measure from ({attempt_n} scheduled at a failed attempt's duration, \
-             {placeholder_n} at a {}s placeholder) — it tightens as runs complete",
-            POOL_PLACEHOLDER_SECS as i64,
+             {placeholder_n} at a {POOL_PLACEHOLDER_SECS}s placeholder) — it tightens as runs complete",
         )
     })
 }
@@ -310,7 +314,7 @@ pub(crate) fn predicted_makespan_secs(items: &[PoolItem], workers: usize) -> f64
 
 /// The floor no scheduler can beat: `max(longest single export, total/M)`.
 pub(crate) fn makespan_floor_secs(items: &[PoolItem], workers: usize) -> f64 {
-    let w = workers.max(1) as f64;
+    let w = workers.max(1).to_f64().unwrap_or(f64::INFINITY);
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
     let longest = items.iter().map(|i| i.predicted_secs).fold(0.0, f64::max);
     let heavy: f64 = items
@@ -331,7 +335,10 @@ pub(crate) fn split_factor(
     if second_longest_secs <= 0.0 || predicted_secs <= r * second_longest_secs {
         return None;
     }
-    let n = (predicted_secs / second_longest_secs).ceil() as usize;
+    let n = (predicted_secs / second_longest_secs)
+        .ceil()
+        .to_usize()
+        .unwrap_or(usize::MAX);
     Some(n.clamp(2, max_split.max(2)))
 }
 
@@ -346,7 +353,7 @@ pub(crate) fn split_dominating(items: &[PoolItem], r: f64, max_split: usize) -> 
     let Some(n) = split_factor(longest.predicted_secs, second.predicted_secs, r, max_split) else {
         return items.to_vec();
     };
-    let piece = longest.predicted_secs / n as f64;
+    let piece = longest.predicted_secs / n.to_f64().unwrap_or(f64::INFINITY);
     let mut out: Vec<PoolItem> = items
         .iter()
         .filter(|i| i.name != longest.name)
@@ -375,7 +382,7 @@ pub(crate) fn advise_split(
         return None;
     };
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
-    if longest.predicted_secs <= total / m.max(1) as f64 {
+    if longest.predicted_secs <= total / m.max(1).to_f64().unwrap_or(f64::INFINITY) {
         return None;
     }
     if !longest.parallel_safe {

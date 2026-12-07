@@ -268,6 +268,19 @@ pub(crate) fn write_part_file(
     })
 }
 
+/// `n` as the `i64` the state and the fault hooks hold, or the coded refusal where it does not fit.
+fn count_i64<N: Copy + std::fmt::Display>(n: N) -> Result<i64>
+where
+    i64: TryFrom<N>,
+{
+    i64::try_from(n).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("a part count of {n} does not fit an i64"),
+        )
+    })
+}
+
 /// Seam 1a — finalize the sink's writer and write EVERY part it produced.
 pub(crate) fn write_sink_parts(
     dest: &dyn Destination,
@@ -283,14 +296,14 @@ pub(crate) fn write_sink_parts(
     let mut written = Vec::with_capacity(count);
     for (idx, part) in parts.into_iter().enumerate() {
         let one = || -> Result<PartRecord> {
-            crate::test_hook::maybe_error_at_index("sink_part_write", idx as i64)?;
+            crate::test_hook::maybe_error_at_index("sink_part_write", count_i64(idx)?)?;
             if let Some(fmt) = validate {
                 crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
             }
             write_part_file(
                 dest,
                 part.tmp.path(),
-                part.rows as i64,
+                count_i64(part.rows)?,
                 name_for(idx, count),
                 &sink.parts_landed,
             )
@@ -363,20 +376,22 @@ pub(crate) fn record_part(
 
     let cursor_high: Option<&str> = match &kind {
         PartKind::Page { cursor_high, .. } => cursor_high.as_deref(),
-        _ => None,
+        PartKind::File { .. } | PartKind::Chunk { .. } => None,
     };
 
     if let Some(st) = state
-        && let Err(e) = st.record_durable_part(crate::state::DurablePart {
-            run_id: &summary.run_id,
-            export_name: &plan.export_name,
-            file_name: &part.file_name,
-            rows: part.rows,
-            bytes: part.bytes as i64,
-            format: plan.format.label(),
-            compression: Some(plan.compression.label()),
-            mode: plan.strategy.mode_label(),
-            cursor_high,
+        && let Err(e) = count_i64(part.bytes).and_then(|bytes| {
+            st.record_durable_part(crate::state::DurablePart {
+                run_id: &summary.run_id,
+                export_name: &plan.export_name,
+                file_name: &part.file_name,
+                rows: part.rows,
+                bytes,
+                format: plan.format.label(),
+                compression: Some(plan.compression.label()),
+                mode: plan.strategy.mode_label(),
+                cursor_high,
+            })
         })
     {
         log::warn!(

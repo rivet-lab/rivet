@@ -404,7 +404,10 @@ fn build_plan_artifact(
             cp.chunk_count,
             cp.by_days,
         ),
-        _ => String::new(),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => String::new(),
     };
 
     let history = match state.get_metrics(Some(&export.name), 20) {

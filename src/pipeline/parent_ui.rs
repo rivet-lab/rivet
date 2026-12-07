@@ -59,6 +59,8 @@ use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use bigdecimal::num_traits::ToPrimitive as _;
+
 use super::ipc::ChildEvent;
 use super::{clamp_line, format_bytes, strip_chunked_recovery_hint};
 
@@ -97,7 +99,7 @@ pub(crate) fn run_ui(rx: Receiver<UiMessage>, name_floor: usize, n_cards: usize)
     let width = pick_width();
     let term = console::Term::stderr();
     let (rows, _) = term.size();
-    if should_render_interactive(term.features().is_attended(), rows as usize, n_cards) {
+    if should_render_interactive(term.features().is_attended(), usize::from(rows), n_cards) {
         run_ui_interactive(rx, width, name_floor);
     } else {
         run_ui_linear(rx, width, name_floor);
@@ -447,16 +449,20 @@ impl CardState {
 
     /// Body used while the export is still running.
     fn running_body(&self) -> String {
-        let elapsed_ms = self.started_at.elapsed().as_millis() as i64;
+        let elapsed_ms = i64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(i64::MAX);
         let chunks_label = if self.total_chunks > 0 {
             format!("{}/{} chunks", self.chunks_done, self.total_chunks)
         } else {
             "preparing…".to_string()
         };
         let eta_label = if self.chunks_done > 0 && self.total_chunks > self.chunks_done {
-            let total_ms_est =
-                elapsed_ms as f64 * (self.total_chunks as f64 / self.chunks_done as f64);
-            let remaining = (total_ms_est - elapsed_ms as f64).max(0.0) as i64;
+            let total_ms_est = elapsed_ms.to_f64().unwrap_or(f64::INFINITY)
+                * (self.total_chunks.to_f64().unwrap_or(f64::INFINITY)
+                    / self.chunks_done.to_f64().unwrap_or(f64::INFINITY));
+            let remaining = (total_ms_est - elapsed_ms.to_f64().unwrap_or(f64::INFINITY))
+                .max(0.0)
+                .to_i64()
+                .unwrap_or(i64::MAX);
             fmt_duration_ms(remaining)
         } else if self.total_chunks > 0 && self.chunks_done >= self.total_chunks {
             "0s".to_string()
@@ -464,7 +470,8 @@ impl CardState {
             "—".to_string()
         };
         let rate_label = if elapsed_ms >= 500 && self.rows > 0 {
-            let rps = self.rows as f64 * 1000.0 / elapsed_ms as f64;
+            let rps = self.rows.to_f64().unwrap_or(f64::INFINITY) * 1000.0
+                / elapsed_ms.to_f64().unwrap_or(f64::INFINITY);
             format!("  {}", fmt_rate(rps))
         } else {
             String::new()
@@ -500,7 +507,7 @@ fn render_final_line(
     format!(
         "{:>11} rows  {:>3} files  {:>9}  {:>8}{}",
         fmt_thousands(total_rows),
-        fmt_thousands(files_produced as i64),
+        fmt_thousands(i64::try_from(files_produced).unwrap_or(i64::MAX)),
         format_bytes(bytes_written),
         fmt_duration_ms(duration_ms),
         rss
@@ -520,14 +527,20 @@ fn log_frame(last_drawn_lines: usize, line: &str) -> String {
 
 fn pick_width() -> usize {
     let (_, cols) = console::Term::stderr().size();
-    (cols as usize).clamp(60, 100)
+    usize::from(cols).clamp(60, 100)
 }
 
 fn fmt_rows(rows: i64) -> String {
     if rows >= 1_000_000 {
-        format!("{:.1}M rows", rows as f64 / 1_000_000.0)
+        format!(
+            "{:.1}M rows",
+            rows.to_f64().unwrap_or(f64::INFINITY) / 1_000_000.0
+        )
     } else if rows >= 1_000 {
-        format!("{:.0}K rows", rows as f64 / 1_000.0)
+        format!(
+            "{:.0}K rows",
+            rows.to_f64().unwrap_or(f64::INFINITY) / 1_000.0
+        )
     } else {
         format!("{rows} rows")
     }
@@ -561,15 +574,17 @@ fn fmt_duration_ms(ms: i64) -> String {
     if ms < 0 {
         return "0s".into();
     }
-    let total_secs_f = ms as f64 / 1000.0;
+    let total_secs_f = ms.to_f64().unwrap_or(f64::INFINITY) / 1000.0;
     if ms < 60_000 {
         return format!("{:.1}s", total_secs_f);
     }
-    let mut secs = total_secs_f as i64;
+    let mut secs = total_secs_f.to_i64().unwrap_or(i64::MAX);
     let hours = secs / 3600;
     secs %= 3600;
     let mins = secs / 60;
-    let rem_secs = total_secs_f - (hours as f64 * 3600.0) - (mins as f64 * 60.0);
+    let rem_secs = total_secs_f
+        - (hours.to_f64().unwrap_or(f64::INFINITY) * 3600.0)
+        - (mins.to_f64().unwrap_or(f64::INFINITY) * 60.0);
     if hours > 0 {
         format!("{}h {:02}m {:04.1}s", hours, mins, rem_secs)
     } else {

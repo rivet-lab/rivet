@@ -161,7 +161,8 @@ impl ManifestBuilder {
             .parts
             .iter()
             .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
+            .count();
+        let part_count = u32::try_from(part_count).unwrap_or(u32::MAX);
         let finished_at = chrono::Utc::now();
         RunManifest {
             checksum_render: self.checksum_render.clone(),

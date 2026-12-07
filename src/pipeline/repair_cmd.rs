@@ -294,7 +294,15 @@ fn record_repair_parts_in_manifest(
     }
 
     manifest.row_count = manifest.committed_rows();
-    manifest.part_count = manifest.committed_part_count() as u32;
+    let part_count = manifest.committed_part_count();
+    manifest.part_count = u32::try_from(part_count).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!(
+                "repair: {part_count} committed parts do not fit the manifest's u32 part count"
+            ),
+        )
+    })?;
     manifest.finished_at = chrono::Utc::now().to_rfc3339();
     fold_repair_checksums(
         &mut manifest,

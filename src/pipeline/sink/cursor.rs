@@ -190,7 +190,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampMicrosecondArray>()?
                 .value(last_row);
             let secs = micros.div_euclid(1_000_000);
-            let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
+            let nsecs = u32::try_from(micros.rem_euclid(1_000_000) * 1_000).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 6))
         }
@@ -200,7 +200,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampNanosecondArray>()?
                 .value(last_row);
             let secs = nanos.div_euclid(1_000_000_000);
-            let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
+            let nsecs = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 9))
         }
@@ -209,8 +209,8 @@ fn render_cursor_value(
                 .as_any()
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
-            let date =
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
+            let date = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?
+                + chrono::Duration::days(i64::from(days));
             Some(
                 seeded!(
                     "keyset-far-year-seek-literal",
@@ -256,7 +256,38 @@ fn render_cursor_value(
                 bytes[15],
             ))
         }
-        _ => {
+        DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::Float16
+        | DataType::Timestamp(TimeUnit::Second | TimeUnit::Millisecond, _)
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::Duration(_)
+        | DataType::Interval(_)
+        | DataType::Binary
+        | DataType::FixedSizeBinary(_)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::List(_)
+        | DataType::ListView(_)
+        | DataType::FixedSizeList(_, _)
+        | DataType::LargeList(_)
+        | DataType::LargeListView(_)
+        | DataType::Struct(_)
+        | DataType::Union(_, _)
+        | DataType::Dictionary(_, _)
+        | DataType::Decimal32(_, _)
+        | DataType::Decimal64(_, _)
+        | DataType::Decimal256(_, _)
+        | DataType::Map(_, _)
+        | DataType::RunEndEncoded(_, _) => {
             log::warn!(
                 "incremental cursor: column type {:?} cannot be rendered as a cursor value, so the cursor was not advanced",
                 array.data_type()
