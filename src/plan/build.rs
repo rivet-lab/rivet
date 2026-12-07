@@ -890,6 +890,26 @@ const MEMORY_CHUNK_MIN_ROWS: usize = 10_000;
 /// The rows per chunk `chunk_size_memory_mb` is clamped to, at the most.
 const MEMORY_CHUNK_MAX_ROWS: usize = 5_000_000;
 
+/// Rows a `chunk_size_memory_mb` budget holds at `row_bytes`, then clamped; a budget past `i64` bytes is refused, never wrapped.
+fn memory_budget_rows(export_name: &str, mb: u64, row_bytes: i64) -> Result<(i64, usize)> {
+    let budget = i64::try_from(mb)
+        .ok()
+        .and_then(|m| m.checked_mul(1024 * 1024))
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!(
+                    "export '{export_name}': chunk_size_memory_mb={mb} MB is more bytes than a chunk can be sized from"
+                ),
+            )
+        })?;
+    let computed = (budget / row_bytes).max(1);
+    let clamped = usize::try_from(computed).map_or(MEMORY_CHUNK_MAX_ROWS, |rows| {
+        rows.clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS)
+    });
+    Ok((computed, clamped))
+}
+
 fn chunked_strategy_from_introspection(
     source_type: crate::config::SourceType,
     export: &ExportConfig,
@@ -907,22 +927,7 @@ fn chunked_strategy_from_introspection(
             );
             512
         });
-        let budget_bytes = i64::try_from(mb)
-            .ok()
-            .and_then(|m| m.checked_mul(1024 * 1024))
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-                    format!(
-                        "export '{}': chunk_size_memory_mb={mb} MB is more bytes than a chunk can be sized from",
-                        export.name
-                    ),
-                )
-            })?;
-        let computed = (budget_bytes / row_bytes).max(1);
-        let clamped = usize::try_from(computed).map_or(MEMORY_CHUNK_MAX_ROWS, |rows| {
-            rows.clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS)
-        });
+        let (computed, clamped) = memory_budget_rows(&export.name, mb, row_bytes)?;
         log::info!(
             "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
             export.name,
