@@ -34,6 +34,6 @@ Every agent that writes, plans or reviews code applies these. Vocabulary: module
 
 Accepted gaps of the census (2026-12-07):
 
-- A swap inside one file (one violation removed, another of the same lint added) leaves the count unchanged and passes; a per-line ledger, keyed by lint, file and the text of the line, would close it.
+- A swap inside one file, or between files, of one lint (one violation removed, another of the same lint added) leaves the total unchanged and passes, by the policy for moves; a per-line ledger, keyed by lint, file and the text of the line, would close it.
 - A violation inside the body of a local `macro_rules!` is not counted, and an `as` there counts once however many call sites expand it; closing it needs the census to read violations at the macro definition, or the macros rewritten as functions.
 - Code under `cfg(target_os = "macos")` (`src/resource.rs`, `src/source/cdc/spill.rs`) is never built on the Linux x86_64 census host; a second census run on a macOS host, merged into the same ledger, would close it.
