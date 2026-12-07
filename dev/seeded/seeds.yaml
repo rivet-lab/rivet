@@ -50,7 +50,7 @@ seeds:
       oracle:
         cells: [an_idle_run_that_fails_validate_leaves_no_marker_oracle]
       mongo:
-        na: "the decision is engine-independent (job.rs validate_then_publish_marker); a MongoDB idle resume run is not exercised here"
+        cells: [an_idle_run_that_fails_validate_leaves_no_marker_mongo]
 
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"

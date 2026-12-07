@@ -665,11 +665,10 @@ fn validate_then_publish_marker(
     }
     finalize_validate_manifest(plan, summary, kind);
     if validate_run_gate(summary).is_err() {
-        return seeded!(
-            "failed-idle-validate-keeps-the-marker",
-            None,
-            super::finalize::withdraw_success_marker(plan, kind, &summary.export_name)
-        );
+        if seeded!("failed-idle-validate-keeps-the-marker", false, true) {
+            let _logged = super::finalize::withdraw_success_marker(plan, kind, &summary.export_name);
+        }
+        return None;
     }
     let body = held?;
     super::finalize::publish_success_marker(plan, summary, &body, kind)
@@ -2186,7 +2185,6 @@ mod snapshot_leg_tests {
 mod tests {
     use crate::plan::test_support::test_plan;
 
-    /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
     /// A failed verdict withdraws the prefix's `_SUCCESS`; a marker that cannot be removed is named as the gap.
     #[test]
     fn a_failed_validate_withdraws_the_marker_and_names_one_it_cannot_remove() {
@@ -2206,6 +2204,24 @@ mod tests {
         assert!(why.contains("could not be removed"), "{why}");
     }
 
+    /// A failed `--validate` whose `_SUCCESS` cannot be removed reports no gap, so the validate gate's code fails the run.
+    #[test]
+    fn a_failed_validate_keeps_its_own_code_over_a_marker_it_cannot_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.validate = true;
+        plan.destination.path = Some(dir.path().display().to_string());
+        std::fs::create_dir(dir.path().join("_SUCCESS")).unwrap();
+        let mut summary = super::RunSummary::new(&plan);
+        summary.status = "success".into();
+        summary.validated = Some(true);
+        let gap = super::validate_then_publish_marker(&plan, &mut summary, None, "export");
+        assert_eq!(summary.validated, Some(false), "fixture: the verdict fails");
+        assert_eq!(gap, None, "the validate gate, not a manifest gap, names the failure");
+        assert!(super::validate_run_gate(&summary).is_err());
+    }
+
+    /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
     #[test]
     fn a_passing_validate_publishes_the_held_success_marker() {
         let dir = tempfile::tempdir().unwrap();

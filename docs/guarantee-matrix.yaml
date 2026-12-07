@@ -482,6 +482,17 @@ guarantees:
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
 
+  - id: success_marker_follows_the_validate_verdict_of_an_idle_run
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "`_SUCCESS` is written only after the verification passes: a run that does not pass leaves none, an earlier run's included"
+    held_by:
+      postgres: { test: an_idle_run_that_fails_validate_leaves_no_marker_postgres, asserts: "a run that does not pass `--validate` leaves no _SUCCESS, an earlier run's included" }
+      mysql: { test: an_idle_run_that_fails_validate_leaves_no_marker_mysql, asserts: "a run that does not pass `--validate` leaves no _SUCCESS, an earlier run's included" }
+      mssql: { test: an_idle_run_that_fails_validate_leaves_no_marker_mssql, asserts: "a run that does not pass `--validate` leaves no _SUCCESS, an earlier run's included" }
+      oracle: { test: an_idle_run_that_fails_validate_leaves_no_marker_oracle, asserts: "a run that does not pass `--validate` leaves no _SUCCESS, an earlier run's included" }
+      mongo: { test: an_idle_run_that_fails_validate_leaves_no_marker_mongo, asserts: "a run that does not pass `--validate` leaves no _SUCCESS, an earlier run's included" }
+
   - id: an_unmeetable_content_verify_is_refused_before_extraction
     stated:
       - file: docs/reference/cli.md

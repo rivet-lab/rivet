@@ -6401,13 +6401,8 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
 }
 
 /// An idle `skip_empty: true` run whose `--validate` fails over a prefix that lost a part leaves no `_SUCCESS`, an earlier run's included.
-fn idle_failed_validate_leaves_no_marker(engine: SqlEngine) {
-    let (table, _guard) = id_v_table(engine, "oc_vidle", ROWS);
-    let rig = engine
-        .rig(&table)
-        .mode("incremental")
-        .export_line("cursor_column: id")
-        .export_line("skip_empty: true");
+fn idle_failed_validate_leaves_no_marker(rig: Rig) {
+    let rig = rig.export_line("skip_empty: true");
     rig.run_ok();
     let out = rig.out_dir();
     assert!(
@@ -6438,24 +6433,47 @@ fn idle_failed_validate_leaves_no_marker(engine: SqlEngine) {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn an_idle_run_that_fails_validate_leaves_no_marker_postgres() {
-    idle_failed_validate_leaves_no_marker(SqlEngine::Pg);
+    idle_failed_validate_sql(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn an_idle_run_that_fails_validate_leaves_no_marker_mysql() {
-    idle_failed_validate_leaves_no_marker(SqlEngine::Mysql);
+    idle_failed_validate_sql(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn an_idle_run_that_fails_validate_leaves_no_marker_mssql() {
-    idle_failed_validate_leaves_no_marker(SqlEngine::Mssql);
+    idle_failed_validate_sql(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn an_idle_run_that_fails_validate_leaves_no_marker_oracle() {
-    idle_failed_validate_leaves_no_marker(SqlEngine::Oracle);
+    idle_failed_validate_sql(SqlEngine::Oracle);
+}
+
+/// The idle `--validate` cell over an incremental export of a fresh table on `engine`.
+fn idle_failed_validate_sql(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_vidle", ROWS);
+    idle_failed_validate_leaves_no_marker(
+        engine
+            .rig(&table)
+            .mode("incremental")
+            .export_line("cursor_column: id"),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_idle_run_that_fails_validate_leaves_no_marker_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vidle", 1);
+    m.seed_objectid("t", ROWS);
+    idle_failed_validate_leaves_no_marker(
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true"),
+    );
 }
