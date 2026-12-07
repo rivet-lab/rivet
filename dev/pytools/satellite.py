@@ -289,13 +289,17 @@ def build_release(run: Run, repo: Path, sha: str) -> tuple[str, str]:
     return built_verdict(target / "release" / "rivet", sha, rc, time.monotonic() - t, text, run.log("build-release"))
 
 
-def offline_suite(run: Run, repo: Path, py: Path | None) -> tuple[str, str]:
-    """The repo's own offline suite (pr_ready.offline_suite) with the locked python first on PATH."""
+def tool_path(py: Path | None, uv: str, path: str) -> str:
+    """`path` led by the locked python's directory and by the directory of the uv this run resolved."""
+    return os.pathsep.join([*([str(py.parent)] if py else []), str(Path(uv).parent), path])
+
+
+def offline_suite(run: Run, repo: Path, py: Path | None, cache: Path) -> tuple[str, str]:
+    """The repo's own offline suite (pr_ready.offline_suite) with the locked python and uv first on PATH."""
     code = "import sys; from pathlib import Path; from dev.pytools import pr_ready; v, l = pr_ready.offline_suite(Path(sys.argv[1])); print(v); print(l); sys.exit(0 if v == 'PASS' else 1)"
     (run.out / "offline").mkdir(exist_ok=True)
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir())}
-    if py:
-        env["PATH"] = f"{py.parent}{os.pathsep}{os.environ['PATH']}"
+    env["PATH"] = tool_path(py, uv_binary(cache), os.environ["PATH"])
     rc, text = sh([sys.executable, "-c", code, str(run.out / "offline")], run.log("offline-suite"), cwd=repo, env=env)
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("[exit")]
     tail = lines[-1] if lines else "no output"
@@ -672,7 +676,7 @@ def run_linux(args: argparse.Namespace) -> int:
             finally:
                 run.step("pilot-cleanup", lambda: stand_clean(run))
     if run.checks[0].status == PASS and "py" in state:
-        run.step("offline-suite", lambda: offline_suite(run, repo, state.get("py")))
+        run.step("offline-suite", lambda: offline_suite(run, repo, state.get("py"), cache))
     else:
         run.add("offline-suite", NOT_RUN, "no checkout of the sha or no locked python")
     return finish(run, args)
@@ -945,6 +949,8 @@ def self_test() -> int:
         shutil.copy(Path(__file__).resolve(), alone / "satellite.py")
         shipped = subprocess.run([sys.executable, str(alone / "satellite.py"), "--help"], capture_output=True, text=True, cwd=alone)
         assert shipped.returncode == 0, f"satellite.py shipped alone fails on import: {first_failing_line(shipped.stderr)}"
+    assert tool_path(Path("/r/.venv/bin/python"), "/c/uv", "/usr/bin") == "/r/.venv/bin:/c:/usr/bin", "the offline suite sees the uv this run resolved"
+    assert tool_path(None, "/c/uv", "/usr/bin") == "/c:/usr/bin"
     assert expiry_verdict([["a", "2026-11-15"]], "2026-11-09")[0] == PASS
     assert expiry_verdict([["a", "2026-11-09"]], "2026-11-09")[0] == PASS, "an entry is in date through its expiry day"
     assert expiry_verdict([["a", "2026-11-08"]], "2026-11-09")[0] == FAIL, "an expired entry fails"
