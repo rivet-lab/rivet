@@ -430,12 +430,83 @@ fn page_limit_clause(source_type: SourceType, limit: usize) -> String {
     }
 }
 
-/// `base` limited to its first row, as a derived table every dialect accepts.
-pub(crate) fn first_row_probe_sql(source_type: SourceType, base: &str) -> String {
+/// Whether a column declared `native` can be ordered by in `source_type`: no text or image large object, long text or binary, XML or JSON document, vector, user-defined type, or PostgreSQL geometric, transaction-id or snapshot type (or array of one) can.
+pub(crate) fn is_sortable(source_type: SourceType, native: &str) -> bool {
+    let n = native.to_ascii_lowercase();
     match source_type {
-        SourceType::Mssql => format!("SELECT TOP (1) * FROM ({base}) rivet_probe"),
+        SourceType::Mssql => !matches!(n.as_str(), "text" | "ntext" | "image" | "xml" | "udt"),
+        SourceType::Oracle => {
+            !(n.contains("lob")
+                || n.contains("xml")
+                || n.starts_with("long")
+                || matches!(n.as_str(), "object" | "json" | "vector" | "bfile"))
+        }
+        SourceType::Postgres => !matches!(
+            n.strip_prefix('_').unwrap_or(&n).trim_end_matches("[]"),
+            "xml"
+                | "json"
+                | "jsonpath"
+                | "point"
+                | "line"
+                | "lseg"
+                | "box"
+                | "path"
+                | "polygon"
+                | "circle"
+                | "xid"
+                | "cid"
+                | "aclitem"
+                | "int2vector"
+                | "txid_snapshot"
+                | "pg_snapshot"
+        ),
+        SourceType::Mysql | SourceType::Mongo => true,
+    }
+}
+
+/// The expression of `quoted` that tells apart two values the column's collation or numeric order calls equal (`'7'` and `'7 '`, `'A'` and `'a'`, `1.0` and `1.00`), so no two different values tie.
+fn exact_form(source_type: SourceType, quoted: &str) -> String {
+    match source_type {
+        SourceType::Mssql => format!("CAST({quoted} AS VARBINARY(MAX)), DATALENGTH({quoted})"),
+        SourceType::Oracle => format!("DUMP({quoted})"),
+        SourceType::Mysql => format!("CAST({quoted} AS BINARY)"),
+        SourceType::Postgres | SourceType::Mongo => {
+            format!("CAST({quoted} AS text) COLLATE \"C\"")
+        }
+    }
+}
+
+/// `base` limited to its first row as a derived table every dialect accepts, in the order of `key` as it stands (the index of a table's key) or, with no key, of each of `columns` in turn with a NULL last and the exact form of its value after it: the same row for the same data.
+pub(crate) fn first_row_probe_sql(
+    source_type: SourceType,
+    base: &str,
+    key: &[&str],
+    columns: &[&str],
+) -> String {
+    let quoted = |c: &&str| crate::sql::quote_ident(source_type, c);
+    let keys: Vec<String> = if key.is_empty() {
+        columns
+            .iter()
+            .map(|c| {
+                let q = quoted(c);
+                format!(
+                    "CASE WHEN {q} IS NULL THEN 1 ELSE 0 END, {q}, {}",
+                    exact_form(source_type, &q)
+                )
+            })
+            .collect()
+    } else {
+        key.iter().map(quoted).collect()
+    };
+    let order = if keys.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", keys.join(", "))
+    };
+    match source_type {
+        SourceType::Mssql => format!("SELECT TOP (1) * FROM ({base}) rivet_probe{order}"),
         other => format!(
-            "SELECT * FROM ({base}) rivet_probe {}",
+            "SELECT * FROM ({base}) rivet_probe{order} {}",
             page_limit_clause(other, 1)
         ),
     }
@@ -539,24 +610,109 @@ pub(crate) fn escape_pg_literal(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The probe row is the first of the overridden columns in order, a NULL last, in each dialect's own limit and quoting.
     #[test]
-    fn first_row_probe_sql_limits_each_dialect_to_one_row() {
+    fn first_row_probe_sql_orders_the_overridden_columns_and_limits_each_dialect_to_one_row() {
         let q = "SELECT 1 AS a";
+        let order = |c: &str, exact: String| {
+            format!("CASE WHEN {c} IS NULL THEN 1 ELSE 0 END, {c}, {exact}")
+        };
         assert_eq!(
-            first_row_probe_sql(SourceType::Postgres, q),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
+            first_row_probe_sql(SourceType::Postgres, q, &[], &["a"]),
+            format!(
+                "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {} LIMIT 1",
+                order("\"a\"", "CAST(\"a\" AS text) COLLATE \"C\"".into())
+            )
         );
         assert_eq!(
-            first_row_probe_sql(SourceType::Mysql, q),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
+            first_row_probe_sql(SourceType::Mysql, q, &[], &["a", "b"]),
+            format!(
+                "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {}, {} LIMIT 1",
+                order("`a`", "CAST(`a` AS BINARY)".into()),
+                order("`b`", "CAST(`b` AS BINARY)".into())
+            )
         );
         assert_eq!(
-            first_row_probe_sql(SourceType::Mssql, q),
-            "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe"
+            first_row_probe_sql(SourceType::Mssql, q, &[], &["a"]),
+            format!(
+                "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe ORDER BY {}",
+                order("[a]", "CAST([a] AS VARBINARY(MAX)), DATALENGTH([a])".into())
+            )
         );
         assert_eq!(
-            first_row_probe_sql(SourceType::Oracle, q),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe FETCH FIRST 1 ROWS ONLY"
+            first_row_probe_sql(SourceType::Oracle, q, &[], &["A"]),
+            format!(
+                "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY {} FETCH FIRST 1 ROWS ONLY",
+                order("\"A\"", "DUMP(\"A\")".into())
+            )
+        );
+    }
+
+    /// A large object, XML or user-defined column is not ordered by; every ordinary column is.
+    #[test]
+    fn is_sortable_leaves_out_the_large_object_xml_and_udt_types_of_each_engine() {
+        for native in ["text", "NTEXT", "image", "xml", "udt"] {
+            assert!(!is_sortable(SourceType::Mssql, native), "{native}");
+        }
+        for native in [
+            "CLOB",
+            "nclob",
+            "blob",
+            "long",
+            "long_raw",
+            "LONG_NVARCHAR",
+            "object",
+            "xmltype",
+            "json",
+            "vector",
+            "bfile",
+        ] {
+            assert!(!is_sortable(SourceType::Oracle, native), "{native}");
+        }
+        for native in [
+            "xml", "json", "_json", "jsonpath", "point", "line", "lseg", "box", "path", "polygon",
+            "circle", "xid", "_xid", "cid", "_point",
+        ] {
+            assert!(!is_sortable(SourceType::Postgres, native), "{native}");
+        }
+        for native in ["jsonb", "_jsonb", "int4", "_text", "inet"] {
+            assert!(is_sortable(SourceType::Postgres, native), "{native}");
+        }
+        assert!(is_sortable(SourceType::Mssql, "nvarchar"));
+        assert!(is_sortable(SourceType::Oracle, "varchar2"));
+        assert!(is_sortable(SourceType::Postgres, "text"));
+        assert!(is_sortable(SourceType::Mysql, "text"));
+        assert!(is_sortable(SourceType::Mysql, "blob"));
+    }
+
+    /// A key is ordered as it stands, so the key's index serves the one row; the columns' NULL-last order is not used with it.
+    #[test]
+    fn first_row_probe_sql_orders_by_the_key_alone_when_there_is_one() {
+        assert_eq!(
+            first_row_probe_sql(
+                SourceType::Postgres,
+                "SELECT * FROM t",
+                &["id", "k2"],
+                &["a"]
+            ),
+            "SELECT * FROM (SELECT * FROM t) rivet_probe ORDER BY \"id\", \"k2\" LIMIT 1"
+        );
+        assert_eq!(
+            first_row_probe_sql(SourceType::Mssql, "SELECT * FROM t", &["id"], &[]),
+            "SELECT TOP (1) * FROM (SELECT * FROM t) rivet_probe ORDER BY [id]"
+        );
+    }
+
+    /// With no column to order by the probe is the plain first-row limit.
+    #[test]
+    fn first_row_probe_sql_without_a_column_has_no_order() {
+        assert_eq!(
+            first_row_probe_sql(SourceType::Postgres, "SELECT 1", &[], &[]),
+            "SELECT * FROM (SELECT 1) rivet_probe LIMIT 1"
+        );
+        assert_eq!(
+            first_row_probe_sql(SourceType::Mssql, "SELECT 1", &[], &[]),
+            "SELECT TOP (1) * FROM (SELECT 1) rivet_probe"
         );
     }
 
