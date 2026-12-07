@@ -32,10 +32,10 @@ pub fn build_prioritization_inputs(
 
     let cursor_quality = infer_cursor_quality(plan, &hints);
 
-    let estimated_rows = computed.row_estimate.map(|r| r.max(0) as u64);
+    let estimated_rows = computed.row_estimate.map(|r| r.max(0).unsigned_abs());
 
     let chunk_count = if computed.chunk_count > 0 {
-        Some(computed.chunk_count as u32)
+        Some(u32::try_from(computed.chunk_count).unwrap_or(u32::MAX))
     } else {
         None
     };
@@ -94,7 +94,9 @@ fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: &PrioritizationHints) -> 
                 CursorQuality::None
             }
         }
-        _ => CursorQuality::None,
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Keyset(_) => CursorQuality::None,
     }
 }
 
@@ -108,7 +110,11 @@ fn infer_freshness_hint(
         ExtractionStrategy::TimeWindow { days_window, .. } if *days_window <= 7 => {
             Some(SourceFreshnessHint::Recent)
         }
-        _ => None,
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => None,
     }
 }
 
@@ -178,6 +184,22 @@ mod tests {
         );
         assert_eq!(inputs.cursor_quality, CursorQuality::None);
         assert!(inputs.source_freshness_hint.is_none());
+    }
+
+    #[test]
+    fn a_chunk_count_past_u32_saturates_instead_of_wrapping() {
+        let plan = minimal_plan(ExtractionStrategy::Snapshot);
+        let mut computed = empty_computed();
+        computed.chunk_count = (1usize << 32) + 5;
+        let inputs = build_prioritization_inputs(
+            &export_cfg("orders"),
+            &plan,
+            &computed,
+            &empty_diagnostics(),
+            PrioritizationHints::default(),
+            None,
+        );
+        assert_eq!(inputs.chunk_count, Some(u32::MAX));
     }
 
     #[test]

@@ -783,7 +783,9 @@ pub(super) fn destination_error_hint(
             DestinationType::Azure => {
                 "Container must already exist; rivet does NOT auto-create. `az storage container create --account-name <acct> --name <container>` before running."
             }
-            _ => "Path / bucket / container must already exist.",
+            DestinationType::Local | DestinationType::Stdout => {
+                "Path / bucket / container must already exist."
+            }
         }),
         "connectivity error" => Some(match dest.destination_type {
             DestinationType::S3 => {
@@ -795,7 +797,9 @@ pub(super) fn destination_error_hint(
             DestinationType::Azure => {
                 "Verify network reachability to <account>.blob.core.windows.net. For Azurite or sovereign clouds, set `endpoint:` explicitly."
             }
-            _ => "Verify network reachability to the destination.",
+            DestinationType::Local | DestinationType::Stdout => {
+                "Verify network reachability to the destination."
+            }
         }),
         "path not found" => Some(
             "Parent directory must exist. Create it with `mkdir -p` before running, or use a different `path:` in your config.",

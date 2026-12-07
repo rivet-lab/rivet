@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use arrow::array::Array;
 use arrow::datatypes::Schema;
 use arrow::record_batch::RecordBatch;
+use bigdecimal::num_traits::ToPrimitive;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::QualityConfig;
@@ -270,7 +271,10 @@ impl QualityTracker {
         }
         for (col, max_ratio) in &qc.null_ratio_max {
             let nulls = self.null_counts.get(col).copied().unwrap_or(0);
-            let ratio = nulls as f64 / total_rows as f64;
+            let (Some(nulls), Some(total)) = (nulls.to_f64(), total_rows.to_f64()) else {
+                continue;
+            };
+            let ratio = nulls / total;
             if ratio > *max_ratio {
                 issues.push(QualityIssue {
                     severity: Severity::Fail,

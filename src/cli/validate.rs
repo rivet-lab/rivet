@@ -47,7 +47,22 @@ pub(super) fn validate_cli(cmd: &Commands) -> Result<()> {
                 "--output requires --format json (output is ignored in pretty mode)"
             );
         }
-        _ => {}
+        Commands::Plan(_)
+        | Commands::Reconcile { .. }
+        | Commands::Validate(_)
+        | Commands::Repair(_)
+        | Commands::Check { .. }
+        | Commands::Doctor { .. }
+        | Commands::Cdc { .. }
+        | Commands::Load { .. }
+        | Commands::Compact { .. }
+        | Commands::State { .. }
+        | Commands::Completions { .. }
+        | Commands::Init { .. }
+        | Commands::Apply { .. }
+        | Commands::Metrics { .. }
+        | Commands::Schema { .. }
+        | Commands::Journal { .. } => {}
     }
     Ok(())
 }

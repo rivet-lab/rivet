@@ -35,7 +35,26 @@ impl KeyLanding {
             {
                 Self::FinerThanMicrosecond
             }
-            _ => Self::Exact,
+            RivetType::Bool
+            | RivetType::Int16
+            | RivetType::Int32
+            | RivetType::Int64
+            | RivetType::UInt64
+            | RivetType::Float32
+            | RivetType::Float64
+            | RivetType::Decimal { .. }
+            | RivetType::Date
+            | RivetType::Time { .. }
+            | RivetType::Timestamp { .. }
+            | RivetType::String
+            | RivetType::Text
+            | RivetType::Binary
+            | RivetType::Json
+            | RivetType::Uuid
+            | RivetType::Enum
+            | RivetType::Interval
+            | RivetType::List { .. }
+            | RivetType::Unsupported { .. } => Self::Exact,
         }
     }
 }

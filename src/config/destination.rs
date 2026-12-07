@@ -170,7 +170,10 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
             {
                 out.pop();
             }
-            c => out.push(c),
+            c @ (Component::Prefix(_)
+            | Component::RootDir
+            | Component::ParentDir
+            | Component::Normal(_)) => out.push(c),
         }
     }
     out

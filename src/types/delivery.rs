@@ -82,10 +82,14 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
     let sign = if unscaled < 0 { "-" } else { "" };
     let digits = unscaled.unsigned_abs().to_string();
     if scale <= 0 {
-        let zeros = if unscaled == 0 { 0 } else { -scale as usize };
+        let zeros = if unscaled == 0 {
+            0
+        } else {
+            usize::from(scale.unsigned_abs())
+        };
         return format!("{sign}{digits}{}", "0".repeat(zeros));
     }
-    let scale = scale as usize;
+    let scale = usize::from(scale.unsigned_abs());
     let padded = format!("{digits:0>width$}", width = scale + 1);
     let (int, frac) = padded.split_at(padded.len() - scale);
     format!("{sign}{int}.{frac}")
@@ -96,9 +100,9 @@ pub fn iso8601_duration(months: i32, days: i32, micros: i64) -> String {
     let mut out = String::from("P");
     let (years, months) = (months / 12, months % 12);
     for (v, unit) in [
-        (years as i64, 'Y'),
-        (months as i64, 'M'),
-        (days as i64, 'D'),
+        (i64::from(years), 'Y'),
+        (i64::from(months), 'M'),
+        (i64::from(days), 'D'),
     ] {
         if v != 0 {
             out.push_str(&format!("{v}{unit}"));

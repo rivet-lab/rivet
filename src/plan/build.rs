@@ -34,7 +34,9 @@ fn keyset_key_remedy(source: crate::config::SourceType) -> &'static str {
     match source {
         crate::config::SourceType::Mssql => MSSQL_KEYSET_KEY_REMEDY,
         crate::config::SourceType::Oracle => ORACLE_KEYSET_KEY_REMEDY,
-        _ => KEYSET_KEY_REMEDY,
+        crate::config::SourceType::Postgres
+        | crate::config::SourceType::Mysql
+        | crate::config::SourceType::Mongo => KEYSET_KEY_REMEDY,
     }
 }
 
@@ -71,9 +73,10 @@ fn rollover_of(
         } => Some(crate::plan::rollover::PartitionRollover {
             column,
             granularity,
-            cap: crate::plan::rollover::MAX_PARTITIONS_PER_JOB as usize,
+            cap: usize::try_from(crate::plan::rollover::MAX_PARTITIONS_PER_JOB).ok()?,
         }),
-        _ => None,
+        crate::config::load::PartitionForm::Range { .. }
+        | crate::config::load::PartitionForm::Ingestion(_) => None,
     }
 }
 
@@ -538,7 +541,7 @@ fn confirm_one_chunk_estimate(
     if export.chunk_by_key.is_some()
         || explicit_chunk_shape(export)
         || estimate <= 0
-        || estimate as usize > ceiling
+        || usize::try_from(estimate).map_or(true, |rows| rows > ceiling)
         || seeded!("chunked-stale-estimate-trusted", true, false)
     {
         return Ok(());
@@ -605,7 +608,11 @@ fn resolve_chunked_strategy(
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
-    if export.chunk_column.is_some() && export.chunk_size_memory_mb.is_none() && !can_probe_type {
+    if let Some(column) = export
+        .chunk_column
+        .as_ref()
+        .filter(|_| export.chunk_size_memory_mb.is_none() && !can_probe_type)
+    {
         if range_sliced && export.table.is_none() {
             log::warn!(
                 "export '{}': chunk_column '{}' is range-sliced by integer BETWEEN, but with \
@@ -614,26 +621,27 @@ fn resolve_chunked_strategy(
                  the type is checked), `chunk_by_key:` (keyset — any orderable indexed key), or \
                  ensure the column is integer.",
                 export.name,
-                export.chunk_column.as_deref().unwrap_or("")
+                column
             );
         }
         return Ok((
-            chunked_plan(
-                export,
-                export.chunk_column.clone().unwrap(),
-                export.chunk_size,
-                max_attempts,
-            ),
+            chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
             None,
         ));
     }
 
     let Some(tbl) = export.table.as_ref() else {
+        let Some(refusal) = chunked_without_table_error(export) else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                "export '{}': chunked mode without `table:` passed the fast path with no refusal",
+                export.name
+            );
+        };
         crate::rivet_bail!(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             "{}",
-            chunked_without_table_error(export)
-                .expect("no `table:` in chunked mode past the fast path is always an error")
+            refusal
         );
     };
 
@@ -664,12 +672,10 @@ fn resolve_chunked_strategy(
         )
         .and_then(|mut src| introspect_table(src.as_mut(), config.source.source_type, tbl, export)),
     };
-    let introspection = match introspection_result {
-        Ok(i) => i,
-        Err(e)
-            if export.chunk_column.is_some()
-                && export.chunk_size_memory_mb.is_none()
-                && export.chunk_by_key.is_none() =>
+    let introspection = match (introspection_result, export.chunk_column.as_ref()) {
+        (Ok(i), _) => i,
+        (Err(e), Some(column))
+            if export.chunk_size_memory_mb.is_none() && export.chunk_by_key.is_none() =>
         {
             log::warn!(
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
@@ -677,19 +683,14 @@ fn resolve_chunked_strategy(
                  numeric/decimal/float, range chunking silently drops rows between integer windows. \
                  Qualify the table as `schema.table` so the probe can reach it, or use `chunk_by_key:`.",
                 export.name,
-                export.chunk_column.as_deref().unwrap_or("")
+                column
             );
             return Ok((
-                chunked_plan(
-                    export,
-                    export.chunk_column.clone().unwrap(),
-                    export.chunk_size,
-                    max_attempts,
-                ),
+                chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
                 None,
             ));
         }
-        Err(e) => {
+        (Err(e), _) => {
             let code =
                 crate::error::code_of(&e).unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE);
             return Err(e.context(crate::error::CodedError::new(
@@ -778,7 +779,10 @@ fn keyset_key_types(source_type: crate::config::SourceType) -> &'static str {
             "on Oracle: integer NUMBER / VARCHAR2 / NVARCHAR2 / CHAR / NCHAR / DATE / TIMESTAMP(0..6) \
              without time zone — not BINARY_FLOAT/BINARY_DOUBLE, a zoned TIMESTAMP or TIMESTAMP(7..9)"
         }
-        _ => "integer / float / string / timestamp / date / uuid",
+        crate::config::SourceType::Postgres
+        | crate::config::SourceType::Mysql
+        | crate::config::SourceType::Mssql
+        | crate::config::SourceType::Mongo => "integer / float / string / timestamp / date / uuid",
     }
 }
 
@@ -886,6 +890,26 @@ const MEMORY_CHUNK_MIN_ROWS: usize = 10_000;
 /// The rows per chunk `chunk_size_memory_mb` is clamped to, at the most.
 const MEMORY_CHUNK_MAX_ROWS: usize = 5_000_000;
 
+/// Rows a `chunk_size_memory_mb` budget holds at `row_bytes`, then clamped; a budget past `i64` bytes is refused, never wrapped.
+fn memory_budget_rows(export_name: &str, mb: u64, row_bytes: i64) -> Result<(i64, usize)> {
+    let budget = i64::try_from(mb)
+        .ok()
+        .and_then(|m| m.checked_mul(1024 * 1024))
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!(
+                    "export '{export_name}': chunk_size_memory_mb={mb} MB is more bytes than a chunk can be sized from"
+                ),
+            )
+        })?;
+    let computed = (budget / row_bytes).max(1);
+    let clamped = usize::try_from(computed).map_or(MEMORY_CHUNK_MAX_ROWS, |rows| {
+        rows.clamp(MEMORY_CHUNK_MIN_ROWS, MEMORY_CHUNK_MAX_ROWS)
+    });
+    Ok((computed, clamped))
+}
+
 fn chunked_strategy_from_introspection(
     source_type: crate::config::SourceType,
     export: &ExportConfig,
@@ -903,9 +927,7 @@ fn chunked_strategy_from_introspection(
             );
             512
         });
-        let computed = (mb as i64 * 1024 * 1024 / row_bytes).max(1);
-        let clamped =
-            computed.clamp(MEMORY_CHUNK_MIN_ROWS as i64, MEMORY_CHUNK_MAX_ROWS as i64) as usize;
+        let (computed, clamped) = memory_budget_rows(&export.name, mb, row_bytes)?;
         log::info!(
             "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
             export.name,
@@ -989,7 +1011,7 @@ fn chunked_strategy_from_introspection(
 
     let fits_one_chunk = !explicit_chunk_shape(export)
         && introspection.row_estimate > 0
-        && (introspection.row_estimate as usize) <= chunk_size;
+        && usize::try_from(introspection.row_estimate).is_ok_and(|rows| rows <= chunk_size);
     if seeded!("chunked-shape-validated-only-past-one-chunk", true, false) && fits_one_chunk {
         let stands_for = implicit_key(source_type, export, introspection).map(|k| k.mode());
         return Ok((ExtractionStrategy::Snapshot, stands_for));
@@ -2509,6 +2531,23 @@ mod tests {
             expanded.prefix.as_deref(),
             Some(format!("exports/{today}/orders/").as_str())
         );
+    }
+
+    #[test]
+    fn a_memory_budget_beyond_i64_bytes_is_refused_not_wrapped() {
+        let mut e = chunked_export();
+        e.chunk_column = None;
+        e.chunk_size_memory_mb = Some(u64::MAX);
+        let i = intro(Some("id"), &["id"], 10_000_000, Some(1024), &["id"]);
+        let err = chunked_strategy_from_introspection(
+            crate::config::SourceType::Postgres,
+            &e,
+            "public.t",
+            3,
+            &i,
+        )
+        .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
     }
 
     fn chunked_export() -> ExportConfig {

@@ -196,13 +196,12 @@ pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
 
         // One-dimensional array: recursively resolve the inner element type.
         // Returns None if the inner type itself is Unsupported.
-        RivetType::List { inner } => rivet_type_to_arrow(inner).map(|inner_dt| {
+        RivetType::List { inner } => rivet_type_to_arrow(inner).and_then(|inner_dt| {
             let mut item = Field::new("item", inner_dt, true);
             if matches!(**inner, RivetType::Uuid) {
-                item.try_with_extension_type(ArrowUuid)
-                    .expect("Uuid extension is valid on FixedSizeBinary(16)");
+                item.try_with_extension_type(ArrowUuid).ok()?;
             }
-            DataType::List(Arc::new(item))
+            Some(DataType::List(Arc::new(item)))
         }),
 
         RivetType::Unsupported { .. } => None,
@@ -287,7 +286,9 @@ pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
         // the list to Lossy likewise.
         RivetType::List { inner } => match derive_fidelity(inner) {
             f @ (TypeFidelity::Unsupported | TypeFidelity::Lossy) => f,
-            _ => TypeFidelity::Compatible,
+            TypeFidelity::Exact | TypeFidelity::Compatible | TypeFidelity::LogicalString => {
+                TypeFidelity::Compatible
+            }
         },
 
         RivetType::Unsupported { .. } => TypeFidelity::Unsupported,
@@ -327,16 +328,30 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     // metadata object today).
     match mapping.rivet_type {
         RivetType::Json => {
-            field
-                .try_with_extension_type(ArrowJson::default())
-                .expect("Json extension only valid on Utf8/LargeUtf8 — invariant in mapping");
+            field.try_with_extension_type(ArrowJson::default()).ok()?;
         }
         RivetType::Uuid if mapping.delivery == Delivery::Native => {
-            field
-                .try_with_extension_type(ArrowUuid)
-                .expect("Uuid extension only valid on FixedSizeBinary(16) — invariant in mapping");
+            field.try_with_extension_type(ArrowUuid).ok()?;
         }
-        _ => {}
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => {}
     }
     Some(field)
 }
@@ -352,7 +367,22 @@ fn logical_type_label(t: &RivetType) -> Option<&'static str> {
         RivetType::Uuid => Some("uuid"),
         RivetType::Enum => Some("enum"),
         RivetType::Interval => Some("interval"),
-        _ => None,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => None,
     }
 }
 

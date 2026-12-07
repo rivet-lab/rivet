@@ -1,3 +1,5 @@
+use bigdecimal::num_traits::ToPrimitive;
+
 /// Replaces `${VAR}` patterns with values from `params` (if provided) or environment variables.
 pub fn resolve_vars(
     input: &str,
@@ -128,15 +130,15 @@ pub fn warn_unused_params(
 pub fn parse_file_size(s: &str) -> crate::error::Result<u64> {
     let s = s.trim().to_uppercase();
     let (num, multiplier) = if let Some(n) = s.strip_suffix("GB") {
-        (n.trim(), 1024u64 * 1024 * 1024)
+        (n.trim(), 1024u32 * 1024 * 1024)
     } else if let Some(n) = s.strip_suffix("MB") {
-        (n.trim(), 1024u64 * 1024)
+        (n.trim(), 1024u32 * 1024)
     } else if let Some(n) = s.strip_suffix("KB") {
-        (n.trim(), 1024u64)
+        (n.trim(), 1024u32)
     } else if let Some(n) = s.strip_suffix('B') {
-        (n.trim(), 1u64)
+        (n.trim(), 1u32)
     } else {
-        (s.as_str(), 1u64)
+        (s.as_str(), 1u32)
     };
     let value: f64 = num.parse().map_err(|_| {
         crate::error::coded(
@@ -149,7 +151,20 @@ pub fn parse_file_size(s: &str) -> crate::error::Result<u64> {
             ),
         )
     })?;
-    let bytes = (value * multiplier as f64) as u64;
+    let scaled = value * f64::from(multiplier);
+    let bytes = if scaled.is_nan() || scaled < 1.0 {
+        0
+    } else {
+        scaled.to_u64().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                format!(
+                    "invalid file size: '{s}' — past {} bytes, the largest size rivet counts",
+                    u64::MAX
+                ),
+            )
+        })?
+    };
     if bytes == 0 {
         crate::config_bail!(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
@@ -163,11 +178,11 @@ pub fn parse_file_size(s: &str) -> crate::error::Result<u64> {
 
 pub(crate) fn format_bytes(b: u64) -> String {
     if b >= 1_073_741_824 {
-        format!("{:.1} GB", b as f64 / 1_073_741_824.0)
+        format!("{:.1} GB", b.to_f64().unwrap_or(0.0) / 1_073_741_824.0)
     } else if b >= 1_048_576 {
-        format!("{:.1} MB", b as f64 / 1_048_576.0)
+        format!("{:.1} MB", b.to_f64().unwrap_or(0.0) / 1_048_576.0)
     } else if b >= 1024 {
-        format!("{:.1} KB", b as f64 / 1024.0)
+        format!("{:.1} KB", b.to_f64().unwrap_or(0.0) / 1024.0)
     } else {
         format!("{} B", b)
     }
@@ -414,6 +429,21 @@ mod tests {
             );
         }
         assert_eq!(parse_file_size("1B").unwrap(), 1);
+    }
+
+    #[test]
+    fn parse_size_past_u64_is_refused_not_saturated() {
+        for bad in ["1e20GB", "inf", "18446744073709551616"] {
+            let err = parse_file_size(bad).unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some("RIVET_CONFIG_VALUE_OUT_OF_RANGE"),
+                "'{bad}' must be refused, got: {err}"
+            );
+            assert!(err.to_string().contains("past"), "'{bad}': {err}");
+        }
+        assert_eq!(parse_file_size("1.5GB").unwrap(), 1_610_612_736);
+        assert_eq!(parse_file_size("16777216GB").unwrap(), 1 << 54);
     }
 
     #[test]

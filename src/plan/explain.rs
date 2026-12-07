@@ -4,6 +4,7 @@ use crate::config::{ExportConfig, ExportMode};
 use crate::plan::ExtractionStrategy;
 use crate::preflight::ExportDiagnostic;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb};
+use bigdecimal::num_traits::ToPrimitive;
 
 /// Tables at or below this row count are a one-shot full copy, not a workload worth a "DEGRADED" warning.
 pub(crate) const SMALL_TABLE_ROW_THRESHOLD: i64 = 100_000;
@@ -97,18 +98,20 @@ fn explain_geometry(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> O
     }
 
     let size = cp.chunk_size;
-    match diag.row_estimate {
-        Some(r) if size > 0 => {
-            let parts = (r as usize).div_ceil(size).max(1);
+    let chunk = fmt_rows(i64::try_from(size).ok());
+    match diag
+        .row_estimate
+        .and_then(|r| usize::try_from(r).ok().map(|n| (r, n)))
+    {
+        Some((r, n)) if size > 0 => {
+            let parts = n.div_ceil(size).max(1);
             Some(format!(
                 "Geometry: chunk_size {chunk} over {rows} rows yields ~{parts} part file(s).",
-                chunk = fmt_rows(Some(size as i64)),
                 rows = fmt_rows(Some(r)),
             ))
         }
-        _ => Some(format!(
+        Some(_) | None => Some(format!(
             "Geometry: chunk_size {chunk}; part count unknown (row estimate unavailable).",
-            chunk = fmt_rows(Some(size as i64)),
         )),
     }
 }
@@ -135,7 +138,7 @@ fn explain_parallelism(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -
 
     if parallel == 1 {
         format!("Parallelism: single worker — {rec_reason}; {mem_note}.")
-    } else if rec_level as usize == parallel {
+    } else if usize::try_from(rec_level).is_ok_and(|level| level == parallel) {
         format!("Parallelism: {mem_note}; this matches the recommendation ({rec_reason}).")
     } else {
         format!("Parallelism: {mem_note}; preflight recommends {rec_level} ({rec_reason}).")
@@ -182,7 +185,9 @@ fn parallel_workers(strategy: &ExtractionStrategy) -> usize {
     match strategy {
         ExtractionStrategy::Chunked(cp) => cp.parallel.max(1),
         ExtractionStrategy::Keyset(kp) => kp.parallel.max(1),
-        _ => 1,
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => 1,
     }
 }
 
@@ -192,14 +197,34 @@ fn fmt_rows(rows: Option<i64>) -> String {
         None => "row estimate unavailable".to_string(),
         Some(r) if r < 0 => "row estimate unavailable".to_string(),
         Some(r) if r >= 1_000_000 => {
-            let m = r as f64 / 1_000_000.0;
+            let m = nearest_f64(r) / 1_000_000.0;
             format!("~{m:.1}M")
         }
         Some(r) if r >= 10_000 => {
-            let k = r as f64 / 1_000.0;
+            let k = nearest_f64(r) / 1_000.0;
             format!("~{k:.0}K")
         }
         Some(r) => format!("~{r}"),
+    }
+}
+
+/// The f64 nearest `n` (ties to even): the value `n as f64` gives.
+pub(crate) fn nearest_f64(n: i64) -> f64 {
+    n.to_f64().unwrap_or(0.0)
+}
+
+/// The f64 nearest the count `n` (ties to even): the value `n as f64` gives.
+pub(crate) fn nearest_f64_usize(n: usize) -> f64 {
+    n.to_f64().unwrap_or(0.0)
+}
+
+/// `x` truncated toward zero and saturated to `i64`, NaN as 0: the value `x as i64` gives.
+pub(crate) fn saturating_trunc_i64(x: f64) -> i64 {
+    match x.to_i64() {
+        Some(v) => v,
+        None if x.is_nan() => 0,
+        None if x > 0.0 => i64::MAX,
+        None => i64::MIN,
     }
 }
 
@@ -255,6 +280,55 @@ mod tests {
         assert!(s.contains("~10 part"), "370K / 37K = 10 parts: {s}");
         assert!(!s.contains("`?`") && !s.contains("`key`"), "{s}");
         assert!(!s.contains("~250K"), "never the YAML chunk_size: {s}");
+    }
+
+    #[test]
+    fn a_negative_row_estimate_counts_no_parts_instead_of_wrapping() {
+        let export = chunked_config_without_column();
+        let mut diag = base_diag("chunked (column: ?, size: 250000)");
+        diag.row_estimate = Some(-1);
+        let s = explain_strategy(&diag, &chunked("id", 37_000, 1), &export);
+        assert!(s.contains("part count unknown"), "{s}");
+        assert!(!s.contains("part file(s)"), "{s}");
+    }
+
+    #[test]
+    fn the_f64_helpers_give_what_as_gives() {
+        for n in [
+            0,
+            1,
+            -1,
+            1 << 53,
+            (1 << 53) + 1,
+            (1 << 53) + 3,
+            i64::MAX,
+            i64::MIN,
+            -(1 << 60) - 7,
+        ] {
+            assert_eq!(nearest_f64(n).to_bits(), (n as f64).to_bits(), "{n}");
+        }
+        for n in [0usize, 1, usize::MAX, (1 << 53) + 1, (1 << 63) + 1025] {
+            assert_eq!(nearest_f64_usize(n).to_bits(), (n as f64).to_bits(), "{n}");
+        }
+        for x in [
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.9,
+            2.5e18,
+            -2.5e18,
+            9.3e18,
+            -9.3e18,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            123_456.789,
+            4_503_599_627_370_497.0,
+        ] {
+            assert_eq!(saturating_trunc_i64(x), x as i64, "{x}");
+        }
     }
 
     #[test]

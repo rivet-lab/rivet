@@ -79,7 +79,9 @@ fn check_stdout_chunked(diags: &mut Vec<Diagnostic>, plan: &ResolvedRunPlan) {
                 plan.export_name
             ),
         }),
-        _ => {}
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => {}
     }
 }
 

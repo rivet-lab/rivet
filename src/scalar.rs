@@ -52,8 +52,13 @@ pub(crate) fn parse_date_flexible(s: &str) -> Option<chrono::NaiveDate> {
 pub(crate) fn parse_scalar_i64(raw: &str) -> crate::error::Result<i64> {
     let t = raw.trim();
     t.parse::<i64>()
-        .or_else(|_| t.parse::<f64>().map(|x| x as i64))
-        .map_err(|_| {
+        .ok()
+        .or_else(|| {
+            t.parse::<f64>()
+                .ok()
+                .and_then(|x| bigdecimal::num_traits::ToPrimitive::to_i64(&x))
+        })
+        .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_RUN_INVARIANT,
                 format!("invalid numeric scalar: {:?}", t),
@@ -105,6 +110,15 @@ mod tests {
         // Some drivers stringify an integer min/max as a float.
         assert_eq!(parse_scalar_i64("42.0").unwrap(), 42);
         assert_eq!(parse_scalar_i64("42.9").unwrap(), 42); // truncates toward zero
+    }
+
+    /// A float form beyond i64 is refused, not saturated to i64::MAX (main returned 9223372036854775807).
+    #[test]
+    fn parse_scalar_i64_refuses_a_float_beyond_i64() {
+        assert!(parse_scalar_i64("1e30").is_err());
+        assert!(parse_scalar_i64("-1e30").is_err());
+        assert!(parse_scalar_i64("NaN").is_err());
+        assert!(parse_scalar_i64("inf").is_err());
     }
 
     #[test]

@@ -108,7 +108,9 @@ pub(crate) fn date_literal(source_type: SourceType, date: NaiveDate) -> String {
     let text = date.format(date_literal_format(source_type));
     match source_type {
         SourceType::Oracle => format!("DATE '{text}'"),
-        _ => format!("'{text}'"),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+            format!("'{text}'")
+        }
     }
 }
 
@@ -116,7 +118,9 @@ pub(crate) fn date_literal(source_type: SourceType, date: NaiveDate) -> String {
 pub(crate) fn date_literal_format(source_type: SourceType) -> &'static str {
     match source_type {
         SourceType::Mssql => "%Y%m%d",
-        _ => "%Y-%m-%d",
+        SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+            "%Y-%m-%d"
+        }
     }
 }
 
@@ -157,7 +161,7 @@ fn day_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 }
 
 fn month_start(d: NaiveDate) -> NaiveDate {
-    NaiveDate::from_ymd_opt(d.year(), d.month(), 1).expect("month-start is always valid")
+    d.with_day(1).unwrap_or(d)
 }
 
 fn month_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
@@ -180,7 +184,7 @@ fn month_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 }
 
 fn year_start(d: NaiveDate) -> NaiveDate {
-    NaiveDate::from_ymd_opt(d.year(), 1, 1).expect("year-start is always valid")
+    d.with_ordinal(1).unwrap_or(d)
 }
 
 fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {

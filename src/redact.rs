@@ -197,7 +197,9 @@ fn merged(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 
 /// The ordered spans of `text` that hold a registered value, overlapping occurrences as one, in one pass over `text`.
 fn known_spans(text: &str, nfa: &NFA) -> Vec<(usize, usize)> {
-    let mut state = nfa.start_state(Anchored::No).expect("an unanchored start");
+    let Ok(mut state) = nfa.start_state(Anchored::No) else {
+        return vec![(0, text.len())];
+    };
     let mut spans = Vec::new();
     for (end, byte) in (1..).zip(text.bytes()) {
         state = nfa.next_state(Anchored::No, state, byte);
@@ -218,7 +220,7 @@ type Edit = (usize, usize, &'static str);
 
 /// The edit replacing `part`, a slice of `whole`, by `token`.
 fn edit_of(whole: &str, part: &str, token: &'static str) -> Edit {
-    let start = part.as_ptr() as usize - whole.as_ptr() as usize;
+    let start = part.as_ptr().addr() - whole.as_ptr().addr();
     (start, start + part.len(), token)
 }
 
@@ -287,7 +289,10 @@ fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
 fn mask_formed(text: &str, nfa: &NFA) -> String {
     let mut pending: Vec<u8> = text.bytes().rev().collect();
     let mut out = Vec::with_capacity(text.len());
-    let mut states = vec![nfa.start_state(Anchored::No).expect("an unanchored start")];
+    let Ok(start) = nfa.start_state(Anchored::No) else {
+        return MASK.to_string();
+    };
+    let mut states = vec![start];
     while let Some(byte) = pending.pop() {
         let state = nfa.next_state(Anchored::No, states[states.len() - 1], byte);
         out.push(byte);
@@ -552,7 +557,7 @@ fn query_edits(s: &str) -> Vec<Edit> {
                 seeded!(
                     "query-password-key-by-suffix-family",
                     !(c.is_ascii_alphanumeric() || c == '_' || c == '-'),
-                    !c.is_ascii() || !(is_keyword_byte(c as u8) || c == '%')
+                    !c.is_ascii() || !(u8::try_from(c).is_ok_and(is_keyword_byte) || c == '%')
                 )
             })
             .unwrap_or(rest.len());
@@ -597,7 +602,7 @@ pub(crate) fn redact_query_secrets(s: &str) -> String {
 /// never examined in isolation.
 pub(crate) fn sanitize_terminal(text: &str) -> String {
     let needs_escape = |c: char| {
-        let cp = c as u32;
+        let cp = u32::from(c);
         (cp <= 0x1f && c != '\t' && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
     };
     if !text.chars().any(needs_escape) {
@@ -606,7 +611,7 @@ pub(crate) fn sanitize_terminal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if needs_escape(c) {
-            out.push_str(&format!("\\u{{{:02x}}}", c as u32));
+            out.push_str(&format!("\\u{{{:02x}}}", u32::from(c)));
         } else {
             out.push(c);
         }

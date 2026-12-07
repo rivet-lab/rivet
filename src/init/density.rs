@@ -1,5 +1,7 @@
 //! First-run density probe (#148): sample the chunk key instead of believing the catalog's row estimate.
 
+use bigdecimal::num_traits::ToPrimitive;
+
 /// How a snapshot's row figure was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EstimateMethod {
@@ -63,17 +65,19 @@ pub(crate) fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i6
     if span <= 0 || k == 0 || w <= 0 {
         return Vec::new();
     }
-    if span <= w.saturating_mul(k as i64) {
+    let k_i = i64::try_from(k).unwrap_or(i64::MAX);
+    if span <= w.saturating_mul(k_i) {
         let n = ((span + w - 1) / w).max(1);
         return (0..n).map(|i| min + i * w).collect();
     }
-    let k_i = k as i64;
     (0..k_i)
         .map(|i| {
             if k_i == 1 {
                 min
             } else {
-                min + ((span - w) as f64 * i as f64 / (k_i - 1) as f64).round() as i64
+                let step = (span - w).to_f64().unwrap_or(0.0) * i.to_f64().unwrap_or(0.0)
+                    / (k_i - 1).to_f64().unwrap_or(1.0);
+                min + step.round().to_i64().unwrap_or(i64::MAX)
             }
         })
         .collect()
@@ -81,7 +85,7 @@ pub(crate) fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i6
 
 /// #148 sparse-key guard (roast 2026-08-09): the stratified grid can only estimate a key it actually SAMPLES.
 pub(crate) fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
-    k > 0 && sampled_rows >= k as i64
+    k > 0 && i64::try_from(k).is_ok_and(|k| sampled_rows >= k)
 }
 
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.
@@ -90,10 +94,18 @@ pub(crate) fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) 
     if counts.is_empty() || w <= 0 || span <= 0 {
         return (0, 0.0);
     }
-    let sampled_units = (counts.len() as i64).saturating_mul(w).min(span);
+    let sampled_units = i64::try_from(counts.len())
+        .unwrap_or(i64::MAX)
+        .saturating_mul(w)
+        .min(span);
     let total: i64 = counts.iter().sum();
-    let density = total as f64 / sampled_units as f64;
-    ((span as f64 * density).round() as i64, density)
+    let density = total.to_f64().unwrap_or(0.0) / sampled_units.to_f64().unwrap_or(1.0);
+    let rows = (span.to_f64().unwrap_or(0.0) * density).round();
+    (
+        rows.to_i64()
+            .unwrap_or(if rows.is_nan() { 0 } else { i64::MAX }),
+        density,
+    )
 }
 
 #[cfg(test)]

@@ -117,8 +117,8 @@ pub(super) fn introspect(
                 data_type,
                 is_primary_key,
                 is_nullable: is_nullable_str.eq_ignore_ascii_case("YES"),
-                numeric_precision: numeric_precision.map(|v| v as u32),
-                numeric_scale: numeric_scale.map(|v| v as u32),
+                numeric_precision: numeric_precision.and_then(|v| u32::try_from(v).ok()),
+                numeric_scale: numeric_scale.and_then(|v| u32::try_from(v).ok()),
                 ..Default::default()
             }
         })

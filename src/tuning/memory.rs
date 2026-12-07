@@ -29,7 +29,25 @@ pub fn estimate_row_bytes(schema: &SchemaRef) -> usize {
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary => {
                 STRING_ESTIMATE
             }
-            _ => 64,
+            DataType::Null
+            | DataType::Float16
+            | DataType::Time32(_)
+            | DataType::Interval(_)
+            | DataType::FixedSizeBinary(_)
+            | DataType::BinaryView
+            | DataType::Utf8View
+            | DataType::List(_)
+            | DataType::ListView(_)
+            | DataType::FixedSizeList(_, _)
+            | DataType::LargeList(_)
+            | DataType::LargeListView(_)
+            | DataType::Struct(_)
+            | DataType::Union(_, _)
+            | DataType::Dictionary(_, _)
+            | DataType::Decimal32(_, _)
+            | DataType::Decimal64(_, _)
+            | DataType::Map(_, _)
+            | DataType::RunEndEncoded(_, _) => 64,
         };
         total += 1; // validity bitmap overhead (rounded up)
     }
@@ -77,12 +95,9 @@ pub(crate) const DEFAULT_BATCH_TARGET_MB: usize = 64;
 /// bench sweep, not derivable from the schema-bytes model).
 pub(crate) fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
     const FLOOR_MB: u64 = 18;
-    // ~2× the adaptive batch target (Arrow builders + parquet row-group + zstd
-    // hold roughly twice the raw in-flight batch). Linked to the source of truth
-    // so it tracks the batch target instead of drifting.
-    const CEIL_MB: u64 = 2 * DEFAULT_BATCH_TARGET_MB as u64;
-    let b = avg_row_bytes.max(0) as u64;
-    (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, CEIL_MB)
+    let ceil_mb = 2 * u64::try_from(DEFAULT_BATCH_TARGET_MB).unwrap_or(u64::MAX / 2);
+    let b = avg_row_bytes.max(0).unsigned_abs();
+    (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, ceil_mb)
 }
 
 /// Predicted peak process RSS (MB) for a chunked export with `parallel` workers.
@@ -92,7 +107,7 @@ pub(crate) fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
 /// vs measured 444 MB; par 8 narrow: est 166 vs 169 MB).
 pub(crate) fn estimate_peak_rss_mb(parallel: usize, avg_row_bytes: i64) -> u64 {
     const PROCESS_BASE_MB: u64 = 16;
-    PROCESS_BASE_MB + parallel as u64 * per_worker_rss_mb(avg_row_bytes)
+    PROCESS_BASE_MB + u64::try_from(parallel).unwrap_or(u64::MAX) * per_worker_rss_mb(avg_row_bytes)
 }
 
 #[cfg(test)]

@@ -58,7 +58,7 @@ const LONG_FUNCTION_LINES: usize = 150;
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/cli/dispatch.rs::dispatch#1", 195),
     ("src/error/retry.rs::classify_error#1", 206),
-    ("src/init/yaml_scaffold.rs::export_block_lines#1", 243),
+    ("src/init/yaml_scaffold.rs::export_block_lines#1", 240),
     ("src/load/orchestrate.rs::load_incremental_job#1", 163),
     ("src/load/orchestrate.rs::load_one_cdc_base#1", 155),
     ("src/load/orchestrate.rs::run_loads#1", 159),
@@ -102,7 +102,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/plan/build.rs::build_plan_on#1", 185),
     (
         "src/plan/build.rs::chunked_strategy_from_introspection#1",
-        154,
+        152,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 238),

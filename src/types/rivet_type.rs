@@ -202,10 +202,25 @@ impl RivetType {
     pub fn is_unsupported(&self) -> bool {
         match self {
             RivetType::Unsupported { .. } => true,
-            // A list of an unsupported element is itself unsupported — the run
-            // can't build the field. Keep consistent with `derive_fidelity`.
             RivetType::List { inner } => inner.is_unsupported(),
-            _ => false,
+            RivetType::Bool
+            | RivetType::Int16
+            | RivetType::Int32
+            | RivetType::Int64
+            | RivetType::UInt64
+            | RivetType::Float32
+            | RivetType::Float64
+            | RivetType::Decimal { .. }
+            | RivetType::Date
+            | RivetType::Time { .. }
+            | RivetType::Timestamp { .. }
+            | RivetType::String
+            | RivetType::Text
+            | RivetType::Binary
+            | RivetType::Json
+            | RivetType::Uuid
+            | RivetType::Enum
+            | RivetType::Interval => false,
         }
     }
 }

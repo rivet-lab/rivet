@@ -293,7 +293,10 @@ fn threshold_phrase(rows: i64) -> &'static str {
 /// Render a row estimate as a short human-readable string for inline YAML comments (`"1.0M"`, `"10K"`, `"950"`).
 fn fmt_row_estimate(rows: i64) -> String {
     if rows >= 1_000_000 {
-        format!("{:.1}M", rows as f64 / 1_000_000.0)
+        format!(
+            "{:.1}M",
+            bigdecimal::num_traits::ToPrimitive::to_f64(&rows).unwrap_or(0.0) / 1_000_000.0
+        )
     } else if rows >= 1_000 {
         format!("{}K", rows / 1_000)
     } else {
@@ -1339,7 +1342,7 @@ fn snapshot_of(
             .density
             .as_ref()
             .filter(|p| p.k > 0)
-            .map(|p| p.k as i64),
+            .and_then(|p| i64::try_from(p.k).ok()),
         probe_w: info.density.as_ref().filter(|p| p.w > 0).map(|p| p.w),
     }
 }
@@ -1807,7 +1810,9 @@ fn relation_for_key(
     let quote = |part: &str| match source_type {
         crate::config::SourceType::Mysql => format!("`{}`", part.replace('`', "``")),
         crate::config::SourceType::Mssql => format!("[{}]", part.replace(']', "]]")),
-        _ => format!("\"{}\"", part.replace('"', "\"\"")),
+        crate::config::SourceType::Postgres
+        | crate::config::SourceType::Oracle
+        | crate::config::SourceType::Mongo => format!("\"{}\"", part.replace('"', "\"\"")),
     };
     match schema {
         Some(s) => format!("{}.{}", quote(s), quote(table)),
