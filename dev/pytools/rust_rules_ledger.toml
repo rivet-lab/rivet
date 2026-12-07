@@ -126,7 +126,6 @@
 "src/preflight/mysql.rs" = 1
 "src/quality.rs" = 2
 "src/redact.rs" = 5
-"src/resource.rs" = 3
 "src/scalar.rs" = 1
 "src/source/batch_controller.rs" = 4
 "src/source/cdc/mod.rs" = 2
