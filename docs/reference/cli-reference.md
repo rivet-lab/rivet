@@ -15,6 +15,7 @@ This document contains the help content for the `rivet` command-line program.
 * [`rivet state show`↴](#rivet-state-show)
 * [`rivet state reset`↴](#rivet-state-reset)
 * [`rivet state accept`↴](#rivet-state-accept)
+* [`rivet state rewind`↴](#rivet-state-rewind)
 * [`rivet state files`↴](#rivet-state-files)
 * [`rivet state reset-chunks`↴](#rivet-state-reset-chunks)
 * [`rivet state chunks`↴](#rivet-state-chunks)
@@ -222,6 +223,7 @@ Manage export state
 * `show` — Show current state for all exports
 * `reset` — Reset state for an export
 * `accept` — Keep the stored progress of an export whose query or source was edited on purpose
+* `rewind` — Move a cursor export's stored cursor back to the low bound of the part its last delivering run lost, so the next plain run reads that range again
 * `files` — Show file manifest (files produced by exports)
 * `reset-chunks` — Clear persisted chunk checkpoint rows (`chunk_run` / `chunk_task`)
 * `chunks` — Show chunk checkpoint status for an export
@@ -270,6 +272,20 @@ Keep the stored progress of an export whose query or source was edited on purpos
 
 * `-c`, `--config <CONFIG>`
 * `-e`, `--export <EXPORT>` — Export whose stored progress is kept under what it reads now
+* `-p`, `--param <KEY=VALUE>` — Query parameter: key=value (repeatable), as passed to `rivet run`
+
+
+
+## `rivet state rewind`
+
+Move a cursor export's stored cursor back to the low bound of the part its last delivering run lost, so the next plain run reads that range again
+
+**Usage:** `rivet state rewind [OPTIONS] --config <CONFIG> --export <EXPORT>`
+
+###### **Options:**
+
+* `-c`, `--config <CONFIG>`
+* `-e`, `--export <EXPORT>` — Export whose cursor is moved back
 * `-p`, `--param <KEY=VALUE>` — Query parameter: key=value (repeatable), as passed to `rivet run`
 
 

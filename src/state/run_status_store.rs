@@ -106,25 +106,25 @@ impl StateStore {
 
     /// The newest run of `export` that finished `success` at the destination `uri`.
     pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(export, uri, "")
+        Ok(self.success_runs_where(export, uri, "")?.into_iter().next())
     }
 
     /// The newest run of `export` that finished `success` at `uri` and logged at least one part.
     pub fn newest_delivering_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(
+        Ok(self.delivering_runs(export, uri)?.into_iter().next())
+    }
+
+    /// Every run of `export` that finished `success` at `uri` and logged at least one part, newest first.
+    pub fn delivering_runs(&self, export: &str, uri: &str) -> Result<Vec<String>> {
+        self.success_runs_where(
             export,
             uri,
             "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
         )
     }
 
-    /// The newest `success` run of `export` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
-    fn newest_success_run_where(
-        &self,
-        export: &str,
-        uri: &str,
-        extra: &str,
-    ) -> Result<Option<String>> {
+    /// The `success` runs of `export` at `uri` that also meet `extra`, newest first, up to the newest one `rivet load` consumed, since `cleanup_source` may have removed its delivery and every older one's.
+    fn success_runs_where(&self, export: &str, uri: &str, extra: &str) -> Result<Vec<String>> {
         let recorded = self.query(
             &format!(
                 "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 \
@@ -134,14 +134,18 @@ impl StateStore {
             |r| (r.text(0), r.text(1)),
         )?;
         let want = uri.trim_end_matches('/');
-        let newest = recorded.into_iter().find_map(|(run, p)| {
+        let mut runs = Vec::new();
+        for (run, p) in recorded {
             let p = p.trim_end_matches('/');
-            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
-        });
-        match newest {
-            Some(run) if self.was_loaded(&run)? => Ok(None),
-            other => Ok(other),
+            if !(p == want || crate::config::destination::anchors(p, want)) {
+                continue;
+            }
+            if self.was_loaded(&run)? {
+                break;
+            }
+            runs.push(run);
         }
+        Ok(runs)
     }
 
     /// Whether `rivet load` recorded `run_id` as a source run it loaded.

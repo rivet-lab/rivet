@@ -1816,8 +1816,8 @@ fn run_export_job_inner(
     };
     let (plan, diags) = (planned.plan, planned.diags);
 
-    if opts.resume
-        && let Err(e) = check_success_gate_for_resume(config, &plan, export, state, opts.force)
+    if let Err(e) =
+        check_prefix_before_a_run(config, &plan, export, state, (opts.resume, opts.force))
     {
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
@@ -1871,8 +1871,8 @@ fn run_export_job_inner(
 }
 
 use super::finalize::{
-    check_success_gate_for_resume, finalize_manifest, finalize_run_report,
-    finalize_validate_manifest, warn_if_prefix_has_completed_run,
+    check_prefix_before_a_run, finalize_manifest, finalize_run_report, finalize_validate_manifest,
+    warn_if_prefix_has_completed_run,
 };
 
 /// Execute a pre-resolved plan with a caller-supplied `ChunkSource`.

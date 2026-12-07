@@ -103,6 +103,16 @@ pub fn should_retry(a: Attempt<'_>) -> bool {
     a.attempt < a.max_retries && classify_error(a.error).is_transient()
 }
 
+/// Whether the store or the filesystem refused `err` for lack of permission.
+pub(crate) fn is_permission_denied(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| {
+        c.downcast_ref::<opendal::Error>()
+            .is_some_and(|o| o.kind() == opendal::ErrorKind::PermissionDenied)
+            || c.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+    })
+}
+
 /// The retry class an `io::ErrorKind` proves: a dropped or refused connection is transient, a
 /// file the operator must fix is permanent; any other kind (`Other`, a driver's wrapped error)
 /// leaves the decision to the text.
@@ -1503,5 +1513,21 @@ mod tests {
                 TRANSIENT_RECONNECT
             );
         }
+    }
+
+    /// A store's or a file's permission refusal is told apart from any other failure, through context.
+    #[test]
+    fn a_permission_refusal_is_told_apart() {
+        let store = anyhow::Error::new(opendal::Error::new(
+            opendal::ErrorKind::PermissionDenied,
+            "stat",
+        ))
+        .context("read manifest.json");
+        let file = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let other = anyhow::Error::new(opendal::Error::new(opendal::ErrorKind::Unexpected, "stat"));
+        assert!(is_permission_denied(&store));
+        assert!(is_permission_denied(&file));
+        assert!(!is_permission_denied(&other));
+        assert!(!is_permission_denied(&anyhow::anyhow!("permission denied")));
     }
 }
