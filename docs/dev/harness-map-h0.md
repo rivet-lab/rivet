@@ -193,10 +193,10 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|---|
 | tests/artifact_legacy_compat.rs | 218 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/cdc_conformance_gate.rs | 1431 | 9 (0) | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/chunked_sparse_ids.rs | 49 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/chunked_sparse_ids.rs | 49 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/pipeline/chunked/math.rs::tests) |
 | tests/common/bigquery.rs | 744 | 20 (0) | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/common/mod.rs | 657 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 63 (mysql.rs) | N/A | not measured | unknown |
-| tests/common/refusal.rs | 1578 | 130 (0) | 130 | 0 | 0 | 0 | 0 | 0 | 0 | 92 | N/A | not measured | unknown |
+| tests/common/refusal.rs | 1578 | 130 (0) | 130 | 0 | 0 | 0 | 0 | 0 | 0 | 92 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
 | tests/common/rig/beside.rs | 687 | 45 (0) | 45 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/common/rig/consequence.rs | 219 | 20 (0) | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/common/rig/invoke.rs | 706 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 20 | N/A | not measured | unknown |
@@ -209,68 +209,68 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 | tests/common/rig/verify.rs | 220 | 25 (0) | 25 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/common/runner.rs | 636 | 65 (0) | 65 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/common/sql_engine.rs | 847 | 15 (0) | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/common/verify.rs | 2213 | 70 (0) | 70 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/compat_gate.rs | 65 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/format_golden.rs | 763 | 31 (0) | 31 | 0 | 0 | 0 | 0 | 0 | 0 | 31 | N/A | not measured | unknown |
-| tests/invariants.rs | 424 | 13 (0) | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/journal_invariants.rs | 549 | 22 (0) | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/common/verify.rs | 2213 | 70 (0) | 70 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/config/cdc.rs::tests, REST:not-in-any-row) |
+| tests/compat_gate.rs | 65 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
+| tests/format_golden.rs | 763 | 31 (0) | 31 | 0 | 0 | 0 | 0 | 0 | 0 | 31 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, tests/offline/format_fuzz.rs, src/format/csv.rs::tests) |
+| tests/invariants.rs | 424 | 13 (0) | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/recovery.rs, src/state/checkpoint.rs::tests) |
+| tests/journal_invariants.rs | 549 | 22 (0) | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
 | tests/live/audit_cli_dispatch.rs | 302 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 1 | 2: lease-file-named-by-a-lossy-token, pool-lines-on-stdout | 0 | N/A | not measured | catches |
-| tests/live/audit_cloud_multipart.rs | 228 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 14 (live_azure_multipart.rs) | N/A | not measured | unknown |
-| tests/live/audit_column_validation.rs | 255 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_doctor_fastfail.rs | 86 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_doctor_probe.rs | 76 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_init_deferred.rs | 158 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_maxfile.rs | 199 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_observability.rs | 123 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_plan_apply.rs | 442 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_preflight_table.rs | 303 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_repair.rs | 531 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 16 (live_mssql_reconcile_repair.rs) | N/A | not measured | unknown |
-| tests/live/audit_repair_chunk_index.rs | 101 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/audit_rerun.rs | 344 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/audit_cloud_multipart.rs | 228 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 14 (live_azure_multipart.rs) | N/A | not measured | live-only, not measured |
+| tests/live/audit_column_validation.rs | 255 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_doctor_fastfail.rs | 86 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_doctor_probe.rs | 76 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_init_deferred.rs | 158 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_maxfile.rs | 199 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_observability.rs | 123 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_plan_apply.rs | 442 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_preflight_table.rs | 303 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_repair.rs | 531 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 16 (live_mssql_reconcile_repair.rs) | N/A | not measured | live-only, not measured |
+| tests/live/audit_repair_chunk_index.rs | 101 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/audit_rerun.rs | 344 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/audit_state.rs | 288 | 5 (5) | 0 | 5 | 0 | 0 | 0 | 0 | 1: reset-clears-another-source | 0 | N/A | not measured | catches |
-| tests/live/audit_target_typo.rs | 123 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/batch_memory_policy.rs | 357 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/audit_target_typo.rs | 123 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/batch_memory_policy.rs | 357 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/check_override_wire.rs | 1235 | 46 (46) | 0 | 45 | 0 | 0 | 1 | 0 | 6: check-override-wire-not-refused, check-plans-a-name-a-refused-plan-shares, check-reprobes-an-admitted-override ... | 199 | N/A | not measured | catches; partial: 1 test(s) outside nightly (see table below) |
 | tests/live/check_override_wire_cdc.rs | 1093 | 35 (35) | 0 | 34 | 0 | 1 | 0 | 0 | 10: cdc-integer-override-skips-table, check-skips-cdc-baseline-leg, csv-text-types-refused ... | 58 (live_value_refusal_text_remedy_cdc.rs) | N/A | not measured | catches |
 | tests/live/chunking_stand.rs | 3427 | 90 (90) | 0 | 86 | 0 | 4 | 0 | 0 | 9: empty-table-under-chunk-by-days, fractional-chunk-key-under-query, manifest-census-reads-unfiltered ... | 116 | N/A | not measured | catches |
-| tests/live/gate_tls_failures.rs | 100 | 3 (3) | 0 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/gremlin.rs | 562 | 11 (11) | 0 | 11 | 0 | 0 | 0 | 0 | 0 | 68 | N/A | not measured | unknown |
-| tests/live/gremlin_cdc.rs | 441 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/gate_tls_failures.rs | 100 | 3 (3) | 0 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/gremlin.rs | 562 | 11 (11) | 0 | 11 | 0 | 0 | 0 | 0 | 0 | 68 | N/A | not measured | live-only, not measured |
+| tests/live/gremlin_cdc.rs | 441 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/journal_manifest_gap.rs | 320 | 20 (20) | 0 | 16 | 0 | 4 | 0 | 0 | 1: journal-manifest-gap | 0 | N/A | not measured | catches |
 | tests/live/live_audit_suspects.rs | 1147 | 29 (29) | 0 | 24 | 0 | 2 | 3 | 0 | 2: cdc-refusal-without-a-code, seek-literal-typed-by-value | 27 | N/A | not measured | catches; partial: 3 test(s) outside nightly (see table below) |
-| tests/live/live_azure_multipart.rs | 135 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 14 (audit_cloud_multipart.rs) | N/A | not measured | unknown |
-| tests/live/live_batch_census.rs | 490 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_batch_switch_golden.rs | 206 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_azure_multipart.rs | 135 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 14 (audit_cloud_multipart.rs) | N/A | not measured | live-only, not measured |
+| tests/live/live_batch_census.rs | 490 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_batch_switch_golden.rs | 206 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_binary_to_string_override.rs | 305 | 5 (5) | 0 | 5 | 0 | 0 | 0 | 0 | 1: mysql-string-override-replaces-bytes | 67 (live_json_override_text.rs) | N/A | not measured | catches |
 | tests/live/live_catalog_hints.rs | 458 | 9 (9) | 0 | 9 | 0 | 0 | 0 | 0 | 1: pg-batch-catalog-casts-unqualified | 43 | N/A | not measured | catches |
 | tests/live/live_cdc.rs | 9292 | 167 (166) | 1 | 158 | 0 | 1 | 7 | 6 | 23: ack-past-unwritten, baseline-mark-outlives-capture, capped-run-skips-remainder ... | 76 | N/A | not measured | catches; partial: 7 test(s) outside nightly (see table below) |
-| tests/live/live_cdc_backfill.rs | 657 | 11 (11) | 0 | 11 | 0 | 0 | 0 | 1 | 0 | 16 (live_clickhouse_load.rs) | N/A | not measured | unknown |
+| tests/live/live_cdc_backfill.rs | 657 | 11 (11) | 0 | 11 | 0 | 0 | 0 | 1 | 0 | 16 (live_clickhouse_load.rs) | N/A | not measured | live-only, not measured |
 | tests/live/live_cdc_cli_surface.rs | 182 | 8 (8) | 0 | 6 | 0 | 2 | 0 | 0 | 1: message-only-window-ends-the-drain | 0 | N/A | not measured | catches |
 | tests/live/live_cdc_column_grants.rs | 3412 | 73 (73) | 0 | 73 | 0 | 0 | 0 | 3 | 31: cdc-partial-image-projected, cdc-policy-name-arm-ignores-the-case-fold, cdc-policy-non-ascii-unit-stands-for-any-letter ... | 90 (live_cdc_column_grants_mssql.rs) | N/A | not measured | catches |
 | tests/live/live_cdc_column_grants_mongo.rs | 570 | 13 (13) | 0 | 0 | 0 | 13 | 0 | 0 | 6: column-grants-boundary-unsaid, mongo-cdc-hidden-only-update-delivered, mongo-cdc-pipeline-unprojected ... | 36 (live_cdc_column_grants.rs) | N/A | not measured | catches |
 | tests/live/live_cdc_column_grants_mssql.rs | 779 | 13 (13) | 0 | 13 | 0 | 0 | 0 | 0 | 10: cdc-capture-wider-than-grants-accepted, column-grants-batch-read-unprojected, column-grants-boundary-unsaid ... | 51 (live_cdc_column_grants.rs) | N/A | not measured | catches |
 | tests/live/live_cdc_column_grants_oracle.rs | 430 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 6: column-grants-batch-read-unprojected, column-grants-boundary-unsaid, column-grants-hidden-cursor-column-uncoded ... | 51 (live_cdc_column_grants.rs) | N/A | not measured | catches |
 | tests/live/live_cdc_column_grants_postgres.rs | 588 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 0 | 5: column-grants-pg-batch-grants-not-reread, column-grants-pg-hidden-only-update-delivered, column-grants-pg-stream-unprojected ... | 51 (live_cdc_column_grants.rs) | N/A | not measured | catches |
-| tests/live/live_cdc_compact.rs | 1291 | 16 (16) | 0 | 15 | 0 | 1 | 0 | 15 | 0 | 140 | N/A | not measured | unknown |
+| tests/live/live_cdc_compact.rs | 1291 | 16 (16) | 0 | 15 | 0 | 1 | 0 | 15 | 0 | 140 | N/A | not measured | live-only, not measured |
 | tests/live/live_cdc_full_cycle.rs | 548 | 8 (8) | 0 | 7 | 0 | 1 | 0 | 6 | 3: pg-foreign-advance-adopted, pg-slot-advanced-by-another-reader, pg-upgrade-false-log-gap | 0 | N/A | not measured | catches |
-| tests/live/live_cdc_golden.rs | 726 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_cdc_harm.rs | 238 | 4 (4) | 0 | 3 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_cdc_golden.rs | 726 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_cdc_harm.rs | 238 | 4 (4) | 0 | 3 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_cdc_mbt.rs | 2260 | 34 (34) | 0 | 34 | 0 | 0 | 0 | 1 | 2: mysql-enum-4byte-label-wire-unread, mysql-enum-label-escapes-unread | 230 (live_crash_recovery.rs) | N/A | not measured | catches |
 | tests/live/live_cdc_mongo.rs | 1373 | 34 (34) | 0 | 0 | 0 | 34 | 0 | 0 | 9: baseline-mark-outlives-capture, capped-run-skips-remainder, cdc-lost-file-anchor-reanchors ... | 0 | N/A | not measured | catches |
 | tests/live/live_cdc_mssql.rs | 3173 | 54 (54) | 0 | 51 | 0 | 0 | 3 | 0 | 13: baseline-mark-outlives-capture, capped-run-skips-remainder, cdc-legacy-lob-delete-null ... | 77 | N/A | not measured | catches; partial: 3 test(s) outside nightly (see table below) |
-| tests/live/live_cdc_multi_table_cycle.rs | 498 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 4 | 0 | 95 | N/A | not measured | unknown |
-| tests/live/live_cdc_mysql_reset.rs | 157 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_cdc_multi_table_cycle.rs | 498 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 4 | 0 | 95 | N/A | not measured | live-only, not measured |
+| tests/live/live_cdc_mysql_reset.rs | 157 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_cdc_mysql_statement_seam.rs | 462 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 0 | 3: cdc-drop-database-not-refused, cdc-no-policy-name-compare-ignores-the-fold, cdc-partition-data-change-not-refused | 0 | N/A | not measured | catches |
-| tests/live/live_cdc_oracle.rs | 416 | 3 (3) | 0 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_cdc_oracle.rs | 416 | 3 (3) | 0 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_cdc_oracledb.rs | 1921 | 52 (52) | 0 | 51 | 0 | 0 | 1 | 0 | 16: baseline-mark-outlives-capture, capped-run-skips-remainder, cdc-lost-file-anchor-reanchors ... | 0 | N/A | not measured | catches; partial: 1 test(s) outside nightly (see table below) |
-| tests/live/live_cdc_property.rs | 196 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_cdc_replica.rs | 382 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_cdc_property.rs | 196 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_cdc_replica.rs | 382 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_cdc_run_aggregate.rs | 547 | 9 (9) | 0 | 8 | 0 | 1 | 0 | 0 | 2: cdc-entry-without-snapshot-legs, child-entry-by-name-on-shared-state | 0 | N/A | not measured | catches |
 | tests/live/live_cdc_schema_drift.rs | 1104 | 21 (21) | 0 | 20 | 0 | 1 | 0 | 2 | 3: cdc-roll-checkpoints-its-trigger, schema-baseline-before-refusal, upgrade-baseline-not-migrated | 0 | N/A | not measured | catches |
 | tests/live/live_cdc_source_connections.rs | 289 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 6 | 1: mysql-proxy-probe-dials-its-own-connection | 0 | N/A | not measured | catches |
 | tests/live/live_cdc_type_parity.rs | 2244 | 11 (5) | 6 | 5 | 0 | 0 | 0 | 0 | 9: cdc-mysql-spatial-cell-unconverted, fine-timestamp-lands-at-microseconds, interval-text-without-its-label ... | 0 | N/A | not measured | catches |
 | tests/live/live_cdc_value_parity.rs | 728 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 3: cdc-array-text-parsed-as-list, cdc-bit-literal-delivered-as-server-text, oracle-cdc-number-infinity-uncoded | 0 | N/A | not measured | catches |
-| tests/live/live_chaos.rs | 236 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_chaos.rs | 236 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_check_warehouse_target.rs | 409 | 9 (9) | 0 | 9 | 0 | 0 | 0 | 1 | 1: check-reads-denied-as-missing | 0 | N/A | not measured | catches |
 | tests/live/live_chunked_recovery.rs | 2064 | 33 (33) | 0 | 33 | 0 | 0 | 0 | 0 | 1: batch-runner-stores-state-before-the-cross-shape-refusal | 28 (live_mssql_chunked_recovery.rs) | N/A | not measured | catches |
 | tests/live/live_cli_flags.rs | 2110 | 44 (44) | 0 | 43 | 0 | 1 | 0 | 0 | 2: children-orphaned-on-sigterm, csv-text-types-refused | 281 | N/A | not measured | catches |
@@ -278,59 +278,59 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 | tests/live/live_config_knob_counts.rs | 642 | 38 (38) | 0 | 32 | 0 | 6 | 0 | 0 | 3: cdc-rollover-flag-unrouted, config-knob-range-unchecked, key-span-read-in-i64 | 35 (live_keyset_key_type.rs) | N/A | not measured | catches |
 | tests/live/live_config_paths.rs | 248 | 13 (13) | 0 | 11 | 0 | 0 | 2 | 1 | 1: url-file-moved-by-the-upgrade | 0 | N/A | not measured | catches; partial: 2 test(s) outside nightly (see table below) |
 | tests/live/live_content_load.rs | 389 | 2 (2) | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 0 | N/A | not measured | unknown; partial: 1 test(s) outside nightly (see table below) |
-| tests/live/live_continued_key_load.rs | 50 | 1 (1) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_crash_recovery.rs | 542 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 67 (live_cdc_mbt.rs) | N/A | not measured | unknown |
-| tests/live/live_crash_soak.rs | 106 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_cross_db_parity.rs | 439 | 8 (8) | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_continued_key_load.rs | 50 | 1 (1) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_crash_recovery.rs | 542 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 67 (live_cdc_mbt.rs) | N/A | not measured | live-only, not measured |
+| tests/live/live_crash_soak.rs | 106 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_cross_db_parity.rs | 439 | 8 (8) | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_cursor_admission.rs | 683 | 41 (41) | 0 | 41 | 0 | 0 | 0 | 0 | 5: check-skips-stored-progress, cursor-column-admitted-at-plan, cursor-nullability-claimed-without-the-table-catalog ... | 33 (live_config_knob_counts.rs) | N/A | not measured | catches |
 | tests/live/live_decimal_to_float_override.rs | 98 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 1: decimal-float8-override-rounded | 0 | N/A | not measured | catches |
-| tests/live/live_density_probe.rs | 254 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_density_probe.rs | 254 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_destination_credential.rs | 305 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 1: destination-credential-read-by-one-leg | 0 | N/A | not measured | catches |
 | tests/live/live_destination_parity.rs | 445 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 2 | 2: relative-destination-path-follows-the-cwd, relative-destination-path-moved-by-the-upgrade | 0 | N/A | not measured | catches |
 | tests/live/live_entry_points_run_set.rs | 875 | 27 (27) | 0 | 25 | 0 | 2 | 0 | 0 | 6: apply-skips-partition-expansion, check-reads-declared-list-not-run-set, partition-by-sees-no-rows ... | 68 | N/A | not measured | catches |
 | tests/live/live_governor.rs | 1834 | 15 (14) | 1 | 14 | 0 | 0 | 0 | 1 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_harness_canary.rs | 250 | 12 (12) | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 47 | N/A | not measured | unknown |
-| tests/live/live_incremental_settle.rs | 146 | 8 (8) | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_harness_canary.rs | 250 | 12 (12) | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 47 | N/A | not measured | live-only, not measured |
+| tests/live/live_incremental_settle.rs | 146 | 8 (8) | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_init.rs | 643 | 13 (13) | 0 | 9 | 0 | 4 | 0 | 0 | 2: mssql-denied-counters-queried, mssql-shipped-tables-scaffolded | 0 | N/A | not measured | catches |
 | tests/live/live_init_delta.rs | 2152 | 30 (29) | 1 | 28 | 0 | 1 | 0 | 10 | 2: init-cdc-checkpoint-shared-by-name, init-cdc-stream-names-shared | 0 | N/A | not measured | catches |
-| tests/live/live_init_extended.rs | 599 | 9 (9) | 0 | 9 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_init_extended.rs | 599 | 9 (9) | 0 | 9 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_int_to_bool_override.rs | 446 | 19 (19) | 0 | 19 | 0 | 0 | 0 | 0 | 2: cdc-bool-cell-any-nonzero-true, mysql-flag-outside-zero-one-delivered-true | 21 | N/A | not measured | catches |
 | tests/live/live_int_to_float_override.rs | 637 | 12 (12) | 0 | 11 | 0 | 1 | 0 | 0 | 1: mysql-override-unread-value-nulled | 0 | N/A | not measured | catches |
 | tests/live/live_json_override_never_json.rs | 727 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 8: json-override-over-bytes-read, json-override-over-never-json-read, json-override-over-xml-read ... | 0 | N/A | not measured | catches |
 | tests/live/live_json_override_stream_delivery.rs | 167 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 1: json-override-routes-json-text-columns | 0 | N/A | not measured | catches |
 | tests/live/live_json_override_text.rs | 492 | 8 (8) | 0 | 7 | 0 | 1 | 0 | 0 | 1: json-override-unvalidated | 67 (live_binary_to_string_override.rs) | N/A | not measured | catches |
-| tests/live/live_keyset.rs | 2572 | 32 (32) | 0 | 32 | 0 | 0 | 0 | 0 | 0 | 231 | N/A | not measured | unknown |
-| tests/live/live_keyset_composite.rs | 276 | 16 (16) | 0 | 16 | 0 | 0 | 0 | 0 | 0 | 54 | N/A | not measured | unknown |
+| tests/live/live_keyset.rs | 2572 | 32 (32) | 0 | 32 | 0 | 0 | 0 | 0 | 0 | 231 | N/A | not measured | live-only, not measured |
+| tests/live/live_keyset_composite.rs | 276 | 16 (16) | 0 | 16 | 0 | 0 | 0 | 0 | 0 | 54 | N/A | not measured | live-only, not measured |
 | tests/live/live_keyset_key_type.rs | 1526 | 45 (45) | 0 | 45 | 0 | 0 | 0 | 0 | 13: fine-timestamp-lands-at-microseconds, keyset-far-year-seek-literal, keyset-key-alias-type-by-name ... | 103 (live_config_knob_counts.rs) | N/A | not measured | catches |
 | tests/live/live_keyset_metrics.rs | 127 | 6 (6) | 0 | 5 | 0 | 1 | 0 | 0 | 1: first-cursor-value-is-a-constant | 0 | N/A | not measured | catches |
 | tests/live/live_keyset_parallel.rs | 2546 | 54 (54) | 0 | 54 | 0 | 0 | 0 | 1 | 4: keyset-sampler-scans-the-table, keyset-sampler-unbounded, keyset-uuid-not-recut ... | 292 | N/A | not measured | catches |
 | tests/live/live_load_key_admission.rs | 445 | 12 (12) | 0 | 12 | 0 | 0 | 0 | 1 | 3: load-key-check-skips-cdc, load-key-landed-type-not-admitted, load-key-query-finer-unread | 0 | N/A | not measured | catches |
-| tests/live/live_load_lease_keeper.rs | 972 | 11 (11) | 0 | 11 | 0 | 0 | 0 | 10 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_load_partition_batches.rs | 299 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 3 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_load_lease_keeper.rs | 972 | 11 (11) | 0 | 11 | 0 | 0 | 0 | 10 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_load_partition_batches.rs | 299 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 3 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_load_spec.rs | 1268 | 31 (31) | 0 | 30 | 0 | 1 | 0 | 19 | 1: load-spec-not-recorded-from-the-run | 49 | N/A | not measured | catches |
-| tests/live/live_load_spec_pin.rs | 90 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_load_unit_upgrade.rs | 84 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_load_spec_pin.rs | 90 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_load_unit_upgrade.rs | 84 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_max_file_size.rs | 61 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 3: max-file-size-never-checked, parquet-writer-reports-no-bytes, row-lost-at-rotation | 0 | N/A | not measured | catches |
-| tests/live/live_metrics_persist.rs | 360 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 55 | N/A | not measured | unknown |
+| tests/live/live_metrics_persist.rs | 360 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 55 | N/A | not measured | live-only, not measured |
 | tests/live/live_mode_transition.rs | 2519 | 164 (164) | 0 | 156 | 0 | 7 | 1 | 0 | 11: accepted-edit-not-recorded, chunk-run-resumed-by-another-source, interrupted-run-continued-by-another-mode ... | 16 (live_resume_identity.rs) | N/A | not measured | catches; partial: 1 test(s) outside nightly (see table below) |
 | tests/live/live_mongo.rs | 742 | 18 (18) | 0 | 0 | 0 | 18 | 0 | 0 | 4: batch-runner-stores-state-before-the-cross-shape-refusal, keyset-anchor-kept-without-a-part, keyset-high-water-forgotten ... | 0 | N/A | not measured | catches |
-| tests/live/live_mongo_crash_recovery.rs | 167 | 5 (5) | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 70 | N/A | not measured | unknown |
-| tests/live/live_mongo_harm_permission.rs | 54 | 2 (2) | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_mongo_order_warehouses.rs | 549 | 10 (10) | 0 | 0 | 0 | 10 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_mongo_retry_and_faults.rs | 143 | 3 (3) | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_mongo_crash_recovery.rs | 167 | 5 (5) | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 70 | N/A | not measured | live-only, not measured |
+| tests/live/live_mongo_harm_permission.rs | 54 | 2 (2) | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_mongo_order_warehouses.rs | 549 | 10 (10) | 0 | 0 | 0 | 10 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_mongo_retry_and_faults.rs | 143 | 3 (3) | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_mssql_catalog_hints_once.rs | 325 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 2: mssql-catalog-hints-failed-lookup-cached, mssql-catalog-hints-per-chunk | 0 | N/A | not measured | catches |
-| tests/live/live_mssql_chunked.rs | 179 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 37 (live_mysql_chunked.rs) | N/A | not measured | unknown |
+| tests/live/live_mssql_chunked.rs | 179 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 37 (live_mysql_chunked.rs) | N/A | not measured | live-only, not measured |
 | tests/live/live_mssql_chunked_recovery.rs | 482 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 380 (live_mysql_chunked_recovery.rs) | N/A | not measured | duplicates tests/live/live_mysql_chunked_recovery.rs |
 | tests/live/live_mssql_crash_recovery.rs | 348 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 187 (live_mysql_crash_recovery.rs) | N/A | not measured | duplicates tests/live/live_mysql_crash_recovery.rs |
-| tests/live/live_mssql_harm_permission.rs | 150 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_mssql_incremental_isolation.rs | 190 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_mssql_harm_permission.rs | 150 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_mssql_incremental_isolation.rs | 190 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_mssql_money.rs | 207 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 1: mssql-money-decoded-as-f64 | 16 (live_mssql_ns_override.rs) | N/A | not measured | catches |
 | tests/live/live_mssql_ns_override.rs | 843 | 18 (18) | 0 | 18 | 0 | 0 | 0 | 2 | 6: cdc-leg-mssql-datetime-text, cdc-stream-text-declaration-admitted, mssql-ns-override-out-of-range-null ... | 16 (live_mssql_money.rs) | N/A | not measured | catches |
 | tests/live/live_mssql_reconcile_repair.rs | 290 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 216 (live_mysql_reconcile_repair.rs) | N/A | not measured | duplicates tests/live/live_mysql_reconcile_repair.rs |
 | tests/live/live_mssql_resume.rs | 378 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 1: incremental-cursor-never-committed | 240 (live_mysql_resume.rs) | N/A | not measured | catches |
 | tests/live/live_mssql_variant.rs | 1044 | 20 (20) | 0 | 19 | 0 | 0 | 1 | 4 | 3: mssql-clr-udt-unlabelled, mssql-sql-variant-unlabelled, schema-drift-label-migration-repeats | 0 | N/A | not measured | catches; partial: 1 test(s) outside nightly (see table below) |
 | tests/live/live_mssql_xml.rs | 182 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 1: mssql-xml-refused | 0 | N/A | not measured | catches |
-| tests/live/live_mysql_chunked.rs | 93 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 37 (live_mssql_chunked.rs) | N/A | not measured | unknown |
+| tests/live/live_mysql_chunked.rs | 93 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 37 (live_mssql_chunked.rs) | N/A | not measured | live-only, not measured |
 | tests/live/live_mysql_chunked_recovery.rs | 482 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 380 (live_mssql_chunked_recovery.rs) | N/A | not measured | duplicates tests/live/live_mssql_chunked_recovery.rs |
 | tests/live/live_mysql_crash_recovery.rs | 362 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 205 (live_mssql_crash_recovery.rs) | N/A | not measured | duplicates tests/live/live_mssql_crash_recovery.rs |
 | tests/live/live_mysql_reconcile_repair.rs | 311 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 185 (live_mssql_reconcile_repair.rs) | N/A | not measured | duplicates tests/live/live_mssql_reconcile_repair.rs |
@@ -342,23 +342,23 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 | tests/live/live_narrowing_override_cdc_oracle.rs | 111 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 1: narrowing-override-reported-exact | 0 | N/A | not measured | catches |
 | tests/live/live_narrowing_override_oracle.rs | 102 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 1: narrowing-override-reported-exact | 0 | N/A | not measured | catches |
 | tests/live/live_non_ascii_query.rs | 241 | 9 (9) | 0 | 8 | 0 | 1 | 0 | 0 | 2: projection-scan-cut-mid-character, query-prefix-cut-mid-character | 0 | N/A | not measured | catches |
-| tests/live/live_oltp_load.rs | 336 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 233 | N/A | not measured | unknown |
+| tests/live/live_oltp_load.rs | 336 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 233 | N/A | not measured | live-only, not measured |
 | tests/live/live_operator_contract.rs | 5401 | 244 (244) | 0 | 212 | 0 | 29 | 3 | 0 | 42: cdc-checkpoint-read-by-two-configs, cdc-first-run-refusal-keeps-anchor, cdc-run-without-lease ... | 0 | N/A | not measured | catches; partial: 3 test(s) outside nightly (see table below) |
 | tests/live/live_oracle.rs | 3708 | 78 (76) | 2 | 75 | 0 | 0 | 1 | 2 | 8: incremental-cursor-never-committed, interval-text-without-its-label, keyset-key-oracle-exact-number-refused ... | 36 | N/A | not measured | catches; partial: 1 test(s) outside nightly (see table below) |
-| tests/live/live_parallel_ux.rs | 47 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_parquet_roundtrip.rs | 443 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_parallel_ux.rs | 47 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_parquet_roundtrip.rs | 443 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_partition_by.rs | 295 | 5 (5) | 0 | 5 | 0 | 0 | 0 | 0 | 1: partition-child-loses-catalog-hints | 80 | N/A | not measured | catches |
 | tests/live/live_partition_cloud.rs | 225 | 3 (3) | 0 | 2 | 0 | 0 | 1 | 1 | 0 | 0 | N/A | not measured | unknown; partial: 1 test(s) outside nightly (see table below) |
-| tests/live/live_partition_footer.rs | 259 | 8 (8) | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 43 | N/A | not measured | unknown |
-| tests/live/live_performance_smoke.rs | 240 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_partition_footer.rs | 259 | 8 (8) | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 43 | N/A | not measured | live-only, not measured |
+| tests/live/live_performance_smoke.rs | 240 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_pg_server_text.rs | 815 | 25 (25) | 0 | 25 | 0 | 0 | 0 | 0 | 7: batch-absent-column-adopted, pg-bare-numeric-refused, pg-inet-host-text-gains-a-mask ... | 39 | N/A | not measured | catches |
 | tests/live/live_pg_state.rs | 897 | 16 (16) | 0 | 16 | 0 | 0 | 0 | 0 | 4: remote-pg-state-plaintext-refused, setup-green-over-dead-state, sqlite-state-in-a-missing-directory-reads-as-absent ... | 0 | N/A | not measured | catches |
 | tests/live/live_plan_apply.rs | 1655 | 39 (39) | 0 | 39 | 0 | 0 | 0 | 26 | 1: sealed-plan-freezes-the-date | 0 | N/A | not measured | catches |
-| tests/live/live_plan_output_ux.rs | 209 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_plan_output_ux.rs | 209 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_planner_zero_rows.rs | 459 | 17 (17) | 0 | 17 | 0 | 0 | 0 | 0 | 3: aliased-projection-read-as-table, keyset-high-water-forgotten, unreadable-probe-read-as-no-rows | 0 | N/A | not measured | catches |
-| tests/live/live_pool_ledger.rs | 361 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 3 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_pool_ledger.rs | 361 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 3 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_pool_safety.rs | 864 | 13 (13) | 0 | 13 | 0 | 0 | 0 | 0 | 2: mysql-session-off-utc-read, mysql-session-set-per-chunk | 23 | N/A | not measured | catches |
-| tests/live/live_pool_toxiproxy.rs | 635 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_pool_toxiproxy.rs | 635 | 7 (7) | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_pooled_reads.rs | 559 | 32 (32) | 0 | 32 | 0 | 0 | 0 | 0 | 1: statement-described-by-another-read | 0 | N/A | not measured | catches |
 | tests/live/live_quality_gate.rs | 642 | 30 (30) | 0 | 29 | 0 | 1 | 0 | 0 | 2: empty-page-fails-quality, refused-run-adopted | 0 | N/A | not measured | catches |
 | tests/live/live_reconcile_repair.rs | 483 | 12 (12) | 0 | 12 | 0 | 0 | 0 | 0 | 1: repair-under-a-changed-chunk-plan | 223 (live_mssql_reconcile_repair.rs) | N/A | not measured | catches |
@@ -370,101 +370,101 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 | tests/live/live_sabotage.rs | 6400 | 471 (471) | 0 | 430 | 0 | 41 | 0 | 23 | 29: cursor-continued-into-another-destination, cursor-continued-under-another-source, cursor-of-another-type-uncoded ... | 119 | N/A | not measured | catches |
 | tests/live/live_sabotage_ops.rs | 509 | 58 (58) | 0 | 56 | 0 | 2 | 0 | 0 | 1: foreign-lease-taken-before-expiry | 0 | N/A | not measured | catches |
 | tests/live/live_schema_drift.rs | 678 | 20 (20) | 0 | 20 | 0 | 0 | 0 | 0 | 2: chunked-drift-gate-skipped, schema-baseline-before-refusal | 147 (live_mysql_schema_drift.rs) | N/A | not measured | catches |
-| tests/live/live_session_state.rs | 413 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 46 | N/A | not measured | unknown |
-| tests/live/live_shape_drift.rs | 160 | 8 (8) | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_shared_state_same_name.rs | 659 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_single_abort.rs | 76 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_session_state.rs | 413 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 46 | N/A | not measured | live-only, not measured |
+| tests/live/live_shape_drift.rs | 160 | 8 (8) | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_shared_state_same_name.rs | 659 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_single_abort.rs | 76 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_skip_empty.rs | 280 | 11 (11) | 0 | 10 | 0 | 1 | 0 | 0 | 1: summary-skip-reason-dropped | 0 | N/A | not measured | catches |
-| tests/live/live_snowflake_compact.rs | 444 | 12 (12) | 0 | 10 | 0 | 2 | 0 | 10 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_snowflake_load.rs | 344 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 10 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_source_conformance.rs | 388 | 5 (5) | 0 | 4 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_source_parity_sweep.rs | 71 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_state_backend.rs | 376 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_state_backend_parity.rs | 241 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_state_clock.rs | 50 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_state_pooler.rs | 167 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_snowflake_compact.rs | 444 | 12 (12) | 0 | 10 | 0 | 2 | 0 | 10 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_snowflake_load.rs | 344 | 10 (10) | 0 | 10 | 0 | 0 | 0 | 10 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_source_conformance.rs | 388 | 5 (5) | 0 | 4 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_source_parity_sweep.rs | 71 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_state_backend.rs | 376 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_state_backend_parity.rs | 241 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_state_clock.rs | 50 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_state_pooler.rs | 167 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_state_reset_live_run.rs | 961 | 29 (29) | 0 | 29 | 0 | 0 | 0 | 0 | 5: checkpoint-gone-at-completion, chunk-run-end-check-blind-to-removed-rows, reset-chunks-by-export-name ... | 0 | N/A | not measured | catches |
 | tests/live/live_state_reset_partition.rs | 1142 | 64 (64) | 0 | 64 | 0 | 0 | 0 | 0 | 10: reset-under-a-live-run, state-inspect-accepts-a-label-the-state-does-not-hold, state-inspect-of-a-partition-shows-nothing ... | 0 | N/A | not measured | catches |
 | tests/live/live_stated_guarantees.rs | 998 | 35 (33) | 2 | 27 | 0 | 6 | 0 | 0 | 2: cdc-run-start-marker, session-set-on-a-pooled-connection | 0 | N/A | not measured | catches |
 | tests/live/live_stop_class.rs | 266 | 19 (19) | 0 | 17 | 0 | 2 | 0 | 0 | 2: stop-class, stop-class-number | 10 (live_config_knob_counts.rs) | N/A | not measured | catches |
-| tests/live/live_temp_spill.rs | 88 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_three_cycles.rs | 974 | 72 (72) | 0 | 64 | 0 | 8 | 0 | 32 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_temp_spill.rs | 88 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_three_cycles.rs | 974 | 72 (72) | 0 | 64 | 0 | 8 | 0 | 32 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_type_policy.rs | 479 | 9 (9) | 0 | 9 | 0 | 0 | 0 | 0 | 5: narrowing-override-reported-exact, oracle-interval-ns-truncated, oracle-number-infinity-delivered-finite ... | 0 | N/A | not measured | catches |
 | tests/live/live_validate_source.rs | 183 | 12 (12) | 0 | 12 | 0 | 0 | 0 | 0 | 1: validate-source-readback-ignores-columns | 0 | N/A | not measured | catches |
-| tests/live/live_value_refusal_text_remedy.rs | 327 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_value_refusal_text_remedy.rs | 327 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_value_refusal_text_remedy_cdc.rs | 427 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 4: cdc-leg-text-declaration, cdc-stream-text-declaration-admitted, cdc-uuid-text-one-spelling ... | 14 (check_override_wire_cdc.rs) | N/A | not measured | catches |
 | tests/live/live_value_refusal_text_remedy_cursor.rs | 103 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 1: text-declared-temporal-cursor | 0 | N/A | not measured | catches |
-| tests/live/live_value_refusal_text_remedy_load.rs | 222 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/live_wave_apply.rs | 365 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/live_value_refusal_text_remedy_load.rs | 222 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 2 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/live_wave_apply.rs | 365 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/live_zero_date_fidelity.rs | 171 | 5 (5) | 0 | 5 | 0 | 0 | 0 | 0 | 1: mysql-zero-date-column-claims-exact | 0 | N/A | not measured | catches |
 | tests/live/oracle_sensitivity.rs | 391 | 12 (5) | 7 | 5 | 0 | 0 | 0 | 0 | 0 | 72 | N/A | not measured | unknown |
-| tests/live/preflight_missing_table.rs | 49 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/preflight_target_fail_note.rs | 114 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/property_check_equals_run.rs | 2639 | 9 (1) | 8 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/property_no_debris_after_stop.rs | 1087 | 5 (5) | 0 | 4 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/quality_live.rs | 274 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 114 | N/A | not measured | unknown |
+| tests/live/preflight_missing_table.rs | 49 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/preflight_target_fail_note.rs | 114 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/property_check_equals_run.rs | 2639 | 9 (1) | 8 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 23 lines in src/cli/dispatch.rs, src/pipeline/job.rs, src/pipeline/plan_cmd.rs |
+| tests/live/property_no_debris_after_stop.rs | 1087 | 5 (5) | 0 | 4 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/quality_live.rs | 274 | 6 (6) | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 114 | N/A | not measured | live-only, not measured |
 | tests/live/roast_metric_validated_ordering.rs | 82 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 1: failed-validation-exits-zero | 0 | N/A | not measured | catches |
-| tests/live/roast_mssql_decimal_scale.rs | 228 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 7 (live_type_golden.rs) | N/A | not measured | unknown |
+| tests/live/roast_mssql_decimal_scale.rs | 228 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 7 (live_type_golden.rs) | N/A | not measured | live-only, not measured |
 | tests/live/roast_part_loss.rs | 357 | 7 (7) | 0 | 6 | 0 | 1 | 0 | 0 | 3: max-file-size-never-checked, parquet-writer-reports-no-bytes, row-lost-at-rotation | 0 | N/A | not measured | catches |
-| tests/live/roast_pg_json_fidelity.rs | 156 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/roast_small_table_escape.rs | 123 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/roast_validate_exit.rs | 217 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/sec_exit_codes.rs | 200 | 5 (4) | 1 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/sec_keyword_value_credentials.rs | 198 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/sec_mcp_tls.rs | 252 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/sec_preflight_sqli.rs | 171 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 70 | N/A | not measured | unknown |
+| tests/live/roast_pg_json_fidelity.rs | 156 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/roast_small_table_escape.rs | 123 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/roast_validate_exit.rs | 217 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/sec_exit_codes.rs | 200 | 5 (4) | 1 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/offline/property_refusal_names_true_cause.rs) |
+| tests/live/sec_keyword_value_credentials.rs | 198 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/sec_mcp_tls.rs | 252 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/sec_preflight_sqli.rs | 171 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 70 | N/A | not measured | live-only, not measured |
 | tests/live/sec_state_url_query_password.rs | 259 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 2: query-secret-percent-key-unmasked, state-url-query-password-unmasked | 0 | N/A | not measured | catches |
-| tests/live/sec_terminal_inject.rs | 180 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live/sec_tls_defaults.rs | 236 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/live/sec_terminal_inject.rs | 180 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live/sec_tls_defaults.rs | 236 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/live/seek_order_matrix.rs | 198 | 4 (4) | 0 | 4 | 0 | 0 | 0 | 0 | 1: seek-literal-typed-by-value | 0 | N/A | not measured | catches |
-| tests/live/soak_spill.rs | 543 | 4 (4) | 0 | 3 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/live_differential.rs | 875 | 8 (8) | 0 | 1 | 0 | 7 | 0 | 0 | 0 | 134 | N/A | not measured | unknown |
-| tests/live_type_golden.rs | 1547 | 13 (13) | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 420 (helpers.rs) | N/A | not measured | unknown |
-| tests/mcp_contract.rs | 197 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 47 | N/A | not measured | unknown |
+| tests/live/soak_spill.rs | 543 | 4 (4) | 0 | 3 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/live_differential.rs | 875 | 8 (8) | 0 | 1 | 0 | 7 | 0 | 0 | 0 | 134 | N/A | not measured | live-only, not measured |
+| tests/live_type_golden.rs | 1547 | 13 (13) | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 420 (helpers.rs) | N/A | not measured | live-only, not measured |
+| tests/mcp_contract.rs | 197 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 47 | N/A | not measured | unique coverage 82 lines in src/mcp.rs |
 | tests/offline/attestation_matrix_guard.rs | 281 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/audit_validate_warning_label.rs | 162 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/audit_validate_warning_label.rs | 162 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/offline/trust_artifacts_integration.rs, src/pipeline/validate_cmd.rs::tests, tests/offline/validate_cdc_union.rs) |
 | tests/offline/batch_oracle_gate.rs | 426 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/cargo_manifest_chef.rs | 131 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/cdc_axis_matrix_guard.rs | 279 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/cdc_cli_claims_checkpoint.rs | 242 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/cdc_cli_claims_checkpoint.rs | 242 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 137 lines in src/source/cdc/mod.rs, src/cli/dispatch.rs, src/pipeline/cdc_job.rs |
 | tests/offline/cdc_cli_surface_guard.rs | 281 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/cdc_evidence_matrix_guard.rs | 305 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/changelog_guard.rs | 33 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/chunking_matrix_guard.rs | 1995 | 20 (0) | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/ci_gate_steps_guard.rs | 433 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/cli_contract.rs | 806 | 22 (0) | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/cli_contract.rs | 806 | 22 (0) | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 378 lines in src/pipeline/parallel_children.rs, src/pipeline/run.rs, src/pipeline/aggregate.rs |
 | tests/offline/cli_flag_coverage_guard.rs | 142 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/compatibility_doc_guard.rs | 246 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/compose_image_pins_guard.rs | 337 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/config_fuzz.rs | 67 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/config_knob_counts.rs | 119 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/config_parse_errors.rs | 471 | 14 (0) | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/config_secrets.rs | 268 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/connect_error_hints.rs | 43 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/config_fuzz.rs | 67 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/config/tests/mod.rs, REST:not-in-any-row) |
+| tests/offline/config_knob_counts.rs | 119 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, src/config/tests/mod.rs) |
+| tests/offline/config_parse_errors.rs | 471 | 14 (0) | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 3 lines in src/config/cdc.rs, src/config/mod.rs |
+| tests/offline/config_secrets.rs | 268 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, src/config/tests/mod.rs) |
+| tests/offline/connect_error_hints.rs | 43 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/offline/tls_ca_file_sole_anchor.rs, tests/offline/keyword_value_credentials.rs, REST:not-in-any-row) |
 | tests/offline/dead_upstream.rs | 87 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/destructive_delete_gate.rs | 204 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/error_code_ratchet.rs | 295 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 10 (silent_degrade_ratchet.rs) | N/A | not measured | unknown |
 | tests/offline/error_sites_guard.rs | 34 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/examples_parse.rs | 38 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/extension_seam.rs | 60 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/examples_parse.rs | 38 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/config/tests/mod.rs, REST:not-in-any-row) |
+| tests/offline/extension_seam.rs | 60 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/load/bigquery/tests.rs) |
 | tests/offline/field_state_guard.rs | 119 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 13 (fix_cells_guard.rs) | N/A | not measured | unknown |
 | tests/offline/fix_cells_guard.rs | 35 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 13 (field_state_guard.rs) | N/A | not measured | unknown |
 | tests/offline/form_a_checksum_guard.rs | 115 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/format_fuzz.rs | 295 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/format_fuzz.rs | 295 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, tests/format_golden.rs, src/format/csv.rs::tests) |
 | tests/offline/guarantee_matrix_guard.rs | 430 | 9 (0) | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/harness_env_hygiene_guard.rs | 463 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/harness_metrics_guard.rs | 487 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 12 (mutation_gate_priority_guard.rs) | N/A | not measured | unknown |
-| tests/offline/init_snowflake_flags.rs | 105 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/init_snowflake_flags.rs | 105 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/offline/keyword_value_credentials.rs, REST:not-in-any-row, tests/offline/property_refusal_names_true_cause.rs) |
 | tests/offline/invariant_ratchets.rs | 489 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/jemalloc_decay_guard.rs | 48 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/keyword_value_credentials.rs | 316 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/jemalloc_decay_guard.rs | 48 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/offline/trust_artifacts_integration.rs) |
+| tests/offline/keyword_value_credentials.rs | 316 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 90 lines in src/pipeline/single.rs, src/preflight/mongo.rs, src/preflight/mssql.rs |
 | tests/offline/known_red_guard.rs | 227 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/live_clickhouse_endpoint_guard.rs | 59 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/live_only_purity_gate.rs | 1011 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/live_service_ports_guard.rs | 328 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/live_shared_tmp_resolution.rs | 81 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/live_skip_policy_guard.rs | 595 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/load_allow_source_drift.rs | 91 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/load_allow_source_drift.rs | 91 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/load/reconcile.rs::tests) |
 | tests/offline/memory_throttle_wiring.rs | 65 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/module_layer_guard.rs | 1190 | 13 (0) | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/mongo_keyed_id_types_refusal.rs | 71 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 1: mongo-id-types-guard-skips-the-default-pk | 0 | N/A | not measured | catches |
@@ -476,31 +476,31 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 | tests/offline/nextest_groups_guard.rs | 386 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/no_rust_seeder_guard.rs | 100 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/one_sanitizer_guard.rs | 82 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/oneshot_budget.rs | 105 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/oneshot_budget.rs | 105 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
 | tests/offline/open_defects_guard.rs | 17 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 13 (field_state_guard.rs) | N/A | not measured | duplicates tests/offline/field_state_guard.rs |
 | tests/offline/oracle_read_scope_guard.rs | 184 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/perf_matrix_guard.rs | 151 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/planner_fuzz.rs | 88 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/planner_fuzz.rs | 88 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, src/pipeline/chunked/math.rs::tests) |
 | tests/offline/property_no_debris_after_stop.rs | 517 | 19 (0) | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/property_no_secret_in_output.rs | 24 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/property_no_silent_null.rs | 63 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/property_no_silent_null_cloud_legs.rs | 72 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/property_no_silent_null_cloud_legs.rs | 72 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 199 lines in src/load/orchestrate.rs, src/load/pin.rs, src/load/bigquery/mod.rs |
 | tests/offline/property_refusal_names_true_cause.rs | 2476 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 2: remote-plaintext-every-sink, state-copy-corrupt-source-read-as-empty | 0 | N/A | not measured | catches |
 | tests/offline/rebaseline_remedy_one_home.rs | 64 | 1 (0) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 10 (renderer_locality_guard.rs) | N/A | not measured | unknown |
-| tests/offline/redaction_invariant.rs | 377 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/redaction_invariant.rs | 377 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 2 lines in src/pipeline/run.rs |
 | tests/offline/release_gate_matrix_guard.rs | 483 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/release_oracle_entrypoint_guard.rs | 485 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/renderer_locality_guard.rs | 459 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 11 (rebaseline_remedy_one_home.rs) | N/A | not measured | unknown |
-| tests/offline/resource_smoke.rs | 38 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/retry_integration.rs | 246 | 12 (0) | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/resource_smoke.rs | 38 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
+| tests/offline/retry_integration.rs | 246 | 12 (0) | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (src/error/retry.rs::tests) |
 | tests/offline/rig_adoption_guard.rs | 121 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/rig_oracle_ratchet.rs | 374 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 10 (rebaseline_remedy_one_home.rs) | N/A | not measured | unknown |
-| tests/offline/run_summary_contract.rs | 172 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/run_summary_contract.rs | 172 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, src/pipeline/job.rs::tests) |
 | tests/offline/runner_frame_gate.rs | 497 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/scenario_artifact_matrix_guard.rs | 259 | 6 (0) | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/scheduler_contract.rs | 1187 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/schema_drift.rs | 66 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/schema_evolution.rs | 314 | 16 (0) | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 58 | N/A | not measured | unknown |
+| tests/offline/scheduler_contract.rs | 1187 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (tests/offline/property_refusal_names_true_cause.rs, tests/offline/keyword_value_credentials.rs, REST:not-in-any-row) |
+| tests/offline/schema_drift.rs | 66 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
+| tests/offline/schema_evolution.rs | 314 | 16 (0) | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 58 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
 | tests/offline/seam_bypass_guard.rs | 738 | 12 (0) | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/secret_expose_ratchet.rs | 118 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/seek_order_matrix.rs | 81 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
@@ -510,45 +510,45 @@ Verdict rule (mechanical): `catches` if at least one seed cell of a CAUGHT seed 
 | tests/offline/slot_guard_order_guard.rs | 93 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/sprawl_ratchets.rs | 534 | 11 (0) | 11 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/offline/stand_registry_guard.rs | 178 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/state_compat.rs | 241 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 39 | N/A | not measured | unknown |
+| tests/offline/state_compat.rs | 241 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 39 | N/A | not measured | duplicates by coverage (tests/recovery.rs, REST:not-in-any-row, src/state/migrations.rs::tests) |
 | tests/offline/state_reset_family.rs | 356 | 9 (0) | 9 | 0 | 0 | 0 | 0 | 0 | 6: reset-under-a-live-run, state-inspect-accepts-a-label-the-state-does-not-hold, state-inspect-of-a-partition-shows-nothing ... | 40 | N/A | not measured | catches |
 | tests/offline/test_checks_guard.rs | 36 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/time_window.rs | 58 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/tls_ca_file_sole_anchor.rs | 462 | 15 (0) | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/trust_artifacts_integration.rs | 2741 | 79 (0) | 79 | 0 | 0 | 0 | 0 | 0 | 0 | 28 (mod.rs) | N/A | not measured | unknown |
-| tests/offline/type_capability_matrix_guard.rs | 1513 | 34 (0) | 34 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/validate_cdc_union.rs | 189 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/offline/validate_historical.rs | 249 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/time_window.rs | 58 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row) |
+| tests/offline/tls_ca_file_sole_anchor.rs | 462 | 15 (0) | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 13 lines in src/source/mssql/mod.rs, src/connect/tls.rs, src/error/retry.rs |
+| tests/offline/trust_artifacts_integration.rs | 2741 | 79 (0) | 79 | 0 | 0 | 0 | 0 | 0 | 0 | 28 (mod.rs) | N/A | not measured | unique coverage 48 lines in src/pipeline/report.rs, src/pipeline/job.rs, src/pipeline/summary.rs |
+| tests/offline/type_capability_matrix_guard.rs | 1513 | 34 (0) | 34 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 9 lines in src/types/target.rs |
+| tests/offline/validate_cdc_union.rs | 189 | 2 (0) | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 8 lines in src/pipeline/validate_manifest.rs, src/pipeline/validate_cmd.rs |
+| tests/offline/validate_historical.rs | 249 | 4 (0) | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 2 lines in src/pipeline/validate_cmd.rs |
 | tests/offline/validate_recorded_delivery.rs | 321 | 11 (0) | 11 | 0 | 0 | 0 | 0 | 0 | 1: validate-reads-a-lost-delivery-as-never-delivered | 24 | N/A | not measured | catches |
-| tests/offline/validate_regression.rs | 225 | 14 (0) | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/offline/validate_regression.rs | 225 | 14 (0) | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, tests/offline/format_fuzz.rs) |
 | tests/offline/workflow_stack_guard.rs | 255 | 7 (0) | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
 | tests/oracle_fixture_matrix.rs | 252 | 21 (14) | 7 | 0 | 0 | 0 | 14 | 0 | 0 | 24 | N/A | not measured | unknown; partial: 14 test(s) outside nightly (see table below) |
 | tests/parquet_bytes_golden.rs | 261 | 3 (1) | 2 | 1 | 0 | 0 | 0 | 0 | 1: parquet-writer-bytes-move-from-release | 0 | N/A | not measured | catches |
-| tests/recovery.rs | 446 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/recovery.rs | 446 | 10 (0) | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 1 lines in src/state/checkpoint.rs |
 | tests/s3_named_profile.rs | 426 | 16 (0) | 16 | 0 | 0 | 0 | 0 | 0 | 1: named-profile-falls-back | 33 | N/A | not measured | catches |
 | tests/suite_completeness.rs | 118 | 3 (0) | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/all_types_oracle.rs | 259 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/bigquery_load.rs | 739 | 4 (4) | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 28 (mod.rs) | N/A | not measured | unknown |
-| tests/type_roundtrip/checksum_guard.rs | 129 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 58 | N/A | not measured | unknown |
+| tests/type_roundtrip/all_types_oracle.rs | 259 | 5 (0) | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unique coverage 9 lines in src/types/target.rs |
+| tests/type_roundtrip/bigquery_load.rs | 739 | 4 (4) | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 28 (mod.rs) | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/checksum_guard.rs | 129 | 3 (3) | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 58 | N/A | not measured | live-only, not measured |
 | tests/type_roundtrip/clickhouse_load.rs | 399 | 6 (3) | 3 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/compression_matrix.rs | 90 | 1 (1) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/contract.rs | 177 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/csv_load.rs | 109 | 1 (1) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/duckdb_load.rs | 600 | 6 (6) | 0 | 3 | 0 | 3 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/mysql_csv_roundtrip.rs | 50 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/mysql_decimal_auto_resolve.rs | 76 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
+| tests/type_roundtrip/compression_matrix.rs | 90 | 1 (1) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/contract.rs | 177 | 8 (0) | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | duplicates by coverage (REST:not-in-any-row, src/types/mapping.rs::tests) |
+| tests/type_roundtrip/csv_load.rs | 109 | 1 (1) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/duckdb_load.rs | 600 | 6 (6) | 0 | 3 | 0 | 3 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/mysql_csv_roundtrip.rs | 50 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/mysql_decimal_auto_resolve.rs | 76 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
 | tests/type_roundtrip/mysql_edge_cases.rs | 290 | 5 (5) | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 138 (pg_edge_cases.rs) | N/A | not measured | duplicates tests/type_roundtrip/pg_edge_cases.rs |
-| tests/type_roundtrip/mysql_parquet_roundtrip.rs | 27 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/mysql_uint64_decimal_override.rs | 107 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/parquet_metadata.rs | 246 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/parquet_schema.rs | 289 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/pg_edge_cases.rs | 434 | 8 (8) | 0 | 0 | 0 | 8 | 0 | 0 | 0 | 110 (mysql_edge_cases.rs) | N/A | not measured | unknown |
-| tests/type_roundtrip/pg_uuid_string_override.rs | 93 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/postgres_csv_roundtrip.rs | 102 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/postgres_parquet_roundtrip.rs | 30 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/property.rs | 151 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/pyarrow_load.rs | 304 | 2 (2) | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | N/A | not measured | unknown |
-| tests/type_roundtrip/snowflake_load.rs | 420 | 2 (2) | 0 | 0 | 0 | 2 | 0 | 2 | 0 | 28 (mod.rs) | N/A | not measured | unknown |
+| tests/type_roundtrip/mysql_parquet_roundtrip.rs | 27 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/mysql_uint64_decimal_override.rs | 107 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/parquet_metadata.rs | 246 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/parquet_schema.rs | 289 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/pg_edge_cases.rs | 434 | 8 (8) | 0 | 0 | 0 | 8 | 0 | 0 | 0 | 110 (mysql_edge_cases.rs) | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/pg_uuid_string_override.rs | 93 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/postgres_csv_roundtrip.rs | 102 | 2 (2) | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/postgres_parquet_roundtrip.rs | 30 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/property.rs | 151 | 1 (1) | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/pyarrow_load.rs | 304 | 2 (2) | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | N/A | not measured | live-only, not measured |
+| tests/type_roundtrip/snowflake_load.rs | 420 | 2 (2) | 0 | 0 | 0 | 2 | 0 | 2 | 0 | 28 (mod.rs) | N/A | not measured | live-only, not measured |
 
 Verdict counts over tests/ files with at least one test: unknown 245, catches 104, duplicates 9.
 
@@ -617,14 +617,14 @@ All run on every PR (non-ignored, `ci.yml:1254`) and in the mutation lanes (`ci.
 | src/load/plan.rs::tests | 2336 | 52 (0) | 5: delta-run-loaded-as-overwrite, load-block-missing-uncoded, load-spec-read-under-an-unresolved-source ... | 0 | not measured | catches |
 | src/pipeline/job.rs::tests | 2329 | 70 (0) | 7: check-run-refusal-split, failed-validation-advances-cursor, keyset-anchor-kept-without-a-part ... | 0 | not measured | catches |
 | src/plan/build.rs::tests | 2273 | 60 (0) | 8: chunked-shape-validated-only-past-one-chunk, chunked-stale-estimate-trusted, keyset-key-composite-ignores-the-catalog-fact ... | 3 | not measured | catches |
-| src/pipeline/sink/tests.rs | 1939 | 74 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/sink/tests.rs | 1939 | 74 (0) | 0 | 0 | not measured | unique coverage 153 lines in src/pipeline/sink/mod.rs, src/types/override_type.rs, src/tuning/profile.rs |
 | src/source/cdc/value.rs::tests | 1892 | 58 (0) | 15: cdc-bool-cell-any-nonzero-true, cdc-mysql-spatial-cell-unconverted, cdc-ns-out-of-range-uncoded ... | 50 | not measured | catches |
 | src/load/bigquery/tests.rs | 1883 | 65 (4) | 3: bigquery-transient-job-error-final, destination-credential-read-by-one-leg, token-endpoint-transient-final | 0 | not measured | catches |
 | src/config/tests/validation.rs | 1873 | 74 (0) | 3: plaintext-gate-decides-by-text, remote-plaintext-every-sink, snowflake-cdc-base-without-baseline-accepted | 0 | not measured | catches |
 | src/pipeline/validate_manifest.rs::tests | 1656 | 45 (0) | 4: marker-without-manifest-read-as-legacy, store-error-detail-unmasked, unmeetable-content-verify-runs ... | 18 | not measured | catches |
 | src/source/mysql/arrow_convert.rs::roast_mysql_bit_decode_tests | 1633 | 25 (0) | 9: decimal-float8-override-rounded, mysql-bit64-signed-delivery, mysql-checksum-flag-any-nonzero ... | 142 | not measured | catches |
 | src/load/orchestrate.rs::live_only_decisions | 1628 | 56 (0) | 2: gc-and-cleanup-spare-unlisted-cdc-run, state-prefix-match-reads-text-as-pattern | 0 | not measured | catches |
-| src/config/tests/mod.rs | 1612 | 235 (0) | 0 | 0 | not measured | unknown |
+| src/config/tests/mod.rs | 1612 | 235 (0) | 0 | 0 | not measured | unique coverage 54 lines in src/config/mod.rs, src/config/export.rs, src/config/destination_credential.rs |
 | src/load/reconcile.rs::tests | 1603 | 72 (1) | 1: nested-cdc-runs-loaded-by-batch | 0 | not measured | catches |
 | src/pipeline/cli.rs::tests | 1580 | 61 (0) | 12: reset-chunks-by-export-name, reset-chunks-respelled-source-kept, reset-clears-another-source ... | 0 | not measured | catches |
 | src/pipeline/keyset.rs::tests | 1566 | 48 (0) | 9: keyset-mssql-uuid-gets-an-axis, keyset-recut-quits-early, keyset-refine-span-never-splits ... | 6 | not measured | catches |
@@ -632,104 +632,104 @@ All run on every PR (non-ignored, `ci.yml:1254`) and in the mutation lanes (`ci.
 | src/state/migrations.rs::tests | 1519 | 35 (0) | 3: migration-beside-a-live-lease, migration-without-a-way-back, pg-migration-not-idempotent | 0 | not measured | catches |
 | src/types/override_table.rs::tests | 1500 | 50 (0) | 5: json-override-over-xml-read, json-override-skips-bytes-routing, json-override-text-remedy-ignores-cdc-leg ... | 0 | not measured | catches |
 | src/load/clickhouse.rs::tests | 1467 | 38 (3) | 7: ch-date-footer-guard-skips-dates, clickhouse-cdc-null-array-names-a-query, clickhouse-null-array-loads-as-empty ... | 0 | not measured | catches |
-| src/pipeline/run.rs::pool_harm_tests | 1449 | 14 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/run.rs::pool_harm_tests | 1449 | 14 (0) | 0 | 0 | not measured | unique coverage 104 lines in src/pipeline/run.rs |
 | src/preflight/mod.rs::tests | 1407 | 112 (0) | 2: check-describes-the-config-not-the-plan, load-refusal-not-journaled | 0 | not measured | catches |
 | src/source/cdc/mod.rs::tests | 1382 | 30 (0) | 6: cdc-stdout-partial-before-image, cdc-stdout-partial-image, cdc-stream-text-declaration-admitted ... | 0 | not measured | catches |
 | src/preflight/type_report.rs::tests | 1320 | 53 (0) | 3: decimal-float8-override-reported-exact, load-key-check-skips-cdc, narrowing-override-reported-exact | 0 | not measured | catches |
 | src/load/snowflake.rs::tests | 1309 | 41 (2) | 8: snowflake-add-column-per-column-keyword, snowflake-baseline-flag-left-null, snowflake-binary-column-not-cast ... | 0 | not measured | catches |
 | src/types/target.rs::tests | 1290 | 53 (0) | 2: bq-ns-zoned-timestamp-int64, snowflake-decimal-scale-past-37-built | 11 | not measured | catches |
 | src/load/bq_rest.rs::tests | 1274 | 47 (0) | 3: bigquery-transient-job-error-final, remote-plaintext-every-sink, transient-warehouse-code-exits-by-text | 0 | not measured | catches |
-| src/pipeline/validate_cmd.rs::tests | 1196 | 37 (0) | 0 | 8 | not measured | unknown |
+| src/pipeline/validate_cmd.rs::tests | 1196 | 37 (0) | 0 | 8 | not measured | unique coverage 328 lines in src/pipeline/validate_cmd.rs, src/source/mysql/mod.rs, src/pipeline/validate_source.rs |
 | src/pipeline/finalize.rs::tests | 1178 | 34 (0) | 2: failed-run-remarks-the-prefix-before-a-write, success-marker-precedes-validate-verdict | 19 | not measured | catches |
-| src/preflight/analysis.rs::tests | 1118 | 75 (0) | 0 | 0 | not measured | unknown |
+| src/preflight/analysis.rs::tests | 1118 | 75 (0) | 0 | 0 | not measured | unique coverage 301 lines in src/preflight/analysis.rs, src/state/run_status_store.rs, src/config/export.rs |
 | src/pipeline/cdc_job.rs::tests | 1074 | 45 (0) | 3: cdc-lost-file-anchor-reanchors, check-skips-cdc-baseline-leg, unmeetable-content-verify-runs | 0 | not measured | catches |
 | src/pipeline/planning.rs::tests | 1066 | 24 (0) | 3: check-run-refusal-split, check-skips-stored-progress, check-unreachable-override-admitted | 0 | not measured | catches |
 | src/source/value_checksum.rs::tests | 1029 | 24 (0) | 1: manifest-census-reads-unfiltered | 0 | not measured | catches |
 | src/pipeline/split.rs::tests | 1025 | 28 (0) | 6: ceased-split-units-left-running, manifest-census-reads-unfiltered, split-key-is-a-constant ... | 0 | not measured | catches |
-| src/source/postgres/pgoutput.rs::tests | 1016 | 19 (0) | 0 | 0 | not measured | unknown |
+| src/source/postgres/pgoutput.rs::tests | 1016 | 19 (0) | 0 | 0 | not measured | unique coverage 310 lines in src/source/postgres/pgoutput.rs, src/source/postgres/arrow_convert.rs, src/source/cdc/mod.rs |
 | src/sql.rs::tests | 966 | 38 (0) | 3: aliased-projection-read-as-table, projection-scan-cut-mid-character, query-prefix-cut-mid-character | 0 | not measured | catches |
-| src/pipeline/plan_cmd.rs::tests | 943 | 33 (0) | 0 | 42 | not measured | unknown |
+| src/pipeline/plan_cmd.rs::tests | 943 | 33 (0) | 0 | 42 | not measured | unique coverage 255 lines in src/pipeline/plan_cmd.rs, src/pipeline/pool.rs, src/pipeline/planning.rs |
 | src/load/partition_budget.rs::tests | 932 | 25 (0) | 1: ch-date-footer-guard-skips-dates | 0 | not measured | catches |
 | src/pipeline/chunked/mod.rs::tests | 855 | 28 (0) | 6: forced-resume-refused-as-nothing-to-continue, live-run-refusal-without-a-code, resume-accepts-overlapping-windows ... | 23 | not measured | catches |
-| src/enrich.rs::tests | 853 | 27 (0) | 0 | 0 | not measured | unknown |
+| src/enrich.rs::tests | 853 | 27 (0) | 0 | 0 | not measured | unique coverage 57 lines in src/enrich.rs, src/config/export.rs |
 | src/error/retry.rs::tests | 839 | 39 (0) | 3: connection-cut-mid-row-not-retried, missing-container-retried-as-timeout, stop-class-number | 0 | not measured | catches |
 | src/source/mssql/arrow_convert.rs::tests | 832 | 30 (0) | 4: fine-timestamp-lands-at-microseconds, mssql-clr-udt-unlabelled, mssql-sql-variant-unlabelled ... | 107 | not measured | catches |
-| src/pipeline/commit.rs::tests | 830 | 21 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/commit.rs::tests | 830 | 21 (0) | 0 | 0 | not measured | unique coverage 39 lines in src/pipeline/commit.rs, src/pipeline/summary.rs, src/pipeline/manifest_writer.rs |
 | src/source/query.rs::tests | 822 | 35 (0) | 1: seek-literal-typed-by-value | 0 | not measured | catches |
-| src/gcp_auth.rs::tests | 789 | 34 (0) | 0 | 0 | not measured | unknown |
-| src/tuning/adaptive.rs::tests | 789 | 33 (0) | 0 | 0 | not measured | unknown |
+| src/gcp_auth.rs::tests | 789 | 34 (0) | 0 | 0 | not measured | unique coverage 36 lines in src/gcp_auth.rs |
+| src/tuning/adaptive.rs::tests | 789 | 33 (0) | 0 | 0 | not measured | unique coverage 26 lines in src/tuning/adaptive.rs |
 | src/preflight/doctor.rs::tests | 787 | 38 (0) | 1: doctor-probe-fixed-temp-path | 0 | not measured | catches |
 | src/source/oracle/cdc.rs::tests | 777 | 35 (0) | 3: oracle-cdc-log-gap-uncoded, oracle-cdc-number-infinity-uncoded, oracle-cdc-timestamp-fraction-truncated | 0 | not measured | catches |
-| src/pipeline/summary.rs::tests | 775 | 28 (0) | 0 | 45 | not measured | unknown |
-| src/load/cdc.rs::compact_tests | 770 | 12 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/summary.rs::tests | 775 | 28 (0) | 0 | 45 | not measured | unique coverage 108 lines in src/pipeline/summary.rs |
+| src/load/cdc.rs::compact_tests | 770 | 12 (0) | 0 | 0 | not measured | unique coverage 185 lines in src/load/cdc.rs |
 | src/pipeline/aggregate.rs::tests | 765 | 28 (0) | 2: cdc-entry-without-snapshot-legs, child-entry-by-name-on-shared-state | 0 | not measured | catches |
 | src/pipeline/apply_cmd.rs::tests | 723 | 17 (0) | 4: already-applied-answer-text-only, applied-plan-replayed, incremental-plan-replay-answered ... | 6 | not measured | catches |
 | src/config/source.rs::tests | 719 | 41 (0) | 3: source-key-as-spelled, source-key-keyword-password-at, url-authority-at-in-query | 0 | not measured | catches |
-| src/pipeline/run.rs::run_tail_tests | 703 | 16 (0) | 0 | 0 | not measured | unknown |
-| src/pipeline/manifest_writer.rs::tests | 691 | 29 (0) | 0 | 0 | not measured | unknown |
-| src/pipeline/chunked/detect.rs::tests | 684 | 36 (0) | 0 | 19 | not measured | unknown |
-| src/manifest/census.rs::tests | 655 | 17 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/run.rs::run_tail_tests | 703 | 16 (0) | 0 | 0 | not measured | unique coverage 28 lines in src/state/metrics.rs, src/pipeline/run.rs, src/pipeline/aggregate.rs |
+| src/pipeline/manifest_writer.rs::tests | 691 | 29 (0) | 0 | 0 | not measured | duplicates by coverage (src/pipeline/finalize.rs::tests, REST:not-in-any-row, tests/offline/trust_artifacts_integration.rs) |
+| src/pipeline/chunked/detect.rs::tests | 684 | 36 (0) | 0 | 19 | not measured | unique coverage 132 lines in src/pipeline/chunked/detect.rs |
+| src/manifest/census.rs::tests | 655 | 17 (0) | 0 | 0 | not measured | unique coverage 13 lines in src/manifest/census.rs |
 | src/source/mssql/cdc.rs::tests | 638 | 20 (1) | 3: cdc-legacy-lob-delete-null, mssql-row-image-counts-columns, position-below-log-start-moved-up | 97 | not measured | catches |
 | src/source/cdc/partition_guard.rs::tests | 635 | 16 (0) | 1: absent-old-cell-read-as-moved-key | 0 | not measured | catches |
 | src/state/run_status_store.rs::tests | 630 | 22 (0) | 1: state-prefix-match-reads-text-as-pattern | 0 | not measured | catches |
-| src/source/mysql/arrow_convert/common_kind_tests.rs | 629 | 6 (0) | 0 | 0 | not measured | unknown |
-| src/plan/validate.rs::tests | 629 | 33 (0) | 0 | 0 | not measured | unknown |
+| src/source/mysql/arrow_convert/common_kind_tests.rs | 629 | 6 (0) | 0 | 0 | not measured | unique coverage 1 lines in src/types/kind_doc.rs |
+| src/plan/validate.rs::tests | 629 | 33 (0) | 0 | 0 | not measured | unique coverage 35 lines in src/plan/validate.rs |
 | src/source/oracle/arrow_convert.rs::tests | 624 | 24 (0) | 7: keyset-key-oracle-inexact-number-admitted, keyset-key-type-unchecked, load-key-landed-type-not-admitted ... | 0 | not measured | catches |
 | src/config/mod.rs::audit_unquoted_template_brace | 612 | 10 (0) | 1: plaintext-gate-decides-by-text | 0 | not measured | catches |
 | src/pipeline/sink/cursor.rs::tests | 592 | 26 (0) | 4: keyset-far-year-seek-literal, keyset-key-refuses-what-main-paged-correctly, keyset-key-type-unchecked ... | 0 | not measured | catches |
 | src/pipeline/repair_cmd.rs::tests | 588 | 16 (0) | 1: repair-rewrites-chunks-beside-a-live-run | 20 | not measured | catches |
 | src/source/cdc/mod.rs::mod_decisions | 587 | 14 (0) | 1: narrowing-override-reported-exact | 0 | not measured | catches |
-| src/cli/args.rs::tests | 576 | 27 (0) | 0 | 0 | not measured | unknown |
-| src/destination/local.rs::tests | 575 | 31 (0) | 0 | 4 | not measured | unknown |
+| src/cli/args.rs::tests | 576 | 27 (0) | 0 | 0 | not measured | duplicates by coverage (REST:not-in-any-row) |
+| src/destination/local.rs::tests | 575 | 31 (0) | 0 | 4 | not measured | unique coverage 11 lines in src/destination/local.rs |
 | src/load/snowflake_rest.rs::tests | 568 | 22 (0) | 1: snowflake-retry-read-from-answer-text | 0 | not measured | catches |
 | src/state/checkpoint.rs::tests | 549 | 19 (0) | 7: checkpoint-gone-at-completion, chunk-run-end-check-blind-to-removed-rows, sqlite-chunk-claim-takes-no-turn ... | 0 | not measured | catches |
-| src/config/cdc.rs::tests | 519 | 13 (0) | 0 | 0 | not measured | unknown |
+| src/config/cdc.rs::tests | 519 | 13 (0) | 0 | 0 | not measured | unique coverage 63 lines in src/config/cdc.rs |
 | src/state/load_spec_store.rs::tests | 502 | 14 (0) | 1: load-spec-last-writer-of-one-name | 0 | not measured | catches |
-| src/preflight/cdc_health.rs::tests | 498 | 21 (0) | 0 | 0 | not measured | unknown |
-| src/destination/azure.rs::tests | 493 | 28 (0) | 0 | 0 | not measured | unknown |
+| src/preflight/cdc_health.rs::tests | 498 | 21 (0) | 0 | 0 | not measured | unique coverage 288 lines in src/preflight/cdc_health.rs |
+| src/destination/azure.rs::tests | 493 | 28 (0) | 0 | 0 | not measured | unique coverage 57 lines in src/destination/azure.rs |
 | src/pipeline/chunked/math.rs::tests | 492 | 34 (0) | 1: resume-plans-no-hole-in-stored-windows | 0 | not measured | catches |
 | src/pipeline/schema_drift.rs::tests | 490 | 14 (0) | 5: batch-absent-column-adopted, cdc-spatial-new-column-adopted, schema-baseline-before-refusal ... | 0 | not measured | catches |
 | src/destination/cloud.rs::tests | 490 | 17 (0) | 1: missing-bucket-read-as-no-manifest | 14 | not measured | catches |
 | src/format/csv.rs::tests | 484 | 34 (0) | 1: csv-empty-value-written-bare | 0 | not measured | catches |
-| src/source/cdc/spill.rs::tests | 483 | 19 (0) | 0 | 0 | not measured | unknown |
+| src/source/cdc/spill.rs::tests | 483 | 19 (0) | 0 | 0 | not measured | unique coverage 39 lines in src/source/cdc/spill.rs |
 | src/error.rs::tests | 481 | 25 (0) | 3: busy-stop-not-retryable, check-values-unread-unsaid, stop-class | 0 | not measured | catches |
-| src/pipeline/single.rs::tests | 474 | 19 (0) | 0 | 28 | not measured | unknown |
-| src/pipeline/pool.rs::prediction_tests | 473 | 10 (0) | 0 | 0 | not measured | unknown |
-| src/source/oracle/arrow_convert/common_kind_tests.rs | 464 | 8 (0) | 0 | 0 | not measured | unknown |
-| src/plan/artifact.rs::tests | 457 | 26 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/single.rs::tests | 474 | 19 (0) | 0 | 28 | not measured | unique coverage 172 lines in src/pipeline/single.rs, src/pipeline/sink/pipelined.rs, src/pipeline/finalize.rs |
+| src/pipeline/pool.rs::prediction_tests | 473 | 10 (0) | 0 | 0 | not measured | unique coverage 124 lines in src/pipeline/pool.rs |
+| src/source/oracle/arrow_convert/common_kind_tests.rs | 464 | 8 (0) | 0 | 0 | not measured | duplicates by coverage (REST:not-in-any-row) |
+| src/plan/artifact.rs::tests | 457 | 26 (0) | 0 | 0 | not measured | unique coverage 25 lines in src/plan/artifact.rs |
 | src/notify.rs::tests | 443 | 23 (0) | 1: remote-plaintext-every-sink | 0 | not measured | catches |
 | src/pipeline/cdc_release.rs::tests | 434 | 15 (0) | 2: cdc-first-run-probe-opens-its-own-connection, cdc-first-run-refusal-keeps-anchor | 0 | not measured | catches |
 | src/gcp_auth.rs::token_endpoint_tests | 430 | 19 (0) | 3: token-endpoint-transient-final, token-grant-asked-again-by-opendal-retries, token-loader-stop-lost-in-opendal | 0 | not measured | catches |
-| src/preflight/postgres.rs::tests | 417 | 34 (0) | 0 | 0 | not measured | unknown |
+| src/preflight/postgres.rs::tests | 417 | 34 (0) | 0 | 0 | not measured | unique coverage 88 lines in src/preflight/postgres.rs |
 | src/source/mssql/mod.rs::tests | 412 | 22 (0) | 5: mssql-doctor-reads-an-unreadable-instance-as-unscanned, mssql-doctor-reads-an-unscanned-instance-as-missing, mssql-scalar-text-debug-dump ... | 92 | not measured | catches |
-| src/workers.rs::tests | 410 | 12 (0) | 0 | 0 | not measured | unknown |
-| src/pipeline/governor.rs::tests | 410 | 10 (0) | 0 | 0 | not measured | unknown |
-| src/source/mongo/mod.rs::tests | 402 | 21 (0) | 0 | 51 | not measured | unknown |
-| src/config/export.rs::tests | 397 | 29 (0) | 0 | 0 | not measured | unknown |
+| src/workers.rs::tests | 410 | 12 (0) | 0 | 0 | not measured | unique coverage 12 lines in src/workers.rs |
+| src/pipeline/governor.rs::tests | 410 | 10 (0) | 0 | 0 | not measured | unique coverage 63 lines in src/pipeline/governor.rs, src/tuning/adaptive.rs |
+| src/source/mongo/mod.rs::tests | 402 | 21 (0) | 0 | 51 | not measured | unique coverage 58 lines in src/source/mongo/mod.rs |
+| src/config/export.rs::tests | 397 | 29 (0) | 0 | 0 | not measured | unique coverage 16 lines in src/config/export.rs |
 | src/config/tests/codes.rs | 395 | 21 (0) | 1: snowflake-connection-line-ignored-at-config-load | 0 | not measured | catches |
-| src/pipeline/parallel_children.rs::foreign_counter_tests | 395 | 3 (0) | 0 | 0 | not measured | unknown |
+| src/pipeline/parallel_children.rs::foreign_counter_tests | 395 | 3 (0) | 0 | 0 | not measured | duplicates by coverage (tests/offline/cli_contract.rs) |
 | src/plan/load_settings.rs::tests | 387 | 10 (0) | 2: delta-run-loaded-as-overwrite, snowflake-base-buffer-not-the-default | 0 | not measured | catches |
 | src/types/decimal.rs::tests | 386 | 27 (0) | 1: integer-text-cut-to-leading-digits | 0 | not measured | catches |
 | src/source/oracle/mod.rs::tests | 385 | 23 (0) | 3: keyset-far-year-seek-literal, keyset-key-oracle-inexact-number-admitted, url-part-read-raw | 0 | not measured | catches |
 | src/source/mongo/cdc.rs::tests | 385 | 16 (0) | 4: mongo-cdc-bound-wait-has-no-ceiling, mongo-cdc-sharded-drain-stops-at-the-bound-tick, mongo-cdc-stops-before-the-open-time-bound ... | 14 | not measured | catches |
-| src/source/cdc/spill.rs::frame_tests | 382 | 6 (0) | 0 | 0 | not measured | unknown |
+| src/source/cdc/spill.rs::frame_tests | 382 | 6 (0) | 0 | 0 | not measured | unique coverage 82 lines in src/source/cdc/spill.rs |
 | src/pipeline/fan_in.rs::tests | 374 | 14 (0) | 1: worker-error-loses-its-class | 0 | not measured | catches |
 | src/source/mysql/folded_name.rs::tests | 362 | 16 (0) | 1: cdc-policy-non-ascii-unit-stands-for-any-letter | 0 | not measured | catches |
 | src/types/mapping.rs::tests | 360 | 19 (0) | 1: interval-text-without-its-label | 0 | not measured | catches |
-| src/plan/inputs.rs::tests | 356 | 16 (0) | 0 | 0 | not measured | unknown |
-| src/pipeline/load_spec.rs::tests | 356 | 6 (0) | 0 | 0 | not measured | unknown |
+| src/plan/inputs.rs::tests | 356 | 16 (0) | 0 | 0 | not measured | unique coverage 62 lines in src/plan/inputs.rs |
+| src/pipeline/load_spec.rs::tests | 356 | 6 (0) | 0 | 0 | not measured | unique coverage 105 lines in src/pipeline/load_spec.rs, src/state/load_spec_store.rs |
 | src/load/cdc.rs::tests | 352 | 16 (0) | 1: mongo-warehouse-order-by-token | 0 | not measured | catches |
-| src/config/load.rs::tests | 351 | 10 (0) | 0 | 0 | not measured | unknown |
-| src/pipeline/parent_ui.rs::tests | 349 | 23 (0) | 0 | 0 | not measured | unknown |
-| src/manifest.rs::tests | 343 | 22 (0) | 0 | 1 | not measured | unknown |
+| src/config/load.rs::tests | 351 | 10 (0) | 0 | 0 | not measured | unique coverage 39 lines in src/config/load.rs |
+| src/pipeline/parent_ui.rs::tests | 349 | 23 (0) | 0 | 0 | not measured | unique coverage 79 lines in src/pipeline/parent_ui.rs |
+| src/manifest.rs::tests | 343 | 22 (0) | 0 | 1 | not measured | duplicates by coverage (tests/offline/trust_artifacts_integration.rs, src/pipeline/validate_cmd.rs::tests, src/load/orchestrate.rs::load_ledger_tests) |
 | src/quality.rs::tests | 342 | 15 (0) | 1: empty-page-fails-quality | 0 | not measured | catches |
-| src/plan/cursor_admission.rs::tests | 340 | 17 (0) | 0 | 0 | not measured | unknown |
-| src/config/tests/secops.rs | 323 | 14 (0) | 0 | 0 | not measured | unknown |
+| src/plan/cursor_admission.rs::tests | 340 | 17 (0) | 0 | 0 | not measured | unique coverage 93 lines in src/plan/cursor_admission.rs, src/plan/test_support.rs |
+| src/config/tests/secops.rs | 323 | 14 (0) | 0 | 0 | not measured | duplicates by coverage (src/config/tests/mod.rs) |
 | src/source/cdc/order.rs::tests | 323 | 17 (0) | 1: mongo-warehouse-order-by-token | 0 | not measured | catches |
 | src/pipeline/reconcile_cmd.rs::tests | 314 | 14 (0) | 1: repair-under-a-changed-chunk-plan | 12 | not measured | catches |
-| src/load/result.rs::tests | 309 | 8 (0) | 0 | 0 | not measured | unknown |
-| src/pipeline/mod.rs::tests | 309 | 15 (0) | 0 | 0 | not measured | unknown |
-| src/source/cdc/tx_buffer.rs::tests | 301 | 11 (0) | 0 | 0 | not measured | unknown |
+| src/load/result.rs::tests | 309 | 8 (0) | 0 | 0 | not measured | unique coverage 7 lines in src/load/result.rs |
+| src/pipeline/mod.rs::tests | 309 | 15 (0) | 0 | 0 | not measured | duplicates by coverage (REST:not-in-any-row, tests/offline/mongo_keyed_id_types_refusal.rs, src/pipeline/apply_cmd.rs::tests) |
+| src/source/cdc/tx_buffer.rs::tests | 301 | 11 (0) | 0 | 0 | not measured | unique coverage 64 lines in src/source/cdc/tx_buffer.rs |
 
 src modules over 300 lines: 124 (118,225 lines); verdicts: catches 78, unknown 46.
 
