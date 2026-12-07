@@ -139,7 +139,7 @@ fn compact_order_of(
         load::plan::LoadMode::Cdc => Ok(load::cdc::CompactOrder::Cdc(
             engine.context("a cdc plan needs its source engine to rank the buffer")?,
         )),
-        _ => plan
+        load::plan::LoadMode::Full | load::plan::LoadMode::Incremental => plan
             .cursor_column
             .clone()
             .map(load::cdc::CompactOrder::Cursor)
@@ -251,7 +251,16 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
                     }
                 };
                 if let Some(s) = state.as_ref() {
-                    let rec = LoadRecord {
+                    let rows_loaded = match &report {
+                        Ok(r) => i64::try_from(r.changes_rows).map_err(|_| {
+                            crate::error::coded(
+                                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                                format!("compact of `{target_fqtn}` merged {} rows, more than the load ledger's 64-bit signed count holds", r.changes_rows),
+                            )
+                        }),
+                        Err(_) => Ok(0),
+                    };
+                    let rec = rows_loaded.map(|rows_loaded| LoadRecord {
                         load_id: load_id.clone(),
                         export_name: pinned.table.clone(),
                         target_table: target_fqtn.clone(),
@@ -259,14 +268,14 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
                         mode: "compact".to_string(),
                         source_run_ids: Vec::new(),
                         source_ident: String::new(),
-                        rows_loaded: report.as_ref().map_or(0, |r| r.changes_rows as i64),
+                        rows_loaded,
                         status: match &report {
                             Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
                             Err(e) => ledger_status(e).to_string(),
                         },
                         finished_at: chrono::Utc::now().to_rfc3339(),
-                    };
-                    if let Err(e) = s.store_load(&rec) {
+                    });
+                    if let Err(e) = rec.and_then(|rec| s.store_load(&rec)) {
                         eprintln!(
                             "  warning: compact ledger write failed for `{target_fqtn}`: {e:#}"
                         );
@@ -305,8 +314,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         .load(std::sync::atomic::Ordering::Relaxed)
         .max(failures.len());
     let tables = match failures.len() {
-        0 => Ok(()),
-        1 => Err(failures.pop().unwrap()),
+        0 | 1 => failures.pop().map_or(Ok(()), Err),
         n => Err(several_failed(n, attempted, &failures)),
     };
     load::result::exit_of(tables, args.report.finish(&result))

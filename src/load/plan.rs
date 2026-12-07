@@ -671,7 +671,7 @@ fn build_plans_keyed(
         });
         let clustering = match eff_load.cluster_by {
             KeyColumns::Auto => Clustering::Auto(cluster_by),
-            _ => Clustering::Written(cluster_by),
+            KeyColumns::None | KeyColumns::Columns(_) => Clustering::Written(cluster_by),
         };
         plans.push(LoadPlan {
             export_name: export.name.clone(),
@@ -1011,7 +1011,7 @@ fn resolve_keys(
                 "`rivet run` recorded it as the source table's key; name the export's own key \
                  columns under `pk:` in its `load:` block"
             }
-            _ => "fix `pk` in the export's `load:` block",
+            KeyColumns::None | KeyColumns::Columns(_) => "fix `pk` in the export's `load:` block",
         };
         crate::rivet_bail!(
             crate::error::codes::LOAD_KEY_COLUMN_INVALID,

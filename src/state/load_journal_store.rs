@@ -197,12 +197,12 @@ impl StateStore {
                     "SELECT {COLS} FROM load_run WHERE target_table = ?1 \
                      ORDER BY finished_at DESC LIMIT ?2"
                 ),
-                &[t.into(), (limit as i64).into()],
+                &[t.into(), super::row::limit_param(limit)],
                 build,
             ),
             None => self.query(
                 &format!("SELECT {COLS} FROM load_run ORDER BY finished_at DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[super::row::limit_param(limit)],
                 build,
             ),
         }

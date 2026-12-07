@@ -159,7 +159,7 @@ impl StateStore {
                 export_name.into(),
                 source.map(str::to_string).into(),
                 plan_hash.into(),
-                (max_chunk_attempts as i64).into(),
+                i64::from(max_chunk_attempts).into(),
                 now.as_str().into(),
             ],
         )?;
@@ -253,7 +253,15 @@ impl StateStore {
                      VALUES (?1, ?2, ?3, ?4, 'pending', 0, ?5)",
                     &[
                         run_id.into(),
-                        (first + i as i64).into(),
+                        super::row::to_i64(i, "chunk index")?
+                            .checked_add(first)
+                            .ok_or_else(|| {
+                                crate::error::coded(
+                                    crate::error::codes::INTERNAL_STATE_INVARIANT,
+                                    format!("chunk index {first} + {i} overflows the state store's 64-bit signed INTEGER"),
+                                )
+                            })?
+                            .into(),
                         start.to_string().into(),
                         end.to_string().into(),
                         now.as_str().into(),
@@ -418,7 +426,7 @@ impl StateStore {
                 |r| r.i64(0),
             )?
             .unwrap_or(0);
-        Ok(n as usize)
+        super::row::from_i64(n, "chunk task count")
     }
 
     pub fn count_chunk_tasks_not_completed(&self, run_id: &str) -> Result<i64> {
@@ -471,7 +479,7 @@ impl StateStore {
             );
         }
         let pending = tasks.iter().filter(|t| t.status != "completed").count();
-        Ok((pending as i64, tasks))
+        Ok((super::row::to_i64(pending, "pending chunk count")?, tasks))
     }
 
     /// Mark the chunk run completed; refuses when its row is gone (the checkpoint was removed under the run).

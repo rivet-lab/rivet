@@ -277,7 +277,18 @@ impl RunJournal {
                         }
                     }
                 }
-                _ => {}
+                RunEvent::PlanResolved(_)
+                | RunEvent::PlanWarning { .. }
+                | RunEvent::FileWritten { .. }
+                | RunEvent::ChunkFailed { .. }
+                | RunEvent::RetryAttempted { .. }
+                | RunEvent::QualityIssue { .. }
+                | RunEvent::SchemaChanged { .. }
+                | RunEvent::Warning { .. }
+                | RunEvent::ParallelismAdjusted { .. }
+                | RunEvent::ValidationResult { .. }
+                | RunEvent::ReconciliationResult { .. }
+                | RunEvent::RunCompleted { .. } => {}
             }
         }
         max_ms

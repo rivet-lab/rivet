@@ -78,13 +78,13 @@ impl StateStore {
                 agg.duration_ms.into(),
                 agg.config_path.clone().into(),
                 agg.parallel_mode.as_str().into(),
-                (agg.total_exports as i64).into(),
-                (agg.success_count as i64).into(),
-                (agg.failed_count as i64).into(),
-                (agg.skipped_count as i64).into(),
+                super::row::to_i64(agg.total_exports, "run_aggregate total_exports")?.into(),
+                super::row::to_i64(agg.success_count, "run_aggregate success_count")?.into(),
+                super::row::to_i64(agg.failed_count, "run_aggregate failed_count")?.into(),
+                super::row::to_i64(agg.skipped_count, "run_aggregate skipped_count")?.into(),
                 agg.total_rows.into(),
                 agg.total_files.into(),
-                (agg.total_bytes as i64).into(),
+                super::row::to_i64(agg.total_bytes, "run_aggregate total_bytes")?.into(),
                 details.into(),
             ],
         )?;
@@ -101,28 +101,42 @@ impl StateStore {
              FROM run_aggregate
              ORDER BY finished_at DESC
              LIMIT ?1";
-        self.query(sql, &[(limit as i64).into()], |r| {
+        let rows = self.query(sql, &[super::row::limit_param(limit)], |r| {
             let per_export: Vec<RunAggregateEntry> =
                 serde_json::from_str(&r.text(13)).unwrap_or_default();
             let total_bytes_read = per_export.iter().map(|e| e.bytes_read).sum();
-            RunAggregate {
+            let counts = [r.i64(6), r.i64(7), r.i64(8), r.i64(9), r.i64(12)];
+            let agg = RunAggregate {
                 run_aggregate_id: r.text(0),
                 started_at: r.text(1),
                 finished_at: r.text(2),
                 duration_ms: r.i64(3),
                 config_path: r.opt_text(4),
                 parallel_mode: r.text(5),
-                total_exports: r.i64(6) as usize,
-                success_count: r.i64(7) as usize,
-                failed_count: r.i64(8) as usize,
-                skipped_count: r.i64(9) as usize,
+                total_exports: 0,
+                success_count: 0,
+                failed_count: 0,
+                skipped_count: 0,
                 total_rows: r.i64(10),
                 total_files: r.i64(11),
-                total_bytes: r.i64(12) as u64,
+                total_bytes: 0,
                 total_bytes_read,
                 per_export,
-            }
-        })
+            };
+            (agg, counts)
+        })?;
+        rows.into_iter()
+            .map(|(agg, [exports, success, failed, skipped, bytes])| {
+                Ok(RunAggregate {
+                    total_exports: super::row::from_i64(exports, "run_aggregate total_exports")?,
+                    success_count: super::row::from_i64(success, "run_aggregate success_count")?,
+                    failed_count: super::row::from_i64(failed, "run_aggregate failed_count")?,
+                    skipped_count: super::row::from_i64(skipped, "run_aggregate skipped_count")?,
+                    total_bytes: super::row::from_i64(bytes, "run_aggregate total_bytes")?,
+                    ..agg
+                })
+            })
+            .collect()
     }
 }
 

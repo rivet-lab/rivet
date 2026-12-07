@@ -36,8 +36,13 @@ impl RunShape {
         self.0.keys().cloned().collect()
     }
 
-    fn to_json(&self) -> String {
-        serde_json::to_string(&self.0).expect("a map of strings serializes")
+    fn to_json(&self) -> Result<String> {
+        serde_json::to_string(&self.0).map_err(|e| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_STATE_INVARIANT,
+                format!("run_shape: serialize shape_json: {e}"),
+            )
+        })
     }
 
     fn from_json(json: &str) -> Option<Self> {
@@ -56,7 +61,7 @@ impl StateStore {
              ON CONFLICT(run_id) DO NOTHING",
             &[
                 run_id.into(),
-                shape.to_json().into(),
+                shape.to_json()?.into(),
                 chrono::Utc::now().to_rfc3339().into(),
             ],
         )?;

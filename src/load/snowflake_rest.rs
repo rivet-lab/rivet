@@ -440,10 +440,10 @@ pub(crate) fn new_request_id() -> String {
     n = (n & !(0x3 << 62)) | (2 << 62);
     format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        (n >> 96) as u32,
-        (n >> 80) as u16,
-        (n >> 64) as u16,
-        (n >> 48) as u16,
+        (n >> 96) & 0xffff_ffff,
+        (n >> 80) & 0xffff,
+        (n >> 64) & 0xffff,
+        (n >> 48) & 0xffff,
         n & 0xffff_ffff_ffff
     )
 }

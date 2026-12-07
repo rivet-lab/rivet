@@ -76,6 +76,31 @@ impl rusqlite::types::ToSql for StateParam {
     }
 }
 
+/// `v` as a state INTEGER, or a coded refusal when it does not fit 64 signed bits.
+pub(super) fn to_i64<T: TryInto<i64> + Copy + std::fmt::Display>(v: T, what: &str) -> Result<i64> {
+    v.try_into().map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_STATE_INVARIANT,
+            format!("{what} {v} does not fit the state store's 64-bit signed INTEGER"),
+        )
+    })
+}
+
+/// A stored INTEGER `v` as `T`, or a coded refusal when it is out of `T`'s range.
+pub(super) fn from_i64<T: TryFrom<i64>>(v: i64, what: &str) -> Result<T> {
+    T::try_from(v).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_STATE_INVARIANT,
+            format!("{what} {v} read from the state store is out of range"),
+        )
+    })
+}
+
+/// A `LIMIT` bound: a limit past `i64::MAX` keeps every row, as SQLite's negative limit did.
+pub(super) fn limit_param(limit: usize) -> StateParam {
+    StateParam::I64(i64::try_from(limit).unwrap_or(i64::MAX))
+}
+
 /// Borrow a `StateParam` slice as Postgres bind parameters.
 fn pg_params(params: &[StateParam]) -> Vec<&(dyn postgres::types::ToSql + Sync)> {
     params
@@ -199,7 +224,15 @@ impl StateStore {
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
-                Ok(c.execute(&pg_sql(sql), &pg_params(params))? as usize)
+                let n = c.execute(&pg_sql(sql), &pg_params(params))?;
+                usize::try_from(n).map_err(|_| {
+                    crate::error::coded(
+                        crate::error::codes::INTERNAL_STATE_INVARIANT,
+                        format!(
+                            "a state statement affected {n} rows, more than this platform counts"
+                        ),
+                    )
+                })
             }
         }
     }

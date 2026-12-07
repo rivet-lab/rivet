@@ -45,7 +45,7 @@ impl StateStore {
                     &[
                         export_name.into(),
                         run_id.into(),
-                        (idx as i64).into(),
+                        super::row::to_i64(idx, "keyset range index")?.into(),
                         lo.clone().into(),
                         hi.clone().into(),
                         now.as_str().into(),

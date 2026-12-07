@@ -453,7 +453,23 @@ pub fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String
     match target_type {
         TargetType::BigQuery(BqType::Date) => format!("DATE '{d}'"),
         TargetType::BigQuery(BqType::DateTime) => format!("DATETIME '{d}T00:00:00'"),
-        _ => format!("TIMESTAMP '{d} 00:00:00+00'"),
+        TargetType::BigQuery(
+            BqType::Bool
+            | BqType::Int64
+            | BqType::Float64
+            | BqType::Numeric
+            | BqType::BigNumeric
+            | BqType::Time
+            | BqType::Timestamp
+            | BqType::String
+            | BqType::Bytes
+            | BqType::Json
+            | BqType::Array(_),
+        )
+        | TargetType::Snowflake(_)
+        | TargetType::ClickHouse(_)
+        | TargetType::DuckDb(_)
+        | TargetType::Unmapped => format!("TIMESTAMP '{d} 00:00:00+00'"),
     }
 }
 
@@ -643,7 +659,9 @@ pub fn compact_merge_filtered_sql(
     let on_keys = key_join(pk);
     let on_bound = match filter {
         MergeFilter::NullKeys(_) => String::new(),
-        other => other.predicate("__rivet_t"),
+        other @ (MergeFilter::All | MergeFilter::Range(_) | MergeFilter::Days { .. }) => {
+            other.predicate("__rivet_t")
+        }
     };
     let flag = |rendered: String| deleted_flag.then_some(rendered);
     let set = columns

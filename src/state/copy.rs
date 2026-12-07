@@ -402,7 +402,7 @@ fn insert(
         .join(", ");
     let params: Vec<&(dyn postgres::types::ToSql + Sync)> = values
         .iter()
-        .map(|v| v as &(dyn postgres::types::ToSql + Sync))
+        .map(|v| -> &(dyn postgres::types::ToSql + Sync) { v })
         .collect();
     tx.execute(
         &format!("INSERT INTO \"{table}\" ({list}) VALUES {tuples}"),

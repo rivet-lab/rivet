@@ -309,12 +309,12 @@ impl StateStore {
                 &format!(
                     "SELECT {cols} FROM export_metrics WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
-                &[name.into(), (limit as i64).into()],
+                &[name.into(), super::row::limit_param(limit)],
                 extract,
             ),
             None => self.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[super::row::limit_param(limit)],
                 extract,
             ),
         }
