@@ -7,7 +7,7 @@
   elsewhere) and the changes made since the snapshot could not be read from that anchor. **Now** such a run leaves no `_SUCCESS`, an earlier run's in the same prefix included, a CDC
   snapshot is not recorded as done and the next run takes it again, and a first CDC run keeps its
   anchor (see #1346). Batch exports change too: a sensor polling `_SUCCESS` does not fire after a
-  failed `--reconcile`; the parts and the `success` manifest stay.
+  failed `--reconcile`; the parts stay, and the manifest is rewritten as `status: failed` (next entry).
   `--reconcile` counts the source after the snapshot was read, so a CDC export run with `--reconcile`
   over a table that is being written does not match, takes the snapshot on every run and never reaches
   the change stream.
