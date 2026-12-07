@@ -30,6 +30,7 @@ mod partition_expand;
 mod plan_cmd;
 pub(crate) mod planning;
 pub(crate) mod pool;
+mod prefix_gate;
 mod prefix_verdict;
 pub(crate) mod progress;
 mod reconcile_cmd;
