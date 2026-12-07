@@ -481,6 +481,15 @@ def offline_suite(out: Path) -> tuple[str, str]:
     return ("PASS" if ok else "FAIL"), line + ("" if ok else f" (exit {rc1}/{rc2}; logs {out})")
 
 
+def ignored_lanes(out: Path) -> tuple[str, str]:
+    """Every ignored test runs in a lane or sits in the ledger: dev/pytools/ignored_lanes.py over the tests the offline suite built."""
+    log = out / "ignored-lanes.log"
+    rc = run_logged([sys.executable, "-m", "dev.pytools.ignored_lanes", "check"], log)
+    lines = log.read_text(errors="ignore").splitlines()
+    last = lines[-1] if lines else f"no output (exit {rc})"
+    return ("PASS" if rc == 0 else "FAIL"), last + ("" if rc == 0 else f"; log {log}")
+
+
 def clippy(out: Path, label: str, extra: list[str]) -> tuple[str, str]:
     """`cargo clippy --all-targets -D warnings` with `extra` feature flags."""
     log = out / f"clippy-{label}.log"
@@ -563,6 +572,7 @@ def run_local(args: argparse.Namespace) -> int:
     rows = []
     for name, step in (
         ("offline suite", lambda: offline_suite(out)),
+        ("ignored-test lanes", lambda: ignored_lanes(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
     ):
