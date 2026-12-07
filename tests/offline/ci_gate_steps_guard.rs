@@ -74,7 +74,7 @@ const GATES: &[(&str, &str, &str, &str, &str)] = &[
         "nightly-live.yml",
         "e2e",
         "Type round-trip validators — DuckDB · ClickHouse · pyarrow (semantic gate)",
-        "cargo test --test type_roundtrip -- --include-ignored --skip bigquery",
+        "cargo test --test type_roundtrip -- --include-ignored --skip bigquery --skip snowflake",
         PRE_LEG,
     ),
     (
