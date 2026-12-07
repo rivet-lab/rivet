@@ -109,7 +109,7 @@ pub(crate) fn probe_and_synthesize(
     if n < 2 {
         return Ok(None);
     }
-    let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
+    let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
     if giant.chunk_by_key.is_none() && giant.chunk_column.is_some() {
         let probe =
@@ -624,6 +624,26 @@ mod tests {
             row_hash: None,
             split_window: None,
         }
+    }
+
+    /// A split over a relation the source does not hold is refused as SOURCE_TABLE_NOT_FOUND rather than realizing no split.
+    #[test]
+    fn a_split_over_a_missing_relation_is_not_found() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, _queries) = answering_server(Answer::Error("42P01"));
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: {url}\nexports:\n\
+             \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+             \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
+        ))
+        .unwrap();
+        let err = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
+            "{err:#}"
+        );
     }
 
     #[test]

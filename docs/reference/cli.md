@@ -150,7 +150,7 @@ Generate a sealed execution plan artifact — no data is exported.
 
 `rivet plan` also stops with the stored-progress refusals `rivet run` meets (`RIVET_STATE_CURSOR_OWNER_MISMATCH`, `RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5) and writes no plan file for any export.
 
-`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects, a table or MongoDB collection that does not exist), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection).
+`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection). An export whose table does not exist ends with `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1) and writes no plan file, as `rivet run`, `reconcile` and `state accept` do.
 
 ```bash
 rivet plan --config <PATH> [OPTIONS]
@@ -505,7 +505,7 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
 | `--export` | `-e` | string | Export name to repair (must be `mode: chunked`) **(required)** |
 | `--report` | | path | Path to a reconcile JSON report (from `rivet reconcile --format json`). Omit to run reconcile in-process against the latest chunk run |
-| `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2) |
+| `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2); a plan with chunks to repair, with or without `--execute`, is refused when the export's latest chunk run is unfinished (`RIVET_STATE_CHUNK_RUN_UNFINISHED`, exit 5: `rivet run … --resume` continues it, `rivet state reset-chunks` abandons it) and then, when the prefix has no `manifest.json`, with `RIVET_DEST_MANIFEST_MISSING` (exit 1), so the dry run reads the destination (the head of `manifest.json`) and needs destination access; an empty plan prints "nothing to repair" in both modes without either check |
 | `--format` | | `pretty` \| `json` | Output format for the plan / post-execute report (default `pretty`) |
 | `--output` | `-o` | string | Write plan / report JSON to this file (with `--format json`) |
 | `--param` | `-p` | KEY=VALUE | Query parameter (repeatable) |
@@ -513,10 +513,10 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 ### Examples
 
 ```bash
-# Dry run from the latest reconcile — prints the plan, nothing executes
+# Dry run from the latest reconcile — prints the plan, nothing executes (refused when the latest chunk run is unfinished, or with RIVET_DEST_MANIFEST_MISSING when the prefix has no manifest.json)
 rivet repair -c my_export.yaml -e orders
 
-# Dry run from a saved reconcile report
+# Dry run from a saved reconcile report (reads the destination: needs destination access)
 rivet repair -c my_export.yaml -e orders --report reconcile.json
 
 # Execute — re-runs only the flagged chunks
@@ -527,6 +527,8 @@ rivet repair -c my_export.yaml -e orders --report reconcile.json --execute
 
 - Re-runs only the flagged chunk ranges via `ChunkSource::Precomputed` — same SQL shape as extraction and reconcile (RR3).
 - Writes **new** files alongside originals named `<export>_<ts>_chunk<idx>_<nonce>.<ext>`, where `<nonce>` is a random 16-hex-digit value (RR5) — the nonce, not the second-granularity timestamp, is what guarantees a repair landing in the same second as the original can never clobber it. Rivet does **not** delete or overwrite prior files. Downstream deduplication (or a versioned output prefix) is the operator's responsibility.
+- Refuses an export whose latest chunk run is unfinished (a crashed or interrupted run, `RIVET_STATE_CHUNK_RUN_UNFINISHED`, exit 5), as a plain run does: an older run's `manifest.json` still at the prefix would otherwise take the repair parts of the unfinished run and report a total no run wrote. Finish it with `rivet run … --resume`, or abandon it with `rivet state reset-chunks`, then repair. A finished latest run whose `manifest.json` belongs to another run is not refused: that chunk stays additive (RR5) and repair warns.
+- When the repaired parts are written but `manifest.json` cannot be updated (an unparseable manifest, a refused write), the command ends with a coded error (`RIVET_DEST_CONTROL_ARTIFACT_INVALID`, or `RIVET_DEST_MANIFEST_NOT_WRITTEN` when the failure carries no code of its own or a retryable one) and never exits 2: the parts are on disk but not named in the manifest, and running repair again with the default in-process reconcile finds nothing to repair (a rerun with an old `--report <file>` would export those chunks again). Restore write access to the prefix and run the export again; `rivet validate` (default depth) lists them as an `untracked_object` warning and still exits 0.
 - Leaves `last_committed_*` untouched (RR4) — repair is corrective, not commitment. `last_verified_*` re-advances only if a subsequent clean `rivet reconcile` runs.
 
 ---
