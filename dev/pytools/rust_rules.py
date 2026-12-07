@@ -41,7 +41,9 @@ if not Path(CARGO).exists():
     CARGO = shutil.which("cargo") or "cargo"
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 PIN = "ratchet" "-pin:"
-BLIND_CODES = ("E0602", "unknown_lints", "clippy::unknown_clippy_lints", "renamed_and_removed_lints")
+BLIND_CODES = {"E0602": "an unknown lint", "unknown_lints": "an unknown lint", "renamed_and_removed_lints": "a removed or renamed lint"}
+SHELL_PUNCTUATION = "();<>|&"
+PIN_LINE = re.compile(r"#\s*" + re.escape(PIN) + r"\s*(\S+)")
 CLIPPY_FLAGS = ("--no-default-features", "--all-features")
 Counts = dict[str, dict[str, int]]
 Position = tuple[str, str, int, int]
@@ -51,7 +53,7 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     """Run git in the repo; a failure is a ValueError unless the caller reads the code."""
     p = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True)
     if check and p.returncode != 0:
-        raise ValueError(f"git {' '.join(args)}: {p.stderr.strip()}")
+        raise ValueError(f"git {' '.join(args)} exited {p.returncode}: {p.stderr.strip() or '(no stderr)'}")
     return p
 
 
@@ -63,25 +65,57 @@ def lint_names(cargo_toml: str) -> list[str]:
     return list(table)
 
 
+def clippy_commands(line: str) -> list[list[str]]:
+    """The shell commands of one workflow line that run `cargo` with a `clippy` word, each as its tokens from `cargo` on; a variant it cannot read is an error."""
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=SHELL_PUNCTUATION)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError as e:
+        raise ValueError(f"ci.yml line the census cannot read ({e}): {line.strip()!r}") from e
+    out: list[list[str]] = []
+    command: list[str] = []
+    for token in [*tokens, ";"]:
+        if token and set(token) <= set(SHELL_PUNCTUATION):
+            if "cargo" in command and "clippy" in command[command.index("cargo") :]:
+                out.append(command[command.index("cargo") :])
+            command = []
+        else:
+            command.append(token)
+    for token in tokens:
+        if " " in token and "cargo" in token and "clippy" in token:
+            raise ValueError(f"ci.yml clippy line the census cannot read (the command is one quoted word): {line.strip()!r}")
+    return out
+
+
+def clippy_features(command: list[str], line: str) -> list[str]:
+    """The cargo feature arguments of one `cargo [+toolchain] clippy ... -- -D warnings` command; any other shape is an error."""
+    rest = command[1:]
+    while rest and rest[0].startswith("+"):
+        rest = rest[1:]
+    if rest[:1] != ["clippy"] or "--" not in rest or rest[rest.index("--") + 1 : rest.index("--") + 3] != ["-D", "warnings"]:
+        raise ValueError(f"ci.yml clippy line the census cannot read (it needs `cargo [+toolchain] clippy ... -- -D warnings`): {line.strip()!r}")
+    kept, tokens = [], iter(rest[1 : rest.index("--")])
+    for token in tokens:
+        if token == "--features":
+            kept += [token, next(tokens, "")]
+        elif token in CLIPPY_FLAGS:
+            kept.append(token)
+        elif token != "--all-targets":
+            raise ValueError(f"ci.yml clippy line has an argument the census does not know: {token!r}")
+    return kept
+
+
 def feature_sets(workflow: str) -> list[list[str]]:
-    """The cargo feature arguments of every `cargo clippy ... -- -D warnings` line of the CI workflow."""
+    """The cargo feature arguments of every `cargo clippy ... -- -D warnings` command of the CI workflow, every command of every line."""
     out: list[list[str]] = []
     for line in re.sub(r"\\\n\s*", " ", workflow).splitlines():
-        if line.lstrip().startswith("#") or not re.search(r"\bcargo clippy\b", line):
+        if "cargo" not in line or "clippy" not in line:
             continue
-        found = re.search(r"\bcargo clippy\b(.*?)\s--\s+-D warnings", line)
-        if not found:
-            raise ValueError(f"ci.yml clippy line the census cannot read (it needs `cargo clippy ... -- -D warnings`): {line.strip()!r}")
-        kept, tokens = [], iter(shlex.split(found.group(1)))
-        for token in tokens:
-            if token == "--features":
-                kept += [token, next(tokens, "")]
-            elif token in CLIPPY_FLAGS:
-                kept.append(token)
-            elif token != "--all-targets":
-                raise ValueError(f"ci.yml clippy line has an argument the census does not know: {token!r}")
-        if kept not in out:
-            out.append(kept)
+        for command in clippy_commands(line):
+            kept = clippy_features(command, line)
+            if kept not in out:
+                out.append(kept)
     if not out:
         raise ValueError("ci.yml has no `cargo clippy ... -- -D warnings` line: the census has no feature set to count")
     return out
@@ -119,7 +153,7 @@ def positions(stream: str, lints: list[str]) -> set[Position]:
             raise ValueError(f"line {number}: clippy reported an error: {diag.get('message')}")
         if code in BLIND_CODES:
             where = "".join(f" at {s['file_name']}:{s['line_start']}" for s in diag.get("spans", [])[:1])
-            raise ValueError(f"line {number}: {code}: {diag.get('message')}{where} (an unknown or renamed lint, named on the command line or in the source: the count cannot be trusted)")
+            raise ValueError(f"line {number}: {code}: {diag.get('message')}{where} ({BLIND_CODES[code]}, named on the command line or in the source: the count cannot be trusted)")
         if code not in wanted:
             continue
         primary = [s for s in diag.get("spans", []) if s.get("is_primary")]
@@ -151,7 +185,7 @@ def measure(stream: str, lints: list[str]) -> Counts:
 def parse_ledger(text: str, where: str, lints: list[str] | None = None) -> tuple[str, Counts]:
     """The ledger's header comment and its pins (lint -> file -> count); `lints` is what Cargo.toml holds."""
     lines = text.splitlines()
-    opener = next((i for i, line in enumerate(lines) if line.startswith("#") and PIN in line and "end" not in line), None)
+    opener = next((i for i, line in enumerate(lines) if (m := PIN_LINE.match(line)) and m.group(1) != "end"), None)
     if opener is None:
         raise ValueError(f"{where}: no pin marker line: the ratchet raise check would not see this ledger")
     header = "".join(line + "\n" for line in lines[: opener + 1])
@@ -326,8 +360,9 @@ def command(args: argparse.Namespace) -> int:
     if args.command == "init":
         measured = census(lints)
         sha = git("rev-parse", "--short", git("merge-base", args.base, "HEAD").stdout.strip()).stdout.strip()
-        review = (dt.date.today() + dt.timedelta(days=90)).isoformat()
-        head = f"# {dt.date.today().isoformat()} baseline at {sha}: existing violations before the Rust rules; closed by refactoring.\n# {PIN} rust-rules (review {review}) sum\n"
+        today = dt.datetime.now(dt.timezone.utc).date()
+        review = (today + dt.timedelta(days=90)).isoformat()
+        head = f"# {today.isoformat()} baseline at {sha}: existing violations before the Rust rules; closed by refactoring.\n# {PIN} rust-rules (review {review}) sum\n"
         LEDGER.write_text(render(head, measured, lints))
         print(f"wrote {LEDGER}: {sum(sum(f.values()) for f in measured.values())} violations")
         return 0
@@ -461,7 +496,26 @@ def self_test() -> None:
     assert feature_sets(ci) == [[], ["--no-default-features", "--features", "jemalloc"]], feature_sets(ci)
     block = "      - run: |\n          cargo clippy --all-targets \\\n            -- -D warnings\n          cargo clippy --all-targets --no-default-features \\\n            --features jemalloc -- -D warnings\n"
     assert feature_sets(block) == [[], ["--no-default-features", "--features", "jemalloc"]], "a command split over lines with a backslash is read whole"
+    jem = ["--no-default-features", "--features", "jemalloc"]
+    for text, want in (
+        ("run: make && cargo clippy --all-targets -- -D warnings && cargo clippy --no-default-features --features jemalloc -- -D warnings\n", [[], jem]),
+        ("run: cargo clippy --all-targets -- -D warnings; cargo clippy --no-default-features --features jemalloc -- -D warnings\n", [[], jem]),
+        ("run: cargo +nightly clippy --all-targets -- -D warnings\n", [[]]),
+        ("run: cargo  clippy --all-targets -- -D warnings\n", [[]]),
+        ("run: cargo clippy --all-targets -- -D warnings # cargo clippy --all-features -- -D warnings\n", [[]]),
+    ):
+        assert feature_sets(text) == want, (text, feature_sets(text))
+    assert parse_ledger("# x\n# " + PIN + " weekend-rules (review 2027-01-01) sum\n[todo]\n\"a.rs\" = 1\n", "t")[1] == {"todo": {"a.rs": 1}}, "a pin named with `end` inside is a pin"
+    try:
+        git("rev-parse", "--verify", "no-such-ref-xyz")
+        raise AssertionError("a git failure must be an error")
+    except ValueError as e:
+        assert "exited" in str(e) and "rev-parse" in str(e), e
     for text, why in (
+        ("run: cargo hack clippy --all-targets -- -D warnings\n", "a cargo subcommand in front of clippy"),
+        ("run: cargo +nightly hack clippy -- -D warnings\n", "a toolchain and a subcommand in front of clippy"),
+        ("run: 'cargo clippy --all-targets -- -D warnings'\n", "the command quoted as one word"),
+        ("run: cargo clippy --all-targets -- -D warnings && cargo clippy --all-features\n", "a second clippy command with no -D warnings"),
         ("run: cargo build\n", "no clippy line"),
         ("run: cargo clippy --target x -- -D warnings\n", "an argument the census does not know"),
         ("run: cargo clippy --all-targets\n  -- -D warnings\n", "a clippy command split without a continuation"),
