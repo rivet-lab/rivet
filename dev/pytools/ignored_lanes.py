@@ -51,7 +51,7 @@ WRAPPERS = frozenset({"env", "time", "sudo", "nice"})
 MENTIONS = re.compile(r"\bcargo\b|\bmake\b|\bnextest\b|\$\(MAKE\)")
 
 #: A flag a nextest or cargo-test command may carry, by what it does to the selection.
-KEEP_VALUE = frozenset({"-E", "--filterset", "--run-ignored", "--profile", "-P", "--test", "--bin", "-p", "--package", "--exclude"})
+KEEP_VALUE = frozenset({"--filterset", "--run-ignored", "--profile", "--test", "--bin", "--package", "--exclude", "-E", "-P", "-p"})
 KEEP_BOOL = frozenset({"--lib", "--bins", "--tests", "--all-targets", "--workspace", "--all"})
 DROP_BOOL = frozenset({"--release", "--no-fail-fast", "--fail-fast", "--no-capture", "--nocapture", "--locked", "--frozen", "--offline",
                        "--extract-overwrite", "-v", "--verbose", "--show-progress"})

@@ -73,21 +73,21 @@
   review: 2027-01-15
 
 - test: rivet-cli::type_roundtrip bigquery_load::bigquery_validates_mssql_type_matrix_parquet
-  reason: "2026-12-07: it needs BIGQUERY_TEST_PROJECT and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
+  reason: "2026-12-07: it needs a BigQuery test project env var and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
   runs_with: "a nightly BigQuery job running type_roundtrip bigquery_load with --run-ignored ignored-only"
   review: 2027-01-15
 
 - test: rivet-cli::type_roundtrip bigquery_load::bigquery_validates_mysql_type_matrix_parquet
-  reason: "2026-12-07: it needs BIGQUERY_TEST_PROJECT and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
+  reason: "2026-12-07: it needs a BigQuery test project env var and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
   runs_with: "a nightly BigQuery job running type_roundtrip bigquery_load with --run-ignored ignored-only"
   review: 2027-01-15
 
 - test: rivet-cli::type_roundtrip bigquery_load::bigquery_validates_oracle_type_matrix_parquet
-  reason: "2026-12-07: it needs BIGQUERY_TEST_PROJECT and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
+  reason: "2026-12-07: it needs a BigQuery test project env var and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
   runs_with: "a nightly BigQuery job running type_roundtrip bigquery_load with --run-ignored ignored-only"
   review: 2027-01-15
 
 - test: rivet-cli::type_roundtrip bigquery_load::bigquery_validates_postgres_type_matrix_parquet
-  reason: "2026-12-07: it needs BIGQUERY_TEST_PROJECT and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
+  reason: "2026-12-07: it needs a BigQuery test project env var and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
   runs_with: "a nightly BigQuery job running type_roundtrip bigquery_load with --run-ignored ignored-only"
   review: 2027-01-15
