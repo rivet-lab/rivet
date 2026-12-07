@@ -850,15 +850,15 @@ pub mod codes {
         "RIVET_CONFIG_DESTINATION_AUTH_INVALID",
         "configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others",
     );
-    /// A custom cloud `endpoint` that is neither loopback nor anonymous.
+    /// A custom cloud `endpoint` that is neither loopback, anonymous nor an opted-in remote S3 `https://` endpoint.
     pub const CONFIG_DESTINATION_ENDPOINT_UNSAFE: Code = usage(
         "RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE",
-        "drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true`",
+        "drop `endpoint:` to use the provider default; for an S3-compatible store you run, reached by a DNS name, set `allow_remote_endpoint: true` with a plain `https://host[:port]` endpoint (S3 only); or point it at a loopback emulator with `allow_anonymous: true`",
     );
     /// An outbound `http://` URL on a remote host that would carry a credential or rows in cleartext.
     pub const CONFIG_REMOTE_PLAINTEXT: Code = usage(
         "RIVET_CONFIG_REMOTE_PLAINTEXT",
-        "use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true`",
+        "use an `https://` URL, or point it at a loopback host; on a trusted network a ClickHouse `load.url` may opt in with `load.allow_plaintext: true`, and an S3 `destination.endpoint` under `allow_remote_endpoint` with `destination.allow_plaintext: true`",
     );
     /// A numeric, size, duration or level value outside what rivet accepts, or two sizing knobs set together.
     pub const CONFIG_VALUE_OUT_OF_RANGE: Code = usage(

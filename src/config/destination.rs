@@ -51,6 +51,12 @@ pub struct DestinationConfig {
     pub sas_token_env: Option<String>,
     #[serde(default)]
     pub allow_anonymous: bool,
+    /// S3 only: sign requests with the configured credentials to a non-loopback `endpoint` (an S3-compatible store such as MinIO or Ceph reached by a DNS name); `https://` only unless `allow_plaintext` (since 0.34.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_remote_endpoint: bool,
+    /// S3 only, with `allow_remote_endpoint`: accept an `http://` remote `endpoint`, so the signed requests and every uploaded row cross the network unencrypted (since 0.34.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_plaintext: bool,
     /// Cap on the RAM one-shot (single-PUT) upload buffers may hold, in MB
     /// (default 64; cloud destinations only). A one-shot PUT buffers the whole part;
     /// on GCS and Azure the store then records a `Content-MD5` that `validate` checks,

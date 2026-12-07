@@ -1107,22 +1107,52 @@ impl Config {
 
     /// Destination endpoint, path and credentials are safe and complete.
     fn validate_export_destination(&self, export: &ExportConfig) -> crate::error::Result<()> {
+        let dest = &export.destination;
+        if dest.allow_remote_endpoint || dest.allow_plaintext {
+            let why = if dest.destination_type != DestinationType::S3 {
+                Some("is an S3 setting; GCS and Azure keep the loopback-only `endpoint:` guard")
+            } else if !dest.allow_remote_endpoint {
+                Some("`allow_plaintext` only applies together with `allow_remote_endpoint: true`")
+            } else if dest.endpoint.is_none() {
+                Some("`allow_remote_endpoint` needs an `endpoint:` to apply to")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                crate::config_bail!(
+                    crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+                    "export '{}': destination `{}` carries `{}`, which {why} — remove it (it \
+                     would be silently ignored)",
+                    export.name,
+                    dest.destination_type.label(),
+                    if dest.allow_remote_endpoint {
+                        "allow_remote_endpoint"
+                    } else {
+                        "allow_plaintext"
+                    },
+                );
+            }
+        }
         if matches!(
-            export.destination.destination_type,
+            dest.destination_type,
             DestinationType::S3 | DestinationType::Gcs | DestinationType::Azure
-        ) && let Some(endpoint) = &export.destination.endpoint
+        ) && let Some(endpoint) = &dest.endpoint
         {
             let loopback = url::request_host(endpoint).is_some_and(|host| is_loopback_host(&host));
-            if !loopback && !export.destination.allow_anonymous {
+            if !loopback && dest.allow_remote_endpoint {
+                url::require_remote_s3_endpoint(endpoint, &export.name, dest.allow_plaintext)?;
+            } else if !loopback && !dest.allow_anonymous {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
                     "export '{}': destination.endpoint '{}' points at a non-loopback host. \
                      A custom endpoint redirects every upload there — committing one is a \
                      data-exfiltration / cleartext-credential risk.\n  \
-                     Hint: drop `endpoint:` to use the provider default, point it at a \
-                     loopback emulator (e.g. http://127.0.0.1:9000 with allow_anonymous: true \
-                     for Minio/Azurite), or set `allow_anonymous: true` for an anonymous \
-                     emulator.",
+                     Hint: drop `endpoint:` to use the provider default; for an S3-compatible \
+                     store you run (MinIO, Ceph) reached by a DNS name, set \
+                     `allow_remote_endpoint: true` (S3 only, https:// unless \
+                     `allow_plaintext: true`); point it at a loopback emulator (e.g. \
+                     http://127.0.0.1:9000 with allow_anonymous: true for Minio/Azurite), or set \
+                     `allow_anonymous: true` for an anonymous emulator.",
                     export.name,
                     endpoint,
                 );
@@ -1468,7 +1498,7 @@ fn line_has_unquoted_brace_value(line: &str) -> bool {
 }
 
 /// True when `host` names the local machine.
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     if host == "localhost" {
         return true;
     }

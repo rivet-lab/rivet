@@ -87,12 +87,18 @@ at the output directory.
 
 `region:` is optional when the SDK can derive one from the profile or env
 vars; required otherwise.  `endpoint:` overrides the resolved S3 endpoint.
-Only a loopback endpoint (MinIO) is a supported custom-endpoint path; any
-non-loopback endpoint (AWS GovCloud, Cloudflare R2, Wasabi, custom domains)
-is rejected at config load as an exfiltration guard.  The one waiver is
-`allow_anonymous: true` — the anonymous-emulator escape, which sends no
-credentials at all; it is not an auth path for those services, which remain
-untested / not supported as Rivet destinations
+A loopback endpoint (MinIO on `localhost`) is accepted as-is; any
+non-loopback endpoint (an internal MinIO/Ceph by DNS name, AWS GovCloud,
+Cloudflare R2, Wasabi, custom domains) is rejected at config load as an
+exfiltration guard unless the destination sets `allow_remote_endpoint: true`
+(S3 only, since 0.34.1): then a plain `https://host[:port]` endpoint is used
+with the configured credentials, `http://` additionally needs
+`allow_plaintext: true`, and `rivet check` names the host the credentials and
+rows go to. A private-CA certificate is not trusted yet (no S3 `ca_file`);
+see [destinations/s3.md](destinations/s3.md). GCS and Azure keep the
+loopback-only guard. `allow_anonymous: true` remains the anonymous-emulator
+escape, which sends no credentials at all. Hosted services (R2, Wasabi, B2)
+remain untested / not validated as Rivet destinations
 (see [cloud-auth.md](cloud-auth.md), "S3-compatible storage").
 
 ### Google Cloud Storage

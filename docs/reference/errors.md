@@ -38,8 +38,8 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_EXPORT_SOURCE_INVALID` | usage | 1 | give the export exactly one of `query`, `query_file` (a relative path inside the config directory), `table` (`<name>` or `<schema>.<name>`) or `tables` |
 | `RIVET_CONFIG_MODE_SETTING_INVALID` | usage | 1 | add the setting the export's mode requires, or remove the setting the mode does not take, as the message names |
 | `RIVET_CONFIG_DESTINATION_AUTH_INVALID` | usage | 1 | configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others |
-| `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true` |
-| `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true` |
+| `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | drop `endpoint:` to use the provider default; for an S3-compatible store you run, reached by a DNS name, set `allow_remote_endpoint: true` with a plain `https://host[:port]` endpoint (S3 only); or point it at a loopback emulator with `allow_anonymous: true` |
+| `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; on a trusted network a ClickHouse `load.url` may opt in with `load.allow_plaintext: true`, and an S3 `destination.endpoint` under `allow_remote_endpoint` with `destination.allow_plaintext: true` |
 | `RIVET_CONFIG_VALUE_OUT_OF_RANGE` | usage | 1 | set the value in the range or form the message names, and set only one of two mutually exclusive sizing knobs |
 | `RIVET_CONFIG_CDC_SHAPE_INVALID` | usage | 1 | list each captured table once, in a shape this source and destination take, with at most one baseline per table |
 | `RIVET_CONFIG_CSV_COMPRESSION_UNSUPPORTED` | usage | 1 | use `format: parquet` for compression, or set `compression: none` / `compression_profile: none` |

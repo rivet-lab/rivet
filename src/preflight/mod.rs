@@ -184,6 +184,32 @@ pub(crate) fn get_export_diagnostic(
     }
 }
 
+/// The line `check` prints for an S3 destination whose `allow_remote_endpoint` sends credentials and rows to a non-loopback host.
+fn remote_endpoint_statement(export: &str, d: &crate::config::DestinationConfig) -> Option<String> {
+    if d.destination_type != crate::config::DestinationType::S3 || !d.allow_remote_endpoint {
+        return None;
+    }
+    let endpoint = d.endpoint.as_deref()?;
+    let host = crate::config::url::request_host(endpoint)?;
+    if crate::config::is_loopback_host(&host) {
+        return None;
+    }
+    let url = reqwest::Url::parse(endpoint).ok()?;
+    let port = url
+        .port_or_known_default()
+        .map_or_else(String::new, |p| format!(":{p}"));
+    let transport = if url.scheme() == "https" {
+        "https"
+    } else {
+        "http, UNENCRYPTED (allow_plaintext)"
+    };
+    Some(format!(
+        "export '{export}': destination {} sends the S3 credentials and every uploaded row to \
+         `{host}{port}` over {transport} (allow_remote_endpoint)",
+        d.uri()
+    ))
+}
+
 /// Dedup identity for a destination, shared by `check`'s credential probe and `doctor`'s write probe.
 fn destination_identity(d: &crate::config::DestinationConfig) -> String {
     format!(
@@ -438,6 +464,13 @@ pub fn check(
                 ),
             )
         })?;
+        if let Some(line) = remote_endpoint_statement(&export.name, &expanded) {
+            if json_output {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        }
     }
 
     let config_dir = std::path::Path::new(config_path)
@@ -1425,6 +1458,28 @@ mod tests {
             path: Some(path.to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn check_names_the_host_an_opted_in_remote_s3_endpoint_sends_to() {
+        let dest = |endpoint: &str, opt_in: bool| DestinationConfig {
+            bucket: Some("exports".to_string()),
+            endpoint: Some(endpoint.to_string()),
+            allow_remote_endpoint: opt_in,
+            ..dest_config(DestinationType::S3)
+        };
+        let https = remote_endpoint_statement("t", &dest("https://MinIO.internal", true))
+            .expect("an opted-in remote endpoint is named");
+        assert!(https.contains("`minio.internal:443` over https"), "{https}");
+        assert!(https.contains("s3://exports/"), "{https}");
+        let http = remote_endpoint_statement("t", &dest("http://minio.internal:9000", true))
+            .expect("an opted-in remote endpoint is named");
+        assert!(
+            http.contains("`minio.internal:9000` over http, UNENCRYPTED"),
+            "{http}"
+        );
+        assert!(remote_endpoint_statement("t", &dest("http://127.0.0.1:9000", true)).is_none());
+        assert!(remote_endpoint_statement("t", &dest("https://minio.internal", false)).is_none());
     }
 
     #[test]

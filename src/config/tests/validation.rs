@@ -1871,3 +1871,137 @@ fn a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused() {
             .unwrap_or_else(|e| panic!("{url}: the operator's opt-in: {e:#}"));
     }
 }
+
+/// An S3 export config whose destination carries `endpoint` and the extra `dest_extra` keys, signed with static keys.
+fn remote_endpoint_cfg(dest_type: &str, endpoint: &str, dest_extra: &str) -> String {
+    format!(
+        "source:\n  type: postgres\n  url: \"postgresql://localhost/test\"\nexports:\n  - name: t\n    \
+         table: t\n    mode: full\n    format: parquet\n    destination:\n      type: {dest_type}\n      \
+         bucket: b\n      region: us-east-1\n      endpoint: \"{endpoint}\"\n      \
+         access_key_env: AK\n      secret_key_env: SK\n{dest_extra}"
+    )
+}
+
+/// The code and rendered text of a config load that must fail.
+fn refusal(yaml: &str) -> (Option<String>, String) {
+    let e = Config::from_yaml(yaml).unwrap_err();
+    (
+        crate::error::error_code(&e).map(str::to_string),
+        format!("{e:#}"),
+    )
+}
+
+#[test]
+fn a_remote_s3_endpoint_with_credentials_needs_allow_remote_endpoint() {
+    let (code, text) = refusal(&remote_endpoint_cfg(
+        "s3",
+        "https://minio.internal:9000",
+        "",
+    ));
+    assert_eq!(
+        code.as_deref(),
+        Some("RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE"),
+        "{text}"
+    );
+    assert!(text.contains("allow_remote_endpoint: true"), "{text}");
+    let cfg = Config::from_yaml(&remote_endpoint_cfg(
+        "s3",
+        "https://minio.internal:9000",
+        "      allow_remote_endpoint: true\n",
+    ))
+    .expect("an opted-in https:// remote S3 endpoint is accepted");
+    assert!(cfg.exports[0].destination.allow_remote_endpoint);
+    Config::from_yaml(&remote_endpoint_cfg(
+        "s3",
+        "https://s3.example.com",
+        "      allow_remote_endpoint: true\n",
+    ))
+    .expect("an opted-in https:// endpoint without a port is accepted");
+}
+
+#[test]
+fn a_remote_http_s3_endpoint_needs_allow_plaintext_too() {
+    let flag = "      allow_remote_endpoint: true\n";
+    for url in ["http://minio.internal:9000", "HTTP://10.0.0.5:9000"] {
+        let (code, text) = refusal(&remote_endpoint_cfg("s3", url, flag));
+        assert_eq!(
+            code.as_deref(),
+            Some("RIVET_CONFIG_REMOTE_PLAINTEXT"),
+            "{url}: {text}"
+        );
+        assert!(text.contains("destination.allow_plaintext: true"), "{text}");
+    }
+    Config::from_yaml(&remote_endpoint_cfg(
+        "s3",
+        "http://minio.internal:9000",
+        "      allow_remote_endpoint: true\n      allow_plaintext: true\n",
+    ))
+    .expect("http:// with both opt-ins is accepted");
+}
+
+#[test]
+fn allow_remote_endpoint_refuses_userinfo_and_non_http_endpoints() {
+    let flags = "      allow_remote_endpoint: true\n      allow_plaintext: true\n";
+    for url in [
+        "https://127.0.0.1@minio.internal:9000",
+        "http://127.0.0.1\\\\@minio.internal:9000",
+        "https://user:hunter2hunter2@minio.internal",
+        "ftp://minio.internal",
+        "minio.internal:9000",
+    ] {
+        let (code, text) = refusal(&remote_endpoint_cfg("s3", url, flags));
+        assert_eq!(
+            code.as_deref(),
+            Some("RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE"),
+            "{url}: {text}"
+        );
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+}
+
+#[test]
+fn allow_remote_endpoint_and_allow_plaintext_are_refused_where_they_would_be_ignored() {
+    let cases = [
+        (
+            "gcs",
+            "https://gcs.internal",
+            "      allow_remote_endpoint: true\n",
+        ),
+        (
+            "azure",
+            "https://az.internal",
+            "      allow_remote_endpoint: true\n",
+        ),
+        (
+            "s3",
+            "https://minio.internal",
+            "      allow_plaintext: true\n",
+        ),
+    ];
+    for (ty, url, extra) in cases {
+        let (code, text) = refusal(&remote_endpoint_cfg(ty, url, extra));
+        assert_eq!(
+            code.as_deref(),
+            Some("RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE"),
+            "{ty}: {text}"
+        );
+        assert!(text.contains("remove it"), "{text}");
+    }
+    let no_endpoint = "source:\n  type: postgres\n  url: \"postgresql://localhost/test\"\nexports:\n  - name: t\n    \
+         table: t\n    mode: full\n    format: parquet\n    destination:\n      type: s3\n      \
+         bucket: b\n      region: us-east-1\n      allow_remote_endpoint: true\n";
+    let (code, text) = refusal(no_endpoint);
+    assert_eq!(
+        code.as_deref(),
+        Some("RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_loopback_s3_endpoint_is_unchanged_by_allow_remote_endpoint() {
+    for extra in ["", "      allow_remote_endpoint: true\n"] {
+        Config::from_yaml(&remote_endpoint_cfg("s3", "http://127.0.0.1:9000", extra))
+            .unwrap_or_else(|e| panic!("{extra}: {e:#}"));
+    }
+}

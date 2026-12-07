@@ -167,6 +167,48 @@ pub(crate) fn require_https_clickhouse_url(url: &Secret, allow_plaintext: bool) 
     )
 }
 
+/// Refuse an opted-in remote S3 `endpoint` that is not an `https://` URL (or `http://` under `allow_plaintext`) without userinfo, and return the `host[:port]` it dials.
+pub(crate) fn require_remote_s3_endpoint(
+    endpoint: &str,
+    export: &str,
+    allow_plaintext: bool,
+) -> Result<String> {
+    let parsed = parse_request_url(endpoint)
+        .filter(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some());
+    let Some(parsed) = parsed else {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            "export '{export}': destination.endpoint is not an http(s):// URL with a host, so \
+             the host the S3 credentials go to cannot be shown. Write it as \
+             `https://host[:port]`."
+        );
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let shown = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            "export '{export}': destination.endpoint carries userinfo (`…@{shown}`); \
+             `allow_remote_endpoint` accepts only a plain `https://host[:port]`, so the host \
+             the S3 credentials go to is the host written. Remove the `user@` part; the \
+             credentials come from `access_key_env` / `secret_key_env` / `aws_profile`."
+        );
+    }
+    if !allow_plaintext {
+        require_https_or_loopback(
+            endpoint,
+            &format!("export '{export}': S3 destination `endpoint`"),
+            "the signed S3 requests and every uploaded row",
+            "Use an `https://` endpoint, or set `destination.allow_plaintext: true` if this \
+             network path is already trusted.",
+        )?;
+    }
+    Ok(shown)
+}
+
 /// Refuse a Slack webhook that is `http://` on a remote host: the URL is the posting secret.
 pub(crate) fn require_https_webhook(url: &Secret) -> Result<()> {
     require_https_secret_url(

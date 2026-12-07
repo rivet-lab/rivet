@@ -362,14 +362,13 @@ destination:
   secret_key_env: MINIO_SECRET_KEY
 ```
 
-Cloudflare R2, Wasabi, Backblaze B2 etc. are **not supported**: they require
-a non-loopback `endpoint:`, which Rivet rejects at config load (a committed
-custom endpoint redirects every upload — an exfiltration guard). Only the
-loopback MinIO shape above is a validated custom-endpoint path. Rivet has
-never been tested against R2 / Wasabi / B2; `allow_anonymous: true`
-technically waives the endpoint guard (static keys still sign), but the flag
-targets anonymous emulators and the combination is unvalidated — use it at
-your own risk, and verify the upload end-to-end if you do.
+A store reached by a non-loopback name (an internal MinIO / Ceph at
+`https://minio.internal:9000`) is refused at config load unless the
+destination sets `allow_remote_endpoint: true` (S3 only, since 0.34.1;
+`http://` also needs `allow_plaintext: true`); see
+[destinations/s3.md](destinations/s3.md). Cloudflare R2, Wasabi, Backblaze B2
+etc. can be reached the same way but are **not validated**: Rivet has never
+been tested against them; verify the upload end-to-end if you use one.
 
 ---
 
