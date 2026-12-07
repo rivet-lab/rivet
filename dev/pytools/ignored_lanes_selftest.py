@@ -78,7 +78,7 @@ def raises(fn: Callable[[], object], needle: str, what: str) -> None:
     """`fn` must raise LaneError whose text holds `needle`."""
     try:
         fn()
-    except (LaneError, gha_if.ConditionError) as e:
+    except LaneError as e:
         assert needle in str(e), f"{what}: raised {e!r}, wanted {needle!r}"
         return
     raise AssertionError(f"{what}: must raise, not pass")
@@ -126,6 +126,13 @@ def case_measure_and_blindness() -> None:
         (Path(t) / "benches").mkdir()
         (Path(t) / "benches" / "b.rs").write_text("#[ignore]\nfn slow() {}\n")
         raises(lambda: ignored_lanes.universe_of(fake_lister(UNIVERSE), Path(t)), "benches/b.rs:1", "an ignored test in benches")
+        (Path(t) / "benches" / "b.rs").write_text("fn fast() {}\n")
+        (Path(t) / "examples").mkdir()
+        (Path(t) / "examples" / "e.rs").write_text("#[ignore]\nfn slow() {}\n")
+        raises(lambda: ignored_lanes.universe_of(fake_lister(UNIVERSE), Path(t)), "examples/e.rs:1", "an ignored test in examples")
+    held_step = lane_reader.Origin("s", "a condition")
+    assert ignored_lanes.measure(UNIVERSE, [Unit("x", held_step, frozenset())]).conditioned == {}, "a conditioned step that selects no ignored test needs no row"
+    assert ignored_lanes.measure(UNIVERSE, [Unit("x", held_step, frozenset({Case("b", "m::alpha")}))]).conditioned == {"s": "a condition"}
     assert lane_credit.named(UNIVERSE, "b", ["beta"]) == {Case("b", "m::beta")} and not lane_credit.named(frozenset({Case("b", "m::alpha_beta")}), "b", ["beta"]), "named() is a whole-segment match"
     assert lane_credit.named(UNIVERSE, "other", ["beta"]) == frozenset() and len(lane_credit.named(UNIVERSE, None, ["alpha", "beta"])) == 2
 
@@ -151,8 +158,14 @@ def case_cargo_shapes() -> None:
     assert lane_reader.cargo_tail(["echo", "cargo test is cool"]) is None
     raises(lambda: lane_reader.cargo_subcommand(["--bogus", "test"]), "global flag", "a cargo global flag that is not read")
     assert lane_reader.cargo_subcommand(["+nightly", "-q", "--locked", "test", "--x"]) == ("test", ("--x",))
+    assert read(["cargo", "nextest", "run", "--profile", "ci", "--run-ignored", "all"]) == (("--profile", "ci", "--run-ignored", "all"), None), "--profile keeps its value in the list args"
+    assert lane_reader.lane_args(("--test", "x", "--", "--ignored", "--exact", "m::alpha"), "cargo test") == (("--test", "x", *ok, "--", "--exact", "m::alpha"), None), "--exact stays a libtest argument"
     raises(lambda: lane_reader.make_calls(["make", "-C", "sub", "t"]), "other than the repo's", "make -C")
     assert lane_reader.make_calls(["echo"]) is None and lane_reader.make_calls(["make", "-j", "4", "t", "K=v"]) == [lane_reader.MakeCall("t", (("K", "v"),))]
+    one = [lane_reader.MakeCall("t", ())]
+    assert all(lane_reader.make_calls(["make", *flags, "t"]) == one for flags in (["-j4"], ["--jobs=4"], ["-s"], ["--keep-going"], ["-j"], ["-j", "8"])), "a read make flag leaves the target"
+    for flag in ("-i", "--ignore-errors", "-n", "--dry-run", "-q", "--question", "-t", "--touch", "-ki"):
+        raises(lambda f=flag: lane_reader.make_calls(["make", f, "t"]), "a flag this module does not read", f"make {flag}")
     raises(lambda: run("on: [push]\njobs:\n  j:\n    steps:\n      - run: make no-such-target\n", []), "names no Makefile target", "a make target the Makefile lacks")
     raises(lambda: lane_reader.planned_shards(["--seeds", "no-such-seed"]), "dev.seeded.shards", "a seed the planner refuses")
 
@@ -208,11 +221,69 @@ def case_step_standing() -> None:
     for extra, text in (("continue-on-error: true", "step continue-on-error: true"), ("continue-on-error: ${{ fromJSON(needs.p.outputs.x) }}", "decided at run time")):
         m = run(workflow(extra=extra), [held])[1]
         assert text in m.conditioned.get(STEP, ""), (extra, m.conditioned)
-    swallowed = workflow(LANE + " || true")
-    assert lane_reader.SWALLOW_PROBLEM in run(swallowed, [held])[1].conditioned[STEP]
+    assert "handler" in run(workflow(LANE + " || true"), [held])[1].conditioned[STEP]
     assert run(workflow("true || true\n" + LANE), [held])[1].conditioned == {}, "a swallowed command is not the lane after it"
+    for on, extra, flagged in (("[push, schedule]", "continue-on-error: ${{ github.event_name == 'schedule' }}", True),
+                               ("[schedule, push]", "continue-on-error: ${{ github.event_name == 'schedule' }}", True),
+                               ("[push, schedule]", "continue-on-error: ${{ github.event_name == 'pull_request' }}", False),
+                               ("[push]", "continue-on-error: ${{ github.event_name == 'schedule' }}", False),
+                               ("[push, schedule]", "continue-on-error: ${{ github.event_name == 'push' }}", True)):
+        assert bool(run(workflow(on=on, extra=extra), [held])[1].conditioned) is flagged, (on, extra, "continue-on-error is judged on every trigger the step runs on")
+    assert run(workflow(on="[push, schedule]", extra="if: github.event_name == 'push'\ncontinue-on-error: ${{ github.event_name == 'schedule' }}"), [held])[1].conditioned == {}, "continue-on-error on a trigger the `if:` rules out does not count"
+    dispatch = workflow(on="[push, workflow_dispatch]", extra="if: github.event_name == 'workflow_dispatch'")
+    raises(lambda: run(dispatch, [held]), "lane reader is blind", "a step that runs on workflow_dispatch only is no lane")
+    raises(lambda: run(workflow(on="workflow_dispatch"), [held]), "lane reader is blind", "a workflow that is only started by hand has no lane")
+    assert run(workflow(on="[push, workflow_dispatch]"), [held])[0] == [], "a push step under a workflow that is also dispatchable is a lane"
+    off = "  gate:\n    if: false\n    runs-on: x\n    steps:\n      - run: echo\n"
+    raises(lambda: run(workflow(job="needs: gate") + off, [held]), "lane reader is blind", "a job whose needs job never runs is dead")
+    raises(lambda: run(workflow(job="needs: [other, gate]") + off + "  other:\n    runs-on: x\n    steps:\n      - run: echo\n", [held]), "lane reader is blind", "a dead job in a needs list kills the job")
+    assert run(workflow(job="needs: gate\nif: always()") + off, [held])[0] == [], "a job that names always() runs after a skipped needs job"
+    assert run(workflow(job="needs: other") + "  other:\n    runs-on: x\n    steps:\n      - run: echo\n", [held])[0] == [], "a job whose needs job runs is alive"
     assert run(workflow(job="if: needs.p.outputs.s != 'true'"), [held])[1].conditioned[STEP].startswith("job if:")
     raises(lambda: run(workflow(extra="if: hashFiles('x')"), [held]), "hashFiles", "an `if:` function that is not read")
+    raises(lambda: run(workflow(job="if: hashFiles('x')"), [held]), "hashFiles", "a job `if:` function that is not read is a LaneError")
+
+
+def case_exit_status() -> None:
+    """A lane's exit status counts only in a shape proven to reach the step's: each swallowing shape is conditioned, each keeping shape is not."""
+    held = row("b m::gamma")
+    rc = 'set +e\n' + LANE + ' 2>&1 | tee out.log\nrc=${PIPESTATUS[0]}\necho "$rc" > code\nexit "$rc"'
+    swallow = {"or echo": LANE + " || echo failed", "or true": LANE + " || true", "or exit 0": LANE + " || exit 0", "set +e then echo": "set +e\n" + LANE + "\necho done",
+               "if !": "if ! " + LANE + "; then echo no; fi", "if": "if " + LANE + "; then echo yes; fi", "pipe": LANE + " | tee log", "errexit off then true": "set +e\n" + LANE + "; true",
+               "trap": "trap 'exit 0' EXIT\n" + LANE, "background": LANE + " &\nwait", "subshell": "(" + LANE + ")", "while": "while " + LANE + "; do sleep 1; done",
+               "wrong pipe slot": rc.replace("[0]", "[1]"), "captured not raised": rc.replace('exit "$rc"', "echo end"), "raised another": rc.replace('exit "$rc"', "exit 0"),
+               "reassigned": rc.replace('exit "$rc"', 'rc=0\nexit "$rc"'), "last status of a pipe": LANE + " | tee log\nrc=$?\nexit $rc",
+               "and then true": LANE + " && echo ok; true", "exit in a subshell": rc.replace('exit "$rc"', '(exit "$rc")'), "conditional exit": rc.replace('exit "$rc"', 'test -f x || exit "$rc"'),
+               "bang": "! " + LANE, "exit in a loop": rc.replace('exit "$rc"', 'for x in a; do exit "$rc"; done'), "exit in a branch": rc.replace('exit "$rc"', 'if test -f x; then exit "$rc"; fi'), "pipefail turned off": "set -o pipefail\nset +o pipefail\n" + LANE + " | tee log", "capture after &&": LANE + ' && rc=$?\nexit "$rc"'}
+    kept = {"plain": LANE, "and": LANE + " && echo ok", "or exit 1": LANE + " || exit 1", "set +e last": "set +e\n" + LANE, "set -e again": "set +e\nset -e\n" + LANE + "; true", "set -o errexit again": "set +e\nset -o errexit\n" + LANE + "; true",
+            "bare exit": LANE + " || exit", "pipefail by set": "set -o pipefail\n" + LANE + " | tee log", "pipefail by -eo": "set -eo pipefail\n" + LANE + " | tee log",
+            "loop body": "for x in a; do\n" + LANE + "\ndone", "branch body": "if true; then\n" + LANE + "\nfi", "while body": "while false; do\n" + LANE + "\ndone", "else body": "if false; then true; else\n" + LANE + "\nfi",
+            "captured and raised": rc, "raised braced": rc.replace('"$rc"', "${rc}"), "continued": LANE.replace(" --no-fail-fast", " \\\n --no-fail-fast")}
+    for name, text in swallow.items():
+        assert run(workflow(text), [held])[1].conditioned.get(STEP), f"{name}: the exit status is not proven kept, so the step needs a row"
+    for name, text in kept.items():
+        assert run(workflow(text), [held])[1].conditioned == {}, f"{name}: the exit status reaches the step's"
+    assert "background" in run(workflow(swallow["background"]), [held])[1].conditioned[STEP], "a background lane says so"
+    assert run(workflow(LANE + " | tee log", extra="shell: bash"), [held])[1].conditioned == {}, "`shell: bash` is pipefail: a pipe keeps the lane's status"
+    assert "pipefail" in run(workflow(LANE + " | tee log", extra="shell: sh"), [held])[1].conditioned[STEP], "`shell: sh` has no pipefail"
+    assert run(workflow(LANE, extra="shell: sh"), [held])[1].conditioned == {}, "`shell: sh` is read: errexit keeps the lane's status"
+    assert run(workflow(LANE + " | tee log", job="defaults:\n  run:\n    shell: bash"), [held])[1].conditioned == {}, "a job default shell is read"
+    assert "shell `pwsh`" in run(workflow(LANE, extra="shell: pwsh"), [held])[1].conditioned[STEP], "a shell that is not read keeps no lane"
+    wf = "on: [push]\njobs:\n  j:\n    steps:\n      - run: make all\n"
+    recipe = "all:\n\t" + LANE + "\n"
+    assert run(wf, [held], recipe)[1].conditioned == {} and run(wf, [held], recipe.replace("\t", "\t@"))[1].conditioned == {}
+    assert "`-` recipe prefix" in run(wf, [held], recipe.replace("\t", "\t-"))[1].conditioned["w.yml:j:step 1"]
+    assert run(wf, [held], recipe + "\t@true\n")[1].conditioned == {}, "a later recipe line is its own shell: the lane's line keeps its status"
+    assert run(wf, [held], recipe.rstrip() + "; true\n")[1].conditioned, "a recipe line runs without errexit: `lane; true` swallows"
+    assert run(wf, [held], recipe.rstrip() + " && true\n")[1].conditioned == {}
+    assert run(wf, [held], recipe.rstrip() + " | tee x\n")[1].conditioned, "a recipe pipe has no pipefail"
+    for settings in (".IGNORE:\n", ".ONESHELL:\n", ".SHELLFLAGS = -c\n", "SHELL = /bin/zsh\n", ".IGNORE: all\n", "MAKEFLAGS += -i\n"):
+        raises(lambda t=settings: run(wf, [held], t + recipe), "changes how recipes run", f"Makefile `{settings.strip()}`")
+    raises(lambda: run(wf.replace("make all", "make -i all"), [held], recipe), "a flag this module does not read", "make -i in a step")
+    raises(lambda: run(wf.replace("make all", "make --ignore-errors all"), [held], recipe), "a flag this module does not read", "make --ignore-errors in a step")
+    assert run(wf, [held], "all:\n\t" + LANE + " $(if $(Y),--no-fail-fast,)\n")[1].conditioned == {}, "a make function in a recipe is make text, not a shell subshell"
+    assert run(wf, [held], "all:\n\techo $(if $(Y),a,b) && " + LANE + "\n")[1].conditioned == {}, "a make `if` function is not a shell `if`"
+    assert lane_reader.drop_make_calls("a $(if x,y) b $$(date) $(shell ls $(X)) c") == "a  b $$(date)  c"
 
 
 def case_matrix_and_planner() -> None:
@@ -231,18 +302,20 @@ def case_matrix_and_planner() -> None:
 
 def case_gate_credit() -> None:
     """The gate credits a half only through the stages its argv selects, and the plan of that half."""
-    from dev.release_oracle import live_modules
+    from dev.release_oracle import halves, live_modules
     from dev.release_oracle.core import DEVBOX, HOSTED
 
     every = frozenset(Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for part in (HOSTED, DEVBOX) for m, names in live_modules.run_plan(part).items() for n in names)
-    every |= frozenset(Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for part in (HOSTED, DEVBOX) for m, n in live_modules.dedicated_cases(part))
+    runs = live_modules.dedicated_runs()
+    every |= frozenset(Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for pairs in runs.values() for m, n in pairs)
+    by_half = {half: {Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for st, pairs in runs.items() if halves.stage_half(st) == half for m, n in pairs} for half in (HOSTED, DEVBOX)}
     devbox = lane_credit.gate_credit(["--half", "devbox"], every)
     plan = {Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for m, names in live_modules.run_plan(DEVBOX).items() for n in names}
-    dedicated = {Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for m, n in live_modules.dedicated_cases(DEVBOX)}
+    dedicated = by_half[DEVBOX]
     assert plan and dedicated and set(devbox) >= {"gate:devbox"} and devbox["gate:devbox"] >= plan | dedicated, "the devbox half credits its plan and its dedicated stages"
     assert "gate:hosted" not in devbox, "the devbox half credits no hosted test"
     zero = lane_credit.gate_credit(["--half", "hosted", "--live-shard", "0/5"], every)["gate:hosted"]
-    assert zero >= {Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for m, n in live_modules.dedicated_cases(HOSTED)} and not zero & plan, "slice 0 runs the dedicated stages and no live plan"
+    assert zero >= by_half[HOSTED] and not zero & plan, "slice 0 runs the dedicated stages and no live plan"
     third = lane_credit.gate_credit(["--half", "hosted", "--live-shard", "3/5"], every)["gate:hosted"]
     assert third and not third & dedicated and third == {Case(lane_credit.LIVE_SUITE, f"{m}::{n}") for m, names in live_modules.run_plan(HOSTED, (3, 5)).items() for n in names}
     assert lane_credit.gate_credit(["--self-test"], every) == {} and lane_credit.gate_credit(["--list-stages"], every) == {}
@@ -340,7 +413,7 @@ def self_test() -> int:
     """Run every case; the gha_if self-test runs first."""
     assert gha_if.self_test() == 0
     for fn in (case_lane_verdicts, case_measure_and_blindness, case_cargo_shapes, case_unreadable_selectors, case_make_and_pre_release,
-               case_step_standing, case_matrix_and_planner, case_gate_credit, case_seeded_and_gate_seeds, case_entries, case_ledger_shapes):
+               case_step_standing, case_exit_status, case_matrix_and_planner, case_gate_credit, case_seeded_and_gate_seeds, case_entries, case_ledger_shapes):
         fn()
     print("ignored_lanes self-test: ok")
     return 0

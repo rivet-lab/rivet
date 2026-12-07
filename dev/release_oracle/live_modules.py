@@ -15,6 +15,7 @@ import functools
 import os
 import re
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from . import live_needs, live_owners, module_minutes
@@ -147,29 +148,105 @@ def _strings(node: ast.AST, consts: dict[str, set[str]]) -> set[str]:
     return out
 
 
-def dedicated_live(sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
-    """(modules, tests) the gate's dedicated stages run, read from the harness's own calls to the registrars: a string an argument carries that names a live module or test."""
-    if sources is None:
-        sources = {f.name: f.read_text() for f in sorted(ROOT.joinpath("dev", "release_oracle").glob("*.py")) if f.name != "live_modules.py"}
-    trees = {name: ast.parse(text) for name, text in sources.items()}
+def _release_oracle_sources() -> dict[str, str]:
+    """The gate harness's own modules by file name, `live_modules.py` apart."""
+    return {f.name: f.read_text() for f in sorted(ROOT.joinpath("dev", "release_oracle").glob("*.py")) if f.name != "live_modules.py"}
+
+
+def _module_constants(trees: dict[str, ast.Module]) -> dict[str, set[str]]:
+    """The strings each module-level constant of the harness holds."""
     consts: dict[str, set[str]] = {}
     for tree in trees.values():
         for n in tree.body:
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
                 consts.setdefault(n.targets[0].id, set()).update(_strings(n.value, {}))
-    named: set[str] = set()
+    return consts
+
+
+def _call_name(f: ast.expr) -> str:
+    """The name a call goes through: a bare name or the attribute of its callee."""
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+
+
+def _registrations(trees: dict[str, ast.Module], consts: dict[str, set[str]]) -> list[tuple[str, set[str]]]:
+    """(enclosing function, strings) of every harness call that names the live tests or modules it runs itself."""
+    out: list[tuple[str, set[str]]] = []
+
+    def walk(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call):
+                f = child.func
+                registry = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES")
+                if _call_name(f) in REGISTRARS or registry:
+                    out.append((scope, _strings(child, consts)))
+            walk(child, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else scope)
+
     for tree in trees.values():
-        for n in ast.walk(tree):
-            if not isinstance(n, ast.Call):
+        walk(tree, "")
+    return out
+
+
+def _stage_functions(trees: dict[str, ast.Module], consts: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Function name -> the gate stages that enter it, read from the `Stage`/`serial`/`measured`/`warehouse` rows of `gate_stages`."""
+    out: dict[str, set[str]] = {}
+    for tree in trees.values():
+        for fn in ast.walk(tree):
+            if not (isinstance(fn, ast.FunctionDef) and fn.name == "gate_stages"):
                 continue
-            f = n.func
-            fname = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
-            registry = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES")
-            if fname in REGISTRARS or registry:
-                named |= _strings(n, consts)
-    modules = {m for m in live_suite_modules() if m in named}
-    tests = {name for _, name, _ in live_test_table() if name in named}
-    return modules, tests
+            for n in ast.walk(fn):
+                if not (isinstance(n, ast.Call) and _call_name(n.func) in ("Stage", "serial", "measured", "warehouse") and len(n.args) >= 2):
+                    continue
+                head = n.args[0]
+                names = {head.value} if isinstance(head, ast.Constant) and isinstance(head.value, str) else consts.get(head.id, set()) if isinstance(head, ast.Name) else set()
+                entries = {_call_name(c.func) for c in ast.walk(n.args[1]) if isinstance(c, ast.Call)} | {_call_name(n.args[1])}
+                for entry in entries - {""}:
+                    out.setdefault(entry, set()).update(names)
+    return out
+
+
+def dedicated_live(sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
+    """(modules, tests) the gate's dedicated stages run, read from the harness's own calls to the registrars: a string an argument carries that names a live module or test."""
+    trees = {name: ast.parse(text) for name, text in (_release_oracle_sources() if sources is None else sources).items()}
+    named: set[str] = set().union(*(strings for _, strings in _registrations(trees, _module_constants(trees))))
+    return {m for m in live_suite_modules() if m in named}, {name for _, name, _ in live_test_table() if name in named}
+
+
+def dedicated_by_stage(sources: dict[str, str] | None = None) -> dict[str, tuple[set[str], set[str]]]:
+    """Stage -> (modules, tests) it registers: the registrar calls of the function the stage enters; a live module or test registered by a function no stage enters is an error."""
+    trees = {name: ast.parse(text) for name, text in (_release_oracle_sources() if sources is None else sources).items()}
+    consts = _module_constants(trees)
+    entries = _stage_functions(trees, consts)
+    mods, tests = set(live_suite_modules()), {name for _, name, _ in live_test_table()}
+    out: dict[str, tuple[set[str], set[str]]] = {}
+    for scope, strings in _registrations(trees, consts):
+        got_m, got_t = mods & strings, tests & strings
+        if not (got_m or got_t):
+            continue
+        if not entries.get(scope):
+            raise SystemExit(f"{scope or 'module level'} registers live {sorted(got_m | got_t)[:3]} and no gate stage enters it: the registering stage's half cannot place them")
+        for stage in entries[scope]:
+            have_m, have_t = out.setdefault(stage, (set(), set()))
+            have_m |= got_m
+            have_t |= got_t
+    return out
+
+
+def placed_pairs(table: list[tuple[str, str, bool]], modules: Iterable[str], tests: Iterable[str]) -> set[tuple[str, str]]:
+    """The (module, test) pairs a run of the named `tests` and the hosted tests of whole `modules` takes out of the live parts: the devbox tests of its modules stay in the devbox part."""
+    mods, names = set(modules), set(tests)
+    return {(m, n) for m, n, devbox in table if n in names or (m in mods and not devbox)}
+
+
+def dedicated_runs(table: list[tuple[str, str, bool]] | None = None, sources: dict[str, str] | None = None) -> dict[str, frozenset[tuple[str, str]]]:
+    """Registering stage -> the (module, test) pairs it runs; they run in the half `halves.stage_half` places that stage in."""
+    table = live_test_table() if table is None else table
+    live = {m for m in live_suite_modules() if m not in EXCLUDED}
+    return {stage: frozenset(p for p in placed_pairs(table, mods, tests) if p[0] in live) for stage, (mods, tests) in dedicated_by_stage(sources).items()}
+
+
+def dedicated_gone(table: list[tuple[str, str, bool]], sources: dict[str, str] | None = None) -> set[tuple[str, str]]:
+    """Every pair some dedicated stage runs: the live parts subtract them."""
+    return set().union(*dedicated_runs(table, sources).values())
 
 
 def dedicated_expr(modules: list[str]) -> str:
@@ -180,7 +257,7 @@ def dedicated_expr(modules: list[str]) -> str:
 def dedicated_stage_problems(sources: dict[str, str] | None = None) -> list[str]:
     """A stage that runs whole live modules (a `_run_live_modules` call with no `expr`) and is not placed in the hosted half: it filters its modules to the hosted tests, so another half would leave them to no one."""
     if sources is None:
-        sources = {f.name: f.read_text() for f in sorted(ROOT.joinpath("dev", "release_oracle").glob("*.py")) if f.name != "live_modules.py"}
+        sources = _release_oracle_sources()
     mods = set(live_suite_modules())
     out = []
     for name, text in sources.items():
@@ -205,10 +282,9 @@ def verify_registry_covered(led: Ledger) -> None:
     led.passed("-", "-", "live_registry", "-", f"live registry: {len(RAN_LIVE_TESTS)} test(s) and {len(RAN_LIVE_MODULES)} module(s) registered, all held by the static dedicated set")
 
 
-def derived_filter(modules: list[str], ran_modules: set[str], ran_tests: set[str],
-                   owners: frozenset[str] = frozenset()) -> tuple[list[str], str]:
+def derived_filter(modules: list[str], ran_tests: set[str], owners: frozenset[str] = frozenset()) -> tuple[list[str], str]:
     """The modules left to run and the nextest filter over them, minus tests already run and, under `owners`, tests named for another engine."""
-    left = [m for m in modules if m not in EXCLUDED and m not in ran_modules]
+    left = [m for m in modules if m not in EXCLUDED]
     expr = live_owners.narrow_foreign(f"test(/^({'|'.join(left)})::/)", left, set(owners))
     if ran_tests:
         names = "|".join(sorted(re.escape(t) for t in ran_tests))
@@ -233,12 +309,11 @@ def part_filter(expr: str, part: str, table: list[tuple[str, str, bool]]) -> str
     return f"({expr}) & test(/::({names})$/)" if part == DEVBOX else f"({expr}) - test(/::({names})$/)"
 
 
-def part_plan(table: list[tuple[str, str, bool]], modules: list[str], part: str, gone: set[str], dedicated_modules: set[str],
+def part_plan(table: list[tuple[str, str, bool]], modules: list[str], part: str, gone: set[tuple[str, str]],
               shard: tuple[int, int] | None = None, costs: module_minutes.Table | None = None) -> dict[str, list[str]]:
-    """The tests each of `modules` runs in `part`, minus the tests in `gone` and, in the hosted part, the dedicated modules (their hosted tests run in their own stage; their devbox tests stay here); under `shard` (i, n) the i-th slice of those modules only, cut by measured minutes."""
+    """The tests each of `modules` runs in `part`, minus the (module, test) pairs in `gone`; under `shard` (i, n) the i-th slice of those modules only, cut by measured minutes."""
     own = part_tests(part, table)
-    skipped_modules = dedicated_modules if part == HOSTED else set()
-    plan = {m: sorted(name for mod, name, _ in table if mod == m and name in own and name not in gone) for m in modules if m not in skipped_modules}
+    plan = {m: sorted(name for mod, name, _ in table if mod == m and name in own and (mod, name) not in gone) for m in modules}
     plan = {m: names for m, names in plan.items() if names}
     if shard is not None:
         costs = costs or module_minutes.load()
@@ -248,20 +323,19 @@ def part_plan(table: list[tuple[str, str, bool]], modules: list[str], part: str,
     return plan
 
 
-def coverage_problems(table: list[tuple[str, str, bool]], modules: list[str], dedicated_modules: set[str], dedicated_tests: set[str], slices: int) -> list[str]:
-    """Live tests that run in no place or in two: a dedicated test or a hosted test of a dedicated module must run in no live part, every other one in exactly one of the devbox part and the hosted slices."""
+def coverage_problems(table: list[tuple[str, str, bool]], modules: list[str], gone: set[tuple[str, str]], slices: int) -> list[str]:
+    """Live tests that run in no place or in two: a pair in `gone` must run in no live part, every other one in exactly one of the devbox part and the hosted slices."""
     runs: dict[tuple[str, str], int] = {}
-    plans = [part_plan(table, modules, DEVBOX, set(dedicated_tests), dedicated_modules)] + [
-        part_plan(table, modules, HOSTED, set(dedicated_tests), dedicated_modules, (i, slices)) for i in range(1, slices + 1)]
+    plans = [part_plan(table, modules, DEVBOX, gone)] + [part_plan(table, modules, HOSTED, gone, (i, slices)) for i in range(1, slices + 1)]
     for plan in plans:
         for m, names in plan.items():
             for n in names:
                 runs[(m, n)] = runs.get((m, n), 0) + 1
     out = []
-    for mod, name, devbox in table:
+    for mod, name, _ in table:
         if mod not in modules:
             continue
-        want = 0 if name in dedicated_tests or (mod in dedicated_modules and not devbox) else 1
+        want = 0 if (mod, name) in gone else 1
         if runs.get((mod, name), 0) != want:
             out.append(f"{mod}::{name} runs {runs.get((mod, name), 0)} time(s) in the live parts, wants {want}")
     return out
@@ -280,16 +354,8 @@ def run_plan(part: str, shard: tuple[int, int] | None = None, costs: module_minu
     """The tests the `part` half runs in an unnarrowed gate (slice `shard` of it when given), planned exactly as `verify_live_modules` plans them."""
     modules = [m for m in live_suite_modules() if m not in EXCLUDED]
     run = select_modules([], modules, live_owners.module_owners(), []).run
-    dedicated_modules, dedicated_tests = dedicated_live()
-    return part_plan(live_test_table(), list(run), part, set(dedicated_tests), set(dedicated_modules), shard, costs)
-
-
-def dedicated_cases(part: str) -> set[tuple[str, str]]:
-    """The (module, test) pairs the gate's dedicated stages run in the `part` half: the named tests whose own flag places them there, and the hosted tests of the dedicated modules."""
-    dedicated_modules, dedicated_tests = dedicated_live()
-    modules = {m for m in live_suite_modules() if m not in EXCLUDED}
-    return {(m, n) for m, n, devbox in live_test_table()
-            if m in modules and devbox is (part == DEVBOX) and (n in dedicated_tests or (m in dedicated_modules and part == HOSTED))}
+    table = live_test_table()
+    return part_plan(table, list(run), part, dedicated_gone(table), shard, costs)
 
 
 def hosted_slice_plans(slices: int, costs: module_minutes.Table | None = None) -> list[dict[str, list[str]]]:
@@ -334,10 +400,8 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     sel = select_modules(engines, modules, live_owners.module_owners(), cfg("engines").split())
     owners = frozenset(sel.engines)
     table = live_test_table()
-    dedicated_modules, dedicated_tests = dedicated_live()
-    gone = set(RAN_LIVE_TESTS) | dedicated_tests
-    ran_modules = dedicated_modules | set(RAN_LIVE_MODULES) if part == HOSTED else set()
-    plan = part_plan(table, list(sel.run), part, gone, ran_modules, shard)
+    gone = dedicated_gone(table) | placed_pairs(table, RAN_LIVE_MODULES, RAN_LIVE_TESTS)
+    plan = part_plan(table, list(sel.run), part, gone, shard)
     run_modules = list(plan)
     if sel.narrowed:
         led.skip(sel.line())
@@ -348,7 +412,7 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     if not run_modules:
         led.skipped("-", "-", label, "-", f"{label}: no live test left for this part and slice", cause=SkipCause.DESIGN)
         return
-    left, expr = derived_filter(run_modules, ran_modules, gone, owners)
+    left, expr = derived_filter(run_modules, {n for _, n in gone}, owners)
     expr = part_filter(expr, part, table)
     excl = [n for n in exclusive_tests(set(run_modules)) if n in {t for names in plan.values() for t in names}]
     env, again = live_modules_env(os.environ.get("RIVET_CDC_STATE_URL") or os.environ.get("RIVET_GATE_STATE_URL") or "")
@@ -372,7 +436,7 @@ def _slices_by_minutes_self_test() -> None:
     def cut(tab: list[tuple[str, str, bool]], c: module_minutes.Table, n: int) -> list[dict[str, list[str]]]:
         """Every slice of `tab` under `c`."""
         mods = sorted({m for m, _, _ in tab})
-        return [part_plan(tab, mods, HOSTED, set(), set(), (i, n), c) for i in range(1, n + 1)]
+        return [part_plan(tab, mods, HOSTED, set(), (i, n), c) for i in range(1, n + 1)]
 
     base = cut(table, costs, 2)
     assert not any({"slow_1", "slow_2"} <= set(p) for p in base), f"two modules of 60 minutes each share a slice: {[sorted(p) for p in base]}"
@@ -433,7 +497,7 @@ def self_test() -> None:
             st.enter_context(mock.patch(f"{__name__}.cfg", lambda *q: " ".join(known)))
             st.enter_context(mock.patch(f"{__name__}.exclusive_tests", lambda modules=None: []))
             st.enter_context(mock.patch(f"{__name__}.live_test_table", lambda: table))
-            st.enter_context(mock.patch(f"{__name__}.dedicated_live", lambda: (set(), set())))
+            st.enter_context(mock.patch(f"{__name__}.dedicated_runs", lambda *a, **k: {}))
             st.enter_context(mock.patch(f"{__name__}._run_live_modules", lambda led, s, label, phase, left, **k: seen.append(list(left))))
             verify_live_modules(led, engines, part, shard)
         return (seen[0] if seen else []), "\n".join(led._buf), led.cells
@@ -452,9 +516,9 @@ def self_test() -> None:
     cut = [stage(None, HOSTED, (i, 3))[0] for i in (1, 2, 3)]
     assert sorted(m for c in cut for m in c) == mods and sum(map(len, cut)) == len(mods), f"the slices do not partition the modules: {cut}"
     assert cut == [stage(None, HOSTED, (i, 3))[0] for i in (1, 2, 3)], "the slices are not deterministic"
-    left, expr = derived_filter(["live_cdc", "live_mssql_variant"], set(), set(), frozenset({"mysql"}))
+    left, expr = derived_filter(["live_cdc", "live_mssql_variant"], set(), frozenset({"mysql"}))
     assert left == ["live_cdc", "live_mssql_variant"] and "mssql" in expr and expr.startswith("(test(/^(live_cdc|"), expr
-    assert derived_filter(["live_cdc"], set(), set())[1] == "test(/^(live_cdc)::/)", "no selector narrows no test"
+    assert derived_filter(["live_cdc"], set())[1] == "test(/^(live_cdc)::/)", "no selector narrows no test"
     live_owners.self_test()
     real = live_test_table()
     marked = sum(len(IGNORE_ATTR.findall(f.read_text())) for f in (ROOT / "tests" / "live").glob("*.rs"))
@@ -479,10 +543,24 @@ def self_test() -> None:
     audit_expr = dedicated_expr(["live_audit_suspects"])
     assert all(n in audit_expr for n in audit_devbox) and audit_expr.count(" - test(") == 1, f"the audit stage's filter must drop its devbox tests: {audit_expr[:200]}"
     real_mods = [m for m in live_suite_modules() if m not in EXCLUDED]
-    real_dedicated = dedicated_live()
+    real_gone = dedicated_gone(real)
     for n in (1, 3, 5):
-        bad = coverage_problems(real, real_mods, *real_dedicated, n)
+        bad = coverage_problems(real, real_mods, real_gone, n)
         assert not bad, f"{len(bad)} live test(s) run in no part or in two with {n} slice(s): {bad[:5]}"
+    assert "live_audit_suspects" not in run_plan(HOSTED) and "live_audit_suspects" in run_plan(DEVBOX), "a module a dedicated stage runs whole leaves the hosted plan and keeps its devbox tests"
+    dev_mod, dev_test = next((m, n) for m, n, devbox in real if devbox)
+    stages = 'def gate_stages(ns):\n    return [serial("tls required", lambda led: a.verify_x(led)), serial("cdc standby", lambda led: a.verify_y(led))]\n'
+    fake = {"__main__.py": stages, "a.py": f'def verify_x(led):\n    run_rig_tests(led, "s", ("{dev_test}",))\ndef verify_y(led):\n    other(1)\n'}
+    placed = dedicated_runs(real, fake)
+    assert placed == {"tls required": frozenset({(dev_mod, dev_test)})}, f"a devbox-flagged test a hosted stage registers belongs to that stage's half: {placed}"
+    try:
+        dedicated_runs(real, {"a.py": fake["a.py"]})
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("a live test registered by a function no gate stage enters was placed")
+    assert dedicated_gone(real, fake) == {(dev_mod, dev_test)} and not coverage_problems(real, real_mods, real_gone, 3), "the dedicated pairs are what the live parts subtract"
+    assert placed_pairs(real, [], [dev_test]) == {(m, n) for m, n, _ in real if n == dev_test} and not any(devbox for m, n, devbox in real if (m, n) in placed_pairs(real, [dev_mod], [])), "a module run whole takes its hosted tests only"
     dedicated_m, dedicated_t = dedicated_live({"a.py": 'X = ("same_named_configs_share_a_postgres_state_cdc_cycle",)\nrun_rig_tests(led, "s", X)\nother("live_cdc")\n'})
     assert dedicated_t == {"same_named_configs_share_a_postgres_state_cdc_cycle"} and not dedicated_m, (dedicated_m, dedicated_t)
     assert dedicated_live({"a.py": 'RAN_LIVE_TESTS.add(T)\nT = "roast_pg_cdc_bounded_on_a_standby_fails_loud"\n'})[1] == {"roast_pg_cdc_bounded_on_a_standby_fails_loud"}, "a registration through a named constant is not read"

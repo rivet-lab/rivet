@@ -1493,8 +1493,8 @@ def _self_test() -> int:
     mods = live_modules.live_suite_modules()
     stale = [m for m in live_modules.EXCLUDED if m not in mods]
     assert not stale, f"live_modules.EXCLUDED names modules live_suite no longer has: {stale}"
-    left, expr = live_modules.derived_filter(["a", "b", "common"], {"b"}, {"t_1"})
-    assert left == ["a"] and expr == "(test(/^(a)::/)) - test(/::(t_1)$/)", (left, expr)
+    left, expr = live_modules.derived_filter(["a", "b", "common"], {"t_1"})
+    assert left == ["a", "b"] and expr == "(test(/^(a|b)::/)) - test(/::(t_1)$/)", (left, expr)
     live_modules.self_test()
     _live_stage_takes_the_selector_self_test()
     # perf: a regression past the tolerance fails, noise under the absolute slack does not.

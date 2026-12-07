@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Reads the lanes a repo runs from where they live: workflow `run:` steps, the Makefile targets they reach, and the Python entry points they start.
-
-A lane is a `cargo nextest run` or `cargo test` command that selects ignored tests, read into the `cargo nextest list` arguments that select the same
-tests. A Python entry (`-m dev.release_oracle`, `-m dev.seeded`, `-m dev.release_oracle.open_defects`, the refusal script) is kept with its argv, never its text.
-Each lane and entry carries the step it was found under and what is known of whether that step runs: the `if:` of its job and step read three-valued
-(dev/pytools/gha_if.py) over the workflow's triggers and the job's matrix combination, `continue-on-error`, and `|| true` or a `-` recipe prefix. A selector or a
-cargo form this module cannot read raises LaneError, never a skip.
-"""
+"""Reads the cargo lanes and Python entries a repo runs from its workflows, the Makefile targets they reach and the exit status each keeps; a form it cannot read raises LaneError."""
 
 from __future__ import annotations
 
@@ -33,7 +26,13 @@ EXPR = re.compile(r"\$\{\{\s*([^}]*?)\s*\}\}|\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w
 KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "time", "export"})
 WRAPPERS = frozenset({"env", "time", "sudo", "nice"})
 MENTIONS = re.compile(r"\bcargo\b|\bmake\b|\bnextest\b|\$\(MAKE\)|-m\s+dev\.|property_refusal_names_true_cause")
-SWALLOWERS = (("true",), (":",), ("exit", "0"))
+OPERATOR = re.compile(r"&&|\|\||;;|[|&;()\n]")
+COND_OPEN = frozenset({"if", "elif", "while", "until"})
+COND_CLOSE = frozenset({"then", "do", "else"})
+CAPTURE = re.compile(r"^([A-Za-z_]\w*)=(\$\?|\$\{PIPESTATUS\[(\d+)\]\})$")
+MAKE_FLAGS = frozenset({"-s", "--silent", "--quiet", "-k", "--keep-going", "-B", "--always-make", "-w", "--print-directory", "--no-print-directory"})
+STATUS_FUNCTION = re.compile(r"\b(always|failure|cancelled)\(\)")
+MAKE_SETTINGS = re.compile(r"^(\.IGNORE|\.ONESHELL|\.SHELLFLAGS|SHELL|MAKEFLAGS)\b")
 NESTED_CARGO = re.compile(r"\bcargo\b.*\b(test|nextest)\b", re.S)
 
 KEEP_VALUE = frozenset({"--filterset", "--run-ignored", "--profile", "--test", "--bin", "--package", "--exclude", "-E", "-P", "-p"})
@@ -51,7 +50,8 @@ PARTITION = re.compile(r"^(count|hash):(\d+)/(\d+)$")
 IGNORED_MODES = {"ignored-only": "ignored-only", "only": "ignored-only", "all": "all"}
 ENTRY_MODULES = {"dev.release_oracle": "gate", "dev.seeded": "seeded", "dev.release_oracle.open_defects": "open_defects"}
 REFUSAL_SCRIPT = "property_refusal_names_true_cause.py"
-SWALLOW_PROBLEM = "`|| true` or a `-` recipe prefix swallows its exit status"
+CAPTURED = "its exit status is captured in a variable that no later `exit` re-raises"
+RECIPE_IGNORED = "a `-` recipe prefix ignores its exit status"
 
 
 class LaneError(ValueError):
@@ -87,10 +87,52 @@ class Entry:
 
 @dataclasses.dataclass(frozen=True)
 class Cmd:
-    """One shell command: its words, and whether a `|| true` after it swallows its exit status."""
+    """One shell command: its words, and why its exit status is not known to reach the step's (None when it is)."""
 
     words: tuple[str, ...]
-    swallowed: bool = False
+    problem: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Shell:
+    """How a shell runs a script: whether a failing command stops it, whether a pipeline fails with any member, and why neither is known."""
+
+    errexit: bool
+    pipefail: bool
+    problem: str | None = None
+
+
+STEP_SHELL = Shell(True, False)
+RECIPE_SHELL = Shell(False, False)
+
+
+def shell_of(name: str) -> Shell:
+    """The shell a `run:` step starts: GitHub's default is `bash -e`, `bash` adds pipefail, `sh` is `-e`; any other shell is not read."""
+    if name in ("", "sh"):
+        return STEP_SHELL
+    if name == "bash":
+        return Shell(True, True)
+    return Shell(True, False, f"shell `{name}`: how it ends on a failing command is not read")
+
+
+@dataclasses.dataclass(frozen=True)
+class Item:
+    """One shell chunk: the separator before it, the keywords stripped from its front, its words, and whether it sits in a condition."""
+
+    sep: str
+    kws: tuple[str, ...]
+    words: tuple[str, ...]
+    cond: bool
+
+    @property
+    def op(self) -> str:
+        """The operator that joins this chunk to the one before it (`&&` of `&&\\n`), empty for the first."""
+        return OPERATOR.search(self.sep)[0] if OPERATOR.search(self.sep) else ""
+
+    @property
+    def parens(self) -> int:
+        """How many groups this chunk opens minus how many it closes."""
+        return self.sep.count("(") - self.sep.count(")")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -155,18 +197,124 @@ def strip_keywords(words: list[str]) -> list[str]:
     return words
 
 
-def commands(text: str) -> list[Cmd]:
-    """The commands of a shell script, leading keywords stripped; one followed by `|| true`, `|| :` or `|| exit 0` in its statement is marked swallowed."""
-    parsed = [(sep, strip_keywords(words)) for sep, words in chunks_of(text)]
-    swallowed = [False] * len(parsed)
-    start = 0
-    for i, (sep, words) in enumerate(parsed):
-        if any(c in sep for c in ";\n(") or i == 0:
-            start = i
-        if sep == "||" and tuple(words) in SWALLOWERS:
-            for j in range(start, i):
-                swallowed[j] = True
-    return [Cmd(tuple(words), swallowed[i]) for i, (_, words) in enumerate(parsed) if words]
+def items_of(text: str) -> list[Item]:
+    """The chunks of `text` as items, each knowing whether an `if`, `while`, `until` or `!` makes its exit a test."""
+    out: list[Item] = []
+    cond = False
+    for sep, words in chunks_of(text):
+        kws: list[str] = []
+        while words and words[0] in KEYWORDS:
+            kws.append(words[0])
+            words = words[1:]
+        for kw in kws:
+            cond = True if kw in COND_OPEN else False if kw in COND_CLOSE else cond
+        out.append(Item(sep, tuple(kws), tuple(words), cond or "!" in kws))
+    return out
+
+
+def set_options(words: Sequence[str], errexit: bool, pipefail: bool) -> tuple[bool, bool]:
+    """(errexit, pipefail) after a `set` command with `words`: `-e`, `+e`, `-o errexit`, `-eo pipefail`, `+o pipefail`."""
+    it = iter(words[1:])
+    for w in it:
+        if not (w[:1] in ("-", "+") and w[1:].isalpha()):
+            continue
+        on = w[0] == "-"
+        errexit = on if "e" in w[1:] else errexit
+        if w.endswith("o") and (opt := next(it, "")):
+            errexit = on if opt == "errexit" else errexit
+            pipefail = on if opt == "pipefail" else pipefail
+    return errexit, pipefail
+
+
+def pipeline_end(items: Sequence[Item], i: int) -> int:
+    """The index of the last command of the pipeline item `i` belongs to."""
+    while i + 1 < len(items) and items[i + 1].op == "|":
+        i += 1
+    return i
+
+
+def flows_to_end(items: Sequence[Item], start: int) -> bool:
+    """Whether everything from item `start` on is chained by `&&`, so the failing command's status is the script's."""
+    return all(it.op == "&&" for it in items[start:] if it.words)
+
+
+def captured(items: Sequence[Item], i: int, end: int) -> str | None:
+    """The variable the statement right after the pipeline `i..end` assigns its status to (`rc=$?`, `rc=${PIPESTATUS[k]}` with k the position of command `i`), or None."""
+    cap = end + 1
+    if cap >= len(items) or len(items[cap].words) != 1 or items[cap].kws:
+        return None
+    m = CAPTURE.match(items[cap].words[0])
+    if not m or (m.group(3) is None and end != i) or (m.group(3) is not None and int(m.group(3)) != i - pipeline_start(items, i)):
+        return None
+    return m.group(1)
+
+
+def reraised(items: Sequence[Item], i: int, end: int) -> bool:
+    """Whether the status of the pipeline `i..end` is captured and a later straight-line `exit "$rc"` re-raises it."""
+    name = captured(items, i, end)
+    depth = 0
+    for it in items[end + 2 :] if name else ():
+        depth += it.parens
+        if it.kws or it.cond:
+            return False
+        if it.words[:1] == ("exit",):
+            return depth == 0 and it.op in (";", "\n") and len(it.words) == 2 and it.words[1] in (f"${name}", f"${{{name}}}")
+        if any(w.startswith(f"{name}=") for w in it.words):
+            return False
+    return False
+
+
+def pipeline_start(items: Sequence[Item], i: int) -> int:
+    """The index of the first command of the pipeline item `i` belongs to."""
+    while i > 0 and items[i].op == "|":
+        i -= 1
+    return i
+
+
+def status_problem(items: Sequence[Item], i: int, shell: Shell, depth: int, trapped: bool) -> str | None:
+    """Why the exit status of command `i` is not shown to reach the script's (None when it is): only a shape proven to keep it passes."""
+    it = items[i]
+    end = pipeline_end(items, i)
+    nxt = items[end + 1] if end + 1 < len(items) else None
+    nsep = nxt.op if nxt else ""
+    kept = reraised(items, i, end)
+    lost = CAPTURED if captured(items, i, end) else None
+    if shell.problem:
+        return shell.problem
+    if it.cond:
+        return "its exit status is tested by an `if`, `while`, `until` or `!`, not kept"
+    if depth > 0:
+        return "it runs in a subshell or group whose status is not read"
+    if trapped:
+        return "a `trap` can replace its exit status"
+    if nsep == "&":
+        return "it runs in the background"
+    if end != i and not shell.pipefail and not kept:
+        return lost or "it feeds a pipe without pipefail: only the last command's status counts"
+    if nsep in ("", ";", "\n", ")", ";;"):
+        tail = any(t.words for t in items[end + 1 :])
+        return None if shell.errexit or not tail or kept else lost or "errexit is off and a later command replaces its exit status"
+    if nsep == "&&":
+        return None if flows_to_end(items, end + 1) else "a command after `&&` ... `;` replaces its exit status"
+    handler = nxt.words if nxt else ()
+    if nsep == "||" and (kept or (handler[:1] == ("exit",) and handler[1:] != ("0",))):
+        return None
+    return lost or "a `||` handler can swallow its exit status"
+
+
+def commands(text: str, shell: Shell = STEP_SHELL) -> list[Cmd]:
+    """The commands of a shell script, leading keywords stripped, each with why its exit status is not shown to reach the script's."""
+    items = items_of(text)
+    out: list[Cmd] = []
+    errexit, pipefail, depth, trapped = shell.errexit, shell.pipefail, 0, False
+    for i, it in enumerate(items):
+        depth += it.parens
+        if it.words:
+            out.append(Cmd(it.words, status_problem(items, i, Shell(errexit, pipefail, shell.problem), depth, trapped)))
+        if it.words[:1] == ("set",):
+            errexit, pipefail = set_options(it.words, errexit, pipefail)
+        trapped = trapped or it.words[:1] == ("trap",)
+    return out
 
 
 def matrix_value(combo: Mapping, path: str) -> str | None:
@@ -361,22 +509,26 @@ def lane_of(variant: Sequence[str]) -> tuple[tuple[str, ...], str | None] | None
 
 
 def make_calls(words: Sequence[str]) -> list[MakeCall] | None:
-    """The `make` command's targets with the overrides it passes, or None when the command is not `make`; a flag that takes a value raises LaneError."""
+    """The `make` command's targets with the overrides it passes, or None when the command is not `make`; a flag outside MAKE_FLAGS and `-j` raises LaneError."""
     if not words or words[0] != "make":
         return None
     targets: list[str] = []
     overrides: list[tuple[str, str]] = []
-    skip = False
-    for w in words[1:]:
-        if skip:
-            skip = False
-        elif w in ("-C", "-f", "--directory", "--file"):
-            raise LaneError(f"make {w}: a Makefile other than the repo's is not read here")
-        elif w == "-j":
-            skip = True
+    rest = list(words[1:])
+    while rest:
+        w = rest.pop(0)
+        if w in ("-j", "--jobs"):
+            if rest and rest[0].isdigit():
+                rest.pop(0)
+        elif re.fullmatch(r"-j\d+|--jobs=\d+", w) or w in MAKE_FLAGS:
+            continue
         elif m := ASSIGN.match(w):
             overrides.append((m.group(1), m.group(2)))
-        elif not w.startswith("-"):
+        elif w in ("-C", "-f", "--directory", "--file"):
+            raise LaneError(f"make {w}: a Makefile other than the repo's is not read here")
+        elif w.startswith("-"):
+            raise LaneError(f"make {w}: a flag this module does not read (it may ignore errors, run another Makefile or run nothing): {' '.join(words)[:120]}")
+        else:
             targets.append(w)
     return [MakeCall(t, tuple(overrides)) for t in targets]
 
@@ -414,9 +566,14 @@ def read_command(cmd: Cmd, scope: Scope) -> Reading:
     return out
 
 
-def record(found: Found, reading: Reading, label: str, origin: Origin, swallowed: bool) -> None:
-    """Add one command's lanes and entries to `found` under `origin` (its problem set to the swallow when the command's exit is swallowed)."""
-    origin = dataclasses.replace(origin, problem=origin.problem or SWALLOW_PROBLEM) if swallowed else origin
+def with_problem(origin: Origin, problem: str | None) -> Origin:
+    """`origin` with `problem` added to the reasons it is not known to run."""
+    return origin if not problem or problem in (origin.problem or "") else dataclasses.replace(origin, problem="; ".join(p for p in (origin.problem, problem) if p))
+
+
+def record(found: Found, reading: Reading, label: str, origin: Origin, problem: str | None) -> None:
+    """Add one command's lanes and entries to `found` under `origin`, with `problem` (why its exit status is not kept) among the reasons it is not known to run."""
+    origin = with_problem(origin, problem)
     for args, partition in reading.lanes:
         found.lanes.append(Lane(label, args, origin))
         if partition is not None:
@@ -427,20 +584,21 @@ def record(found: Found, reading: Reading, label: str, origin: Origin, swallowed
 
 @dataclasses.dataclass(frozen=True)
 class Script:
-    """One `run:` step in one matrix combination: its text, where it lives, what its words are substituted from, and whether it is known to run."""
+    """One `run:` step in one matrix combination: its text, where it lives, what its words are substituted from, its shell, and whether it is known to run."""
 
     label: str
     text: str
     scope: Scope
     origin: Origin
+    shell: Shell = STEP_SHELL
 
 
 def events_of(doc: Mapping) -> list[object]:
-    """The trigger events of a workflow (its `on:`, which YAML reads as `True`); a composite action has none: its event is unknown."""
+    """The trigger events of a workflow (its `on:`, which YAML reads as `True`), `workflow_dispatch` apart: a hand-started run is no lane; a composite action has none: its event is unknown."""
     on = doc.get("on", doc.get(True))
     if on is None:
         return [gha_if.UNKNOWN]
-    return [on] if isinstance(on, str) else list(on)
+    return [e for e in ([on] if isinstance(on, str) else list(on)) if e != "workflow_dispatch"]
 
 
 def combo_values(spec: object, resolve: Callable[[str], object]) -> list | None:
@@ -508,19 +666,36 @@ def standing_of(events: Sequence[object], job: Mapping, step: Mapping, combo: Ma
     for event in events:
         values = [gha_if.evaluate(t, event, lookup) for _, t in texts]
         results.append(False if False in values else (True if all(v is True for v in values) else gha_if.UNKNOWN))
-    if results and all(r is False for r in results):
+    if all(r is False for r in results):
         return False, None
     problems = []
     if not any(r is True for r in results):
         problems.append("; ".join(f"{name}: {t}" for name, t in texts))
     for name, node in (("job", job), ("step", step)):
         if (t := condition_text(node, "continue-on-error")) is not None:
-            v = gha_if.evaluate(t, events[0], lookup)
-            if v is True:
+            values = [gha_if.evaluate(t, e, lookup) for e, r in zip(events, results) if r is not False]
+            if any(v is True for v in values):
                 problems.append(f"{name} continue-on-error: {t}")
-            elif v is gha_if.UNKNOWN:
+            elif any(v is gha_if.UNKNOWN for v in values):
                 problems.append(f"{name} continue-on-error: {t} (decided at run time)")
     return True, "; ".join(problems) or None
+
+
+def dead_jobs(jobs: Mapping[str, Mapping], events: Sequence[object]) -> set[str]:
+    """The jobs that never run: an `if:` False on every trigger, or a `needs:` job that never runs while its own `if:` names no status function."""
+    dead: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for job_id, job in jobs.items():
+            text = condition_text(job, "if")
+            needs = job.get("needs") or []
+            own = text is not None and all(gha_if.evaluate(text, e, lookup_in({})) is False for e in events)
+            blocked = any(n in dead for n in ([needs] if isinstance(needs, str) else needs)) and not (text and STATUS_FUNCTION.search(text))
+            if job_id not in dead and (not events or own or blocked):
+                dead.add(job_id)
+                grew = True
+    return dead
 
 
 Planner = Callable[[Sequence[str]], object]
@@ -584,8 +759,15 @@ def workflow_scripts(root: Path = ROOT) -> list[Script]:
         doc = yaml.safe_load(path.read_text()) or {}
         jobs = doc.get("jobs") or {"action": {"steps": (doc.get("runs") or {}).get("steps", [])}}
         events = events_of(doc)
+        try:
+            dead = dead_jobs(jobs, events)
+        except gha_if.ConditionError as e:
+            raise LaneError(str(e)) from e
         for job_id, job in jobs.items():
+            if job_id in dead:
+                continue
             env_job = {**(doc.get("env") or {}), **(job.get("env") or {})}
+            shell_default = ((job.get("defaults") or {}).get("run") or {}).get("shell") or ((doc.get("defaults") or {}).get("run") or {}).get("shell") or ""
             matrix = (job.get("strategy") or {}).get("matrix")
             grid = combos(matrix, planner_resolver(doc, doc.get("env") or {}))
             for i, step in enumerate(job.get("steps") or []):
@@ -596,7 +778,7 @@ def workflow_scripts(root: Path = ROOT) -> list[Script]:
                     runs, problem = standing(events, job, step, combo)
                     if runs:
                         scope = Scope(matrix=combo, env={**env_job, **(step.get("env") or {})})
-                        out.append(Script(f"{path.name}:{job_id}", str(step["run"]), scope, Origin(name, problem)))
+                        out.append(Script(f"{path.name}:{job_id}", str(step["run"]), scope, Origin(name, problem), shell_of(str(step.get("shell") or shell_default))))
     return out
 
 
@@ -632,7 +814,25 @@ def expand_make(line: str, vars_: Mapping[str, str], overrides: Mapping[str, str
         if new == line:
             break
         line = new
-    return line.replace("$$", "$")
+    return drop_make_calls(line).replace("$$", "$")
+
+
+def drop_make_calls(line: str) -> str:
+    """`line` without the make function calls (`$(if ...)`, `$(shell ...)`) that expansion left: they are make text, never shell."""
+    out, i = [], 0
+    while i < len(line):
+        if line.startswith("$(", i) and not line.startswith("$$(", max(i - 1, 0)):
+            depth, j = 0, i + 1
+            while j < len(line):
+                depth += (line[j] == "(") - (line[j] == ")")
+                j += 1
+                if depth == 0:
+                    break
+            i = j
+        else:
+            out.append(line[i])
+            i += 1
+    return "".join(out)
 
 
 def make_recipes(text: str) -> dict[str, Recipe]:
@@ -645,6 +845,8 @@ def make_recipes(text: str) -> dict[str, Recipe]:
             for r in current:
                 r.lines.append((body.lstrip("@-+ "), "-" in body[: len(body) - len(body.lstrip("@-+ "))]))
             continue
+        if MAKE_SETTINGS.match(line):
+            raise LaneError(f"Makefile `{line.strip()[:60]}` changes how recipes run or end: not read here")
         m = re.match(r"^([A-Za-z0-9_.%\- ]+?)\s*:(?![=:])\s*([^#]*)", line)
         if m and not line.startswith(".PHONY"):
             recipe = Recipe(m.group(2), [])
@@ -672,23 +874,23 @@ def scan_make(roots: Sequence[tuple[MakeCall, str, Origin]], recipes: Mapping[st
             line = expand_make(text, vars_, over)
             if not MENTIONS.search(line):
                 continue
-            for cmd in commands(line):
+            for cmd in commands(line, RECIPE_SHELL):
                 reading = read_command(cmd, Scope())
-                todo += [(MakeCall(m.target, (*call.overrides, *m.overrides)), label, origin) for m in reading.makes]
-                record(found, reading, label, origin, cmd.swallowed or ignored)
+                problem = "; ".join(p for p in (RECIPE_IGNORED if ignored else None, cmd.problem) if p) or None
+                todo += [(MakeCall(m.target, (*call.overrides, *m.overrides)), label, with_problem(origin, problem)) for m in reading.makes]
+                record(found, reading, label, origin, problem)
 
 
 def scan_script(script: Script, found: Found, roots: list[tuple[MakeCall, str, Origin]]) -> None:
     """Add one workflow step's lanes and entries to `found`, and the make calls it makes to `roots`."""
     if not MENTIONS.search(script.text):
         return
-    cmds = commands(script.text)
+    cmds = commands(script.text, script.shell)
     assignments(cmds, script.scope)
     for cmd in cmds:
         reading = read_command(cmd, script.scope)
-        origin = dataclasses.replace(script.origin, problem=script.origin.problem or SWALLOW_PROBLEM) if cmd.swallowed else script.origin
-        roots += [(m, script.label, origin) for m in reading.makes]
-        record(found, reading, script.label, script.origin, cmd.swallowed)
+        roots += [(m, script.label, with_problem(script.origin, cmd.problem)) for m in reading.makes]
+        record(found, reading, script.label, script.origin, cmd.problem)
 
 
 def reachable(root: Path = ROOT, pre_release: Sequence[str] = ()) -> Found:

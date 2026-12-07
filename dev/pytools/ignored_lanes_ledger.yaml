@@ -1,6 +1,3 @@
-# Ignored tests no CI or gate lane selects (`python3 -m dev.pytools.ignored_lanes check`). The list only shrinks: a row whose test a lane now selects fails as stale.
-# A `test:` row: the dated reason it has no lane, what would run it, and the day it is looked at again.
-# A `step:` row accepts a lane step whose run the workflow decides (an `if:` on a job output, a `continue-on-error`): the exact condition it is accepted under, the dated reason, the review day.
 # ratchet-pin: ignored-lane-ledger (review 2027-01-15) rows dev/pytools/ignored_lanes_ledger.yaml ^- (test|step): || ^  review:
 
 - test: rivet-cli::oracle_fixture_matrix warehouse_cell_cdc_backfill_snapshot_mongo
@@ -106,4 +103,9 @@
 - step: gate-hosted.yml:slice:Grade the slice
   condition: "job if: needs.plan.outputs.seen != 'true'"
   reason: "2026-12-07: the plan job sets `seen` when the sha was already graded, so a re-run of a graded sha runs no slice and every first run of a sha runs all of them; the lane is real, its standing is decided by the plan job"
+  review: 2027-01-15
+
+- step: nightly-gate.yml:part:Grade the part
+  condition: "its exit status is captured in a variable that no later `exit` re-raises"
+  reason: "2026-12-07: the step writes the make exit status to out/exit-code.txt and ends green, and the Gate parts verdict job reads that file through nightly_delta.py; the lane is real, its standing is decided by that verdict job"
   review: 2027-01-15

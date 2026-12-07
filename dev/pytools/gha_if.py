@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Three-valued reading of a GitHub Actions `if:` expression: True (runs), False (never runs), UNKNOWN (decided at run time).
-
-    gha_if.py --self-test
-
-A run is assumed healthy: `steps.X.outcome`, `steps.X.conclusion`, `needs.X.result` and `job.status` read as `success`, `always()` and
-`success()` are True and `cancelled()` and `failure()` are False. The event, `matrix.*` and literals are known; every other context
-(`needs.*.outputs`, `steps.*.outputs`, `inputs`, `env`, `vars`, `secrets`, the rest of `github`) is UNKNOWN. A function or token this
-module does not read raises ConditionError, never a verdict.
-"""
+"""Three-valued reading (True, False, UNKNOWN) of a GitHub Actions `if:` expression; a function or token it does not read raises ConditionError."""
 
 from __future__ import annotations
 

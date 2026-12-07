@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Every `#[ignore]` test runs in at least one lane, or sits in the ledger with a dated reason.
-
-    ignored_lanes.py check      grade the tree: needs the test binaries built (the CI `test` job and `make pr-ready` build them first)
-    ignored_lanes.py report     every lane with its test count, the tests only a release manager runs, and the ignored tests no lane selects as ledger rows
-    ignored_lanes.py --self-test
-
-The universe is nextest's own list of the ignored tests of the lib, bin and integration-test targets the offline suite builds. A lane is read from where it
-lives, never copied (dev/pytools/lane_reader.py: workflow `run:` steps and the Makefile targets they reach; dev/pytools/lane_credit.py: what the gate, seeded
-recall, the refusal script and open_defects run, from the argv a step starts them with). A lane whose step is not known to run (an `if:` the run decides, a
-`continue-on-error`, `|| true`) counts only through a `step:` ledger row that names the condition. A selector this module cannot read is an error, never a skip.
-"""
+"""Every `#[ignore]` test runs in at least one lane, or sits in the ledger with a dated reason."""
 
 from __future__ import annotations
 
@@ -277,8 +267,8 @@ def report() -> int:
 
 def main(argv: list[str]) -> int:
     """`check` (exit 1 with every problem), `report`, or `--self-test`."""
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", nargs="?", choices=["check", "report"])
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("cmd", nargs="?", choices=["check", "report"], help="check: grade the tree (needs the test binaries built); report: every lane, the pre-release-only tests and the ledger rows to add")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
     if args.self_test:

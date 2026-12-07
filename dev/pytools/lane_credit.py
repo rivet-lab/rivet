@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""The ignored tests a Python entry point runs, read from the argv a step starts it with and from the owner of each selection.
-
-    gate       `-m dev.release_oracle ARGV`: the stages ARGV selects (`--half`, `--live-shard`, `--island`), each credited with the live tests its half's plan
-               holds (dev/release_oracle/live_modules.py `run_plan`, `dedicated_cases`) under the label `gate:<half>`, and the seeds ARGV runs
-    seeded     `-m dev.seeded ARGV`: the cells of the rows `recall.select` keeps for ARGV
-    refusal    `property_refusal_names_true_cause.py live`: the sabotage-matrix tests the script runs by a name only one live_suite test carries
-    open_defects  `-m dev.release_oracle.open_defects`: its own `RUN` argv, read like any command
-
-An argv an owner does not accept, or a narrowing this module does not read, raises LaneError: it credits nothing.
-"""
+"""The ignored tests a Python entry point runs, read from its argv and the owner of each selection; an argv the owner refuses raises LaneError."""
 
 from __future__ import annotations
 
@@ -134,11 +125,11 @@ def plan_pairs(half: str, shard: tuple[int, int] | None) -> frozenset[tuple[str,
 
 
 @functools.cache
-def dedicated_pairs(half: str) -> frozenset[tuple[str, str]]:
-    """The (module, test) pairs the dedicated live stages of one half run."""
+def dedicated_stage_pairs() -> dict[str, frozenset[tuple[str, str]]]:
+    """Registering stage -> the (module, test) pairs it runs."""
     from dev.release_oracle import live_modules
 
-    return frozenset(live_modules.dedicated_cases(half))
+    return live_modules.dedicated_runs()
 
 
 def gate_credit(argv: Sequence[str], universe: frozenset[Case]) -> Credit:
@@ -164,7 +155,7 @@ def gate_credit(argv: Sequence[str], universe: frozenset[Case]) -> Credit:
         elif st.name == halves.LIVE_DEVBOX_STAGE:
             got = plan_pairs(half, None)
         else:
-            got = dedicated_pairs(half)
+            got = dedicated_stage_pairs().get(st.name, frozenset())
         pairs.setdefault(f"gate:{half}", set()).update(got)
     out: Credit = {label: frozenset(Case(LIVE_SUITE, f"{m}::{n}") for m, n in got) & universe for label, got in pairs.items()}
     seeds = seeded_cases(gate_seed_rows(ns), universe)
