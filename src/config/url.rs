@@ -188,13 +188,29 @@ pub(crate) fn require_remote_s3_endpoint(
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
+    let written = endpoint
+        .trim()
+        .split_once("://")
+        .map_or("", |(_, rest)| rest);
+    let authority = written.split(['/', '?', '#']).next().unwrap_or(written);
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || authority.contains(['@', '\\'])
+    {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
             "export '{export}': destination.endpoint carries userinfo (`…@{shown}`); \
              `allow_remote_endpoint` accepts only a plain `https://host[:port]`, so the host \
              the S3 credentials go to is the host written. Remove the `user@` part; the \
              credentials come from `access_key_env` / `secret_key_env` / `aws_profile`."
+        );
+    }
+    if parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            "export '{export}': destination.endpoint for `{shown}` carries a path, query or \
+             fragment; `allow_remote_endpoint` accepts only a plain `https://host[:port]`. \
+             Put the bucket in `bucket:` and the key prefix in `prefix:`."
         );
     }
     if !allow_plaintext {

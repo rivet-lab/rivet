@@ -1139,7 +1139,7 @@ impl Config {
         ) && let Some(endpoint) = &dest.endpoint
         {
             let loopback = url::request_host(endpoint).is_some_and(|host| is_loopback_host(&host));
-            if !loopback && dest.allow_remote_endpoint {
+            if dest.allow_remote_endpoint {
                 url::require_remote_s3_endpoint(endpoint, &export.name, dest.allow_plaintext)?;
             } else if !loopback && !dest.allow_anonymous {
                 crate::config_bail!(

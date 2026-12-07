@@ -1948,6 +1948,9 @@ fn allow_remote_endpoint_refuses_userinfo_and_non_http_endpoints() {
         "https://user:hunter2hunter2@minio.internal",
         "ftp://minio.internal",
         "minio.internal:9000",
+        "https://minio.internal/path",
+        "https://minio.internal?x=1",
+        "https://minio.internal#@127.0.0.1",
     ] {
         let (code, text) = refusal(&remote_endpoint_cfg("s3", url, flags));
         assert_eq!(
