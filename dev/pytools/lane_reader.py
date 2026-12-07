@@ -190,13 +190,6 @@ def chunks_of(text: str) -> list[tuple[str, list[str]]]:
     return out
 
 
-def strip_keywords(words: list[str]) -> list[str]:
-    """`words` without the leading shell keywords (`then`, `do`, `export`, ..)."""
-    while words and words[0] in KEYWORDS:
-        words = words[1:]
-    return words
-
-
 def items_of(text: str) -> list[Item]:
     """The chunks of `text` as items, each knowing whether an `if`, `while`, `until` or `!` makes its exit a test."""
     out: list[Item] = []
