@@ -117,6 +117,8 @@ pub struct RunSummary {
     pub source_count: Option<i64>,
     /// Whether reconciliation passed (Some(true) = match, Some(false) = mismatch, None = skipped).
     pub reconciled: Option<bool>,
+    /// A post-run `--validate` or `--reconcile` verdict did not pass.
+    pub verdict_failed: bool,
     /// Committed parts accumulated during the run, in commit order.
     pub manifest_parts: Vec<ManifestPart>,
     /// xxh3 fingerprint of the dest-facing column schema for this run, in the canonical `xxh3:<16-hex>` form produced by [`crate::state::schema_fingerprint`].
@@ -237,6 +239,7 @@ impl RunSummary {
             skip_reason: None,
             source_count: None,
             reconciled: None,
+            verdict_failed: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -302,6 +305,7 @@ impl RunSummary {
             skip_reason: None,
             source_count: None,
             reconciled: None,
+            verdict_failed: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,

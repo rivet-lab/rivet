@@ -1408,7 +1408,10 @@ pub(crate) mod tests {
     }
 
     /// A summary that carries everything finalize_manifest is supposed to surface into the manifest.
-    fn fin_summary(plan: &crate::plan::ResolvedRunPlan, status: &str) -> RunSummary {
+    pub(in crate::pipeline) fn fin_summary(
+        plan: &crate::plan::ResolvedRunPlan,
+        status: &str,
+    ) -> RunSummary {
         let mut s = RunSummary::stub_for_testing("finrun", plan.export_name.clone());
         s.status = status.into();
         s.schema_fingerprint = Some("xxh3:00000000feedface".into());
