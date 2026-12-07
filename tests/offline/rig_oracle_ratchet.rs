@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 // 62 -> 63 (2026-11-23): the refused-run baseline cells of live_schema_drift.rs (a_refused_*_run_leaves_the_stored_baseline_as_it_found_it_*): the quality gate judges the parts after they are written, one shared declaration in the helper; closed when the gate refuses before the write.
 // 63 -> 65 (2026-12-03, #1337 issue, declarations added by #1341): the CDC failed-validate cells name the kept anchor and the stream's state row, which the harness had graded away; closes when the oracle grades a failed CDC baseline leg itself.
 // 65 -> 66 (2026-12-04, PR #1372): resume_after_a_run_that_wrote_and_failed declares what its quality-gate failure leaves (the failure is the cell's fixture: a later run that wrote parts and a failed manifest); closes when the quality gate refuses before the write.
+// 67 -> 68 (2026-12-04, see #1088): the ClickHouse whole-table cells that stage fewer rows than their runs declare (a_full_load_that_stages_fewer_rows_keeps_the_old_table_*): the failed load records its attempt; one shared declaration in the helper, and the cell asserts the target untouched.
 // ratchet-pin: failed-run-leftover-declarations (review 2027-02-01) count tests/live/ \.a_failed_run_may_leave\(|FAILED_RUN_LEAVES_ENV
 
 /// Entries of `KNOWN_PRODUCT_DEFECTS` (tests/common/refusal.rs).
