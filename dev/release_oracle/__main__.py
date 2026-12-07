@@ -45,7 +45,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .core import DEVBOX, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
+from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset
@@ -1666,6 +1666,8 @@ def _self_test() -> int:
     from .perf import conns_verdict
     assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
     assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    from unittest import mock
+
     from . import perf_matrix, skip_allow
     from .live_owners import SOURCE_ENGINES
     from .perf import SCEN, _cells
@@ -1676,14 +1678,8 @@ def _self_test() -> int:
     assert perf_matrix.problems(perf_matrix.PERF_MATRIX, SOURCE_ENGINES[:-1]), "an engine the gate does not name is a problem"
     seen = Ledger(colour=False)
     seen._buf = []
-    saved_url = os.environ.pop("RIVET_ORACLE_MYSQL_URL", None)
-    os.environ["RIVET_ORACLE_POSTGRES_URL"] = "postgresql://h"
-    try:
+    with mock.patch.dict(os.environ, {perf_matrix.url_var("batch", "postgres"): "postgresql://h"}):
         assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
-    finally:
-        os.environ.pop("RIVET_ORACLE_POSTGRES_URL")
-        if saved_url is not None:
-            os.environ["RIVET_ORACLE_MYSQL_URL"] = saved_url
     skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
     assert {"mysql", "oracle", "mongo"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
     assert all(skip_allow.excused(SCEN, e, "batch") for e in ("oracle", "mongo")), "a gap carries a dated excuse"
@@ -2736,7 +2732,8 @@ def main(argv: list[str] | None = None) -> int:
         from ..pytools import evidence
         with tempfile.TemporaryDirectory() as d:
             evidence.LEDGER = Path(d, "last-green.yaml")  # fixture cells never reach the real ledger
-            return _self_test()
+            with cleared_rivet_env():
+                return _self_test()
     ns = parse_args(argv)
     if ns.list_stages:
         print("\n".join(stage_listing(ns)))

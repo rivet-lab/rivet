@@ -30,7 +30,6 @@ by comparing transcripts rather than by trust.
 from __future__ import annotations
 
 import functools
-
 import os
 import platform
 import re
@@ -43,6 +42,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
+from unittest import mock
 
 try:
     from ..pytools.shell import have, mysql_client, wait_until
@@ -792,6 +792,15 @@ NEXTEST_PIN = {"NEXTEST_RETRIES": "0", "NEXTEST_PROFILE": "default"}
 def is_harness_env(name: str) -> bool:
     """Is `name` a RIVET_* variable the harness itself reads (so the shell may hand it in)?"""
     return name in HARNESS_ENV or name in GRADING_KNOBS or bool(HARNESS_ENV_FAMILY.match(name))
+
+
+@contextmanager
+def cleared_rivet_env():
+    """Run with every RIVET_* variable unset, the inherited environment back afterwards."""
+    with mock.patch.dict(os.environ):
+        for name in [k for k in os.environ if k.startswith("RIVET_")]:
+            del os.environ[name]
+        yield
 
 
 def unlisted_env() -> list[str]:

@@ -16,6 +16,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from unittest import mock
 
 from .perf_matrix import SCENARIO as PERF_SCENARIO
 
@@ -27,6 +28,7 @@ class KnownRed:
     expires: str  # YYYY-MM-DD
     alt: tuple[str, ...] = ()
     by_class: bool = False
+    platform: str | None = None
 
     def keys(self) -> tuple[str, ...]:
         """Every whole failure message this one defect may print."""
@@ -52,6 +54,18 @@ _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
 _ORACLE_CDC_LOAD = (
     "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` grades what the scaffold does promise (the baseline Parquet equals the source). The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (cdc_refusal_into), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; re-review 2026-12-15"
 )
+
+
+def host() -> str:
+    """The platform of this gate run, as the seeded recall names it: `linux` or `macos`."""
+    from dev.seeded.recall import host_platform
+
+    return host_platform()
+
+
+def here(k: KnownRed) -> bool:
+    """Whether `k` holds on this host: an entry that names no platform holds on every one."""
+    return k.platform is None or k.platform == host()
 
 
 def nightly_key(matrix: str, kind: str, cause: str) -> str:
@@ -125,8 +139,9 @@ KNOWN_RED: tuple[KnownRed, ...] = (
              "2026-11-24: v0.33.0 against this binary, same documents, same init config: the part's bytes differ and nothing else does; the flat _id column of a collection holding int keys is labelled rivet.native_type number (int, long, double or decimal) with rivet.fidelity logical_string where v0.33.0 wrote objectid and exact (#1045, see #996, changelog.d/fix-996-mongo-flat-id-label.md, a declared Behaviour change); the value of every cell and the column's Arrow type are unchanged, which is why the stamped cell passes; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-document seed; open, closes when the release the gate grades against carries #1045: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed this exact key, still red; re-review 2026-12-15",
              _EXPIRES),
     KnownRed("perf[oracle/cdc]: oracle_logical_reads >",
-             "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; closes with #1407",
-             _EXPIRES),
+             "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; scoped to linux 2026-12-07: the devbox (macos) reads 454-531 against 453 and the cell passes there, so the entry excuses and is owed on linux only; closes with #1407",
+             _EXPIRES,
+             platform="linux"),
     KnownRed("perf[mssql/incremental]: mssql_logical_reads <",
              "2026-12-06: accepted by the owner for 0.34.0; mssql_logical_reads 126 < 1359/4 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; closes with #1408",
              _EXPIRES),
@@ -184,7 +199,7 @@ def lane_of(key: str) -> str:
 
 def owed_by(k: KnownRed, lane: str) -> bool:
     """Whether a full run of `lane` must see this entry fire: one of its messages is graded by that lane."""
-    return any(lane_of(key) == lane for key in k.keys())
+    return here(k) and any(lane_of(key) == lane for key in k.keys())
 
 
 def unframed(msg: str) -> str:
@@ -215,14 +230,16 @@ def match(msg: str, today: _dt.date | None = None) -> tuple[KnownRed | None, boo
     today = today or _dt.date.today()
     read = unframed(msg)
     cut = perf_key(read)
-    for k in KNOWN_RED:
+    for k in filter(here, KNOWN_RED):
         if msg in k.keys() or read in k.keys() or cut in k.keys() or (k.by_class and _of_class(msg, k)):
             return k, today <= _dt.date.fromisoformat(k.expires)
     return None, False
 
 
 def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
-    """Entries with an empty match, a reason that carries no ISO date, or an expiry that is not a date."""
+    """Entries with an empty match, a reason that carries no ISO date, an expiry that is not a date, or a platform the seeded recall does not name."""
+    from dev.seeded.recall import PLATFORMS
+
     out = []
     for k in KNOWN_RED if entries is None else entries:
         name = k.match[:80] or "<empty match>"
@@ -232,6 +249,8 @@ def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
             out.append(f"{name}: keyed by class but not a per-cell-set message")
         if not _DATED.search(k.reason):
             out.append(f"{name}: the reason carries no date (YYYY-MM-DD)")
+        if k.platform is not None and k.platform not in PLATFORMS:
+            out.append(f"{name}: platform {k.platform!r} is not one of {list(PLATFORMS)}")
         try:
             _dt.date.fromisoformat(k.expires)
         except ValueError:
@@ -286,7 +305,9 @@ def self_test() -> int:
         "a gate class keeps its key when its count and digest change"
     _byte_identical_keys_are_the_stage_messages()
     _class_entries_hold_the_stage_messages()
-    _perf_entries_hold_the_stage_messages()
+    with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
+        _perf_entries_hold_the_stage_messages()
+    _platform_entries_are_owed_where_measured()
     print("known_red self-test: ok")
     return 0
 
@@ -395,10 +416,34 @@ def _perf_entries_hold_the_stage_messages() -> None:
     assert held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes; oracle_logical_reads 9 > 3") is None, "a line that is no perf line keeps whole-message matching"
 
 
+def _platform_entries_are_owed_where_measured() -> None:
+    """An entry scoped to a platform excuses and is owed there only; an unscoped entry is owed everywhere, a stale one fails the full run."""
+    from . import known_red as kr
+    from .core import Ledger, Status
+
+    stale = KnownRed("perf[mssql/incremental]: mssql_logical_reads <", "2026-12-07: x", _EXPIRES)
+    scoped = KnownRed("perf[oracle/cdc]: oracle_logical_reads >", "2026-12-07: x", _EXPIRES, platform="linux")
+    line = "perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200"
+    day = _dt.date(2026, 12, 6)
+    assert problems((scoped,)) == [] and problems((KnownRed("m", "2026-12-07: x", _EXPIRES, platform="plan9"),)), "a platform the seeded recall does not name is refused"
+    for this, on_linux in (("linux", True), ("macos", False)):
+        with mock.patch.object(kr, "KNOWN_RED", (stale, scoped)), mock.patch.object(kr, "host", lambda: this):
+            assert (kr.match(line, day)[0] is scoped) == on_linux, f"a scoped entry excuses the cell on {on_linux and 'its own' or 'another'} platform only: {this}"
+            led = Ledger(colour=False)
+            led._buf = []
+            led.close_known_red("island")
+            unmatched = [c.detail for c in led.cells if c.status is Status.FAIL]
+            assert len(unmatched) == 1 + on_linux and any(stale.match in d for d in unmatched), f"every unscoped entry still fails a full run that never saw it: {unmatched}"
+            assert any(scoped.match in d for d in unmatched) == on_linux, "a scoped entry is owed on its own platform only"
+
+
 def main() -> int:
     """Print the entry count when every entry is well formed, else the problems and exit 1."""
     if sys.argv[1:] == ["--self-test"]:
-        return self_test()
+        from .core import cleared_rivet_env
+
+        with cleared_rivet_env():
+            return self_test()
     bad = problems()
     for b in bad:
         print(f"known_red: {b}", file=sys.stderr)
