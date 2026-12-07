@@ -46,6 +46,7 @@ pub struct PrefixEvidence {
     pub marker: Read<bool>,
     pub manifest: Read<Option<RunManifest>>,
     pub listing: Read<Vec<ObjectMeta>>,
+    pub last_delivery: Read<Option<RunManifest>>,
     pub state: StateView,
     pub part_ranges: BTreeMap<String, PartRange>,
 }
@@ -189,16 +190,16 @@ impl PrefixVerdict {
 }
 
 impl Refusal {
-    /// The error code each refusal carries; `ForeignExport` has none until its first caller adds `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (ADR-0041 owner decision 6).
-    pub fn code(self) -> Option<Code> {
+    /// The error code each refusal carries.
+    pub fn code(self) -> Code {
         use crate::error::codes;
         match self {
-            Refusal::NoCheckpoint => Some(codes::CLI_OPTION_UNSUPPORTED),
-            Refusal::AlreadyComplete => Some(codes::DEST_ALREADY_COMPLETE),
-            Refusal::PartsGone | Refusal::DeliveryLost => Some(codes::DEST_COMMITTED_PART_GONE),
-            Refusal::ForeignMode => Some(codes::DEST_PREFIX_MODE_MISMATCH),
-            Refusal::ForeignExport => None,
-            Refusal::Unreadable => Some(codes::DEST_PREFIX_UNLISTABLE),
+            Refusal::NoCheckpoint => codes::CLI_OPTION_UNSUPPORTED,
+            Refusal::AlreadyComplete => codes::DEST_ALREADY_COMPLETE,
+            Refusal::PartsGone | Refusal::DeliveryLost => codes::DEST_COMMITTED_PART_GONE,
+            Refusal::ForeignMode => codes::DEST_PREFIX_MODE_MISMATCH,
+            Refusal::ForeignExport => codes::DEST_PREFIX_FOREIGN_EXPORT,
+            Refusal::Unreadable => codes::DEST_PREFIX_UNLISTABLE,
         }
     }
 }
@@ -224,6 +225,9 @@ pub fn inspect(ev: &PrefixEvidence) -> PrefixInspection {
         Read::Done(l) => l.as_slice(),
         Read::Failed(cause) => return verdict_only(unreadable(ReadStep::Listing, cause)),
     };
+    if let Read::Failed(cause) = &ev.last_delivery {
+        return verdict_only(unreadable(ReadStep::Manifest, cause));
+    }
     match manifest {
         Some(m) => inspect_with_manifest(ev, m, marker, listing),
         None => verdict_only(inspect_without_manifest(&ev.state, marker, listing)),
@@ -253,32 +257,54 @@ fn inspect_with_manifest(
     }
     let rec = reconcile_manifest_against_listing(m, listing, "");
     let untracked = rec.untracked.iter().map(|o| o.key.clone()).collect();
-    let unfinished = ev.state.unfinished_run.is_some()
-        || ev.state.last_run_failed
-        || m.status != ManifestStatus::Success
-        || !marker;
-    let verdict = if unfinished {
-        PrefixVerdict::Partial {
-            run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
-        }
+    let delivered = m.status == ManifestStatus::Success && marker;
+    let unfinished = !delivered || ev.state.unfinished_run.is_some() || ev.state.last_run_failed;
+    let partial = || PrefixVerdict::Partial {
+        run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
+    };
+    let earlier = m.parts.is_empty() && last_delivery(ev).is_some();
+    let last = if m.status == ManifestStatus::Success && !earlier {
+        Some(m)
     } else {
-        let parts: Vec<GonePart> = rec
-            .per_part
-            .into_iter()
-            .filter(|c| !matches!(c.presence, PartPresence::Present { .. }))
-            .map(|c| GonePart {
-                range: part_range(ev, m, &c.path),
-                path: c.path,
-                presence: c.presence,
-            })
-            .collect();
-        if parts.is_empty() {
-            PrefixVerdict::Complete
-        } else {
-            PrefixVerdict::CompleteGone { parts }
+        last_delivery(ev)
+    };
+    let verdict = match last {
+        Some(d) => {
+            let parts = gone_parts(ev, d, listing);
+            if !parts.is_empty() {
+                PrefixVerdict::CompleteGone { parts }
+            } else if unfinished {
+                partial()
+            } else {
+                PrefixVerdict::Complete
+            }
         }
+        None if ev.state.recorded_success => PrefixVerdict::Lost,
+        None => partial(),
     };
     PrefixInspection { verdict, untracked }
+}
+
+/// The success manifest copy of the state's newest successful run, when the canonical manifest is no longer it.
+fn last_delivery(ev: &PrefixEvidence) -> Option<&RunManifest> {
+    match &ev.last_delivery {
+        Read::Done(Some(c)) if c.status == ManifestStatus::Success => Some(c),
+        _ => None,
+    }
+}
+
+/// The parts `d` names that are not at the prefix as recorded, each with its range.
+fn gone_parts(ev: &PrefixEvidence, d: &RunManifest, listing: &[ObjectMeta]) -> Vec<GonePart> {
+    reconcile_manifest_against_listing(d, listing, "")
+        .per_part
+        .into_iter()
+        .filter(|c| !matches!(c.presence, PartPresence::Present { .. }))
+        .map(|c| GonePart {
+            range: part_range(ev, d, &c.path),
+            path: c.path,
+            presence: c.presence,
+        })
+        .collect()
 }
 
 /// The manifest's owner when it is not this export: another mode, or another family (a legacy CDC manifest names its table and no family, so it is not judged).
@@ -307,15 +333,18 @@ fn inspect_without_manifest(
     listing: &[ObjectMeta],
 ) -> PrefixVerdict {
     let holds_objects = marker || listing.iter().any(|o| !is_control_object(&o.key));
+    if state.recorded_success {
+        return PrefixVerdict::Lost;
+    }
     if state.unfinished_run.is_some() || (state.last_run_failed && holds_objects) {
         return PrefixVerdict::Partial {
             run_id: state.unfinished_run.clone().or(state.last_run_id.clone()),
         };
     }
-    match (state.recorded_success, holds_objects) {
-        (true, _) => PrefixVerdict::Lost,
-        (false, true) => PrefixVerdict::Untracked,
-        (false, false) => PrefixVerdict::Absent,
+    if holds_objects {
+        PrefixVerdict::Untracked
+    } else {
+        PrefixVerdict::Absent
     }
 }
 
@@ -443,6 +472,7 @@ mod tests {
             marker: Read::Done(marker),
             manifest: Read::Done(m),
             listing: Read::Done(listing),
+            last_delivery: Read::Done(None),
             state: StateView::default(),
             part_ranges: BTreeMap::new(),
         }
@@ -695,6 +725,91 @@ mod tests {
         }
     }
 
+    /// A later failed or unfinished run does not hide a gone part of the delivered manifest, nor a lost delivery: the rows are gone whatever ran after.
+    #[test]
+    fn a_later_run_keeps_a_gone_part_and_a_lost_delivery() {
+        for (failed, open) in [
+            (true, None),
+            (false, Some("r2".to_string())),
+            (true, Some("r2".to_string())),
+        ] {
+            let mut gone = complete_prefix();
+            gone.state.last_run_failed = failed;
+            gone.state.unfinished_run = open.clone();
+            gone.listing = Read::Done(Vec::new());
+            assert_eq!(
+                inspect(&gone).verdict.kind(),
+                VerdictKind::CompleteGone,
+                "{failed} {open:?}"
+            );
+            let mut lost = evidence(false, None, vec![obj("part-1.parquet", 10)]);
+            lost.state.recorded_success = true;
+            lost.state.last_run_failed = failed;
+            lost.state.unfinished_run = open;
+            assert_eq!(inspect(&lost).verdict.kind(), VerdictKind::Lost);
+        }
+    }
+
+    /// A later run that wrote parts and a failed `manifest.json` does not hide the last delivery: its copy's gone parts refuse, and with no copy left the delivery is Lost.
+    #[test]
+    fn a_failed_canonical_manifest_keeps_the_last_delivery() {
+        let failed = || {
+            let mut ev = evidence(
+                false,
+                Some(manifest(ManifestStatus::Failed, &[("c.parquet", 30)])),
+                vec![obj("c.parquet", 30), obj("b.parquet", 20)],
+            );
+            ev.state.recorded_success = true;
+            ev
+        };
+        let mut gone = failed();
+        gone.last_delivery = Read::Done(Some(manifest(
+            ManifestStatus::Success,
+            &[("a.parquet", 10), ("b.parquet", 20)],
+        )));
+        assert_eq!(inspect(&gone).verdict.kind(), VerdictKind::CompleteGone);
+        let mut whole = failed();
+        whole.listing = Read::Done(vec![
+            obj("a.parquet", 10),
+            obj("b.parquet", 20),
+            obj("c.parquet", 30),
+        ]);
+        whole.last_delivery = gone.last_delivery.clone();
+        assert_eq!(inspect(&whole).verdict.kind(), VerdictKind::Partial);
+        assert_eq!(inspect(&failed()).verdict.kind(), VerdictKind::Lost);
+        let mut unmarked = complete_prefix();
+        unmarked.marker = Read::Done(false);
+        unmarked.state.recorded_success = true;
+        assert_eq!(
+            inspect(&unmarked).verdict.kind(),
+            VerdictKind::Partial,
+            "a success manifest without its marker is the delivery, not a lost one"
+        );
+        let mut unread = failed();
+        unread.last_delivery = Read::Failed("denied".into());
+        assert_eq!(inspect(&unread).verdict.kind(), VerdictKind::Unreadable);
+    }
+
+    /// A success that delivered no part does not hide the last run that did: that run's gone part refuses (amendment to owner decision 8).
+    #[test]
+    fn an_empty_success_keeps_the_last_delivering_run() {
+        let mut ev = evidence(
+            true,
+            Some(manifest(ManifestStatus::Success, &[])),
+            vec![obj("b.parquet", 20)],
+        );
+        ev.state.recorded_success = true;
+        ev.last_delivery = Read::Done(Some(manifest(
+            ManifestStatus::Success,
+            &[("a.parquet", 10), ("b.parquet", 20)],
+        )));
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::CompleteGone);
+        ev.listing = Read::Done(vec![obj("a.parquet", 10), obj("b.parquet", 20)]);
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Complete);
+        ev.last_delivery = Read::Done(None);
+        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Complete);
+    }
+
     /// A run killed after its first part, before any manifest, is Partial when the state records it (owner decision 5).
     #[test]
     fn a_run_killed_before_its_manifest_is_partial_when_the_state_knows_it() {
@@ -834,34 +949,19 @@ mod tests {
         }
     }
 
-    /// Every refusal carries an existing code, except ForeignExport until its code lands (owner decision 6).
+    /// Every refusal carries its code.
     #[test]
-    fn each_refusal_carries_its_existing_code() {
-        let id = |r: Refusal| r.code().map(|c| c.id);
+    fn each_refusal_carries_its_code() {
+        let id = |r: Refusal| r.code().id;
+        assert_eq!(id(Refusal::NoCheckpoint), "RIVET_CLI_OPTION_UNSUPPORTED");
+        assert_eq!(id(Refusal::AlreadyComplete), "RIVET_DEST_ALREADY_COMPLETE");
+        assert_eq!(id(Refusal::PartsGone), "RIVET_DEST_COMMITTED_PART_GONE");
+        assert_eq!(id(Refusal::DeliveryLost), "RIVET_DEST_COMMITTED_PART_GONE");
+        assert_eq!(id(Refusal::ForeignMode), "RIVET_DEST_PREFIX_MODE_MISMATCH");
         assert_eq!(
-            id(Refusal::NoCheckpoint),
-            Some("RIVET_CLI_OPTION_UNSUPPORTED")
+            id(Refusal::ForeignExport),
+            "RIVET_DEST_PREFIX_FOREIGN_EXPORT"
         );
-        assert_eq!(
-            id(Refusal::AlreadyComplete),
-            Some("RIVET_DEST_ALREADY_COMPLETE")
-        );
-        assert_eq!(
-            id(Refusal::PartsGone),
-            Some("RIVET_DEST_COMMITTED_PART_GONE")
-        );
-        assert_eq!(
-            id(Refusal::DeliveryLost),
-            Some("RIVET_DEST_COMMITTED_PART_GONE")
-        );
-        assert_eq!(
-            id(Refusal::ForeignMode),
-            Some("RIVET_DEST_PREFIX_MODE_MISMATCH")
-        );
-        assert_eq!(id(Refusal::ForeignExport), None);
-        assert_eq!(
-            id(Refusal::Unreadable),
-            Some("RIVET_DEST_PREFIX_UNLISTABLE")
-        );
+        assert_eq!(id(Refusal::Unreadable), "RIVET_DEST_PREFIX_UNLISTABLE");
     }
 }
