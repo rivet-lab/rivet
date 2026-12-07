@@ -68,11 +68,15 @@ def lint_names(cargo_toml: str) -> list[str]:
 def clippy_commands(line: str) -> list[list[str]]:
     """The shell commands of one workflow line that run `cargo` with a `clippy` word, each as its tokens from `cargo` on; a variant it cannot read is an error."""
     try:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=SHELL_PUNCTUATION)
+        lexer = shlex.shlex(line, posix=False, punctuation_chars=SHELL_PUNCTUATION)
         lexer.whitespace_split = True
+        lexer.commenters = ""
         tokens = list(lexer)
     except ValueError as e:
         raise ValueError(f"ci.yml line the census cannot read ({e}): {line.strip()!r}") from e
+    tokens = tokens[: next((i for i, token in enumerate(tokens) if token.startswith("#")), len(tokens))]
+    if any("clippy" in token for token in tokens) and any("cargo" in token and token != "cargo" for token in tokens):
+        raise ValueError(f"ci.yml clippy line the census cannot read (a word holds `cargo` but is not `cargo`: a quote, a backtick or a path): {line.strip()!r}")
     out: list[list[str]] = []
     command: list[str] = []
     for token in [*tokens, ";"]:
@@ -82,9 +86,6 @@ def clippy_commands(line: str) -> list[list[str]]:
             command = []
         else:
             command.append(token)
-    for token in tokens:
-        if " " in token and "cargo" in token and "clippy" in token:
-            raise ValueError(f"ci.yml clippy line the census cannot read (the command is one quoted word): {line.strip()!r}")
     return out
 
 
@@ -248,7 +249,8 @@ def raised(was: Counts, now: Counts, moved: dict[str, str] | None = None) -> lis
     """The one ratchet rule: an entry above its old pin, or a new file, is a raise only in a lint whose total rose; a violation may move between files."""
     out: list[str] = []
     for lint in sorted(rose(was, now)):
-        out += compare({lint: was.get(lint, {})}, {lint: now.get(lint, {})}, moved)[0]
+        found = compare({lint: was.get(lint, {})}, {lint: now.get(lint, {})}, moved)[0]
+        out += found or [f"{lint} total {sum(was.get(lint, {}).values())} -> {sum(now.get(lint, {}).values())}"]
     return out
 
 
@@ -461,6 +463,7 @@ def self_test() -> None:
     assert blessed(one(a=2), one(a=1, b=1)) == one(a=1, b=1), "a violation that moved to a new file moves its pin"
     assert blessed(one(a=2), one(a=1, b=2)) == one(a=1), "a split that adds one is not blessed"
     assert blessed(one(a=2), {"expect_used": {"src/a.rs": 1}, "unwrap_used": {"src/a.rs": 1}}) == one(a=1), "a swap across lints is not blessed"
+    assert raised(one(a=2), one(n=2, a=1), {"src/n.rs": "src/a.rs"}) == ["unwrap_used total 2 -> 3"], "a rename that counts one old pin twice still raises the total"
     assert raised(one(a=2), one(a=1, b=1)) == [] and raised(one(a=2), one(a=2, b=1)) == ["src/b.rs: unwrap_used 0 -> 1 (a file with no pin)"]
     assert raised(one(a=2), {"unwrap_used": {"src/a.rs": 1}, "expect_used": {"src/b.rs": 1}}) == ["src/b.rs: expect_used 0 -> 1 (a file with no pin)"], "a cross-lint swap raises"
     assert verdict({"unwrap_used": {"src/a.rs": 2}}, {})[0] == "FAIL", "a census that sees nothing is blind, not clean"
@@ -469,7 +472,7 @@ def self_test() -> None:
     moved = verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 1, "src/b.rs": 1}})
     assert moved[0] == "FAIL" and "can drop or move" in moved[1], "a moved violation asks for a bless"
     grew = verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 2, "src/b.rs": 1}})
-    assert grew[0] == "FAIL" and "no pin" in grew[1], "a new violation is a failure, not a move"
+    assert grew[0] == "FAIL" and "no pin" in grew[1] and "can drop or move" not in grew[1], "a new violation is a failure, not a move"
     assert verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 2}})[0] == "PASS"
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "ledger.toml"
@@ -528,6 +531,9 @@ def self_test() -> None:
         ("run: cargo +nightly clippy --all-targets -- -D warnings\n", [[]]),
         ("run: cargo  clippy --all-targets -- -D warnings\n", [[]]),
         ("run: cargo clippy --all-targets -- -D warnings # cargo clippy --all-features -- -D warnings\n", [[]]),
+        ("run: echo a#b; cargo clippy --no-default-features --features jemalloc -- -D warnings\n", [jem]),
+        ("run: echo \"#x\"; cargo clippy --no-default-features --features jemalloc -- -D warnings\n", [jem]),
+        ("run: out=$(cargo clippy --all-features -- -D warnings)\n", [["--all-features"]]),
     ):
         assert feature_sets(text) == want, (text, feature_sets(text))
     assert parse_ledger("# x\n# " + PIN + " weekend-rules (review 2027-01-01) sum\n[todo]\n\"a.rs\" = 1\n", "t")[1] == {"todo": {"a.rs": 1}}, "a pin named with `end` inside is a pin"
@@ -544,6 +550,7 @@ def self_test() -> None:
         ("run: cargo build\n", "no clippy line"),
         ("run: cargo clippy --target x -- -D warnings\n", "an argument the census does not know"),
         ("run: cargo clippy --all-targets\n  -- -D warnings\n", "a clippy command split without a continuation"),
+        ("run: out=`cargo clippy --all-features -- -D warnings`\n", "a command in backticks"),
     ):
         try:
             feature_sets(text)
