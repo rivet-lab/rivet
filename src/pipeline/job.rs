@@ -238,6 +238,55 @@ pub(super) fn settle_columns_are_temporal(
     Ok(())
 }
 
+/// Print the unsettled-cursor warning once, then apply the settle-column gate.
+fn warn_then_check_settle(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+        log::warn!("{w}");
+    }
+    settle_columns_are_temporal(plan, mappings)
+}
+
+/// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
+pub(super) fn unsettled_timestamp_cursor_warning(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Option<String> {
+    let inc = plan
+        .strategy
+        .incremental_plan()
+        .filter(|p| p.settle.is_none())?;
+    let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
+    let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
+    let mappings = mappings?;
+    let native = std::iter::once(inc.primary_column.as_str())
+        .chain(fallback)
+        .map(|c| {
+            mappings
+                .iter()
+                .find(|m| m.column_name.eq_ignore_ascii_case(c))
+                .filter(|m| {
+                    matches!(
+                        m.rivet_type,
+                        crate::types::RivetType::Date | crate::types::RivetType::Timestamp { .. }
+                    )
+                })
+                .map(|m| m.source_native_type.as_str())
+        })
+        .collect::<Option<Vec<_>>>()?[0];
+    Some(format!(
+        "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
+         row committed late, or re-stamped with a value equal to or older than the stored cursor, \
+         is never exported (the filter is `cursor > last`). Add `settle: {{ after: <longer than \
+         your longest write transaction> }}` to this export to hold rows back until they are \
+         older than that by the source clock",
+        plan.export_name,
+        inc.cursor_identity(),
+    ))
+}
+
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
@@ -1149,12 +1198,7 @@ fn plan_rejection_error(export_name: &str, rejected: &[String]) -> Option<anyhow
     ))
 }
 
-/// The two `--resume` / `--force` gates, pure.
-fn resume_success_gate_applies(resume: bool, force: bool) -> bool {
-    resume && !force
-}
-
-/// Sibling of [`resume_success_gate_applies`].
+/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`.
 fn rerun_warning_applies(resume: bool, force: bool) -> bool {
     !resume && !force
 }
@@ -1291,7 +1335,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = settle_columns_are_temporal(plan, summary.open_mappings.as_deref())
+    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
@@ -1787,8 +1831,8 @@ fn run_export_job_inner(
     };
     let (plan, diags) = (planned.plan, planned.diags);
 
-    if resume_success_gate_applies(opts.resume, opts.force)
-        && let Err(e) = check_success_gate_for_resume(&plan, state)
+    if opts.resume
+        && let Err(e) = check_success_gate_for_resume(config, &plan, export, state, opts.force)
     {
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
@@ -3009,24 +3053,14 @@ mod tests {
         assert_eq!(awaited_column(&ExtractionStrategy::Snapshot), None);
     }
 
-    /// The resume/force policy as ONE truth table.
+    /// The rerun warning applies only to a plain run.
     #[test]
-    fn resume_and_rerun_gates_are_opposite_halves_disabled_by_force() {
-        use super::{rerun_warning_applies, resume_success_gate_applies};
-        assert!(resume_success_gate_applies(true, false));
-        assert!(!rerun_warning_applies(true, false));
-        assert!(!resume_success_gate_applies(false, false));
+    fn rerun_warning_applies_only_without_resume_and_force() {
+        use super::rerun_warning_applies;
         assert!(rerun_warning_applies(false, false));
-        for resume in [true, false] {
-            assert!(
-                !resume_success_gate_applies(resume, true),
-                "--force must disable the resume refusal (resume={resume})"
-            );
-            assert!(
-                !rerun_warning_applies(resume, true),
-                "--force must disable the rerun warning (resume={resume})"
-            );
-        }
+        assert!(!rerun_warning_applies(true, false));
+        assert!(!rerun_warning_applies(false, true));
+        assert!(!rerun_warning_applies(true, true));
     }
 
     /// The CDC dispatch fork.
@@ -3600,6 +3634,55 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
+    /// The no-settle warning names a date/time cursor in its pinned text and stays silent for an integer cursor or a set `settle`.
+    #[test]
+    fn a_date_time_cursor_without_settle_warns_in_pinned_text() {
+        use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
+        use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        let col = |name: &str, native: &str, t: RivetType| {
+            TypeMapping::from_source(&SourceColumn::simple(name, native, true), t)
+        };
+        let ts = RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        };
+        let mappings = [
+            col("id", "bigint", RivetType::Int64),
+            col("updated_at", "timestamp without time zone", ts.clone()),
+            col("created_at", "date", RivetType::Date),
+        ];
+        let with = |primary: &str, fallback: Option<&str>, mode, settle| {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: primary.into(),
+                fallback_column: fallback.map(Into::into),
+                mode,
+                settle,
+            });
+            unsettled_timestamp_cursor_warning(&plan, Some(&mappings))
+        };
+        let expected = "export 'orders': incremental cursor `updated_at` is a timestamp without time zone column and `settle` is not set — a row committed late, or re-stamped with a value equal to or older than the stored cursor, is never exported (the filter is `cursor > last`). Add `settle: { after: <longer than your longest write transaction> }` to this export to hold rows back until they are older than that by the source clock";
+        assert_eq!(
+            with("updated_at", None, SingleColumn, None).as_deref(),
+            Some(expected)
+        );
+        assert!(with("id", None, SingleColumn, None).is_none(), "integer");
+        let settle = Some(SettlePlan {
+            column: None,
+            after_secs: 2,
+        });
+        assert!(with("updated_at", None, SingleColumn, settle).is_none());
+        let coalesce = with("updated_at", Some("created_at"), Coalesce, None).unwrap();
+        assert!(coalesce.contains("cursor `coalesce(updated_at,created_at)` is a timestamp"));
+        assert!(with("id", Some("created_at"), Coalesce, None).is_none());
+        assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
+        assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
+        assert!(
+            unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
+        );
+    }
+
     #[test]
     fn a_settle_column_that_is_not_temporal_fails_before_the_query_runs() {
         use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
@@ -3660,6 +3743,16 @@ mod tests {
         );
         plan.strategy = settled(Some("absent"));
         assert!(settle_columns_are_temporal(&plan, Some(&mappings)).is_ok());
+
+        plan.strategy = settled(Some("ts"));
+        assert!(warn_then_check_settle(&plan, Some(&mappings)).is_ok());
+        plan.strategy = settled(Some("v"));
+        let err = warn_then_check_settle(&plan, Some(&mappings)).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL", 1);
+        assert!(
+            err.to_string().contains("settle column `v` is text"),
+            "{err}"
+        );
     }
 
     fn chunked_plan_with_quality(quality: Option<QualityConfig>) -> ResolvedRunPlan {

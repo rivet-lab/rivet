@@ -452,7 +452,12 @@ pub(crate) fn recover_checkpoint_run(
 }
 
 /// Render the `--config <path>` argument used in user-facing recovery hints, or a `<CONFIG>` placeholder when the config path is not available (e.g.
-fn chunk_run_unfinished(export: &str, rid: &str, config_path: &str, raced: bool) -> anyhow::Error {
+pub(super) fn chunk_run_unfinished(
+    export: &str,
+    rid: &str,
+    config_path: &str,
+    raced: bool,
+) -> anyhow::Error {
     let raced = if raced {
         " (a concurrent run won the race)"
     } else {
