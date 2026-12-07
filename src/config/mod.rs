@@ -1140,7 +1140,12 @@ impl Config {
         {
             let loopback = url::request_host(endpoint).is_some_and(|host| is_loopback_host(&host));
             if dest.allow_remote_endpoint {
-                url::require_remote_s3_endpoint(endpoint, &export.name, dest.allow_plaintext)?;
+                url::require_remote_s3_endpoint(
+                    endpoint,
+                    dest.bucket.as_deref(),
+                    &export.name,
+                    dest.allow_plaintext,
+                )?;
             } else if !loopback && !dest.allow_anonymous {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,

@@ -167,9 +167,10 @@ pub(crate) fn require_https_clickhouse_url(url: &Secret, allow_plaintext: bool) 
     )
 }
 
-/// Refuse an opted-in remote S3 `endpoint` that is not an `https://` URL (or `http://` under `allow_plaintext`) without userinfo, and return the `host[:port]` it dials.
+/// Refuse an opted-in S3 `endpoint` not written exactly as `http(s)://host[:port]` (so the S3 client dials the host written), and return that `host[:port]`.
 pub(crate) fn require_remote_s3_endpoint(
     endpoint: &str,
+    bucket: Option<&str>,
     export: &str,
     allow_plaintext: bool,
 ) -> Result<String> {
@@ -188,29 +189,26 @@ pub(crate) fn require_remote_s3_endpoint(
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     };
-    let written = endpoint
-        .trim()
-        .split_once("://")
-        .map_or("", |(_, rest)| rest);
-    let authority = written.split(['/', '?', '#']).next().unwrap_or(written);
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || authority.contains(['@', '\\'])
-    {
+    let canonical = format!("{}://{shown}", parsed.scheme());
+    if endpoint != canonical && endpoint.strip_suffix('/') != Some(canonical.as_str()) {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
-            "export '{export}': destination.endpoint carries userinfo (`…@{shown}`); \
-             `allow_remote_endpoint` accepts only a plain `https://host[:port]`, so the host \
-             the S3 credentials go to is the host written. Remove the `user@` part; the \
-             credentials come from `access_key_env` / `secret_key_env` / `aws_profile`."
+            "export '{export}': destination.endpoint is not written as `{canonical}`; \
+             `allow_remote_endpoint` accepts only a plain lower-case `https://host[:port]` \
+             (no userinfo, path, query, fragment, spaces or default port), because the S3 \
+             client rewrites any other spelling and could dial another host. Write \
+             `endpoint: \"{canonical}\"`; the credentials come from `access_key_env` / \
+             `secret_key_env` / `aws_profile`, the bucket from `bucket:`."
         );
     }
-    if parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
+    let bucket_label = bucket.map(|b| format!("{}.", b.to_ascii_lowercase()));
+    if bucket_label.as_deref().is_some_and(|b| host.starts_with(b)) || host == "s3.amazonaws.com" {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
-            "export '{export}': destination.endpoint for `{shown}` carries a path, query or \
-             fragment; `allow_remote_endpoint` accepts only a plain `https://host[:port]`. \
-             Put the bucket in `bucket:` and the key prefix in `prefix:`."
+            "export '{export}': destination.endpoint host `{host}` is one the S3 client rewrites \
+             (a `<bucket>.` prefix is stripped, `s3.amazonaws.com` takes the region), so it \
+             would dial another host than the one written. Write the endpoint without the \
+             bucket (`https://<host>`), or drop `endpoint:` for AWS."
         );
     }
     if !allow_plaintext {
