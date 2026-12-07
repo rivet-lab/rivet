@@ -192,11 +192,10 @@ pub(super) fn run_exports_as_child_processes(
                         reader_handles.push(h);
                     }
                 }
-                if let Some(stderr) = child.stderr.take() {
-                    let export_name = export.name.clone();
-                    let buf = std::sync::Arc::clone(
-                        stderr_bufs.get(&export_name).expect("buf pre-allocated"),
-                    );
+                if let Some(stderr) = child.stderr.take()
+                    && let Some(buf) = stderr_bufs.get(&export.name)
+                {
+                    let buf = std::sync::Arc::clone(buf);
                     let h = std::thread::Builder::new()
                         .name(format!("rivet-ipc-err-{}", export.name))
                         .spawn(move || {
@@ -461,7 +460,10 @@ mod child_reaper {
         if seeded!("children-orphaned-on-sigterm", true, false) {
             return;
         }
-        let pid = pid as i32;
+        let Ok(pid) = i32::try_from(pid) else {
+            log::debug!("child_reaper: pid {pid} does not fit a pid_t; not tracked");
+            return;
+        };
         for slot in &SLOTS {
             if slot
                 .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
@@ -475,7 +477,9 @@ mod child_reaper {
 
     /// Clear a PID once the parent has `wait`ed it — so a future PID reuse can never be signalled by a late crash.
     pub(super) fn deregister(pid: u32) {
-        let pid = pid as i32;
+        let Ok(pid) = i32::try_from(pid) else {
+            return;
+        };
         for slot in &SLOTS {
             let _ = slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
         }
@@ -489,6 +493,7 @@ mod child_reaper {
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
         }
+        // SAFETY: `signal` and `raise` are async-signal-safe; the default action re-delivers `sig`.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);

@@ -143,7 +143,21 @@ pub(super) fn is_upgrade_label_migration(
             || seeded!("cdc-spatial-new-column-adopted", true, false),
             |c| c.data_type == REFUSED_SPATIAL_BASELINE,
         ),
-        _ => false,
+        Delivery::Native
+        | Delivery::Text(
+            TextForm::DecimalPlain
+            | TextForm::Iso8601Duration
+            | TextForm::IsoTimestampNanos
+            | TextForm::TimeOfDayOffset
+            | TextForm::TimeBeyondDay
+            | TextForm::Uuid36
+            | TextForm::Json
+            | TextForm::HexBytes
+            | TextForm::BitString
+            | TextForm::InetText
+            | TextForm::RangeText
+            | TextForm::XmlText,
+        ) => false,
     }
 }
 

@@ -111,6 +111,40 @@ fn instant_text(source: SourceType, dt: chrono::NaiveDateTime, fraction_digits: 
     .unwrap_or_else(|| format!("{}T{clock}", dt.date()))
 }
 
+/// A 16-byte UUID as hyphenated lowercase text; `None` for a slice of another length.
+fn uuid_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() != 16 {
+        log::warn!(
+            "cursor extract: FixedSizeBinary slice was {} bytes, expected 16",
+            bytes.len()
+        );
+        return None;
+    }
+    Some(format!(
+        "{:02x}{:02x}{:02x}{:02x}-\
+         {:02x}{:02x}-\
+         {:02x}{:02x}-\
+         {:02x}{:02x}-\
+         {:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    ))
+}
+
 /// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
 fn render_cursor_value(
     array: &arrow::array::ArrayRef,
@@ -190,7 +224,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampMicrosecondArray>()?
                 .value(last_row);
             let secs = micros.div_euclid(1_000_000);
-            let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
+            let nsecs = u32::try_from(micros.rem_euclid(1_000_000) * 1_000).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 6))
         }
@@ -200,7 +234,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampNanosecondArray>()?
                 .value(last_row);
             let secs = nanos.div_euclid(1_000_000_000);
-            let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
+            let nsecs = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 9))
         }
@@ -209,8 +243,8 @@ fn render_cursor_value(
                 .as_any()
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
-            let date =
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
+            let date = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?
+                + chrono::Duration::days(i64::from(days));
             Some(
                 seeded!(
                     "keyset-far-year-seek-literal",
@@ -220,43 +254,44 @@ fn render_cursor_value(
                 .unwrap_or_else(|| date.to_string()),
             )
         }
-        DataType::FixedSizeBinary(16) => {
-            let bytes = array
+        DataType::FixedSizeBinary(16) => uuid_text(
+            array
                 .as_any()
                 .downcast_ref::<FixedSizeBinaryArray>()?
-                .value(last_row);
-            if bytes.len() != 16 {
-                log::warn!(
-                    "cursor extract: FixedSizeBinary slice was {} bytes, expected 16",
-                    bytes.len()
-                );
-                return None;
-            }
-            Some(format!(
-                "{:02x}{:02x}{:02x}{:02x}-\
-                 {:02x}{:02x}-\
-                 {:02x}{:02x}-\
-                 {:02x}{:02x}-\
-                 {:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                bytes[0],
-                bytes[1],
-                bytes[2],
-                bytes[3],
-                bytes[4],
-                bytes[5],
-                bytes[6],
-                bytes[7],
-                bytes[8],
-                bytes[9],
-                bytes[10],
-                bytes[11],
-                bytes[12],
-                bytes[13],
-                bytes[14],
-                bytes[15],
-            ))
-        }
-        _ => {
+                .value(last_row),
+        ),
+        DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::Float16
+        | DataType::Timestamp(TimeUnit::Second | TimeUnit::Millisecond, _)
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::Duration(_)
+        | DataType::Interval(_)
+        | DataType::Binary
+        | DataType::FixedSizeBinary(_)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::List(_)
+        | DataType::ListView(_)
+        | DataType::FixedSizeList(_, _)
+        | DataType::LargeList(_)
+        | DataType::LargeListView(_)
+        | DataType::Struct(_)
+        | DataType::Union(_, _)
+        | DataType::Dictionary(_, _)
+        | DataType::Decimal32(_, _)
+        | DataType::Decimal64(_, _)
+        | DataType::Decimal256(_, _)
+        | DataType::Map(_, _)
+        | DataType::RunEndEncoded(_, _) => {
             log::warn!(
                 "incremental cursor: column type {:?} cannot be rendered as a cursor value, so the cursor was not advanced",
                 array.data_type()

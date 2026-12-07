@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bigdecimal::num_traits::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -230,7 +231,19 @@ fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
                 removed: removed.clone(),
                 type_changed: type_changed.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::PlanWarning { .. }
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
@@ -245,7 +258,19 @@ fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
                 rule: rule.clone(),
                 message: message.clone(),
             }),
-            _ => None,
+            RunEvent::PlanResolved(_)
+            | RunEvent::FileWritten { .. }
+            | RunEvent::ChunkStarted { .. }
+            | RunEvent::ChunkCompleted { .. }
+            | RunEvent::ChunkFailed { .. }
+            | RunEvent::RetryAttempted { .. }
+            | RunEvent::QualityIssue { .. }
+            | RunEvent::SchemaChanged { .. }
+            | RunEvent::Warning { .. }
+            | RunEvent::ParallelismAdjusted { .. }
+            | RunEvent::ValidationResult { .. }
+            | RunEvent::ReconciliationResult { .. }
+            | RunEvent::RunCompleted { .. } => None,
         })
         .collect()
 }
@@ -266,7 +291,7 @@ pub fn render_markdown(r: &RunReport) -> String {
     out.push_str(&format!(
         "- **Duration**: {} ms ({:.2} s)\n\n",
         r.duration_ms,
-        r.duration_ms as f64 / 1000.0
+        r.duration_ms.to_f64().unwrap_or(f64::INFINITY) / 1000.0
     ));
 
     out.push_str("## Plan\n\n");
@@ -300,7 +325,7 @@ pub fn render_markdown(r: &RunReport) -> String {
     {
         out.push_str(&format!(
             "- PG temp spill: {:.1} MB\n",
-            t as f64 / (1024.0 * 1024.0)
+            t.to_f64().unwrap_or(f64::INFINITY) / (1024.0 * 1024.0)
         ));
     }
     out.push('\n');

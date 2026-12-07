@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use bigdecimal::num_traits::ToPrimitive as _;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -77,7 +78,7 @@ pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
             run_id: s.run_id.clone(),
             answered_by_run: None,
             rows: s.total_rows,
-            files: s.files_produced as i64,
+            files: i64::try_from(s.files_produced).unwrap_or(i64::MAX),
             bytes: s.bytes_written,
             bytes_read: s.bytes_read,
             duration_ms: s.duration_ms,
@@ -152,7 +153,7 @@ pub(super) fn snapshot_leg_entry(
         run_id: run_id.clone(),
         answered_by_run: None,
         rows: *total_rows,
-        files: *files_produced as i64,
+        files: i64::try_from(*files_produced).unwrap_or(i64::MAX),
         bytes: *bytes_written,
         bytes_read: *bytes_read,
         duration_ms: *duration_ms,
@@ -279,8 +280,10 @@ pub(super) fn throughput_regressions(pairs: &[ThroughputPair], run_mode: &str) -
             );
             continue;
         }
-        let cur_tp = p.cur_rows as f64 * 1000.0 / p.cur_ms as f64;
-        let prev_tp = p.prev_rows as f64 * 1000.0 / p.prev_ms as f64;
+        let cur_tp = p.cur_rows.to_f64().unwrap_or(f64::INFINITY) * 1000.0
+            / p.cur_ms.to_f64().unwrap_or(f64::INFINITY);
+        let prev_tp = p.prev_rows.to_f64().unwrap_or(f64::INFINITY) * 1000.0
+            / p.prev_ms.to_f64().unwrap_or(f64::INFINITY);
         if prev_tp > 0.0 && prev_tp / cur_tp >= REGRESSION_RATIO {
             let tail = if mode_shares_the_source(run_mode) {
                 format!(
@@ -369,7 +372,8 @@ pub(super) fn print(agg: &RunAggregate) {
         eprintln!("  dest retries: {v}");
     }
     if agg.duration_ms > 0 && agg.total_rows > 0 {
-        let rps = agg.total_rows as f64 * 1000.0 / agg.duration_ms as f64;
+        let rps = agg.total_rows.to_f64().unwrap_or(f64::INFINITY) * 1000.0
+            / agg.duration_ms.to_f64().unwrap_or(f64::INFINITY);
         eprintln!("  throughput:  {} rows/s", format_rate(rps));
     }
     eprintln!("  mode:        {}", agg.parallel_mode);
@@ -440,7 +444,7 @@ fn format_duration(ms: i64) -> String {
     } else if m > 0 {
         format!("{}m {}s", m, s)
     } else {
-        format!("{:.1}s", ms as f64 / 1000.0)
+        format!("{:.1}s", ms.to_f64().unwrap_or(f64::INFINITY) / 1000.0)
     }
 }
 
@@ -540,7 +544,12 @@ impl ChildReport {
                 mode,
                 ..
             } if export_name == export => self.run = Some((run_id.clone(), mode.clone())),
-            _ => self.legs.extend(snapshot_leg_entry(ev, legs)),
+            super::ipc::ChildEvent::Started { .. }
+            | super::ipc::ChildEvent::ProgressInit { .. }
+            | super::ipc::ChildEvent::Progress { .. }
+            | super::ipc::ChildEvent::Finished { .. } => {
+                self.legs.extend(snapshot_leg_entry(ev, legs))
+            }
         }
     }
 }
@@ -581,8 +590,8 @@ pub(super) fn collect_child_entries(
                         answered_by_run: None,
                         rows: m.total_rows,
                         files: m.files_produced,
-                        bytes: m.bytes_written.max(0) as u64,
-                        bytes_read: m.bytes_read.max(0) as u64,
+                        bytes: u64::try_from(m.bytes_written).unwrap_or(0),
+                        bytes_read: u64::try_from(m.bytes_read).unwrap_or(0),
                         duration_ms: m.duration_ms,
                         mode: m.mode.unwrap_or_default(),
                         error_message: m.error_message,

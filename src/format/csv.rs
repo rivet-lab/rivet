@@ -42,7 +42,7 @@ impl super::Format for CsvFormat {
             })
             .collect::<Vec<String>>()
             .join(",");
-        let header_bytes = header.len() as u64 + 1;
+        let header_bytes = byte_count(header.len())? + 1;
         writeln!(writer, "{}", header)?;
         Ok(Box::new(CsvFormatWriter {
             writer,
@@ -68,7 +68,7 @@ impl super::FormatWriter for CsvFormatWriter {
             }
             buf.push(b'\n');
         }
-        self.bytes_written += buf.len() as u64;
+        self.bytes_written += byte_count(buf.len())?;
         self.writer.write_all(&buf)?;
         Ok(())
     }
@@ -80,6 +80,16 @@ impl super::FormatWriter for CsvFormatWriter {
     fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
+}
+
+/// `n` bytes as the writer's `u64` count, or the coded refusal where a `usize` does not fit.
+fn byte_count(n: usize) -> Result<u64> {
+    u64::try_from(n).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_DEST_INVARIANT,
+            format!("CSV: a byte count of {n} does not fit a u64"),
+        )
+    })
 }
 
 /// The coded refusal for a column CSV cannot serialize.
@@ -108,7 +118,46 @@ pub(crate) fn csv_serializable(dt: &DataType) -> bool {
     }
     match dt {
         DataType::List(item) => scalar_serializable(item.data_type()),
-        other => scalar_serializable(other),
+        other @ (DataType::Utf8
+        | DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float16
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Timestamp(_, _)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::Duration(_)
+        | DataType::Interval(_)
+        | DataType::Binary
+        | DataType::FixedSizeBinary(_)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::ListView(_)
+        | DataType::FixedSizeList(_, _)
+        | DataType::LargeList(_)
+        | DataType::LargeListView(_)
+        | DataType::Struct(_)
+        | DataType::Union(_, _)
+        | DataType::Dictionary(_, _)
+        | DataType::Decimal32(_, _)
+        | DataType::Decimal64(_, _)
+        | DataType::Decimal128(_, _)
+        | DataType::Decimal256(_, _)
+        | DataType::Map(_, _)
+        | DataType::RunEndEncoded(_, _)) => scalar_serializable(other),
     }
 }
 
@@ -143,8 +192,8 @@ fn write_lower_hex(writer: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     for slab in bytes.chunks(chunk.len() / 2) {
         let mut n = 0;
         for &b in slab {
-            chunk[n] = HEX[(b >> 4) as usize];
-            chunk[n + 1] = HEX[(b & 0x0f) as usize];
+            chunk[n] = HEX[usize::from(b >> 4)];
+            chunk[n + 1] = HEX[usize::from(b & 0x0f)];
             n += 2;
         }
         writer.write_all(&chunk[..n])?;
@@ -165,7 +214,7 @@ fn write_time64(
             1_000_000_000_u64,
             9,
         ),
-        _ => (
+        TimeUnit::Microsecond | TimeUnit::Second | TimeUnit::Millisecond => (
             array.as_primitive::<Time64MicrosecondType>().value(idx),
             1_000_000_u64,
             6,
@@ -201,7 +250,45 @@ fn write_csv_value(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Res
         DataType::Binary if array.as_binary::<i32>().value(idx).is_empty() => {
             Ok(writer.write_all(empty_value())?)
         }
-        _ => write_scalar_text(writer, array, idx),
+        DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float16
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Timestamp(_, _)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::Duration(_)
+        | DataType::Interval(_)
+        | DataType::Binary
+        | DataType::FixedSizeBinary(_)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::ListView(_)
+        | DataType::FixedSizeList(_, _)
+        | DataType::LargeList(_)
+        | DataType::LargeListView(_)
+        | DataType::Struct(_)
+        | DataType::Union(_, _)
+        | DataType::Dictionary(_, _)
+        | DataType::Decimal32(_, _)
+        | DataType::Decimal64(_, _)
+        | DataType::Decimal128(_, _)
+        | DataType::Decimal256(_, _)
+        | DataType::Map(_, _)
+        | DataType::RunEndEncoded(_, _) => write_scalar_text(writer, array, idx),
     }
 }
 
@@ -252,7 +339,40 @@ fn write_json_element(out: &mut Vec<u8>, array: &dyn Array, idx: usize) -> Resul
         DataType::Float32 | DataType::Float64 => text
             .iter()
             .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.')),
-        _ => false,
+        DataType::Null
+        | DataType::Int8
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::Float16
+        | DataType::Timestamp(_, _)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::Duration(_)
+        | DataType::Interval(_)
+        | DataType::Binary
+        | DataType::FixedSizeBinary(_)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::Utf8
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::List(_)
+        | DataType::ListView(_)
+        | DataType::FixedSizeList(_, _)
+        | DataType::LargeList(_)
+        | DataType::LargeListView(_)
+        | DataType::Struct(_)
+        | DataType::Union(_, _)
+        | DataType::Dictionary(_, _)
+        | DataType::Decimal32(_, _)
+        | DataType::Decimal64(_, _)
+        | DataType::Decimal128(_, _)
+        | DataType::Decimal256(_, _)
+        | DataType::Map(_, _)
+        | DataType::RunEndEncoded(_, _) => false,
     };
     if bare {
         out.extend_from_slice(&text);
@@ -302,7 +422,34 @@ fn write_scalar_text(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> R
             1,
             tz.is_some(),
         )?,
-        other => {
+        other @ (DataType::Null
+        | DataType::Int8
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::Float16
+        | DataType::Timestamp(TimeUnit::Second | TimeUnit::Millisecond, _)
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Duration(_)
+        | DataType::Interval(_)
+        | DataType::FixedSizeBinary(_)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::List(_)
+        | DataType::ListView(_)
+        | DataType::FixedSizeList(_, _)
+        | DataType::LargeList(_)
+        | DataType::LargeListView(_)
+        | DataType::Struct(_)
+        | DataType::Union(_, _)
+        | DataType::Dictionary(_, _)
+        | DataType::Decimal32(_, _)
+        | DataType::Decimal64(_, _)
+        | DataType::Map(_, _)
+        | DataType::RunEndEncoded(_, _)) => {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "CSV: no serializer for Arrow type {other:?} (column should have been rejected at writer creation)"
@@ -351,8 +498,9 @@ fn name_column(err: anyhow::Error, column: &str) -> anyhow::Error {
 
 /// A `Date32` cell as `YYYY-MM-DD`, or the coded refusal for a day count chrono cannot hold.
 fn write_date32(writer: &mut dyn Write, days: i32) -> Result<()> {
-    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-    let date = chrono::Duration::try_days(days as i64).and_then(|d| epoch.checked_add_signed(d));
+    let epoch = chrono::DateTime::UNIX_EPOCH.date_naive();
+    let date =
+        chrono::Duration::try_days(i64::from(days)).and_then(|d| epoch.checked_add_signed(d));
     let Some(date) = date else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());
@@ -374,7 +522,12 @@ fn write_timestamp(
 ) -> Result<()> {
     let per_second = 1_000_000_000 / nanos_per_unit;
     let secs = value.div_euclid(per_second);
-    let nsecs = (value.rem_euclid(per_second) * nanos_per_unit) as u32;
+    let nsecs = u32::try_from(value.rem_euclid(per_second) * nanos_per_unit).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_DEST_INVARIANT,
+            format!("CSV: the fraction of timestamp {value} is not under one second"),
+        )
+    })?;
     let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());

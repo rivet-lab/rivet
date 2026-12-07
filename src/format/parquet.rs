@@ -32,8 +32,13 @@ impl ParquetFormat {
     fn build_compression(&self) -> Compression {
         match self.compression {
             CompressionType::Zstd => {
-                let level = self.compression_level.unwrap_or(3) as i32;
-                Compression::ZSTD(ZstdLevel::try_new(level).unwrap_or_default())
+                let level = i32::try_from(self.compression_level.unwrap_or(3));
+                Compression::ZSTD(
+                    level
+                        .ok()
+                        .and_then(|l| ZstdLevel::try_new(l).ok())
+                        .unwrap_or_default(),
+                )
             }
             CompressionType::Snappy => Compression::SNAPPY,
             CompressionType::Gzip => {
@@ -119,7 +124,7 @@ impl super::FormatWriter for ParquetFormatWriter {
         seeded!(
             "parquet-writer-reports-no-bytes",
             0,
-            self.inner.bytes_written() as u64
+            u64::try_from(self.inner.bytes_written()).unwrap_or(u64::MAX)
         )
     }
 }

@@ -90,7 +90,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
     (
         "src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        310,
+        309,
     ),
     ("src/pipeline/report.rs::render_markdown#1", 172),
     ("src/pipeline/run.rs::run#1", 224),

@@ -12,7 +12,18 @@ pub fn validate_output(path: &Path, format: FormatType, expected_rows: usize) ->
             let file = std::fs::File::open(path)?;
             let builder =
                 parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)?;
-            builder.metadata().file_metadata().num_rows() as usize
+            let rows = builder.metadata().file_metadata().num_rows();
+            usize::try_from(rows).map_err(|_| {
+                crate::error::coded(
+                    crate::error::codes::DEST_PART_ROWS_MISMATCH,
+                    format!(
+                        "validation failed: expected {} rows, got {} in {}",
+                        expected_rows,
+                        rows,
+                        path.display()
+                    ),
+                )
+            })?
         }
         FormatType::Csv => count_csv_records(path)?.saturating_sub(1),
     };

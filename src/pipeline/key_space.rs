@@ -54,7 +54,7 @@ impl Axis {
             Axis::Uuid { .. } => (key.len() == 36)
                 .then(|| uuid::Uuid::try_parse(key).ok())
                 .flatten()
-                .map(|u| (u.as_u128() >> 1) as i128),
+                .map(|u| (u.as_u128() >> 1).cast_signed()),
         }
     }
 
@@ -84,7 +84,7 @@ impl Axis {
         match self {
             Axis::Int => at.to_string(),
             Axis::Uuid { upper } => {
-                let s = uuid::Uuid::from_u128((at.max(0) as u128) << 1)
+                let s = uuid::Uuid::from_u128(at.max(0).cast_unsigned() << 1)
                     .hyphenated()
                     .to_string();
                 if upper { s.to_uppercase() } else { s }
@@ -95,7 +95,10 @@ impl Axis {
 
 /// The `i`-th of `n` even steps from `lo` across `span`, without overflow.
 fn step(lo: u128, span: u128, i: usize, n: usize) -> u128 {
-    let (i, n) = (i as u128, n as u128);
+    let (i, n) = (
+        u128::try_from(i).unwrap_or(u128::MAX),
+        u128::try_from(n).unwrap_or(u128::MAX),
+    );
     lo.wrapping_add(span / n * i + span % n * i / n)
 }
 
@@ -109,7 +112,11 @@ fn steps(a: u128, b: u128, parts: usize, show: impl Fn(u128) -> String) -> Vec<S
 /// Integer keys (and text that reads as integers in the same order).
 fn ints(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     let (a, b) = (lo.parse::<i128>().ok()?, hi.parse::<i128>().ok()?);
-    (a < b).then(|| steps(a as u128, b as u128, parts, |v| (v as i128).to_string()))
+    (a < b).then(|| {
+        steps(a.cast_unsigned(), b.cast_unsigned(), parts, |v| {
+            v.cast_signed().to_string()
+        })
+    })
 }
 
 /// Float keys; a non-finite end has no even steps.
@@ -121,7 +128,8 @@ fn floats(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     (a < b).then(|| {
         (1..parts)
             .map(|i| {
-                let t = i as f64 / parts as f64;
+                let t = bigdecimal::num_traits::ToPrimitive::to_f64(&i).unwrap_or(f64::INFINITY)
+                    / bigdecimal::num_traits::ToPrimitive::to_f64(&parts).unwrap_or(f64::INFINITY);
                 let v = a + (b - a) * t;
                 let v = if v.is_finite() {
                     v
@@ -223,19 +231,24 @@ fn stamps(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     };
     (same && a < b).then(|| {
         (1..parts)
-            .filter_map(|i| show_stamp(step(a as u128, (b - a) as u128, i, parts) as i128, &st))
+            .filter_map(|i| {
+                show_stamp(
+                    step(a.cast_unsigned(), (b - a).cast_unsigned(), i, parts).cast_signed(),
+                    &st,
+                )
+            })
             .collect()
     })
 }
 
 /// The digit a character counts as in [`text`]: 0 ends the string, control characters count as a space and non-ASCII as one digit above `~`.
 fn digit(c: char) -> u128 {
-    u128::from((c as u32).clamp(0x20, 0x7F) - 0x1F)
+    u128::from(u32::from(c).clamp(0x20, 0x7F) - 0x1F)
 }
 
 /// The printable ASCII character a [`text`] digit is written as.
 fn glyph(d: u128) -> char {
-    char::from(d.min(0x5F) as u8 + 0x1F)
+    char::from(u8::try_from(d.min(0x5F)).unwrap_or(0x5F) + 0x1F)
 }
 
 /// Text keys: the characters after the common prefix read as digits of one number, split, and written back in printable ASCII.

@@ -14,7 +14,7 @@ pub const ENV_IPC_EVENTS: &str = "RIVET_IPC_EVENTS";
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);
 
 pub(crate) fn install_in_process_tx(tx: Sender<UiMessage>) {
-    *IN_PROCESS_TX.lock().expect("ipc tx mutex poisoned") = Some(tx);
+    *IN_PROCESS_TX.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
 }
 
 pub(crate) fn clear_in_process_tx() {
@@ -32,7 +32,7 @@ pub(crate) fn route_log_line(line: String) -> bool {
 pub(crate) fn in_process_events_enabled() -> bool {
     IN_PROCESS_TX
         .lock()
-        .expect("ipc tx mutex poisoned")
+        .unwrap_or_else(|p| p.into_inner())
         .is_some()
 }
 

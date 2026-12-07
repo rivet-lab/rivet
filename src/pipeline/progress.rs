@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use bigdecimal::num_traits::ToPrimitive as _;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 use super::ipc::{self, ChildEvent};
+use super::parent_ui::fmt_rows;
 
 /// Chunk progress bar shown during chunked export runs.
 pub(crate) struct ChunkProgress {
@@ -33,10 +35,11 @@ struct HandleInner {
 impl ChunkProgress {
     pub(crate) fn new(export_name: &str, total_chunks: usize) -> Self {
         let capturing = ipc::capturing_events();
+        let total = u64::try_from(total_chunks).unwrap_or(u64::MAX);
         let bar = if capturing {
-            ProgressBar::with_draw_target(Some(total_chunks as u64), ProgressDrawTarget::hidden())
+            ProgressBar::with_draw_target(Some(total), ProgressDrawTarget::hidden())
         } else {
-            let b = ProgressBar::new(total_chunks as u64);
+            let b = ProgressBar::new(total);
             b.set_style(
                 ProgressStyle::with_template(
                     "  {prefix:.bold} [{bar:30.cyan/blue}] {pos}/{len} chunks | {msg} | {elapsed_precise} | ETA {eta}",
@@ -61,7 +64,7 @@ impl ChunkProgress {
         if capturing {
             ipc::emit_event(&ChildEvent::ProgressInit {
                 export_name: export_name.to_string(),
-                total_chunks: total_chunks as u64,
+                total_chunks: total,
             });
         }
 
@@ -116,7 +119,7 @@ impl ChunkProgressHandle {
     pub(crate) fn set_rows(&self, total_rows_so_far: i64) {
         let elapsed = self.inner.started_at.elapsed().as_secs_f64();
         let msg = if elapsed >= 0.5 && total_rows_so_far > 0 {
-            let rps = total_rows_so_far as f64 / elapsed;
+            let rps = total_rows_so_far.to_f64().unwrap_or(f64::INFINITY) / elapsed;
             format!("{}  {}", fmt_rows(total_rows_so_far), fmt_rate(rps))
         } else {
             fmt_rows(total_rows_so_far)
@@ -129,16 +132,6 @@ impl ChunkProgressHandle {
                 rows: total_rows_so_far,
             });
         }
-    }
-}
-
-fn fmt_rows(rows: i64) -> String {
-    if rows >= 1_000_000 {
-        format!("{:.1}M rows", rows as f64 / 1_000_000.0)
-    } else if rows >= 1_000 {
-        format!("{:.0}K rows", rows as f64 / 1_000.0)
-    } else {
-        format!("{rows} rows")
     }
 }
 

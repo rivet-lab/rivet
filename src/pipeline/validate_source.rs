@@ -52,11 +52,13 @@ pub(crate) fn count_sql(
     let counts = cols.iter().map(|c| crate::sql::count_expr(source_type, *c));
     let item = match source_type {
         SourceType::Mysql => format!("CONCAT_WS(',', {})", counts.collect::<Vec<_>>().join(", ")),
-        _ => {
+        SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
             let (open, close, plus) = match source_type {
                 SourceType::Mssql => ("CAST(", " AS varchar(max))", " + ',' + "),
                 SourceType::Oracle => ("TO_CHAR(", ")", " || ',' || "),
-                _ => ("", "::text", " || ',' || "),
+                SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => {
+                    ("", "::text", " || ',' || ")
+                }
             };
             counts
                 .map(|c| format!("{open}{c}{close}"))
@@ -105,6 +107,16 @@ pub(crate) fn source_counts(
     })
 }
 
+/// `n` as the `u64` the counts hold, or the coded refusal where it does not fit.
+fn count_u64(n: usize) -> Result<u64> {
+    u64::try_from(n).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("validate: a count of {n} does not fit a u64"),
+        )
+    })
+}
+
 /// Row and per-column non-NULL counts of the Parquet parts, read through the Arrow reader.
 pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Counts, String>> {
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -136,10 +148,10 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                     )));
                 }
             };
-            out.rows += batch.num_rows() as u64;
+            out.rows += count_u64(batch.num_rows())?;
             for (i, f) in batch.schema().fields().iter().enumerate() {
                 let col = batch.column(i);
-                let n = (col.len() - col.null_count()) as u64;
+                let n = count_u64(col.len() - col.null_count())?;
                 *out.non_null.entry(f.name().clone()).or_insert(0) += n;
             }
         }
