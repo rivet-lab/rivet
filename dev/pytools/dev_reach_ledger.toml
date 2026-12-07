@@ -1,0 +1,216 @@
+# Dev code no entry point reaches: one dated row each; a reached, gone or expired row fails dev_reach.py.
+
+[[row]]
+path = "dev/bench/smoke.py"
+kind = "manual"
+reason = "2026-12-07: the 8-tool benchmark runner, documented in docs/bench/README.md"
+runner = "owner, by hand: python3 dev/bench/smoke.py --engine ENGINE --table TABLE"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/cdc/harm_heavy.py"
+kind = "manual"
+reason = "2026-12-07: PG pgbench CDC harm cell named by docs/perf-matrix.yaml"
+runner = "owner, by hand: python3 dev/cdc/harm_heavy.py [secs] [clients]"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/cdc/harm_mongo.py"
+kind = "manual"
+reason = "2026-12-07: Mongo CDC harm cell named by docs/perf-matrix.yaml"
+runner = "owner, by hand: python3 dev/cdc/harm_mongo.py [secs]"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/cdc/harm_mssql.py"
+kind = "manual"
+reason = "2026-12-07: MSSQL CDC harm cell named by docs/perf-matrix.yaml:67"
+runner = "owner, by hand: python3 dev/cdc/harm_mssql.py [secs]"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/cdc/harm_mysql.py"
+kind = "manual"
+reason = "2026-12-07: MySQL CDC harm cell named by docs/perf-matrix.yaml"
+runner = "owner, by hand: python3 dev/cdc/harm_mysql.py [secs]"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/cdc/harm_oracle.py"
+kind = "manual"
+reason = "2026-12-07: Oracle CDC harm cell named by docs/perf-matrix.yaml"
+runner = "owner, by hand: uv run python dev/cdc/harm_oracle.py [secs-per-phase]"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/clickhouse/tls_certs.py"
+kind = "manual"
+reason = "2026-12-07: generator of the dev/clickhouse/tls certs that docker-compose.yaml mounts"
+runner = "owner, by hand when the certs expire: python3 dev/clickhouse/tls_certs.py"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/correctness/verify_export.py"
+kind = "manual"
+reason = "2026-12-07: user-facing recipe docs/recipes/verify-your-export.md"
+runner = "a user, by hand: python3 dev/correctness/verify_export.py --source-type ..."
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/dev_scripts.py"
+kind = "manual"
+reason = "2026-12-07: UAT smoke and scenario commands of dev/USER_TEST_PLAN.md"
+runner = "owner, by hand: python3 -m dev.pytools.dev_scripts COMMAND"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/extraction_sweep.py"
+kind = "manual"
+reason = "2026-12-07: only state_concurrency.py (dead, deleted in #1432) names it, so no entry point runs it; owner decision: keep or delete"
+runner = "owner, by hand: python3 -m dev.pytools.extraction_sweep"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/fault_catalog.py"
+kind = "manual"
+reason = "2026-12-07: fault-catalog runner, called only by nightly.py --faults"
+runner = "launchd nightly job on the Mac, or by hand: python3 dev/pytools/fault_catalog.py"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/golden_catalog.py"
+kind = "manual"
+reason = "2026-12-07: rebuilds golden_catalog.db, documented in dev/golden-catalog/README.md"
+runner = "owner, by hand: python3 -m dev.pytools.golden_catalog"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/governor_ab.py"
+kind = "manual"
+reason = "2026-12-07: run by the CI self-tests only, no code calls it; owner decision: keep or delete"
+runner = "owner, by hand: python3 -m dev.pytools.governor_ab --rivet-a PATH --rivet-b PATH"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/hooks_venv.py"
+kind = "manual"
+reason = "2026-12-07: hooks venv check documented in CONTRIBUTING.md"
+runner = "owner, by hand: python3 dev/pytools/hooks_venv.py --self-test"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/keyset_ab.py"
+kind = "dead"
+reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/legacy_stand.py"
+kind = "manual"
+reason = "2026-12-07: legacy stand and cross-version matrix, dev/stand/README.md"
+runner = "owner, by hand: python3 -m dev.pytools.legacy_stand stand-up|full-matrix"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/night_queue.py"
+kind = "manual"
+reason = "2026-12-07: the night queue runner of the weekly launchd example"
+runner = "launchd weekly job on the Mac: dev/launchd/ai.rivet.weekly.plist.example"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/nightly.py"
+kind = "manual"
+reason = "2026-12-07: the nightly gate and soak of the launchd example"
+runner = "launchd nightly job on the Mac: dev/launchd/ai.rivet.nightly.plist.example"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/paired_report.py"
+kind = "dead"
+reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/parallel_keyset.py"
+kind = "manual"
+reason = "2026-12-07: only a YAML comment and docs name it, no entry point runs it; owner decision: keep or delete"
+runner = "owner, by hand: python3 -m dev.pytools.parallel_keyset verify ENGINE URL"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/state_concurrency.py"
+kind = "dead"
+reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/strip_prose.py"
+kind = "dead"
+reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/validate.py"
+kind = "dead"
+reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/weekly_jobs.py"
+kind = "manual"
+reason = "2026-12-07: weekly devbox jobs queued by dev/launchd/weekly-queue.json.example"
+runner = "night_queue.py --tag weekly, launchd on the Mac"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/wt_sweep.py"
+kind = "manual"
+reason = "2026-12-07: source of the daily com.andrii.wt-sweep launchd job; the deployed ~/.claude/tools copy has drifted from it"
+runner = "launchd on the Mac 12:30 and devbox 07:30 runs the ~/.claude/tools copy with --apply"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/pytools/shell.py"
+name = "http_up"
+kind = "dead"
+reason = "2026-12-07: shell.http_up is named only in the docstrings of three modules, no caller; owner decision: keep or delete"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/release_oracle/cdc.py"
+name = "_s3_dest"
+kind = "dead"
+reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/release_oracle/cloud_replay.py"
+name = "unfilled"
+kind = "dead"
+reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/release_oracle/scenarios.py"
+name = "docker_names"
+kind = "dead"
+reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
+
+[[row]]
+path = "dev/release_oracle/type_matrix.py"
+name = "verdict_json"
+kind = "dead"
+reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
+runner = "nobody"
+review = "2027-03-07"
