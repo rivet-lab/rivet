@@ -347,6 +347,86 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     );
 }
 
+/// A first run whose manifest write fails after its snapshot parts are durable keeps its anchor: a row deleted before the retry reaches the destination as a delete.
+pub(crate) fn failed_manifest_first_snapshot_keeps_its_anchor(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+    args: &[&str],
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = rig.cdc_line("initial: snapshot").a_failed_run_may_leave(
+        &[
+            Leftover::CdcCheckpoint,
+            Leftover::ChunkCheckpoint,
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::ObservedSchema,
+        ],
+        "a first run whose manifest write failed keeps its parts, their manifest and the anchor it created",
+    );
+    let out = rig.out_dir();
+    let blocker = out.join("snapshot").join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where the manifest goes");
+    let failed = rig.run_args(args);
+    std::fs::remove_dir(&blocker).expect("remove the blocker");
+    assert!(
+        !failed.status.success(),
+        "fixture: a manifest that cannot be written fails the run\n{}",
+        text(&failed)
+    );
+    assert!(
+        !parts_below(&out.join("snapshot")).is_empty(),
+        "fixture: the failed run's snapshot parts are durable\n{}",
+        text(&failed)
+    );
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    rig.run_ok();
+    exec(Churn::Insert(7));
+    rig.run_ok();
+    assert_eq!(
+        folded_keys(&out, key),
+        ["3", "5", "7"],
+        "the destination, its changes folded over its snapshots, holds the source: the row deleted after the failed run is deleted\n{}",
+        text(&failed)
+    );
+}
+
+/// Keys of every part under `out` with the changes folded in: an `__op = 'delete'` row removes its key, any other row adds it.
+fn folded_keys(out: &std::path::Path, key: &str) -> Vec<String> {
+    use arrow::array::{Array, StringArray};
+    let utf8 = |b: &arrow::record_batch::RecordBatch, name: &str| {
+        b.column_by_name(name)
+            .map(|c| arrow::compute::cast(c, &arrow::datatypes::DataType::Utf8).expect("text"))
+    };
+    let (mut live, mut gone) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    let dirs: std::collections::BTreeSet<_> = parts_below(out)
+        .iter()
+        .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    for b in dirs.iter().flat_map(|d| read_all_parts(d)) {
+        let keys = utf8(&b, key).expect("the key column");
+        let keys = keys.as_any().downcast_ref::<StringArray>().expect("Utf8");
+        let ops = utf8(&b, "__op");
+        let ops = ops
+            .as_ref()
+            .map(|o| o.as_any().downcast_ref::<StringArray>().expect("Utf8"));
+        for i in 0..keys.len() {
+            let k = keys.value(i).to_string();
+            match ops.is_some_and(|o| o.value(i) == "delete") {
+                true => gone.insert(k),
+                false => live.insert(k),
+            };
+        }
+    }
+    live.difference(&gone).cloned().collect()
+}
+
 /// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
 pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     rig: Rig,
@@ -5270,6 +5350,65 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 #[ignore = "live: requires docker compose mongo-rs"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_first_cdc_run_refused_after_its_anchor_releases_it_beside_a_snapshot_named_export_postgres() {
+    let slot = unique_name("oc_relsib");
+    let _guard = Slot::new(slot.clone());
+    let table = unique_name("oc_relsib");
+    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let mut pg =
+        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    pg.batch_execute(&format!(
+        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, ts TIMESTAMP); \
+         INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
+    ))
+    .expect("create and seed the table");
+    let rig = Rig::pg_cdc(&table, &slot)
+        .cdc("initial: snapshot")
+        .export_line("columns: {ts: timestamp_ns}");
+    let export = rig.export_name().to_string();
+    let sibling = format!("{export}__snapshot_other");
+    let rig = rig
+        .also_export(&sibling, &format!("SELECT id FROM {table}"))
+        .a_failed_run_may_leave(
+            &[Leftover::ObservedSchema],
+            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
+        );
+    let delivered = rig.run_args(&["--export", &sibling]);
+    assert!(
+        delivered.status.success(),
+        "fixture: the export whose name starts like a leg delivers\n{}",
+        text(&delivered)
+    );
+    let refused = rig.run_args(&["--export", &export]);
+    assert_refused(
+        &refused,
+        Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1),
+    );
+    let slots: i64 = pg
+        .query_one(
+            "SELECT COUNT(*) FROM pg_replication_slots WHERE slot_name = $1",
+            &[&slot],
+        )
+        .expect("pg_replication_slots")
+        .get(0);
+    assert_eq!(
+        slots,
+        0,
+        "another export's parts are no delivery of this stream: its refused first run releases its slot\n{}",
+        text(&refused)
+    );
+    assert_eq!(
+        rig.state_count(&format!(
+            "SELECT COUNT(*) FROM export_state WHERE export_name = '{export}' AND stream IS NOT NULL"
+        )),
+        0,
+        "the refused first run forgets the capture it recorded\n{}",
+        text(&refused)
+    );
 }
 
 const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
