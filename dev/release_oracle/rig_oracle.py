@@ -619,20 +619,20 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         reg = _lit(table)
         key = [r[0] for r in ora.rows(
             "SELECT * FROM postgres_query('pg', " + _lit(
-                "SELECT a.attname::text FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid "
-                f"AND a.attnum = ANY(i.indkey) WHERE i.indrelid = {reg}::regclass AND i.indisprimary"
+                "SELECT a.attname::pg_catalog.text FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid "
+                f"AND a.attnum = ANY(i.indkey) WHERE i.indrelid = {reg}::pg_catalog.regclass AND i.indisprimary"
             ) + ")"
         )]
         native = {c: norm_native(t) for c, t in ora.rows(
             "SELECT * FROM postgres_query('pg', " + _lit(
-                "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
-                f"WHERE a.attrelid = {reg}::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
+                "SELECT a.attname::pg_catalog.text, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+                f"WHERE a.attrelid = {reg}::pg_catalog.regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
             ) + ")"
         )}
         enum_arrays = frozenset(r[0] for r in ora.rows(
             "SELECT * FROM postgres_query('pg', " + _lit(
-                "SELECT a.attname::text FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid JOIN pg_type e ON e.oid = t.typelem "
-                f"WHERE a.attrelid = {reg}::regclass AND a.attnum > 0 AND NOT a.attisdropped AND t.typcategory = 'A' AND e.typtype = 'e'"
+                "SELECT a.attname::pg_catalog.text FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid JOIN pg_type e ON e.oid = t.typelem "
+                f"WHERE a.attrelid = {reg}::pg_catalog.regclass AND a.attnum > 0 AND NOT a.attisdropped AND t.typcategory = 'A' AND e.typtype = 'e'"
             ) + ")"
         ))
         return _pg_projection(table, native, renders, enum_arrays), key, native
@@ -1106,7 +1106,7 @@ def _state_table(ora, spec: dict, name: str) -> str:
         return f"st.{name}"
     rows = ora.rows(
         "SELECT * FROM postgres_query('st', "
-        + _lit("SELECT n.nspname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        + _lit("SELECT n.nspname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                f"WHERE c.oid = to_regclass({_lit(name)})")
         + ")"
     )
@@ -1407,7 +1407,7 @@ def slot_exists(ora, slot: str) -> bool:
 
 def slot_keys(ora, slot: str, table: str, key: list[str]) -> list[tuple[str, ...]]:
     """The key texts of `table`'s rows the slot holds changes for, from the server's own `test_decoding` text, peeked (never consumed)."""
-    sql = f"SELECT n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {_lit(table)}::regclass"
+    sql = f"SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {_lit(table)}::pg_catalog.regclass"
     rel = ora.rows(f"SELECT * FROM postgres_query('pg', {_lit(sql)})")[0]
     peek = f"SELECT data FROM pg_logical_slot_peek_changes({_lit(slot)}, NULL, NULL)"
     return test_decoding_keys([r[0] for r in peek_rows(ora, f"SELECT * FROM postgres_query('pg', {_lit(peek)})")], tuple(rel), key)

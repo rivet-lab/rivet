@@ -701,3 +701,535 @@ fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_
         l == "2024-01-01T10:30:00.000000000"
     });
 }
+
+const FIRST_ROW_PROBE: &str = ") rivet_probe";
+
+/// What one `rivet check --export name` cost the source: connections opened, first-row probes sent.
+struct CheckCost {
+    connections: usize,
+    probes: usize,
+}
+
+/// Rows of every `.parquet` the run delivered under `out`.
+fn delivered_rows(out: &std::path::Path) -> usize {
+    files_under(out)
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .map(|p| parquet_rows(p))
+        .sum()
+}
+
+/// Runs `check` on `rig` through a counting forwarder and returns what it cost, `probes_of` read before anything else runs; then holds the same check to its run, which delivers one row under `out`.
+fn check_cost_through_forward(
+    rig: Rig,
+    name: &str,
+    url: &str,
+    out: &std::path::Path,
+    probes_of: &dyn Fn(&TcpForward) -> usize,
+) -> CheckCost {
+    let (forward, respelled) = respelled_source(url);
+    let rig = rig.source_url(&respelled);
+    let checked = rig.cli(&["check", "--export", name]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let cost = CheckCost {
+        connections: forward.accepted(),
+        probes: probes_of(&forward),
+    };
+    let after = rig.run_after(
+        &["check", "--export", name],
+        &["--export", name],
+        Pairing::SameRefusal,
+    );
+    assert!(after.green, "the check the run is held to vouches for it");
+    assert_eq!(
+        delivered_rows(out),
+        1,
+        "the run the check vouched for delivered the one source row"
+    );
+    cost
+}
+
+/// One export, with or without a `columns:` override, as `rig_of` builds it.
+fn overridden_or_plain(rig: Rig, declared: Option<(&str, &str)>, out: &std::path::Path) -> Rig {
+    let rig = rig.mode("full").dest_path(out.to_path_buf());
+    match declared {
+        Some((column, ty)) => rig
+            .export_line("columns:")
+            .export_line(&format!("  {column}: \"{ty}\"")),
+        None => rig,
+    }
+}
+
+/// `check` reads the first row of an overridden export once, on the plan's own connection; the plan and the preflight are the only two connections; the driver puts one probe on the wire `texts` times; the run after it delivers.
+fn check_probes_an_override_once(
+    rig_of: impl Fn(&str) -> Rig,
+    url: &str,
+    column: &str,
+    ty: &str,
+    tag: &str,
+    texts: usize,
+) {
+    let probes_of = |forward: &TcpForward| forward.sent_count(FIRST_ROW_PROBE);
+    let out = tempfile::tempdir().unwrap();
+    let name = unique_name(tag);
+    let with = check_cost_through_forward(
+        overridden_or_plain(rig_of(&name), Some((column, ty)), out.path()),
+        &name,
+        url,
+        out.path(),
+        &probes_of,
+    );
+    assert_eq!(
+        with.probes, texts,
+        "the first-row probe of one overridden export is sent once"
+    );
+    assert_eq!(
+        with.connections, 2,
+        "the plan's connection and the preflight's, nothing else"
+    );
+    let out = tempfile::tempdir().unwrap();
+    let name = unique_name(tag);
+    let without = check_cost_through_forward(
+        overridden_or_plain(rig_of(&name), None, out.path()),
+        &name,
+        url,
+        out.path(),
+        &probes_of,
+    );
+    assert_eq!(without.probes, 0, "no override, no first-row probe");
+    assert_eq!(
+        without.connections, 2,
+        "the plan's connection and the preflight's"
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_reads_the_first_row_of_an_overridden_export_once_postgres() {
+    require_alive(LiveService::Postgres);
+    check_probes_an_override_once(
+        |name| Rig::pg_batch(name).query("SELECT CAST(1 AS BIGINT) AS n"),
+        POSTGRES_URL,
+        "n",
+        "int64",
+        "ovw_once_pg",
+        1,
+    );
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_reads_the_first_row_of_an_overridden_export_once_mysql() {
+    require_alive(LiveService::Mysql);
+    check_probes_an_override_once(
+        |name| Rig::mysql_batch(name).query("SELECT CAST(1.5 AS DECIMAL(12,2)) AS n"),
+        MYSQL_URL,
+        "n",
+        "decimal(12,2)",
+        "ovw_once_my",
+        1,
+    );
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn check_reads_the_first_row_of_an_overridden_export_once_oracle() {
+    require_alive(LiveService::Oracle);
+    check_probes_an_override_once(
+        |name| Rig::oracle_batch(name).query("SELECT CAST(1.5 AS NUMBER(12,2)) AS N FROM dual"),
+        ORACLE_URL,
+        "N",
+        "decimal(12,2)",
+        "ovw_once_or",
+        2,
+    );
+}
+
+/// First-row probes the server executed over a statement holding `marker`, read from its plan-cache statistics.
+fn mssql_first_row_probes_of(marker: &str) -> i64 {
+    mssql_query_i64(&format!(
+        "SELECT ISNULL(SUM(qs.execution_count), 0) FROM sys.dm_exec_query_stats qs \
+         CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t \
+         WHERE t.text LIKE '%{FIRST_ROW_PROBE}%' AND t.text LIKE '%{marker}%' \
+         AND t.text NOT LIKE '%dm_exec_query_stats%'"
+    ))
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
+    require_alive(LiveService::Mssql);
+    let marker = unique_name("ovw_once_ms_col");
+    let out = tempfile::tempdir().unwrap();
+    let name = unique_name("ovw_once_ms");
+    let rig = overridden_or_plain(
+        Rig::mssql_batch(&name).query(&format!("SELECT CAST(1.5 AS DECIMAL(12,2)) AS {marker}")),
+        Some((&marker, "decimal(12,2)")),
+        out.path(),
+    );
+    let cost = check_cost_through_forward(rig, &name, MSSQL_URL, out.path(), &|_| {
+        mssql_first_row_probes_of(&marker) as usize
+    });
+    assert_eq!(
+        cost.probes, 1,
+        "the server executed the first-row probe of one overridden export once"
+    );
+    assert_eq!(
+        cost.connections, 2,
+        "the plan's connection and the preflight's, nothing else"
+    );
+}
+
+/// Makes the one-row table of a collision and returns its name with the guard that drops it.
+type CollisionTable = dyn Fn(&Collision) -> (String, Box<dyn std::any::Any>);
+
+/// One engine's shape of the partition-child collision: its rig, the column, a declaration it accepts, one it refuses and how.
+struct Collision {
+    service: LiveService,
+    date_column: &'static str,
+    rig: fn(&str) -> Rig,
+    column_type: &'static str,
+    column: &'static str,
+    value: &'static str,
+    valid: &'static str,
+    refused: &'static str,
+    refusal: Refused<'static>,
+}
+
+const POSTGRES_COLLISION: Collision = Collision {
+    service: LiveService::Postgres,
+    date_column: "d",
+    rig: Rig::pg_batch,
+    column_type: "DOUBLE PRECISION",
+    column: "n",
+    value: "1.5",
+    valid: "float64",
+    refused: "string",
+    refusal: Refused::by_code(CODE, 1),
+};
+
+const MYSQL_COLLISION: Collision = Collision {
+    service: LiveService::Mysql,
+    date_column: "d",
+    rig: Rig::mysql_batch,
+    column_type: "VARCHAR(20)",
+    column: "u",
+    value: "'not-a-uuid'",
+    valid: "string",
+    refused: "uuid",
+    refusal: Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+};
+
+const MSSQL_COLLISION: Collision = Collision {
+    service: LiveService::Mssql,
+    date_column: "d",
+    rig: Rig::mssql_batch,
+    column_type: "FLOAT",
+    column: "n",
+    value: "1.5",
+    valid: "float64",
+    refused: "string",
+    refusal: Refused::by_code(CODE, 1),
+};
+
+#[cfg(feature = "oracle")]
+const ORACLE_COLLISION: Collision = Collision {
+    service: LiveService::Oracle,
+    date_column: "D",
+    rig: Rig::oracle_batch,
+    column_type: "TIMESTAMP",
+    column: "N",
+    value: "TIMESTAMP '2024-01-01 10:30:00'",
+    valid: "timestamp",
+    refused: "date",
+    refusal: Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+};
+
+/// A partitioned export `name` with a valid override and a declared export named like its child with a refused one, in the order `child_first` says; `nested` makes the declared child partitioned too.
+fn partition_child_collision_rig(
+    c: &Collision,
+    table: &str,
+    name: &str,
+    shape: (bool, bool),
+    root: &std::path::Path,
+) -> Rig {
+    let (child_first, nested) = shape;
+    let query = format!("SELECT {}, {} FROM {table}", c.date_column, c.column);
+    let parent = (name.to_string(), c.valid, true);
+    let declared = (format!("{name}__2024-01-01"), c.refused, nested);
+    let [first, second] = if child_first {
+        [declared, parent]
+    } else {
+        [parent, declared]
+    };
+    let mut out = (c.rig)(&first.0)
+        .query(&query)
+        .mode("full")
+        .export_line("columns:")
+        .export_line(&format!("  {}: \"{}\"", c.column, first.1));
+    if first.2 {
+        out = out
+            .export_line(&format!("partition_by: {}", c.date_column))
+            .export_line("partition_granularity: day")
+            .dest_path(root.join("{partition}"));
+    }
+    out = out
+        .also_export(&second.0, &query)
+        .also_export_line("columns:")
+        .also_export_line(&format!("  {}: \"{}\"", c.column, second.1));
+    match second.2 {
+        true => out
+            .also_export_line(&format!("partition_by: {}", c.date_column))
+            .also_export_line("partition_granularity: day")
+            .also_export_dest_suffix("{partition}"),
+        false => out,
+    }
+}
+
+/// `check` of a config whose declared export is named like a partition child refuses it by the run's code and exit, and says nothing the run would not.
+fn check_probes_a_declared_export_named_like_a_partition_child(
+    c: &Collision,
+    create: &CollisionTable,
+    shape: (bool, bool),
+) {
+    require_alive(c.service);
+    let name = unique_name("ovw_pchild");
+    let (table, _guard) = create(c);
+    let out = tempfile::tempdir().unwrap();
+    let rig = partition_child_collision_rig(c, &table, &name, shape, out.path());
+    let child = format!("{name}__2024-01-01");
+    let after = rig.run_after(&["check"], &["--export", &child], Pairing::SameRefusal);
+    assert_refused(&after.preflight, c.refusal);
+    assert_refused(&after.run, c.refusal);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&after.preflight.stdout),
+        String::from_utf8_lossy(&after.preflight.stderr)
+    );
+    for advisory in ["Rejected:", "note[values-unread]", "Verdicts"] {
+        assert!(
+            !said.contains(advisory),
+            "check refused after printing `{advisory}`:\n{said}"
+        );
+    }
+}
+
+/// The statements that make and fill the one-row table `table` of `c`, the date column `d` first.
+fn collision_table_sql(c: &Collision, table: &str, date: &str) -> [String; 2] {
+    [
+        format!(
+            "CREATE TABLE {table} (d DATE, {} {})",
+            c.column, c.column_type
+        ),
+        format!("INSERT INTO {table} VALUES ({date}, {})", c.value),
+    ]
+}
+
+/// Runs one collision shape on Postgres, the table dropped after.
+fn collision_on_postgres(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &POSTGRES_COLLISION,
+        &|c| {
+            let table = unique_name("ovw_pchild_tbl");
+            for sql in collision_table_sql(c, &table, "'2024-01-01'") {
+                pg_connect().batch_execute(&sql).unwrap();
+            }
+            (table.clone(), Box::new(PgTable::adopt(table)))
+        },
+        shape,
+    );
+}
+
+/// Runs one collision shape on MySQL, the table dropped after.
+fn collision_on_mysql(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &MYSQL_COLLISION,
+        &|c| {
+            let table = unique_name("ovw_pchild_tbl");
+            for sql in collision_table_sql(c, &table, "'2024-01-01'") {
+                mysql::prelude::Queryable::query_drop(&mut mysql_connect(), sql).unwrap();
+            }
+            (table.clone(), Box::new(MysqlTable::adopt(table)))
+        },
+        shape,
+    );
+}
+
+/// Runs one collision shape on SQL Server, the table dropped after.
+fn collision_on_mssql(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &MSSQL_COLLISION,
+        &|c| {
+            let table = unique_name("ovw_pchild_tbl");
+            for sql in collision_table_sql(c, &table, "'2024-01-01'") {
+                mssql_exec(&sql);
+            }
+            (table.clone(), Box::new(MssqlTable::adopt(table)))
+        },
+        shape,
+    );
+}
+
+/// Runs one collision shape on Oracle, the table dropped after.
+#[cfg(feature = "oracle")]
+fn collision_on_oracle(shape: (bool, bool)) {
+    check_probes_a_declared_export_named_like_a_partition_child(
+        &ORACLE_COLLISION,
+        &|c| {
+            let table = OracleTable::create(
+                "ovw_pchild_tbl",
+                &format!("D DATE, {} {}", c.column, c.column_type),
+            );
+            ora_exec(&format!(
+                "INSERT INTO {} VALUES (DATE '2024-01-01', {})",
+                table.name(),
+                c.value
+            ));
+            (table.name().to_string(), Box::new(table))
+        },
+        shape,
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_declared_export_named_like_a_partition_child_postgres() {
+    collision_on_postgres((false, false));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_postgres() {
+    collision_on_postgres((true, false));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_postgres() {
+    collision_on_postgres((false, true));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_postgres() {
+    collision_on_postgres((true, true));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_mysql() {
+    collision_on_mysql((false, false));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_mysql() {
+    collision_on_mysql((true, false));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_mysql() {
+    collision_on_mysql((false, true));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mysql() {
+    collision_on_mysql((true, true));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_mssql() {
+    collision_on_mssql((false, false));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_mssql() {
+    collision_on_mssql((true, false));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_mssql() {
+    collision_on_mssql((false, true));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mssql() {
+    collision_on_mssql((true, true));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_declared_export_named_like_a_partition_child_oracle() {
+    collision_on_oracle((false, false));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_oracle() {
+    collision_on_oracle((true, false));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_oracle() {
+    collision_on_oracle((false, true));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: oracle"]
+fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_oracle() {
+    collision_on_oracle((true, true));
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn check_probes_a_declared_export_named_like_a_baseline_leg_postgres() {
+    let mut scn = CdcScenario::pg_with(
+        "cdcw_leg_pg",
+        "id BIGINT PRIMARY KEY, v DOUBLE PRECISION",
+        |r, _| {
+            r.cdc_line("initial: snapshot")
+                .export_line("columns:")
+                .export_line("  v: \"float64\"")
+        },
+    );
+    scn.insert(1);
+    scn.settle();
+    let leg = format!("{}__snapshot_{}", scn.rig.export_name(), scn.table);
+    let query = format!("SELECT id, v FROM {}", scn.table);
+    let rig =
+        crate::check_override_wire_cdc::a_refused_baseline_may_leave_its_schema_and_checkpoint(
+            scn.rig
+                .also_export(&leg, &query)
+                .also_export_line("columns:")
+                .also_export_line("  v: \"string\""),
+        );
+    let after = rig.run_after(&["check"], &["--export", &leg], Pairing::SameRefusal);
+    assert_refused(&after.preflight, Refused::by_code(CODE, 1));
+    assert_refused(&after.run, Refused::by_code(CODE, 1));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&after.preflight.stdout),
+        String::from_utf8_lossy(&after.preflight.stderr)
+    );
+    for advisory in ["Rejected:", "note[values-unread]", "Verdicts"] {
+        assert!(
+            !said.contains(advisory),
+            "check refused after printing `{advisory}`:\n{said}"
+        );
+    }
+}

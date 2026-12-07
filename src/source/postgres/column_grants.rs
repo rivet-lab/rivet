@@ -46,7 +46,7 @@ fn read_columns(
     configured: &str,
 ) -> Result<Option<(String, String, ReadableColumns)>> {
     let rows = client.query(
-        "SELECT n.nspname::text, c.relname::text, a.attname::text \
+        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, a.attname::pg_catalog.text \
          FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_attribute a ON a.attrelid = c.oid \

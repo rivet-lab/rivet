@@ -232,7 +232,8 @@ pub(crate) fn admit_columns(
     params: Option<&HashMap<String, String>>,
     strict: bool,
 ) -> Result<()> {
-    crate::preflight::type_report::refuse_override_wire_mismatch(
+    crate::preflight::type_report::refuse_override_wire_mismatch_on(
+        src,
         config,
         export,
         &plan.column_overrides,

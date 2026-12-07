@@ -154,17 +154,25 @@ def mysql_argv(query: str, *, db: str | None = "rivet") -> list[str]:
 
 
 def sqlcmd_argv(
-    query: str, *, db: str | None = "rivet", wide: bool = False, nocount: bool = False
+    query: str,
+    *,
+    db: str | None = "rivet",
+    wide: bool = False,
+    nocount: bool = False,
+    fail_on_error: bool = False,
 ) -> list[str]:
     """`-C` trusts the container's self-signed cert, `-h -1` drops the header
     rules. `nocount` prepends `SET NOCOUNT ON;` so the `(N rows affected)` noise
-    does not land in the value we are about to parse."""
+    does not land in the value we are about to parse. `fail_on_error` adds `-b`,
+    so a SQL error exits non-zero instead of 0."""
     argv = [SQLCMD, "-C", "-S", "localhost", "-U", "sa", "-P", SA_PASSWORD]
     if db:
         argv += ["-d", db]
     argv += ["-h", "-1"]
     if wide:
         argv.append("-W")
+    if fail_on_error:
+        argv.append("-b")
     return [*argv, "-Q", f"SET NOCOUNT ON; {query}" if nocount else query]
 
 
