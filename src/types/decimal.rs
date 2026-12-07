@@ -36,10 +36,10 @@ use arrow::datatypes::i256;
 /// Format a scaled `Decimal128` value as exact decimal text (no float).
 pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     if scale < 0 {
-        let factor = 10i128.pow(scale.unsigned_abs() as u32);
+        let factor = 10i128.pow(u32::from(scale.unsigned_abs()));
         return (value * factor).to_string();
     }
-    let scale_u = scale as u32;
+    let scale_u = u32::from(scale.unsigned_abs());
     if scale_u == 0 {
         return value.to_string();
     }
@@ -51,7 +51,7 @@ pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     format!(
         "{sign}{int_part}.{frac:0width$}",
         sign = if negative { "-" } else { "" },
-        width = scale_u as usize
+        width = usize::from(scale.unsigned_abs())
     )
 }
 
@@ -71,7 +71,7 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
     if scale < 0 {
         // Negative scale: the stored integer represents multiples of 10^|scale|.
         // E.g. scale=-2 means the column stores whole hundreds: "1200" → 12.
-        let divisor = 10i128.pow(scale.unsigned_abs() as u32);
+        let divisor = 10i128.pow(u32::from(scale.unsigned_abs()));
         let int_val: i128 = s.split('.').next()?.trim().parse().ok()?;
         // A negative scale stores multiples of 10^|scale|; a value not divisible
         // by the divisor cannot be represented at this scale WITHOUT loss. Refuse
@@ -85,7 +85,8 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         return Some(if negative { -result } else { result });
     }
 
-    let scale_u = scale as u32;
+    let scale_u = u32::from(scale.unsigned_abs());
+    let scale_n = usize::from(scale.unsigned_abs());
 
     // Split on the decimal point (may be absent for integer-valued decimals).
     let (int_part, frac_part) = if let Some(dot) = s.find('.') {
@@ -112,11 +113,11 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
             return None;
         }
         0
-    } else if frac_part.len() < scale_u as usize {
+    } else if frac_part.len() < scale_n {
         // Pad right with zeros: "0.1" with scale=2 → frac "10" → 10
-        let mut buf = String::with_capacity(scale_u as usize);
+        let mut buf = String::with_capacity(scale_n);
         buf.push_str(frac_part);
-        for _ in 0..(scale_u as usize - frac_part.len()) {
+        for _ in 0..(scale_n - frac_part.len()) {
             buf.push('0');
         }
         buf.parse().ok()?
@@ -129,8 +130,8 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         // trailing zeros drop harmlessly.
         // `.get()` (not `split_at`) so a non-char-boundary index on arbitrary
         // input returns None rather than panicking — the parser stays total.
-        let keep = frac_part.get(..scale_u as usize)?;
-        let dropped = frac_part.get(scale_u as usize..)?;
+        let keep = frac_part.get(..scale_n)?;
+        let dropped = frac_part.get(scale_n..)?;
         if dropped.bytes().any(|b| b != b'0') {
             return None;
         }
@@ -160,13 +161,14 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
     };
 
     if scale < 0 {
-        let divisor = pow10_i256(scale.unsigned_abs() as u32)?;
+        let divisor = pow10_i256(u32::from(scale.unsigned_abs()))?;
         let int_val = i256::from_string(s.split('.').next()?.trim())?;
         let result = int_val.checked_div(divisor)?;
         return Some(if negative { -result } else { result });
     }
 
-    let scale_u = scale as u32;
+    let scale_u = u32::from(scale.unsigned_abs());
+    let scale_n = usize::from(scale.unsigned_abs());
     let (int_part, frac_part) = match s.find('.') {
         Some(dot) => (&s[..dot], &s[dot + 1..]),
         None => (s, ""),
@@ -183,10 +185,10 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
             return None;
         }
         i256::ZERO
-    } else if frac_part.len() < scale_u as usize {
-        let mut buf = String::with_capacity(scale_u as usize);
+    } else if frac_part.len() < scale_n {
+        let mut buf = String::with_capacity(scale_n);
         buf.push_str(frac_part);
-        for _ in 0..(scale_u as usize - frac_part.len()) {
+        for _ in 0..(scale_n - frac_part.len()) {
             buf.push('0');
         }
         i256::from_string(&buf)?
@@ -194,8 +196,8 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
         // See the i128 sibling: a non-zero dropped digit is a lossy down-scale —
         // return None so the caller fails loudly (round-2 audit #20). `.get()`
         // keeps the parser total on a non-char-boundary index.
-        let keep = frac_part.get(..scale_u as usize)?;
-        let dropped = frac_part.get(scale_u as usize..)?;
+        let keep = frac_part.get(..scale_n)?;
+        let dropped = frac_part.get(scale_n..)?;
         if dropped.bytes().any(|b| b != b'0') {
             return None;
         }
@@ -222,10 +224,10 @@ pub fn scaled_i256_to_decimal_str(value: i256, scale: i8) -> String {
         }
         return format!(
             "{sign}{digits}{}",
-            "0".repeat(scale.unsigned_abs() as usize)
+            "0".repeat(usize::from(scale.unsigned_abs()))
         );
     }
-    let width = scale as usize;
+    let width = usize::from(scale.unsigned_abs());
     let padded = format!("{digits:0>w$}", w = width + 1);
     let (int_part, frac) = padded.split_at(padded.len() - width);
     format!("{sign}{int_part}.{frac}")
@@ -238,7 +240,7 @@ pub fn scale_int_to_i256(v: i128, scale: i8) -> Option<i256> {
     if scale < 0 {
         return None;
     }
-    i256::from_i128(v).checked_mul(pow10_i256(scale as u32)?)
+    i256::from_i128(v).checked_mul(pow10_i256(u32::from(scale.unsigned_abs()))?)
 }
 
 /// `10^n` as `i256` (up to 10^76, the `Decimal256` scale ceiling); `None` if it

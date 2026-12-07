@@ -564,7 +564,25 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
 fn unsupported_reason(t: &RivetType) -> String {
     match t {
         RivetType::Unsupported { reason, .. } => reason.clone(),
-        _ => "no target mapping".into(),
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::Date
+        | RivetType::Time { .. }
+        | RivetType::Timestamp { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. } => "no target mapping".into(),
     }
 }
 
@@ -1122,11 +1140,11 @@ pub(crate) const BIGQUERY_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
 
 /// The ClickHouse range of one temporal kind.
 pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
-    CLICKHOUSE_TEMPORAL_RANGES
-        .iter()
-        .find(|(k, _)| *k == kind)
-        .map(|(_, r)| *r)
-        .expect("every temporal kind has a ClickHouse range")
+    let [(_, date), (_, timestamp)] = CLICKHOUSE_TEMPORAL_RANGES;
+    match kind {
+        TemporalKind::Date => date,
+        TemporalKind::Timestamp => timestamp,
+    }
 }
 
 mod clickhouse {

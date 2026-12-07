@@ -48,7 +48,9 @@ pub(crate) fn quote_ident(source_type: SourceType, name: &str) -> String {
 pub(crate) fn alias(source_type: SourceType, name: &str) -> String {
     match source_type {
         SourceType::Oracle => format!("\"{name}\""),
-        _ => name.to_string(),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+            name.to_string()
+        }
     }
 }
 
@@ -57,7 +59,9 @@ pub(crate) fn alias(source_type: SourceType, name: &str) -> String {
 pub(crate) fn derived(source_type: SourceType, name: &str) -> String {
     match source_type {
         SourceType::Oracle => alias(source_type, name),
-        _ => format!("AS {name}"),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+            format!("AS {name}")
+        }
     }
 }
 
@@ -65,7 +69,9 @@ pub(crate) fn derived(source_type: SourceType, name: &str) -> String {
 pub(crate) fn count_expr(source_type: SourceType, col: Option<&str>) -> String {
     let count = match source_type {
         SourceType::Mssql => "COUNT_BIG",
-        _ => "COUNT",
+        SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+            "COUNT"
+        }
     };
     let Some(col) = col else {
         return format!("{count}(*)");
@@ -75,7 +81,7 @@ pub(crate) fn count_expr(source_type: SourceType, col: Option<&str>) -> String {
         SourceType::Mssql | SourceType::Oracle => {
             format!("{count}(CASE WHEN {q} IS NULL THEN NULL ELSE 1 END)")
         }
-        _ => format!("{count}({q})"),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => format!("{count}({q})"),
     }
 }
 
@@ -642,7 +648,7 @@ fn outer_relation(query: &str) -> Option<(String, std::ops::Range<usize>)> {
         let first = *rest.as_bytes().first()?;
         let (part, tail) = match closer(first).filter(|_| first != b'\'') {
             Some(end) => {
-                let close = rest[1..].find(end as char)? + 1;
+                let close = rest[1..].find(char::from(end))? + 1;
                 (&rest[1..close], &rest[close + 1..])
             }
             None => {

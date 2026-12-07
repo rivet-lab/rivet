@@ -65,7 +65,23 @@ fn kept_fraction_digits(t: &RivetType) -> Option<u8> {
     let unit = match t {
         RivetType::Timestamp { unit, .. } | RivetType::Time { unit } => unit,
         RivetType::Date => return Some(0),
-        _ => return None,
+        RivetType::Bool
+        | RivetType::Int16
+        | RivetType::Int32
+        | RivetType::Int64
+        | RivetType::UInt64
+        | RivetType::Float32
+        | RivetType::Float64
+        | RivetType::Decimal { .. }
+        | RivetType::String
+        | RivetType::Text
+        | RivetType::Binary
+        | RivetType::Json
+        | RivetType::Uuid
+        | RivetType::Enum
+        | RivetType::Interval
+        | RivetType::List { .. }
+        | RivetType::Unsupported { .. } => return None,
     };
     Some(match unit {
         TimeUnit::Second => 0,
@@ -109,11 +125,11 @@ pub(crate) fn override_narrows(
             return Some(format!(
                 "override decimal({op},{os}) reduces scale from source numeric({sp},{ss}) — \
                  {} fractional digit(s) are truncated at run; this is lossy, not exact",
-                (*ss as i16) - (*os as i16)
+                i16::from(*ss) - i16::from(*os)
             ));
         }
-        let src_int_digits = *sp as i16 - *ss as i16;
-        let ov_int_digits = *op as i16 - *os as i16;
+        let src_int_digits = i16::from(*sp) - i16::from(*ss);
+        let ov_int_digits = i16::from(*op) - i16::from(*os);
         if ov_int_digits < src_int_digits {
             return Some(format!(
                 "override decimal({op},{os}) reduces integer-digit capacity from source \

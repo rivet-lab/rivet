@@ -104,14 +104,34 @@ impl TypePolicy {
             let (action, fidelity) = match m.fidelity {
                 TypeFidelity::Lossy => (self.on_lossy_mapping, TypeFidelity::Lossy),
                 TypeFidelity::Unsupported => (self.on_unsupported_type, TypeFidelity::Unsupported),
-                _ => continue,
+                TypeFidelity::Exact | TypeFidelity::Compatible | TypeFidelity::LogicalString => {
+                    continue;
+                }
             };
             if action == PolicyAction::Allow {
                 continue;
             }
             let detail = match &m.rivet_type {
                 RivetType::Unsupported { reason, .. } => format!(": {}", reason),
-                _ => String::new(),
+                RivetType::Bool
+                | RivetType::Int16
+                | RivetType::Int32
+                | RivetType::Int64
+                | RivetType::UInt64
+                | RivetType::Float32
+                | RivetType::Float64
+                | RivetType::Decimal { .. }
+                | RivetType::Date
+                | RivetType::Time { .. }
+                | RivetType::Timestamp { .. }
+                | RivetType::String
+                | RivetType::Text
+                | RivetType::Binary
+                | RivetType::Json
+                | RivetType::Uuid
+                | RivetType::Enum
+                | RivetType::Interval
+                | RivetType::List { .. } => String::new(),
             };
             out.push(PolicyViolation {
                 column_name: m.column_name.clone(),

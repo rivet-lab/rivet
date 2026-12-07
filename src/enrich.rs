@@ -250,7 +250,7 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    hash_column(batch, batch.num_rows(), &idx).map(|a| Arc::new(a) as ArrayRef)
+    hash_column(batch, batch.num_rows(), &idx).map(|a| -> ArrayRef { Arc::new(a) })
 }
 
 /// Absent value at any depth. Distinct from a PRESENT value of length zero,
@@ -298,11 +298,12 @@ fn write_leaf(
     array: &dyn arrow::array::Array,
     fmt: &arrow::util::display::ArrayFormatter,
     row: usize,
-) {
+    who: Who<'_>,
+) -> Result<()> {
     use std::io::Write as IoWrite;
     if array.is_null(row) {
         buf.push(TAG_NULL);
-        return;
+        return Ok(());
     }
     buf.push(TAG_PRESENT);
     // Placeholder, back-filled once written: the formatter renders straight into
@@ -311,8 +312,24 @@ fn write_leaf(
     buf.extend_from_slice(&0u32.to_le_bytes());
     // Infallible: `buf` is a `Vec`, whose `io::Write` never errors.
     let _ = write!(buf, "{}", fmt.value(row));
-    let len = (buf.len() - len_at - 4) as u32;
+    let len = canon_len(buf.len() - len_at - 4, who)?;
     buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+    Ok(())
+}
+
+/// A canonical length prefix; a length beyond `u32` is refused, never truncated into a colliding prefix.
+fn canon_len(len: usize, who: Who<'_>) -> Result<u32> {
+    u32::try_from(len).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+            format!(
+                "{}: column '{}' has a cell of {len} bytes or elements, beyond the 4 GiB a canonical length holds. {}",
+                who.by.label(),
+                who.column,
+                who.by.remedy()
+            ),
+        )
+    })
 }
 
 /// Which gate is canonicalizing a cell; it decides the refusal's label and remedy.
@@ -385,10 +402,7 @@ impl<'a> CanonColumn<'a> {
     /// Append one cell's canonical bytes to `buf`.
     pub(crate) fn write(&self, buf: &mut Vec<u8>, row: usize) -> Result<()> {
         match &self.top {
-            Top::Scalar(fmt) => {
-                write_leaf(buf, self.array, fmt, row);
-                Ok(())
-            }
+            Top::Scalar(fmt) => write_leaf(buf, self.array, fmt, row, self.who),
             Top::Container => write_canon(buf, self.array, row, self.who, &CANON_OPTIONS),
         }
     }
@@ -409,8 +423,7 @@ fn write_canon(
 
     if !is_container(array.data_type()) {
         let fmt = leaf_formatter(array, who, options)?;
-        write_leaf(buf, array, &fmt, row);
-        return Ok(());
+        return write_leaf(buf, array, &fmt, row, who);
     }
     if array.is_null(row) {
         // A NULL container is absence, distinct from an EMPTY one (which is
@@ -450,11 +463,42 @@ fn write_canon(
             }
             Ok(())
         }
-        // Union / RunEndEncoded / the list VIEWS: rivet's type mapping produces
-        // none of them (`RivetType` has no variant that resolves to one), so
-        // rather than guess a canonical form for a shape we cannot generate and
-        // cannot test against real data, refuse — loudly, naming the escape.
-        other => crate::rivet_bail!(
+        other @ (DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float16
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Timestamp(..)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Time32(..)
+        | DataType::Time64(..)
+        | DataType::Duration(..)
+        | DataType::Interval(..)
+        | DataType::Binary
+        | DataType::FixedSizeBinary(..)
+        | DataType::LargeBinary
+        | DataType::BinaryView
+        | DataType::Utf8
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::ListView(..)
+        | DataType::LargeListView(..)
+        | DataType::Union(..)
+        | DataType::Dictionary(..)
+        | DataType::Decimal32(..)
+        | DataType::Decimal64(..)
+        | DataType::Decimal128(..)
+        | DataType::Decimal256(..)
+        | DataType::RunEndEncoded(..)) => crate::rivet_bail!(
             crate::error::codes::CONFIG_CANON_TYPE_UNSUPPORTED,
             "{}: column '{}' has type {other}, for which rivet has no canonical form, so \
              comparing it could attest that different values are equal. {}",
@@ -478,7 +522,7 @@ fn write_elements(
     who: Who<'_>,
     options: &arrow::util::display::FormatOptions,
 ) -> Result<()> {
-    buf.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&canon_len(elements.len(), who)?.to_le_bytes());
     if is_container(elements.data_type()) {
         for i in 0..elements.len() {
             write_canon(buf, elements, i, who, options)?;
@@ -489,7 +533,7 @@ fn write_elements(
     // hoisting the top level does, at every depth.
     let fmt = leaf_formatter(elements, who, options)?;
     for i in 0..elements.len() {
-        write_leaf(buf, elements, &fmt, i);
+        write_leaf(buf, elements, &fmt, i, who)?;
     }
     Ok(())
 }
@@ -563,8 +607,8 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
         for canon in &canons {
             canon.write(&mut buf, row)?;
         }
-        let h = xxh3_128(&buf);
-        hashes.push(h as i64);
+        let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = xxh3_128(&buf).to_le_bytes();
+        hashes.push(i64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]));
     }
     Ok(Int64Array::from(hashes))
 }

@@ -136,7 +136,7 @@ fn parse_decimal_params(original: &str, inner: &str) -> Result<RivetType> {
             original
         );
     }
-    if scale > precision as i8 {
+    if i16::from(scale) > i16::from(precision) {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
             "column override: scale {} exceeds precision {} in '{}'",
