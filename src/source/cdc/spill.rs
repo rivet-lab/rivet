@@ -23,7 +23,7 @@ fn process_token() -> &'static str {
     TOKEN.get_or_init(|| {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20))
+            .map(|d| u64::from(d.subsec_nanos()) ^ (d.as_secs() << 20))
             .unwrap_or(0);
         format!("{}-{nanos:x}", std::process::id())
     })
@@ -77,6 +77,7 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
         use std::os::fd::AsRawFd as _;
         match std::fs::OpenOptions::new().read(true).open(path) {
             Ok(f) => {
+                // SAFETY: `f` is an open file for this whole call, so its descriptor is valid.
                 let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 rc != 0
             }
@@ -96,7 +97,11 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 sends nothing; `kill` only reports whether `pid` exists.
+        let rc = unsafe { libc::kill(pid, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
@@ -156,6 +161,7 @@ impl SpillFile {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
+            // SAFETY: `file` is an open file for this whole call, so its descriptor is valid.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 return Err(flock_refusal(&path, std::io::Error::last_os_error()));
@@ -279,9 +285,18 @@ impl SpillReader {
                 ),
             ))
         })?;
-        let len = u32::from_be_bytes(len) as usize;
+        let declared = u32::from_be_bytes(len);
+        let len = usize::try_from(declared).map_err(|_| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SPILL,
+                format!(
+                    "cdc spill: record {i} of {} declares {declared} bytes, past this platform's usize",
+                    self.total
+                ),
+            )
+        })?;
         let mut buf = Vec::with_capacity(len.min(1 << 20));
-        let got = std::io::Read::take(&mut self.reader, len as u64)
+        let got = std::io::Read::take(&mut self.reader, u64::from(declared))
             .read_to_end(&mut buf)
             .map_err(|e| {
                 anyhow::Error::new(crate::error::CodedError::new(
@@ -693,6 +708,13 @@ mod tests {
         );
     }
 
+    /// A pid past `pid_t` names no process, never the process group a wrapped negative pid would probe.
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_past_pid_t_is_not_alive() {
+        assert!(!pid_is_alive(u32::MAX));
+    }
+
     /// The PRODUCTION probe, all three arms: alive, dead, and exists-but-foreign.
     #[cfg(unix)]
     #[test]
@@ -923,8 +945,11 @@ mod tag {
     pub(super) const TIME_NANOS: u8 = 9;
 }
 
+/// `usize` is at most 64 bits wide on every target, so a length always fits the frame's u64.
+const _: () = assert!(usize::BITS <= u64::BITS);
+
 fn put_len(out: &mut Vec<u8>, n: usize) {
-    out.extend_from_slice(&(n as u64).to_be_bytes());
+    out.extend_from_slice(&u64::try_from(n).unwrap_or(u64::MAX).to_be_bytes());
 }
 
 fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
@@ -967,8 +992,19 @@ impl<'a> Cur<'a> {
         Ok(self.take(1)?[0])
     }
 
+    /// The next `N` bytes as a fixed-width field.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let got = self.take(N)?;
+        <[u8; N]>::try_from(got).map_err(|_| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SPILL,
+                format!("cdc spill: a {N}-byte field read {} bytes", got.len()),
+            )
+        })
+    }
+
     fn len(&mut self) -> Result<usize> {
-        let raw = u64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes"));
+        let raw = u64::from_be_bytes(self.array()?);
         usize::try_from(raw).map_err(|_| {
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::INTERNAL_SPILL,
@@ -1057,12 +1093,12 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
     Ok(match t {
         tag::NULL => RivetValue::Null,
         tag::BOOL => RivetValue::Bool(c.u8()? != 0),
-        tag::INT => RivetValue::Int(i64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
-        tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
-        tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        tag::INT => RivetValue::Int(i64::from_be_bytes(c.array()?)),
+        tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.array()?)),
+        tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.array()?)),
         tag::DATETIME => {
-            let secs = i64::from_be_bytes(c.take(8)?.try_into().expect("8"));
-            let nanos = u32::from_be_bytes(c.take(4)?.try_into().expect("4"));
+            let secs = i64::from_be_bytes(c.array()?);
+            let nanos = u32::from_be_bytes(c.array()?);
             RivetValue::DateTime(
                 chrono::DateTime::from_timestamp(secs, nanos)
                     .ok_or_else(|| {
@@ -1074,12 +1110,8 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
                     .naive_utc(),
             )
         }
-        tag::TIME_MICROS => {
-            RivetValue::TimeMicros(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
-        }
-        tag::TIME_NANOS => {
-            RivetValue::TimeNanos(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
-        }
+        tag::TIME_MICROS => RivetValue::TimeMicros(i64::from_be_bytes(c.array()?)),
+        tag::TIME_NANOS => RivetValue::TimeNanos(i64::from_be_bytes(c.array()?)),
         tag::BYTES => RivetValue::Bytes(c.bytes()?),
         tag::ARRAY => {
             let n = c.len()?;
@@ -1237,7 +1269,7 @@ pub(crate) fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
         ))
     })?);
     let committed = c.u8()? != 0;
-    let seq = u64::from_be_bytes(c.take(8)?.try_into().expect("8"));
+    let seq = u64::from_be_bytes(c.array()?);
     let poison = if c.u8()? == 0 {
         None
     } else {
@@ -1981,5 +2013,118 @@ mod error_code_tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_SPILL_UNWRITABLE", 1);
         let err = decode_event(&[9u8; 3]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_SPILL", 6);
+    }
+}
+
+#[cfg(test)]
+mod main_format_compat {
+    use super::*;
+    use serde_json::json;
+
+    /// Where the bytes rivet main (26fd1314) wrote live.
+    fn fixtures() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cdc_main_26fd1314")
+    }
+
+    /// One resume position per engine, shaped as each engine checkpoints it.
+    fn positions() -> Vec<(&'static str, serde_json::Value)> {
+        vec![
+            (
+                "mysql",
+                json!({"file": "binlog.000042", "pos": 157, "gtid": "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-23"}),
+            ),
+            ("postgres", json!({"lsn": "16/B374D848", "pinned": true})),
+            (
+                "mssql",
+                json!({"lsn": "0000002a000001b80003", "seqval": "0000002a000001b80002", "op": 2}),
+            ),
+            (
+                "mongo",
+                json!({"_data": "8263F0A1B2000000012B022C0100296E5A1004", "rt": "0e", "ct": 7, "ord": 3}),
+            ),
+            (
+                "oracle",
+                json!({"commit_scn": "18446744073709551615", "start_scn": "9007199254740993", "rs_id": " 0x00002a.0001b8e4.0010 "}),
+            ),
+        ]
+    }
+
+    /// An event whose images hold every value variant at the edges the conversions touch.
+    fn event() -> ChangeEvent {
+        let dt = chrono::DateTime::from_timestamp(-62_135_596_800, 999_999_999)
+            .map(|d| d.naive_utc())
+            .unwrap_or_default();
+        let after = vec![
+            RivetValue::Null,
+            RivetValue::Bool(true),
+            RivetValue::Int(i64::MIN),
+            RivetValue::Int(i64::MAX),
+            RivetValue::UInt(u64::MAX),
+            RivetValue::Float(f64::MAX),
+            RivetValue::Float(-0.0),
+            RivetValue::Float(f64::from(f32::MIN_POSITIVE)),
+            RivetValue::DateTime(dt),
+            RivetValue::TimeMicros(86_399_999_999),
+            RivetValue::TimeNanos(-1),
+            RivetValue::Bytes(vec![0, 0xff, b'\n', 0x80]),
+            RivetValue::Array(vec![
+                RivetValue::Int(-1),
+                RivetValue::Null,
+                RivetValue::Array(vec![RivetValue::Bytes(b"inner".to_vec())]),
+            ]),
+        ];
+        ChangeEvent {
+            op: ChangeOp::Update,
+            schema: "shop".into(),
+            table: "orders".into(),
+            before: Some(vec![RivetValue::Int(1), RivetValue::Bytes(b"old".to_vec())]),
+            after: Some(after),
+            position: Position::new(json!({"lsn": "16/B374D848"})),
+            committed: true,
+            image_names: Some(vec!["id".to_string(), "note".to_string()].into()),
+            seq: u64::MAX,
+            poison: Some("deferred".into()),
+            row_id: Some("AAAR3sAAEAAAACXAAA".into()),
+            before_names: Some(vec!["id".to_string()].into()),
+            before_poison: None,
+            image_labels: None,
+        }
+    }
+
+    /// A checkpoint main wrote loads, and saves back to the same bytes, for every engine.
+    #[test]
+    fn a_checkpoint_main_wrote_loads_and_saves_back_byte_identical() {
+        let out = tempfile::tempdir().expect("scratch dir");
+        for (engine, want) in positions() {
+            let path = fixtures().join(format!("checkpoint_{engine}.json"));
+            let main_bytes = std::fs::read(&path).expect("main's checkpoint fixture");
+            let pos = Position::load(&path).expect("load").expect("present");
+            assert_eq!(
+                pos.json(),
+                &want,
+                "{engine}: main's checkpoint reads back as written"
+            );
+            let again = out.path().join(format!("{engine}.json"));
+            pos.save(&again).expect("save");
+            assert_eq!(
+                std::fs::read(&again).expect("re-read"),
+                main_bytes,
+                "{engine}"
+            );
+        }
+    }
+
+    /// A spill frame main encoded decodes, and encodes back to the same bytes.
+    #[test]
+    fn a_spill_frame_main_wrote_decodes_and_encodes_back_byte_identical() {
+        let main_bytes = std::fs::read(fixtures().join("spill_event.bin")).expect("fixture");
+        assert_eq!(
+            encode_event(&event()),
+            main_bytes,
+            "this build encodes as main did"
+        );
+        let back = decode_event(&main_bytes).expect("decode main's frame");
+        assert_eq!(back.after, event().after);
+        assert_eq!(encode_event(&back), main_bytes);
     }
 }
