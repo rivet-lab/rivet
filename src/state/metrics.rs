@@ -367,6 +367,32 @@ fn metric_from_row(r: &dyn super::row::StateRow) -> ExportMetric {
 #[cfg(test)]
 mod tests {
 
+    /// A `--last` past `i64::MAX` reads every metric on a Postgres state, as on SQLite, instead of binding a negative LIMIT.
+    #[test]
+    #[ignore = "live: requires postgres-state"]
+    fn a_limit_past_i64_max_reads_every_metric_on_postgres_state() {
+        let Some(st) = StateStore::postgres_for_test() else {
+            return;
+        };
+        let read = st.get_metrics(Some("l4_limit_past_i64_max"), usize::MAX);
+        assert!(read.is_ok(), "a limit past i64::MAX: {read:?}");
+        let read = st.get_metrics(None, usize::MAX);
+        assert!(
+            read.is_ok(),
+            "a limit past i64::MAX, every export: {read:?}"
+        );
+    }
+
+    /// The same limit on SQLite keeps every row, as SQLite's negative LIMIT did.
+    #[test]
+    fn a_limit_past_i64_max_reads_every_metric_on_sqlite_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        assert!(st.get_metrics(None, usize::MAX).unwrap().is_empty());
+        assert!(st.recent_loads(None, usize::MAX).unwrap().is_empty());
+        assert!(st.recent_journals("orders", usize::MAX).unwrap().is_empty());
+    }
+
     /// The DATABASE must refuse a second in-flight aggregate for one run.
     #[test]
     fn the_database_refuses_a_second_running_aggregate_for_one_run() {
