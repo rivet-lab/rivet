@@ -1296,8 +1296,8 @@ def build_archive(rows: list[Row], file: Path) -> int:
     return p.returncode
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI entry: grade the selected seeds against the local stand."""
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """The recall command line: which seeds, engines and rows a run grades, or the build and self-test it does instead."""
     ap = argparse.ArgumentParser(prog="seeded-recall")
     ap.add_argument("--seeds", default="", help="comma-separated seed names (default: all)")
     ap.add_argument("--engines", default="", help="comma-separated engines (default: all)")
@@ -1305,7 +1305,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--archive", default="", metavar="FILE", help="grade the switch rows on the shared nextest archive built by --build-archive")
     ap.add_argument("--build-archive", default="", metavar="FILE", help="build the hosted switch seeds' `seeded` test binaries into this nextest archive and exit")
     ap.add_argument("--self-test", action="store_true", help="check the manifest and the grading logic; no build")
-    ns = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry: grade the selected seeds against the local stand."""
+    ns = parse_args(argv)
     if ns.self_test:
         return self_test()
     if ns.build_archive:

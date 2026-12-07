@@ -87,6 +87,12 @@ def live_tests() -> dict[str, list[str]]:
     return test_paths(subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True).stdout)
 
 
+def unique_live_path(tests: dict[str, list[str]], name: str) -> str | None:
+    """The one live_suite path that carries the bare test `name`, None when no test or several carry it."""
+    paths = tests.get(name, [])
+    return paths[0] if len(paths) == 1 else None
+
+
 def run_live_cell(test: str) -> tuple[str, str]:
     """Runs one sabotage test by its full path through live_slot; returns its verdict and evidence."""
     cmd = [sys.executable, "dev/pytools/live_slot.py", "--", "cargo", "test", "--test", "live_suite", test, "--", "--ignored", "--exact"]
@@ -112,11 +118,11 @@ def run_live() -> list[str]:
     for row, engine, cell in sabotage_cells(doc):
         key = cause_key(row, engine)
         if "test" in cell:
-            paths = tests.get(cell["test"], [])
-            if len(paths) == 1:
-                verdict, ev = run_live_cell(paths[0])
+            path = unique_live_path(tests, cell["test"])
+            if path:
+                verdict, ev = run_live_cell(path)
             else:
-                verdict, ev = "NOT_GRADED", f"{cell['test']}: {len(paths)} tests in live_suite carry this name"
+                verdict, ev = "NOT_GRADED", f"{cell['test']}: {len(tests.get(cell['test'], []))} tests in live_suite carry this name"
         else:
             kind = "na" if "na" in cell else "gap"
             verdict, ev = "NOT_GRADED", f"{kind}: {cell.get(kind)}"
@@ -149,6 +155,7 @@ def self_test() -> int:
     assert sabotage_cells(live), "the sabotage ledger has refusal rows"
     listing = "a::b::t_one: test\nc::t_one: test\nd::t_two: test\n2 tests, 0 benchmarks\n"
     assert test_paths(listing) == {"t_one": ["a::b::t_one", "c::t_one"], "t_two": ["d::t_two"]}, test_paths(listing)
+    assert unique_live_path(test_paths(listing), "t_two") == "d::t_two" and unique_live_path(test_paths(listing), "t_one") is None and unique_live_path({}, "x") is None
     assert cause_key("refusal_source_cdc_grants_changed", "mysql") == "cause/RIVET_SOURCE_CDC_GRANTS_CHANGED/mysql"
     stand = f"{MATRIX} cause/RIVET_A/- NOT_GRADED needs the live stand; sabotage row refusal_a injects it"
     other = f"{MATRIX} cause/RIVET_B/- NOT_GRADED needs the live stand; no sabotage row refusal_b"

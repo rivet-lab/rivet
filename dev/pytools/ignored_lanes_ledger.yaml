@@ -1,6 +1,7 @@
 # Ignored tests no CI or gate lane selects (`python3 -m dev.pytools.ignored_lanes check`). The list only shrinks: a row whose test a lane now selects fails as stale.
-# Each row: the dated reason it has no lane, what would run it, and the day it is looked at again.
-# ratchet-pin: ignored-lane-ledger (review 2027-01-15) rows dev/pytools/ignored_lanes_ledger.yaml ^- test: || ^  review:
+# A `test:` row: the dated reason it has no lane, what would run it, and the day it is looked at again.
+# A `step:` row accepts a lane step whose run the workflow decides (an `if:` on a job output, a `continue-on-error`): the exact condition it is accepted under, the dated reason, the review day.
+# ratchet-pin: ignored-lane-ledger (review 2027-01-15) rows dev/pytools/ignored_lanes_ledger.yaml ^- (test|step): || ^  review:
 
 - test: rivet-cli::oracle_fixture_matrix warehouse_cell_cdc_backfill_snapshot_mongo
   reason: "2026-12-07: it needs the devbox seeded stack and BigQuery or Snowflake credentials, and the nightly live and e2e filters both exclude `warehouse_cell`; no workflow, Makefile target, gate cell or seed names it"
@@ -90,4 +91,19 @@
 - test: rivet-cli::type_roundtrip bigquery_load::bigquery_validates_postgres_type_matrix_parquet
   reason: "2026-12-07: it needs a BigQuery test project env var and the bq CLI, the e2e pre-leg skips every `bigquery` test and the live-full filter excludes `validates`; no lane runs it"
   runs_with: "a nightly BigQuery job running type_roundtrip bigquery_load with --run-ignored ignored-only"
+  review: 2027-01-15
+
+- test: rivet-cli::type_roundtrip snowflake_load::snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override
+  reason: "2026-12-07: it needs Snowflake credentials the nightly has no secret for and returns green on its own skip, so the e2e pre-leg now skips every `snowflake` test by name and no lane runs it"
+  runs_with: "a nightly Snowflake job running type_roundtrip snowflake_load with --run-ignored ignored-only"
+  review: 2027-01-15
+
+- test: rivet-cli::type_roundtrip snowflake_load::snowflake_validates_postgres_type_matrix_parquet
+  reason: "2026-12-07: it needs Snowflake credentials the nightly has no secret for and returns green on its own skip, so the e2e pre-leg now skips every `snowflake` test by name and no lane runs it"
+  runs_with: "a nightly Snowflake job running type_roundtrip snowflake_load with --run-ignored ignored-only"
+  review: 2027-01-15
+
+- step: gate-hosted.yml:slice:Grade the slice
+  condition: "job if: needs.plan.outputs.seen != 'true'"
+  reason: "2026-12-07: the plan job sets `seen` when the sha was already graded, so a re-run of a graded sha runs no slice and every first run of a sha runs all of them; the lane is real, its standing is decided by the plan job"
   review: 2027-01-15

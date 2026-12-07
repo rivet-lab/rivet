@@ -276,12 +276,25 @@ def plan_cost(plan: dict[str, list[str]], costs: module_minutes.Table) -> float:
     return sum(module_minutes.module_cost(costs, m, len(names)) for m, names in plan.items())
 
 
-def hosted_slice_plans(slices: int, costs: module_minutes.Table | None = None) -> list[dict[str, list[str]]]:
-    """The tests each live slice 1..`slices` runs, planned exactly as `verify_live_modules` plans a slice of an unnarrowed run."""
+def run_plan(part: str, shard: tuple[int, int] | None = None, costs: module_minutes.Table | None = None) -> dict[str, list[str]]:
+    """The tests the `part` half runs in an unnarrowed gate (slice `shard` of it when given), planned exactly as `verify_live_modules` plans them."""
     modules = [m for m in live_suite_modules() if m not in EXCLUDED]
     run = select_modules([], modules, live_owners.module_owners(), []).run
     dedicated_modules, dedicated_tests = dedicated_live()
-    return [part_plan(live_test_table(), list(run), HOSTED, set(dedicated_tests), set(dedicated_modules), (i, slices), costs) for i in range(1, slices + 1)]
+    return part_plan(live_test_table(), list(run), part, set(dedicated_tests), set(dedicated_modules), shard, costs)
+
+
+def dedicated_cases(part: str) -> set[tuple[str, str]]:
+    """The (module, test) pairs the gate's dedicated stages run in the `part` half: the named tests whose own flag places them there, and the hosted tests of the dedicated modules."""
+    dedicated_modules, dedicated_tests = dedicated_live()
+    modules = {m for m in live_suite_modules() if m not in EXCLUDED}
+    return {(m, n) for m, n, devbox in live_test_table()
+            if m in modules and devbox is (part == DEVBOX) and (n in dedicated_tests or (m in dedicated_modules and part == HOSTED))}
+
+
+def hosted_slice_plans(slices: int, costs: module_minutes.Table | None = None) -> list[dict[str, list[str]]]:
+    """The tests each live slice 1..`slices` runs, planned exactly as `verify_live_modules` plans a slice of an unnarrowed run."""
+    return [run_plan(HOSTED, (i, slices), costs) for i in range(1, slices + 1)]
 
 
 def slice_budget_problems(plans: list[dict[str, list[str]]], ceiling: float = SLICE_CEILING_MIN, costs: module_minutes.Table | None = None) -> list[str]:
@@ -292,6 +305,11 @@ def slice_budget_problems(plans: list[dict[str, list[str]]], ceiling: float = SL
         if (m := module_minutes.slice_minutes(costs, plan_cost(plan, costs))) > ceiling:
             out.append(f"live slice {i}/{len(plans)}: {sum(len(v) for v in plan.values())} tests in {len(plan)} modules estimate {m:.0f} min, over the {ceiling:.0f} min ceiling; raise LIVE_SLICES in gate-hosted.yml")
     return out
+
+
+def matrix_of(slices: int) -> dict[str, list[int]]:
+    """The gate-hosted matrix for `slices` live slices plus slice 0."""
+    return {"slice": list(range(slices + 1))}
 
 
 def plan_matrix(slices: int) -> str:
@@ -306,7 +324,7 @@ def plan_matrix(slices: int) -> str:
         print(f"live slice {i}/{slices}: {tests} tests, {len(plan)} modules ({unmeasured} unmeasured), ~{module_minutes.slice_minutes(costs, plan_cost(plan, costs)):.0f} min", file=sys.stderr)
     if bad := slice_budget_problems(plans):
         raise SystemExit("\n".join(bad))
-    return json.dumps({"slice": list(range(slices + 1))})
+    return json.dumps(matrix_of(slices))
 
 
 def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str = HOSTED, shard: tuple[int, int] | None = None) -> None:

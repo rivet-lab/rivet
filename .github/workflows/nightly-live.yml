@@ -633,7 +633,7 @@ jobs:
 
       - name: Type round-trip validators — DuckDB · ClickHouse · pyarrow (semantic gate)
         if: ${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg == 'pre' }}
-        run: cargo test --test type_roundtrip -- --include-ignored --skip bigquery
+        run: cargo test --test type_roundtrip -- --include-ignored --skip bigquery --skip snowflake
 
       - name: Differential correctness at scale (DuckDB vs source)
         if: ${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg == 'pre' }}
