@@ -72,6 +72,17 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  dev-reach:
+    name: Dev reachability ledger reviews
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A ledger row past its review date fails the night
+        run: python3 dev/pytools/dev_reach.py
+
   verdict:
     name: Gate parts verdict
     needs: part

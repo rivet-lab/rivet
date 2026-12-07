@@ -1,27 +1,35 @@
 #!/usr/bin/env python3
 """Reachability of dev/ code: a Python module no entry point reaches, or a top-level def nothing names, fails unless the ledger carries it.
 
-    dev_reach.py [check]   grade the tree against dev_reach_ledger.toml; exit 1 on any problem
-    dev_reach.py list      print every unreached module and dead function and its ledger row
+    dev_reach.py [check] [--no-expiry]   grade the tree against dev_reach_ledger.toml; exit 1 on any problem
+    dev_reach.py list      print every module that is not reached and every dead function
     dev_reach.py --self-test
+
+`--no-expiry` grades the shape and the 180-day horizon of a ledger row but not whether its review date has passed (CI);
+`make pr-ready` and the nightly gate read the clock.
 
 Entry points (ROOT_GLOBS) are the Makefile, workflows and actions, hooks, build and test config, scripts, Rust sources and
 tests, and pr_ready.py; what they reach is computed, never listed.
 A file is reached when a reached file names its repo path, a unique tail of it, its dotted module, or imports it (ast).
-Markdown is never a root and never an edge: a README line is not automation.
+Comments and docstrings, and markdown, are never an edge: prose is not automation.
+A module only .github/scripts/gate_self_tests.py runs (through its own listing) is "self-tested only": not reached, still needs a row.
 """
 
 from __future__ import annotations
 
 import ast
 import collections
+import contextlib
 import datetime as dt
 import fnmatch
+import importlib.util
+import io
 import posixpath
 import re
 import subprocess
 import sys
 import tempfile
+import tokenize
 import tomllib
 from pathlib import Path
 
@@ -36,9 +44,10 @@ LEDGER = "dev/pytools/dev_reach_ledger.toml"
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else "git"
 SCOPE = "dev/"
 NEVER_SCANNED = ("*.md", LEDGER)
+GATE_SELF_TESTS = ".github/scripts/gate_self_tests.py"
 ROOT_GLOBS = (
     "Makefile", ".github/*", ".githooks/*", "pyproject.toml", "docker-compose.yaml", "Dockerfile", "build.rs",
-    ".config/nextest.toml", ".cargo/mutants.toml", "scripts/*", "tests/*.rs", "src/*.rs", "dev/pytools/pr_ready.py",
+    ".config/nextest.toml", ".cargo/mutants.toml", "scripts/*", "tests/*.rs", "src/*.rs",
 )
 NAMED_IN = (".py", ".sh", ".rs", ".yml", ".yaml", ".toml", ".js")
 NAMED_IN_FILES = ("Makefile", ".githooks/*")
@@ -49,12 +58,55 @@ DATED = re.compile(r"^\d{4}-\d{2}-\d{2}: \S")
 TOKEN = re.compile(r"[\w./-]+")
 DEF = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w+)", re.M)
 WORD = re.compile(r"\w+")
+RUST_PROSE = re.compile(r'r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[^\']*|[^\'\\])\'|(//[^\n]*|/\*[\s\S]*?\*/)')
+HASH_COMMENT = re.compile(r"(?m)(^|\s)#[^\n]*")
 
 
 def tracked(root: Path) -> list[str]:
     """Every tracked path under `root`."""
     out = subprocess.run([GIT, "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
     return [p for p in out.decode().split("\0") if p]
+
+
+def blanked(text: str, spans: list[tuple[int, int, int, int]]) -> str:
+    """`text` without the (start row, start col, end row, end col) spans; rows count from 1."""
+    starts = [0]
+    for line in text.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    out, at = [], 0
+    for r1, c1, r2, c2 in sorted(spans):
+        out.append(text[at:starts[r1 - 1] + c1])
+        at = starts[r2 - 1] + c2
+    out.append(text[at:])
+    return " ".join(out)
+
+
+def python_code(text: str) -> str:
+    """Python source without comments and without statement-level string literals (docstrings); empty when it does not tokenize."""
+    spans: list[tuple[int, int, int, int]] = []
+    stmt: list[tokenize.TokenInfo] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                spans.append((*tok.start, *tok.end))
+            elif tok.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+                if stmt and all(t.type == tokenize.STRING for t in stmt):
+                    spans += [(*t.start, *t.end) for t in stmt]
+                stmt = []
+            elif tok.type not in (tokenize.NL, tokenize.INDENT, tokenize.DEDENT):
+                stmt.append(tok)
+    except (tokenize.TokenError, SyntaxError):
+        return ""
+    return blanked(text, spans)
+
+
+def code_text(path: str, text: str) -> str:
+    """`text` of `path` without its comments and docstrings, by the file's own comment syntax."""
+    if path.endswith(".py"):
+        return python_code(text)
+    if path.endswith(".rs"):
+        return RUST_PROSE.sub(lambda m: m.group(0) if m.group(2) is None else " ", text)
+    return HASH_COMMENT.sub(r"\1", text)
 
 
 class Tree:
@@ -66,6 +118,7 @@ class Tree:
         self.dev = [p for p in self.paths if p.startswith(SCOPE)]
         self.dev_set = set(self.dev)
         self._text: dict[str, str | None] = {}
+        self._code: dict[str, str | None] = {}
         self.tails = self._unique_tails()
         self.modules = self._modules()
 
@@ -77,6 +130,13 @@ class Tree:
             except (OSError, UnicodeDecodeError):
                 self._text[path] = None
         return self._text[path]
+
+    def code(self, path: str) -> str | None:
+        """`text(path)` without comments and docstrings."""
+        if path not in self._code:
+            text = self.text(path)
+            self._code[path] = None if text is None else code_text(path, text)
+        return self._code[path]
 
     def _unique_tails(self) -> dict[str, str]:
         """Every `/`-tail of a dev path that belongs to exactly one dev file."""
@@ -168,19 +228,32 @@ def import_edges(tree: Tree, path: str, source: str) -> set[str]:
     return out
 
 
-def reached(tree: Tree) -> set[str]:
-    """The dev files reachable from the entry points, by fixpoint."""
-    work = [p for p in tree.paths if is_root(p)]
+def selftest_files(tree: Tree) -> list[str]:
+    """The dev files the tree's own gate_self_tests.py would run with `--self-test`, by its own listing."""
+    script = tree.root / GATE_SELF_TESTS
+    if not script.exists():
+        return []
+    spec = importlib.util.spec_from_file_location("gate_self_tests_of_tree", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"{GATE_SELF_TESTS} cannot be loaded")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return sorted(name for name, _ in mod.discovered(tree.root) if name in tree.dev_set)
+
+
+def reached(tree: Tree, start: list[str] | None = None) -> set[str]:
+    """The dev files reachable from `start` (default the entry points), by fixpoint."""
+    work = list(start) if start is not None else [p for p in tree.paths if is_root(p)]
     queued = set(work)
     seen = {p for p in work if p in tree.dev_set}
     while work:
         path = work.pop()
-        text = tree.text(path)
+        text = tree.code(path)
         if text is None or any(fnmatch.fnmatch(path, g) for g in NEVER_SCANNED):
             continue
         found = text_edges(tree, path, text)
         if path.endswith(".py"):
-            found |= import_edges(tree, path, text)
+            found |= import_edges(tree, path, tree.text(path) or "")
         for nxt in found:
             seen.add(nxt)
             if nxt not in queued:
@@ -204,7 +277,7 @@ def name_counts(tree: Tree) -> tuple[collections.Counter, collections.Counter]:
     words: collections.Counter = collections.Counter()
     defs: collections.Counter = collections.Counter()
     for p in tree.paths:
-        if p == LEDGER or not is_named_in(p) or (text := tree.text(p)) is None:
+        if p == LEDGER or not is_named_in(p) or (text := tree.code(p)) is None:
             continue
         words.update(WORD.findall(text))
         if p.endswith(".py"):
@@ -238,8 +311,8 @@ def row_key(row: dict) -> tuple[str, str]:
     return str(row.get("path", "")), str(row.get("name", ""))
 
 
-def row_problems(row: dict, today: dt.date) -> list[str]:
-    """Shape and date problems of one ledger row."""
+def row_problems(row: dict, today: dt.date, expiry: bool = True) -> list[str]:
+    """Shape and date problems of one ledger row; `expiry` also fails a review date that has passed."""
     where = "::".join(x for x in row_key(row) if x) or "<row>"
     out = [f"{LEDGER}: {where}: unknown field `{k}`" for k in row if k not in FIELDS]
     out += [f"{LEDGER}: {where}: missing `{k}`" for k in REQUIRED if not isinstance(row.get(k), str) or not row[k].strip()]
@@ -249,7 +322,7 @@ def row_problems(row: dict, today: dt.date) -> list[str]:
         out.append(f"{LEDGER}: {where}: kind `{row['kind']}` is not one of {', '.join(KINDS)}")
     if not DATED.match(row["reason"]):
         out.append(f"{LEDGER}: {where}: reason must start `YYYY-MM-DD: `")
-    why = review_dates.date_problem(row["review"], today)
+    why = review_dates.date_problem(row["review"], today, expiry)
     if why:
         out.append(f"{LEDGER}: {where}: {why}")
     return out
@@ -272,10 +345,16 @@ def stale_problems(row: dict, tree: Tree, live: set[str], dead: set[tuple[str, s
     return []
 
 
-def problems(root: Path, today: dt.date) -> tuple[list[str], str]:
-    """Every problem of `root` against its ledger, and a one-line count."""
+def grade(path: str, tested: set[str]) -> str:
+    """How a module no entry point reaches is called: run only by the CI self-tests, or run by nothing."""
+    return "self-tested only" if path in tested else "unreached"
+
+
+def problems(root: Path, today: dt.date, expiry: bool = True) -> tuple[list[str], str]:
+    """Every problem of `root` against its ledger, and a one-line count; `expiry` also fails a row whose review date has passed."""
     tree = Tree(root)
     live = reached(tree)
+    tested = reached(tree, selftest_files(tree))
     units = modules_of(tree)
     dead = dead_functions(tree, live)
     rows = load_rows(root)
@@ -283,7 +362,7 @@ def problems(root: Path, today: dt.date) -> tuple[list[str], str]:
     bad: list[str] = []
     seen: set[tuple[str, str]] = set()
     for row in rows:
-        shape = row_problems(row, today)
+        shape = row_problems(row, today, expiry)
         bad += shape
         if shape:
             continue
@@ -291,15 +370,16 @@ def problems(root: Path, today: dt.date) -> tuple[list[str], str]:
             bad.append(f"{LEDGER}: {'::'.join(x for x in row_key(row) if x)}: duplicate row")
         seen.add(row_key(row))
         bad += stale_problems(row, tree, live, dead_keys)
-    bad += [f"{p}: unreached, no entry point reaches it (call it from one, delete it, or add a dated ledger row)" for p in units if p not in live and (p, "") not in seen]
+    bad += [f"{p}: {grade(p, tested)}, no entry point reaches it (call it from one, delete it, or add a dated ledger row)" for p in units if p not in live and (p, "") not in seen]
     bad += [f"{p}:{line}: def {n} is named nowhere else (use it, delete it, or add a dated ledger row)" for p, n, line in dead if (p, n) not in seen]
-    unreached = sum(1 for p in units if p not in live)
-    return bad, f"{len(units)} modules, {len(units) - unreached} reached, {unreached} unreached, {len(dead)} dead defs, {len(rows)} ledger rows"
+    only_tested = sum(1 for p in units if p not in live and p in tested)
+    unreached = sum(1 for p in units if p not in live) - only_tested
+    return bad, f"{len(units)} modules, {len(units) - unreached - only_tested} reached, {only_tested} self-tested only, {unreached} unreached, {len(dead)} dead defs, {len(rows)} ledger rows"
 
 
-def check(root: Path = ROOT, today: dt.date | None = None) -> int:
+def check(root: Path = ROOT, today: dt.date | None = None, expiry: bool = True) -> int:
     """Print the problems and the count; 1 when any."""
-    bad, counted = problems(root, today or dt.date.today())
+    bad, counted = problems(root, today or dt.date.today(), expiry)
     for b in bad:
         print(f"DEV REACH: {b}", file=sys.stderr)
     print(f"dev reach: {counted}; {len(bad)} problem(s)")
@@ -310,9 +390,10 @@ def listing(root: Path = ROOT) -> int:
     """Print the unreached modules and the dead defs of `root`."""
     tree = Tree(root)
     live = reached(tree)
+    tested = reached(tree, selftest_files(tree))
     for p in modules_of(tree):
         if p not in live:
-            print(f"module {p}")
+            print(f"module {p} ({grade(p, tested)})")
     for p, n, line in dead_functions(tree, live):
         print(f"def {p}:{line} {n}")
     return 0
@@ -348,21 +429,26 @@ def self_test() -> int:
     }
     orphan = {"dev/pytools/c.py": "def run():\n    return 2\n\n\nrun()\n"}
 
-    def graded(files: dict[str, str], ledger: str = "") -> list[str]:
+    def graded(files: dict[str, str], ledger: str = "", expiry: bool = True) -> list[str]:
         tree = crafted({**files, **({LEDGER: ledger} if ledger else {})}, Path(scratch.name))
-        return problems(tree, today)[0]
+        return problems(tree, today, expiry)[0]
 
-    def red(files: dict[str, str], needle: str, ledger: str = "") -> None:
-        got = graded(files, ledger)
+    def red(files: dict[str, str], needle: str, ledger: str = "", expiry: bool = True) -> None:
+        got = graded(files, ledger, expiry)
         assert any(needle in b for b in got), f"want a problem naming {needle!r}, got {got}"
 
     def lacks(files: dict[str, str], needle: str, ledger: str = "") -> None:
         got = graded(files, ledger)
         assert not any(needle in b for b in got), f"want no problem naming {needle!r}, got {got}"
 
-    def green(files: dict[str, str], ledger: str = "") -> None:
-        got = graded(files, ledger)
+    def green(files: dict[str, str], ledger: str = "", expiry: bool = True) -> None:
+        got = graded(files, ledger, expiry)
         assert not got, f"want no problem, got {got}"
+
+    def exits(args: list[str], files: dict[str, str], ledger: str = "") -> int:
+        tree = crafted({**files, **({LEDGER: ledger} if ledger else {})}, Path(scratch.name))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return main(args, tree)
 
     green(base)
     red({**base, **orphan}, "dev/pytools/c.py: unreached")
@@ -375,11 +461,32 @@ def self_test() -> int:
     ambiguous = {**base, **twins, "Makefile": base["Makefile"] + "\tpython3 dev/p/run.py\n"}
     red(ambiguous, "dev/q/util.py: unreached")
     lacks(ambiguous, "dev/p/util.py")
+    far = {**twins, "dev/r/run.py": "import subprocess\nsubprocess.run(['python3', 'util.py'])\n", "Makefile": base["Makefile"] + "\tpython3 dev/r/run.py\n"}
+    red({**base, **far}, "dev/p/util.py: unreached")
+    red({**base, **far}, "dev/q/util.py: unreached")
     green({**base, **orphan, ".github/workflows/w.yml": "run: python3 dev/pytools/c.py\n"})
-    red({**base, **orphan, "dev/pytools/b.py": base["dev/pytools/b.py"] + "# dev/pytools/c.py\n", "dev/pytools/d.py": "x = 1\n"}, "dev/pytools/d.py: unreached")
+    mention = "python3 dev/pytools/c.py"
+    red({**base, **orphan, "dev/pytools/b.py": base["dev/pytools/b.py"] + f"# {mention}\n"}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, "dev/pytools/b.py": f'"""{mention}"""\n' + base["dev/pytools/b.py"]}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, "dev/pytools/b.py": "def helper():\n    \"\"\"" + mention + "\"\"\"\n    return 1\n"}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, "dev/pytools/b.py": base["dev/pytools/b.py"] + f"x = 1  # {mention}\n"}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, ".github/workflows/w.yml": f"# {mention}\nrun: echo\n"}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, "Makefile": base["Makefile"] + f"\t# {mention}\n"}, "dev/pytools/c.py: unreached")
+    red({**base, **orphan, "src/main.rs": f"// {mention}\n/* {mention} */\nfn main() {{}}\n"}, "dev/pytools/c.py: unreached")
+    green({**base, **orphan, "src/main.rs": 'fn main() { let u = "http://x"; run("dev/pytools/c.py"); }\n'})
+    green({**base, **orphan, "dev/pytools/b.py": base["dev/pytools/b.py"] + f'CMD = "{mention}"  # not a comment: a string\n'})
+    red({**base, **orphan, "dev/pytools/a.py": f'x = """\n{mention}\n'}, "dev/pytools/c.py: unreached")
+    selftested = {"dev/pytools/e.py": 'import sys\n\nif sys.argv[1:] == ["--self-test"]:\n    print("ok")\n', GATE_SELF_TESTS: (ROOT / GATE_SELF_TESTS).read_text()}
+    red({**base, **selftested}, "dev/pytools/e.py: self-tested only")
+    red({**base, "dev/pytools/e.py": selftested["dev/pytools/e.py"]}, "dev/pytools/e.py: unreached")
+    green({**base, **selftested}, row_text("dev/pytools/e.py"))
+    green({**base, **selftested, "Makefile": base["Makefile"] + "\tpython3 dev/pytools/e.py\n"})
     green({**base, **orphan}, row_text("dev/pytools/c.py"))
     green({**base, **orphan, "Makefile": base["Makefile"] + f"\tcat {LEDGER}\n"}, row_text("dev/pytools/c.py"))
     red({**base, **orphan}, "has passed", row_text("dev/pytools/c.py", review="2026-12-06"))
+    red({**base, **orphan}, "dev/pytools/c.py: unreached", row_text("dev/pytools/c.py", review="2026-12-06"))
+    green({**base, **orphan}, row_text("dev/pytools/c.py", review="2026-12-06"), expiry=False)
+    red({**base, **orphan}, "days away", row_text("dev/pytools/c.py", review="2027-12-06"), expiry=False)
     red({**base, **orphan}, "days away", row_text("dev/pytools/c.py", review="2027-12-06"))
     red({**base, "dev/pytools/b.py": base["dev/pytools/b.py"]}, "stale, an entry point reaches it", row_text("dev/pytools/b.py"))
     red(base, "the file no longer exists", row_text("dev/pytools/gone.py"))
@@ -396,24 +503,42 @@ def self_test() -> int:
     red({**base, **dead_def}, "has passed", row_text("dev/pytools/b.py", "orphan", review="2026-12-06"))
     red({**base, **dead_def, "Makefile": base["Makefile"] + "\techo orphan\n"}, "stale, the def is gone", row_text("dev/pytools/b.py", "orphan"))
     red(base, "stale, the def is gone", row_text("dev/pytools/b.py", "never_was"))
+    unreached_dead = {"dev/pytools/c.py": orphan["dev/pytools/c.py"] + "\n\ndef lonely():\n    return 4\n"}
+    green({**base, **unreached_dead}, row_text("dev/pytools/c.py"))
+    green({**base, "dev/pytools/b.py": base["dev/pytools/b.py"] + "\n\ndef __getattr__(name):\n    return name\n"})
+    green({**base, **dead_def, ".github/workflows/w.yml": "run: |\n  def orphan\n"})
+    red({**base, **dead_def, "dev/pytools/a.py": "# orphan\n" + base["dev/pytools/a.py"]}, "def orphan is named nowhere else")
+    red({**base, **dead_def, "dev/pytools/a.py": '"""orphan"""\n' + base["dev/pytools/a.py"]}, "def orphan is named nowhere else")
     pkg = {"dev/pk/__init__.py": "", "dev/pk/__main__.py": "x = 1\n", "Makefile": base["Makefile"] + "\tpython3 -m dev.pk\n"}
     green({**base, **pkg})
+    expired = row_text("dev/pytools/c.py", review="2026-12-06")
+    assert exits([], base) == 0 and exits([], {**base, **orphan}) == 1
+    assert exits([], {**base, **orphan}, expired) == 1 and exits(["--no-expiry"], {**base, **orphan}, expired) == 0
+    assert exits(["check", "--no-expiry"], {**base, **orphan}, expired) == 0 and exits(["list"], base) == 0
+    assert exits(["--no-expiry", "list"], base) == 2 and exits(["bogus"], base) == 2
     scratch.cleanup()
-    print("dev_reach self-test: ok (unreached, reached by path, module, import, bare import; expired, far, malformed, duplicate and stale rows; dead defs)")
+    print("dev_reach self-test: ok (unreached and self-tested-only modules; comments never reach; expired, far, malformed, duplicate and stale rows; dead defs; exit codes)")
     return 0
 
 
-def main() -> int:
-    """The command line."""
-    args = sys.argv[1:]
-    if args == ["--self-test"]:
-        return self_test()
-    if args in ([], ["check"]):
-        return check()
-    if args == ["list"]:
-        return listing()
+def usage() -> int:
+    """Print the module doc; exit code 2."""
     print(__doc__, file=sys.stderr)
     return 2
+
+
+def main(args: list[str] | None = None, root: Path = ROOT) -> int:
+    """The command line."""
+    args = sys.argv[1:] if args is None else args
+    if args == ["--self-test"]:
+        return self_test()
+    expiry = "--no-expiry" not in args
+    command = [a for a in args if a != "--no-expiry"]
+    if command in ([], ["check"]):
+        return check(root, expiry=expiry)
+    if command == ["list"] and expiry:
+        return listing(root)
+    return usage()
 
 
 if __name__ == "__main__":

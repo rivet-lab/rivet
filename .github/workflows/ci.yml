@@ -1194,7 +1194,7 @@ jobs:
       - name: Every connection the Python harness opens is held by a `with`
         run: python3 dev/pytools/connection_lint.py
       - name: No dev/ module or def is left that no entry point reaches (ledger rows only shrink)
-        run: python3 dev/pytools/dev_reach.py
+        run: python3 dev/pytools/dev_reach.py --no-expiry
       - name: The release oracle's env-flag grammar is one grammar
         run: python3 -m dev.release_oracle --self-test
       # uv: the rig oracle's self-test writes and reads parquet through the pinned duckdb/pyarrow.

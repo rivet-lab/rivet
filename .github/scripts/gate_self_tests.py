@@ -17,16 +17,18 @@ HANDLES = re.compile(r"""["']--self-test["']|--self-test\)""")
 TIMEOUT_S = 300
 
 
-def discovered() -> list[tuple[str, list[str]]]:
-    """`(path, argv)` for every script under the gate directories that handles `--self-test`."""
+def discovered(root: Path = ROOT) -> list[tuple[str, list[str]]]:
+    """`(path, argv)` for every script under the gate directories of `root` that handles `--self-test`."""
     found = []
     for rel in (".github/scripts", ".githooks", "dev/pytools"):
-        for path in sorted((ROOT / rel).iterdir()):
+        if not (root / rel).is_dir():
+            continue
+        for path in sorted((root / rel).iterdir()):
             if not path.is_file() or path.suffix not in ("", ".py") or path.name == Path(__file__).name:
                 continue
             if not HANDLES.search(path.read_text(errors="replace")):
                 continue
-            name = path.relative_to(ROOT).as_posix()
+            name = path.relative_to(root).as_posix()
             if rel == "dev/pytools":
                 argv = [sys.executable, "-m", f"dev.pytools.{path.stem}", "--self-test"]
             elif path.suffix == ".py":
