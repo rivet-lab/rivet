@@ -15,7 +15,7 @@ Every agent that writes, plans or reviews code applies these. Vocabulary: module
 11. A function does one thing; the function-length ledger only shrinks.
 12. Persisted formats are versioned; a migration keeps a way back. A new seam, or a change against an ADR, amends the ADR in the same PR.
 13. Harness: one parametrised test body for all engines; every cell owns its state DB, target dir and RIVET_* env.
-14. Fix PRs do not refactor beyond their class. If a fix would add a copy, a text match, an engine branch in shared code or a hand-synced list, stop and report a deepening candidate instead of patching.
+14. Fix PRs do not refactor beyond their class. If a fix would add a copy, a text match, an engine branch in shared code or a hand-synced list, stop and report a deepening candidate (for rivet-architect / rivet-deepener) instead of patching.
 
 ## Rust rules
 1. No panics in product code: no `unwrap()` / `expect()` outside `#[cfg(test)]` and tests; use `?` and a coded error. A dependency's panic is prevented before the call.
