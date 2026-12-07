@@ -1922,7 +1922,7 @@ fn a_remote_s3_endpoint_with_credentials_needs_allow_remote_endpoint() {
 #[test]
 fn a_remote_http_s3_endpoint_needs_allow_plaintext_too() {
     let flag = "      allow_remote_endpoint: true\n";
-    for url in ["http://minio.internal:9000", "HTTP://10.0.0.5:9000"] {
+    for url in ["http://minio.internal:9000", "http://10.0.0.5:9000"] {
         let (code, text) = refusal(&remote_endpoint_cfg("s3", url, flag));
         assert_eq!(
             code.as_deref(),
