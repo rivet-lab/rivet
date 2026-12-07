@@ -222,7 +222,6 @@ fuzzing = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
-# The Rust rules: allowed here, counted per file against dev/pytools/rust_rules_ledger.toml by dev/pytools/rust_rules.py.
 [lints.clippy]
 unwrap_used = "allow"
 expect_used = "allow"

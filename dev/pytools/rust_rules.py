@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """Shrink-only census of the Rust rules: clippy violations per (lint, file) against a committed ledger.
 
-    rust_rules.py check            run clippy over lib+bins, fail when any count is above its pin or a new file has one
+    rust_rules.py check            fail when a count is above its pin, a file has none, the ledger rose against the merge-base,
+                                   or a rule lint is suppressed in src/; NOT RUN (exit 2) off Linux x86_64, the CI host
     rust_rules.py bless            lower the pins to what clippy measures now (never raises, never adds)
     rust_rules.py init             write the first ledger from a measurement (refuses when one exists)
     rust_rules.py report           print the measured counts per lint: total and top files
     rust_rules.py --self-test
 
-The lints are the keys of `[lints.clippy]` in Cargo.toml; the census turns each into a warning. Stdlib only.
+The lints are the keys of `[lints.clippy]` in Cargo.toml; the census turns each into a warning. The feature sets are the
+`cargo clippy ... -- -D warnings` lines of .github/workflows/ci.yml; a violation counts once however many sets compile it.
+Stdlib only.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import io
 import json
 import os
+import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -25,21 +32,58 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-LEDGER = ROOT / "dev/pytools/rust_rules_ledger.toml"
+LEDGER_REL = "dev/pytools/rust_rules_ledger.toml"
+LEDGER = ROOT / LEDGER_REL
+CARGO_TOML = ROOT / "Cargo.toml"
+WORKFLOW = ROOT / ".github/workflows/ci.yml"
+SOURCES = (ROOT / "src", ROOT / "build.rs")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
     CARGO = shutil.which("cargo") or "cargo"
+GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 PIN = "ratchet" "-pin:"
-BLIND_CODES = ("unknown_lints", "clippy::unknown_clippy_lints", "renamed_and_removed_lints")
+BLIND_CODES = ("E0602", "unknown_lints", "clippy::unknown_clippy_lints", "renamed_and_removed_lints")
+CLIPPY_FLAGS = ("--no-default-features", "--all-features")
 Counts = dict[str, dict[str, int]]
+Position = tuple[str, str, int, int]
 
 
-def lint_names(cargo_toml: Path) -> list[str]:
-    """The clippy lints the Rust rules enforce: the keys of `[lints.clippy]`."""
-    table = tomllib.loads(cargo_toml.read_text()).get("lints", {}).get("clippy", {})
+def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """Run git in the repo; a failure is a ValueError unless the caller reads the code."""
+    p = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise ValueError(f"git {' '.join(args)}: {p.stderr.strip()}")
+    return p
+
+
+def lint_names(cargo_toml: str) -> list[str]:
+    """The clippy lints the Rust rules enforce: the keys of `[lints.clippy]` in the text of Cargo.toml."""
+    table = tomllib.loads(cargo_toml).get("lints", {}).get("clippy", {})
     if not table:
-        raise ValueError(f"{cargo_toml}: [lints.clippy] is empty, so the census has nothing to count")
+        raise ValueError("Cargo.toml: [lints.clippy] is empty, so the census has nothing to count")
     return list(table)
+
+
+def feature_sets(workflow: str) -> list[list[str]]:
+    """The cargo feature arguments of every `cargo clippy ... -- -D warnings` line of the CI workflow."""
+    out: list[list[str]] = []
+    for line in workflow.splitlines():
+        found = re.search(r"\bcargo clippy\b(.*?)\s--\s+-D warnings", line)
+        if not found or line.lstrip().startswith("#"):
+            continue
+        kept, tokens = [], iter(shlex.split(found.group(1)))
+        for token in tokens:
+            if token == "--features":
+                kept += [token, next(tokens, "")]
+            elif token in CLIPPY_FLAGS:
+                kept.append(token)
+            elif token != "--all-targets":
+                raise ValueError(f"ci.yml clippy line has an argument the census does not know: {token!r}")
+        if kept not in out:
+            out.append(kept)
+    if not out:
+        raise ValueError("ci.yml has no `cargo clippy ... -- -D warnings` line: the census has no feature set to count")
+    return out
 
 
 def local_file(span: dict) -> str | None:
@@ -52,10 +96,10 @@ def local_file(span: dict) -> str | None:
     return None
 
 
-def measure(stream: str, lints: list[str]) -> Counts:
-    """Violations per lint then file from clippy's JSON lines; a shape it cannot read is an error."""
+def positions(stream: str, lints: list[str]) -> set[Position]:
+    """The distinct (lint, file, line, column) of clippy's JSON lines; a shape it cannot read is an error."""
     wanted = {f"clippy::{n}": n for n in lints}
-    seen: set[tuple[str, str, int, int]] = set()
+    seen: set[Position] = set()
     built = None
     for number, line in enumerate(stream.splitlines(), 1):
         if not line.strip():
@@ -85,6 +129,11 @@ def measure(stream: str, lints: list[str]) -> Counts:
         seen.add((wanted[code], name, primary[0]["line_start"], primary[0]["column_start"]))
     if built is not True:
         raise ValueError(f"clippy did not finish its build (build-finished success={built!r}): no census")
+    return seen
+
+
+def tally(seen: set[Position]) -> Counts:
+    """Violations per lint then file."""
     out: Counts = {}
     for lint, name, _, _ in seen:
         out.setdefault(lint, {}).setdefault(name, 0)
@@ -92,24 +141,38 @@ def measure(stream: str, lints: list[str]) -> Counts:
     return out
 
 
-def read_ledger(path: Path) -> tuple[str, Counts]:
-    """The ledger's header comment and its pins: lint -> file -> count."""
-    text = path.read_text()
+def measure(stream: str, lints: list[str]) -> Counts:
+    """Violations per lint then file from one clippy stream."""
+    return tally(positions(stream, lints))
+
+
+def parse_ledger(text: str, where: str, lints: list[str] | None = None) -> tuple[str, Counts]:
+    """The ledger's header comment and its pins (lint -> file -> count); `lints` is what Cargo.toml holds."""
     lines = text.splitlines()
     opener = next((i for i, line in enumerate(lines) if line.startswith("#") and PIN in line and "end" not in line), None)
     if opener is None:
-        raise ValueError(f"{path}: no pin marker line: the ratchet raise check would not see this ledger")
+        raise ValueError(f"{where}: no pin marker line: the ratchet raise check would not see this ledger")
     header = "".join(line + "\n" for line in lines[: opener + 1])
-    data = tomllib.loads(text)
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"{where}: not TOML ({e})") from e
     pins: Counts = {}
     for lint, files in data.items():
         if not isinstance(files, dict):
-            raise ValueError(f"{path}: `{lint}` is not a table of file = count")
+            raise ValueError(f"{where}: `{lint}` is not a table of file = count")
+        if lints is not None and lint not in lints:
+            raise ValueError(f"{where}: lint `{lint}` is not in [lints.clippy] of Cargo.toml: the census would not count it")
         for name, n in files.items():
             if not isinstance(n, int) or isinstance(n, bool) or n < 1:
-                raise ValueError(f"{path}: {lint} {name} = {n!r} is not a positive integer")
+                raise ValueError(f"{where}: {lint} {name} = {n!r} is not a positive integer")
         pins[lint] = dict(files)
     return header, pins
+
+
+def read_ledger(path: Path, lints: list[str] | None = None) -> tuple[str, Counts]:
+    """`parse_ledger` over a file."""
+    return parse_ledger(path.read_text(), str(path), lints)
 
 
 def render(header: str, pins: Counts, order: list[str]) -> str:
@@ -126,12 +189,13 @@ def render(header: str, pins: Counts, order: list[str]) -> str:
     return header + "\n".join(body) + "\n"
 
 
-def compare(pins: Counts, measured: Counts) -> tuple[list[str], list[str]]:
+def compare(pins: Counts, measured: Counts, moved: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """Failures (a count above its pin, a file the ledger does not hold) and improvements (a count below its pin)."""
+    moved = moved or {}
     failed, better = [], []
     for lint in sorted(set(pins) | set(measured)):
         for name in sorted(set(pins.get(lint, {})) | set(measured.get(lint, {}))):
-            old, new = pins.get(lint, {}).get(name, 0), measured.get(lint, {}).get(name, 0)
+            old, new = pins.get(lint, {}).get(moved.get(name, name), 0), measured.get(lint, {}).get(name, 0)
             if new > old:
                 failed.append(f"{name}: {lint} {old} -> {new}" + ("" if old else " (a file with no pin)"))
             elif new < old:
@@ -150,23 +214,76 @@ def lowered(pins: Counts, measured: Counts) -> Counts:
     return out
 
 
-def clippy_stream(lints: list[str]) -> str:
-    """`cargo clippy --lib --bins` with every rule lint a warning; its JSON lines."""
+def suppressions(text: str, lints: list[str]) -> list[int]:
+    """The line of every `allow`/`expect` attribute in `text` that silences a rule lint or `clippy::restriction`."""
+    names = "|".join([re.escape(n) for n in lints] + ["restriction"])
+    pattern = re.compile(rf"#!?\[[^\]]*?\b(?:allow|expect)\s*\([^)]*?\bclippy::(?:{names})\b")
+    return [text.count("\n", 0, m.start()) + 1 for m in pattern.finditer(text)]
+
+
+def suppressed(lints: list[str]) -> list[str]:
+    """`file:line` of every suppression of a rule lint under src/ and build.rs."""
+    out = []
+    for root in SOURCES:
+        for path in sorted(root.rglob("*.rs")) if root.is_dir() else [root] if root.exists() else []:
+            rel = path.relative_to(ROOT)
+            out += [f"{rel}:{n}" for n in suppressions(path.read_text(), lints)]
+    return out
+
+
+def moves(base: str) -> dict[str, str]:
+    """New path -> old path of every rename between `base` and HEAD."""
+    out = {}
+    for line in git("diff", "-M", "--name-status", base, "HEAD").stdout.splitlines():
+        parts = line.split("\t")
+        if parts[0].startswith("R") and len(parts) == 3:
+            out[parts[2]] = parts[1]
+    return out
+
+
+def against_base(pins: Counts, lints: list[str], base: str) -> list[str]:
+    """What this branch raised against the ledger and the lint list at the merge-base with `base`: any entry up or new, any lint removed."""
+    mb = git("merge-base", base, "HEAD").stdout.strip()
+    shown = git("show", f"{mb}:{LEDGER_REL}", check=False)
+    if shown.returncode != 0:
+        return []
+    _, was = parse_ledger(shown.stdout, f"{mb[:8]}:{LEDGER_REL}")
+    out = [f"ledger raises {f}" for f in compare(was, pins, moves(mb))[0]]
+    then = git("show", f"{mb}:Cargo.toml").stdout
+    out += [f"lint `{n}` was removed from [lints.clippy]" for n in lint_names(then) if n not in lints]
+    return out
+
+
+def authority() -> str | None:
+    """Why this host cannot count, or None on Linux x86_64: the CI host, where cfg(target_os) code is the code CI builds."""
+    if platform.system() == "Linux" and platform.machine() == "x86_64":
+        return None
+    return (
+        f"the census counts on Linux x86_64 only, as the CI Clippy job does (this host is {platform.system()} {platform.machine()}, "
+        "where cfg(target_os) code differs and a cross-compile needs a C toolchain); run `python3 dev/pytools/rust_rules.py check` "
+        "on a Linux x86_64 host, or read the CI Clippy job"
+    )
+
+
+def clippy_stream(lints: list[str], features: list[str]) -> str:
+    """`cargo clippy --lib --bins` over one feature set with every rule lint a warning; its JSON lines."""
     flags = [arg for n in lints for arg in ("-W", f"clippy::{n}")]
-    cmd = [CARGO, "clippy", "--lib", "--bins", "--message-format=json", "--", *flags]
+    cmd = [CARGO, "clippy", "--lib", "--bins", *features, "--message-format=json", "--", *flags]
     with tempfile.TemporaryFile("w+") as out:
         rc = subprocess.run(cmd, cwd=ROOT, stdout=out, stderr=subprocess.PIPE, text=True)
         out.seek(0)
         text = out.read()
     if rc.returncode != 0:
-        raise ValueError(f"cargo clippy exited {rc.returncode}: {rc.stderr.strip()[-400:]}")
+        raise ValueError(f"cargo clippy {' '.join(features)} exited {rc.returncode}: {rc.stderr.strip()[-400:]}")
     return text
 
 
-def census() -> tuple[list[str], Counts]:
-    """The lint list from Cargo.toml and the measurement of the tree."""
-    lints = lint_names(ROOT / "Cargo.toml")
-    return lints, measure(clippy_stream(lints), lints)
+def census(lints: list[str]) -> Counts:
+    """The measurement of the tree: the union of the violations of every feature set CI compiles."""
+    seen: set[Position] = set()
+    for features in feature_sets(WORKFLOW.read_text()):
+        seen |= positions(clippy_stream(lints, features), lints)
+    return tally(seen)
 
 
 def verdict(pins: Counts, measured: Counts) -> tuple[str, str]:
@@ -181,14 +298,20 @@ def verdict(pins: Counts, measured: Counts) -> tuple[str, str]:
     return "PASS", f"{total} violations, none above its pin{hint}"
 
 
-def run_check() -> tuple[str, str]:
-    """Measure the tree and grade it against the ledger."""
+def run_check(base: str = "origin/main") -> tuple[str, str]:
+    """(PASS | FAIL | NOT RUN, one line): the ledger and the sources first, then the measurement on the CI host."""
     try:
-        _, measured = census()
-        _, pins = read_ledger(LEDGER)
+        lints = lint_names(CARGO_TOML.read_text())
+        _, pins = read_ledger(LEDGER, lints)
+        bad = against_base(pins, lints, base) + [f"{s}: a rule lint is suppressed" for s in suppressed(lints)]
+        if bad:
+            return "FAIL", "; ".join(bad[:8]) + (f"; +{len(bad) - 8} more" if len(bad) > 8 else "")
+        refusal = authority()
+        if refusal:
+            return "NOT RUN", refusal
+        return verdict(pins, census(lints))
     except (ValueError, OSError) as e:
         return "FAIL", str(e)
-    return verdict(pins, measured)
 
 
 def tables(measured: Counts, top: int = 10) -> str:
@@ -201,6 +324,39 @@ def tables(measured: Counts, top: int = 10) -> str:
     return "\n".join(lines)
 
 
+def command(args: argparse.Namespace) -> int:
+    """One command of the line; a ValueError or OSError is the caller's coded failure."""
+    if args.command == "check":
+        state, line = run_check(args.base)
+        print(f"rust rules census: {state} {line}")
+        return {"PASS": 0, "FAIL": 1}.get(state, 2)
+    lints = lint_names(CARGO_TOML.read_text())
+    refusal = authority()
+    if refusal:
+        print(f"rust_rules: {args.command} refused: {refusal}", file=sys.stderr)
+        return 2
+    if args.command == "init" and LEDGER.exists():
+        print(f"rust_rules: {LEDGER} exists; init refuses to replace a ledger", file=sys.stderr)
+        return 1
+    if args.command == "init":
+        measured = census(lints)
+        sha = git("rev-parse", "--short", git("merge-base", args.base, "HEAD").stdout.strip()).stdout.strip()
+        review = (dt.date.today() + dt.timedelta(days=90)).isoformat()
+        head = f"# 2026-12-07 baseline at {sha}: existing violations before the Rust rules; closed by refactoring.\n# {PIN} rust-rules (review {review}) sum\n"
+        LEDGER.write_text(render(head, measured, lints))
+        print(f"wrote {LEDGER}: {sum(sum(f.values()) for f in measured.values())} violations")
+        return 0
+    header, pins = read_ledger(LEDGER, lints)
+    measured = census(lints)
+    if args.command == "report":
+        print(tables(measured))
+        return 0
+    LEDGER.write_text(render(header, lowered(pins, measured), lints))
+    failed, _ = compare(pins, measured)
+    print("pins lowered" + (f"; NOT raised (hand edit, declared under Ratchets raised): {'; '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
+
+
 def main(argv: list[str]) -> int:
     """The command line."""
     if argv == ["--self-test"]:
@@ -209,34 +365,13 @@ def main(argv: list[str]) -> int:
         return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=("check", "bless", "init", "report"))
+    ap.add_argument("--base", default="origin/main", help="the ref whose merge-base holds the ledger a branch may not raise")
     args = ap.parse_args(argv)
     try:
-        lints, measured = census()
-    except ValueError as e:
+        return command(args)
+    except (ValueError, OSError) as e:
         print(f"rust_rules: {e}", file=sys.stderr)
         return 1
-    if args.command == "report":
-        print(tables(measured))
-        return 0
-    if args.command == "init":
-        if LEDGER.exists():
-            print(f"rust_rules: {LEDGER} exists; init refuses to replace a ledger", file=sys.stderr)
-            return 1
-        sha = subprocess.run(["/usr/bin/git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        review = (dt.date.today() + dt.timedelta(days=90)).isoformat()
-        header = f"# 2026-12-07 baseline at {sha}: existing violations before the Rust rules; closed by refactoring.\n# {PIN} rust-rules (review {review}) sum\n"
-        LEDGER.write_text(render(header, measured, lints))
-        print(f"wrote {LEDGER}")
-        return 0
-    header, pins = read_ledger(LEDGER)
-    if args.command == "bless":
-        LEDGER.write_text(render(header, lowered(pins, measured), lints))
-        failed, _ = compare(pins, measured)
-        print("pins lowered" + (f"; NOT raised (hand edit, declared under Ratchets raised): {'; '.join(failed)}" if failed else ""))
-        return 1 if failed else 0
-    state, line = verdict(pins, measured)
-    print(f"rust rules census: {state} {line}")
-    return 0 if state == "PASS" else 1
 
 
 def clippy_line(lint: str, name: str, line: int = 1, col: int = 1, primary: bool = True, expansion: dict | None = None) -> str:
@@ -246,8 +381,23 @@ def clippy_line(lint: str, name: str, line: int = 1, col: int = 1, primary: bool
     return json.dumps({"reason": "compiler-message", "message": msg})
 
 
+UNKNOWN_LINT = json.dumps(
+    {
+        "reason": "compiler-message",
+        "message": {
+            "rendered": "warning[E0602]: unknown lint: `clippy::no_such_lint_xyz`\n",
+            "children": [{"children": [], "code": None, "level": "note", "message": "requested on the command line with `-W clippy::no_such_lint_xyz`", "rendered": None, "spans": []}],
+            "level": "warning",
+            "message": "unknown lint: `clippy::no_such_lint_xyz`",
+            "spans": [],
+            "code": {"code": "E0602", "explanation": "An unknown or invalid lint was used on the command line."},
+        },
+    }
+)
+
+
 def self_test() -> None:
-    """The measurement, the comparison, the bless and the shape errors, on fixture JSON."""
+    """The measurement, the comparison, the bless, the base check, the suppressions and the shape errors, on fixtures."""
     done = json.dumps({"reason": "build-finished", "success": True})
     fixture = "\n".join([
         clippy_line("clippy::unwrap_used", "src/a.rs", 1), clippy_line("clippy::unwrap_used", "src/a.rs", 2),
@@ -259,11 +409,15 @@ def self_test() -> None:
     lints = ["unwrap_used", "as_conversions", "todo"]
     got = measure(fixture, lints)
     assert got == {"unwrap_used": {"src/a.rs": 2}, "as_conversions": {"src/b.rs": 1}, "todo": {"src/m.rs": 1}}, got
+    other = "\n".join([clippy_line("clippy::unwrap_used", "src/a.rs", 2), clippy_line("clippy::unwrap_used", "src/n.rs", 4), done])
+    assert tally(positions(fixture, lints) | positions(other, lints))["unwrap_used"] == {"src/a.rs": 2, "src/n.rs": 1}, "a violation counts once across feature sets"
     pins = {"unwrap_used": {"src/a.rs": 2}, "as_conversions": {"src/b.rs": 1, "src/gone.rs": 4}}
     assert compare(pins, got) == (["src/m.rs: todo 0 -> 1 (a file with no pin)"], ["src/gone.rs: as_conversions 4 -> 0"])
     assert verdict(pins, got)[0] == "FAIL"
     up = {"unwrap_used": {"src/a.rs": 1}}
     assert compare(up, {"unwrap_used": {"src/a.rs": 3}})[0] == ["src/a.rs: unwrap_used 1 -> 3"]
+    assert compare({"unwrap_used": {"src/old.rs": 2}}, {"unwrap_used": {"src/new.rs": 2}}, {"src/new.rs": "src/old.rs"})[0] == [], "a renamed file keeps its pin"
+    assert compare({"unwrap_used": {"src/a.rs": 5}}, {"unwrap_used": {"src/a.rs": 4, "src/b.rs": 1}})[0] == ["src/b.rs: unwrap_used 0 -> 1 (a file with no pin)"], "a fall in one file never pays for a rise in another"
     assert lowered({"unwrap_used": {"src/a.rs": 5, "src/z.rs": 2}}, {"unwrap_used": {"src/a.rs": 3, "src/y.rs": 9}}) == {"unwrap_used": {"src/a.rs": 3}}
     assert lowered({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 7}}) == {"unwrap_used": {"src/a.rs": 2}}, "bless never raises"
     assert verdict({"unwrap_used": {"src/a.rs": 2}}, {})[0] == "FAIL", "a census that sees nothing is blind, not clean"
@@ -274,24 +428,33 @@ def self_test() -> None:
         path.write_text(render(head, pins, lints))
         assert read_ledger(path) == (head, pins)
         assert render(*read_ledger(path), lints) == path.read_text()
-        path.write_text('[unwrap_used]\n"src/a.rs" = 1\n')
+        for text, why in (
+            ('[unwrap_used]\n"src/a.rs" = 1\n', "a ledger with no pin marker"),
+            (head + '[unwrap_used]\n"src/a.rs" = 0\n', "a zero pin"),
+            (head + '[unwrap_used\n"src/a.rs" = 1\n', "a ledger that is not TOML"),
+            (head + '[expect_used]\n"src/a.rs" = 1\n', "a ledger lint Cargo.toml does not hold"),
+        ):
+            path.write_text(text)
+            try:
+                read_ledger(path, lints)
+                raise AssertionError(f"must be an error: {why}")
+            except ValueError:
+                pass
+        path.write_text(head + '[unwrap_used\n"src/a.rs" = 1\n')
+        saved = globals()["LEDGER"]
+        globals()["LEDGER"] = path
         try:
-            read_ledger(path)
-            raise AssertionError("a ledger with no pin marker must be an error")
-        except ValueError:
-            pass
-        path.write_text(head + '[unwrap_used]\n"src/a.rs" = 0\n')
-        try:
-            read_ledger(path)
-            raise AssertionError("a zero pin must be an error")
-        except ValueError:
-            pass
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert main(["check"]) == 1, "a malformed ledger is a coded failure, exit 1"
+        finally:
+            globals()["LEDGER"] = saved
     for broken, why in (
         (clippy_line("clippy::todo", "src/a.rs") + "\nnot json\n" + done, "a line that is not JSON"),
         (clippy_line("clippy::todo", "src/a.rs"), "a build that never finished"),
         (clippy_line("clippy::todo", "src/a.rs", primary=False) + "\n" + done, "a lint with no primary span"),
         (clippy_line("clippy::todo", "/reg/dep.rs") + "\n" + done, "a lint in no workspace file"),
         (clippy_line("unknown_lints", "src/a.rs") + "\n" + done, "a lint clippy does not know"),
+        (UNKNOWN_LINT + "\n" + done, "rustc's E0602 for a lint asked for on the command line"),
         (json.dumps({"reason": "compiler-message", "message": {"level": "error", "message": "x", "code": None, "spans": []}}) + "\n" + done, "a compile error"),
     ):
         try:
@@ -299,18 +462,36 @@ def self_test() -> None:
             raise AssertionError(f"must be an error: {why}")
         except ValueError:
             pass
-    with tempfile.TemporaryDirectory() as d:
-        toml = Path(d) / "Cargo.toml"
-        toml.write_text('[lints.clippy]\nunwrap_used = "allow"\ntodo = "allow"\n')
-        assert lint_names(toml) == ["unwrap_used", "todo"]
-        toml.write_text("[lints.rust]\nx = 1\n")
+    assert lint_names('[lints.clippy]\nunwrap_used = "allow"\ntodo = "allow"\n') == ["unwrap_used", "todo"]
+    try:
+        lint_names("[lints.rust]\nx = 1\n")
+        raise AssertionError("an empty lint table must be an error")
+    except ValueError:
+        pass
+    allowed = ["unwrap_used", "expect_used"]
+    cases = {
+        "#[allow(clippy::expect_used)]\nfn f() {}": [1],
+        "fn a() {}\n#![allow(dead_code, clippy::unwrap_used)]": [2],
+        "#[cfg_attr(not(test), allow(clippy::restriction))]\nfn f() {}": [1],
+        "#[allow(\n    clippy::too_many_arguments,\n    clippy::expect_used,\n)]\nfn f() {}": [1],
+        "#[expect(clippy::unwrap_used, reason = \"x\")]\nfn f() {}": [1],
+        "#[allow(clippy::too_many_arguments)]\n#[allow(dead_code)]\nfn f() {}": [],
+        "#[deny(clippy::unwrap_used)]\nfn f() {}": [],
+    }
+    for text, lines in cases.items():
+        assert suppressions(text, allowed) == lines, (text, suppressions(text, allowed))
+    ci = "      - run: cargo clippy --all-targets -- -D warnings\n        run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings\n      # cargo clippy --all-features -- -D warnings\n      - run: cargo clippy --all-targets -- -D warnings\n"
+    assert feature_sets(ci) == [[], ["--no-default-features", "--features", "jemalloc"]], feature_sets(ci)
+    for text, why in (("run: cargo build\n", "no clippy line"), ("run: cargo clippy --target x -- -D warnings\n", "an argument the census does not know")):
         try:
-            lint_names(toml)
-            raise AssertionError("an empty lint table must be an error")
+            feature_sets(text)
+            raise AssertionError(f"must be an error: {why}")
         except ValueError:
             pass
-    assert re.search(r"^\[lints\.clippy\]$", (ROOT / "Cargo.toml").read_text(), re.M), "Cargo.toml carries the lint table"
-    assert set(read_ledger(LEDGER)[1]) <= set(lint_names(ROOT / "Cargo.toml")), "the ledger names only lints Cargo.toml holds"
+    assert feature_sets(WORKFLOW.read_text()), "the CI workflow names the feature sets the census counts"
+    assert re.search(r"^\[lints\.clippy\]$", CARGO_TOML.read_text(), re.M), "Cargo.toml carries the lint table"
+    assert set(read_ledger(LEDGER)[1]) <= set(lint_names(CARGO_TOML.read_text())), "the ledger names only lints Cargo.toml holds"
+    assert suppressed(lint_names(CARGO_TOML.read_text())) == [], "no rule lint is suppressed in src/"
 
 
 if __name__ == "__main__":

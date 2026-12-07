@@ -151,7 +151,6 @@ __pycache__/
 /target-*/
 .mutants-cache/
 
-# Personal Claude instructions stay out of the tree; the root CLAUDE.md is the repo's own.
 CLAUDE.local.md
 /dev/release-oracle/timings.jsonl
 

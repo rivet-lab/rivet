@@ -1,7 +1,7 @@
 # Design rules and Rust rules
 
 ## Design rules
-Every agent that writes, plans or reviews code applies these. Vocabulary from /codebase-design: module, interface, depth, seam, adapter, leverage, locality; the deletion test.
+Every agent that writes, plans or reviews code applies these. Vocabulary: module, interface, depth, seam, adapter, leverage, locality; the deletion test.
 1. A concept present on two or more engines (sources, targets, destinations, state backends) lives in ONE module; an engine supplies only what differs. Generalise by seam, never per engine.
 2. One decision, one place: type classification, error class, exit code, refusal, remedy. Other entry points (check, plan, doctor, validate, repair, resume) call run's decision; they never re-derive it.
 3. Classify by type or enum, never by matching message text or type names as strings in more than one place.
@@ -15,7 +15,7 @@ Every agent that writes, plans or reviews code applies these. Vocabulary from /c
 11. A function does one thing; the function-length ledger only shrinks.
 12. Persisted formats are versioned; a migration keeps a way back. A new seam, or a change against an ADR, amends the ADR in the same PR.
 13. Harness: one parametrised test body for all engines; every cell owns its state DB, target dir and RIVET_* env.
-14. Fix PRs do not refactor beyond their class. If a fix would add a copy, a text match, an engine branch in shared code or a hand-synced list, stop and report a deepening candidate (for rivet-architect / rivet-deepener) instead of patching.
+14. Fix PRs do not refactor beyond their class. If a fix would add a copy, a text match, an engine branch in shared code or a hand-synced list, stop and report a deepening candidate instead of patching.
 
 ## Rust rules
 1. No panics in product code: no `unwrap()` / `expect()` outside `#[cfg(test)]` and tests; use `?` and a coded error. A dependency's panic is prevented before the call.

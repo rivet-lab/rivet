@@ -571,7 +571,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
-        ("rust rules census", rust_rules.run_check),
+        ("rust rules census", lambda: rust_rules.run_check(args.base)),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -773,7 +773,7 @@ def self_test() -> int:
     graded = []
     stubs = dict(
         offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
-        rust_rules=mock.Mock(run_check=lambda: ("PASS", "stub")),
+        rust_rules=mock.Mock(run_check=lambda base: ("PASS", "stub")),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry: graded.append(expiry) or [],
     )
