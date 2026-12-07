@@ -222,6 +222,16 @@ fuzzing = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
+[lints.clippy]
+unwrap_used = "allow"
+expect_used = "allow"
+as_conversions = "allow"
+wildcard_enum_match_arm = "allow"
+dbg_macro = "allow"
+todo = "allow"
+unimplemented = "allow"
+undocumented_unsafe_blocks = "allow"
+
 [profile.release]
 strip = true
 lto = "fat"
