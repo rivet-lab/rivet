@@ -263,7 +263,7 @@ pub(crate) fn admit_columns(
     if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
-    plan_open_columns(plan, &mut Some(mappings), strict)
+    plan_open_columns(plan, &mut Some(mappings), strict, None)
 }
 
 /// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.

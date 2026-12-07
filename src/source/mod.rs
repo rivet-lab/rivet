@@ -438,6 +438,64 @@ pub(crate) fn code_a_missing_relation(
     crate::plan::build::missing_relation_refusal(err, export, table, query)
 }
 
+/// An uncoded read failure as `RIVET_SOURCE_QUERY_FAILED`, the code `rivet check` gives a refused statement, with the failure kept in the chain for its retry verdict; a coded one passes unchanged.
+pub(crate) fn code_read_failure(err: anyhow::Error) -> anyhow::Error {
+    if crate::error::error_code(&err).is_some() {
+        return err;
+    }
+    err.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_QUERY_FAILED,
+        "the source refused the read",
+    ))
+}
+
+/// The sink a [`ReadExport::read_export`] hands the source, remembering whether the sink itself failed.
+struct WatchedSink<'a> {
+    sink: &'a mut dyn BatchSink,
+    failed: bool,
+}
+
+impl BatchSink for WatchedSink<'_> {
+    fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
+        let r = self.sink.on_schema(schema);
+        self.failed |= r.is_err();
+        r
+    }
+
+    fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
+        let r = self.sink.on_batch(batch);
+        self.failed |= r.is_err();
+        r
+    }
+
+    fn set_source_cursor(&mut self, token: String) {
+        self.sink.set_source_cursor(token);
+    }
+
+    fn note_nulled(&mut self, column: &str, n: u64) {
+        self.sink.note_nulled(column, n);
+    }
+}
+
+/// The export read every pipeline path calls: a failure of the source is coded by [`code_read_failure`], one the sink raised is returned as it is.
+pub(crate) trait ReadExport {
+    /// [`Source::export`] into `sink` under the read seam's coding.
+    fn read_export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
+}
+
+impl<S: Source + ?Sized> ReadExport for S {
+    fn read_export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+        let mut watched = WatchedSink {
+            sink,
+            failed: false,
+        };
+        match self.export(request, &mut watched) {
+            Err(e) if !watched.failed => Err(code_read_failure(e)),
+            other => other,
+        }
+    }
+}
+
 /// What `columns_from: grants` guarantees on `engine`, said to the operator at `rivet check` and at the start of a change-stream run.
 pub(crate) fn columns_from_grants_boundary(engine: crate::config::SourceType) -> &'static str {
     match engine {
@@ -1452,5 +1510,100 @@ mod json_declared_tests {
         run(&batch(false, DataType::Utf8, &garbage), &["v"]).unwrap();
         run(&batch(false, DataType::LargeUtf8, &garbage), &["v"]).unwrap();
         assert!(run(&batch(true, DataType::Utf8, &garbage), &["v"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod read_export_tests {
+    use super::*;
+    use crate::error::{CodedError, codes};
+    use arrow::datatypes::Schema;
+    use std::sync::Arc;
+
+    struct Failing(fn() -> anyhow::Error);
+
+    impl Source for Failing {
+        fn export(&mut self, _request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+            sink.on_batch(&RecordBatch::new_empty(Arc::new(Schema::empty())))?;
+            Err((self.0)())
+        }
+
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn type_mappings(&mut self, _q: &str, _o: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct Sink(bool);
+
+    impl BatchSink for Sink {
+        fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
+            Ok(())
+        }
+
+        fn on_batch(&mut self, _batch: &RecordBatch) -> Result<()> {
+            if self.0 {
+                anyhow::bail!("disk full");
+            }
+            Ok(())
+        }
+    }
+
+    fn read(failure: fn() -> anyhow::Error, sink_fails: bool) -> anyhow::Error {
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = ColumnOverrides::new();
+        let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
+        Failing(failure)
+            .read_export(&request, &mut Sink(sink_fails))
+            .unwrap_err()
+    }
+
+    #[test]
+    fn a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words() {
+        let err = read(
+            || anyhow::anyhow!("db error: column \"x\" does not exist"),
+            false,
+        );
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
+        assert!(
+            format!("{err:#}").contains("column \"x\" does not exist"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_dropped_connection_keeps_its_transient_exit_under_the_code() {
+        let err = read(
+            || anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            false,
+        );
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
+    }
+
+    #[test]
+    fn a_coded_source_failure_keeps_its_code() {
+        let err = read(
+            || anyhow::Error::new(CodedError::new(codes::SOURCE_STATEMENT_TIMEOUT, "slow")),
+            false,
+        );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_STATEMENT_TIMEOUT")
+        );
+    }
+
+    #[test]
+    fn the_words_the_code_adds_do_not_make_a_permanent_failure_transient() {
+        let err = code_read_failure(anyhow::anyhow!("a value the converter cannot hold"));
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
+    }
+
+    #[test]
+    fn a_failure_the_sink_raised_is_not_called_a_source_failure() {
+        let err = read(|| anyhow::anyhow!("unused"), true);
+        assert_eq!(crate::error::error_code(&err), None, "{err:#}");
     }
 }

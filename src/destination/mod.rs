@@ -158,11 +158,68 @@ pub fn log_capabilities(
 pub fn create_destination(config: &DestinationConfig) -> Result<Box<dyn Destination>> {
     use crate::config::DestinationType;
     match config.destination_type {
-        DestinationType::Local => Ok(Box::new(local::LocalDestination::new(config)?)),
-        DestinationType::S3 => Ok(Box::new(s3::S3Destination::new(config)?)),
-        DestinationType::Gcs => Ok(Box::new(gcs::GcsDestination::new(config)?)),
-        DestinationType::Azure => Ok(Box::new(azure::AzureDestination::new(config)?)),
+        DestinationType::Local => Ok(CodedWrites::boxed(local::LocalDestination::new(config)?)),
+        DestinationType::S3 => Ok(CodedWrites::boxed(s3::S3Destination::new(config)?)),
+        DestinationType::Gcs => Ok(CodedWrites::boxed(gcs::GcsDestination::new(config)?)),
+        DestinationType::Azure => Ok(CodedWrites::boxed(azure::AzureDestination::new(config)?)),
         DestinationType::Stdout => Ok(Box::new(stdout::StdoutDestination::new()?)),
+    }
+}
+
+/// A prefix destination whose failed write carries `RIVET_DEST_MANIFEST_NOT_WRITTEN` when the backend gave it no code.
+struct CodedWrites<D>(D);
+
+impl<D: Destination + 'static> CodedWrites<D> {
+    /// `dest` behind the write coder.
+    fn boxed(dest: D) -> Box<dyn Destination> {
+        Box::new(Self(dest))
+    }
+}
+
+/// `err` from writing `remote_key`, under `RIVET_DEST_MANIFEST_NOT_WRITTEN` unless it already carries a code.
+fn code_write_failure(err: anyhow::Error, remote_key: &str) -> anyhow::Error {
+    if crate::error::error_code(&err).is_some() {
+        return err;
+    }
+    let verdict = crate::error::retry::classify_error(&err);
+    err.context(
+        crate::error::CodedError::new(
+            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
+            format!("the destination refused the write of `{remote_key}`"),
+        )
+        .over(verdict),
+    )
+}
+
+impl<D: Destination> Destination for CodedWrites<D> {
+    fn write(&self, local_path: &Path, remote_key: &str) -> Result<WriteOutcome> {
+        self.0
+            .write(local_path, remote_key)
+            .map_err(|e| code_write_failure(e, remote_key))
+    }
+
+    fn capabilities(&self) -> DestinationCapabilities {
+        self.0.capabilities()
+    }
+
+    fn list_prefix(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {
+        self.0.list_prefix(prefix)
+    }
+
+    fn read(&self, key: &str) -> Result<Vec<u8>> {
+        self.0.read(key)
+    }
+
+    fn head(&self, key: &str) -> Result<Option<ObjectMeta>> {
+        self.0.head(key)
+    }
+
+    fn remove(&self, key: &str) -> Result<()> {
+        self.0.remove(key)
+    }
+
+    fn r#move(&self, from: &str, to: &str) -> Result<()> {
+        self.0.r#move(from, to)
     }
 }
 
@@ -183,7 +240,8 @@ pub fn create_destination_for_probe(config: &DestinationConfig) -> Result<Box<dy
             config,
             PROBE_MAX_RETRIES,
         )?)),
-        DestinationType::Local | DestinationType::Stdout => create_destination(config),
+        DestinationType::Local => Ok(Box::new(local::LocalDestination::new(config)?)),
+        DestinationType::Stdout => create_destination(config),
     }
 }
 
@@ -371,6 +429,66 @@ mod dest_for_table_tests {
             dest_for_table(&local, "orders").path.unwrap(),
             "/data/cdc/orders",
             "local paths go through the filesystem join — no trailing slash needed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod coded_writes_tests {
+    use super::*;
+
+    struct Refusing(fn() -> anyhow::Error);
+
+    impl Destination for Refusing {
+        fn write(&self, _local_path: &Path, _remote_key: &str) -> Result<WriteOutcome> {
+            Err((self.0)())
+        }
+
+        fn capabilities(&self) -> DestinationCapabilities {
+            DestinationCapabilities {
+                commit_protocol: WriteCommitProtocol::Atomic,
+                idempotent_overwrite: true,
+                retry_safe: true,
+                partial_write_risk: false,
+            }
+        }
+    }
+
+    fn write(failure: fn() -> anyhow::Error) -> anyhow::Error {
+        CodedWrites::boxed(Refusing(failure))
+            .write(Path::new("/tmp/part"), "part-0.parquet")
+            .unwrap_err()
+    }
+
+    #[test]
+    fn a_write_the_prefix_refuses_carries_the_destination_code_and_the_os_words() {
+        let err = write(|| {
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
+        assert!(format!("{err:#}").contains("part-0.parquet"), "{err:#}");
+        assert!(
+            err.downcast_ref::<std::io::Error>().is_some(),
+            "the io error stays in the chain"
+        );
+    }
+
+    #[test]
+    fn a_key_named_like_a_transient_word_does_not_make_a_permanent_failure_transient() {
+        let err = code_write_failure(
+            anyhow::anyhow!("refused"),
+            "dns_deadlock_timeout/part-0.parquet",
+        );
+        crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
+    }
+
+    #[test]
+    fn a_coded_write_failure_keeps_its_code() {
+        let err =
+            write(|| crate::error::coded(crate::error::codes::DEST_CREDENTIALS_INVALID, "expired"));
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_DEST_CREDENTIALS_INVALID")
         );
     }
 }
