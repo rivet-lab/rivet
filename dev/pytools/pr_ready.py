@@ -36,6 +36,12 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lint_tools  # type: ignore[no-redef]
 
+if __package__:
+    from . import rust_rules
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rust_rules  # type: ignore[no-redef]
+
 ROOT = Path(__file__).resolve().parents[2]
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
@@ -565,6 +571,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("rust rules census", rust_rules.run_check),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -766,6 +773,7 @@ def self_test() -> int:
     graded = []
     stubs = dict(
         offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
+        rust_rules=mock.Mock(run_check=lambda: ("PASS", "stub")),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry: graded.append(expiry) or [],
     )

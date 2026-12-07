@@ -151,8 +151,7 @@ __pycache__/
 /target-*/
 .mutants-cache/
 
-# Claude instructions live in ~/.claude (private), never in the public tree.
-CLAUDE.md
+# Personal Claude instructions stay out of the tree; the root CLAUDE.md is the repo's own.
 CLAUDE.local.md
 /dev/release-oracle/timings.jsonl
 
