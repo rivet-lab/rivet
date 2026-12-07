@@ -213,11 +213,6 @@ pub(crate) fn nearest_f64(n: i64) -> f64 {
     n.to_f64().unwrap_or(0.0)
 }
 
-/// The f64 nearest `n` (ties to even): the value `n as f64` gives.
-pub(crate) fn nearest_f64_u64(n: u64) -> f64 {
-    n.to_f64().unwrap_or(0.0)
-}
-
 /// The f64 nearest the count `n` (ties to even): the value `n as f64` gives.
 pub(crate) fn nearest_f64_usize(n: usize) -> f64 {
     n.to_f64().unwrap_or(0.0)
@@ -312,8 +307,8 @@ mod tests {
         ] {
             assert_eq!(nearest_f64(n).to_bits(), (n as f64).to_bits(), "{n}");
         }
-        for n in [0u64, 1, u64::MAX, (1 << 53) + 1, (1 << 63) + 1025] {
-            assert_eq!(nearest_f64_u64(n).to_bits(), (n as f64).to_bits(), "{n}");
+        for n in [0usize, 1, usize::MAX, (1 << 53) + 1, (1 << 63) + 1025] {
+            assert_eq!(nearest_f64_usize(n).to_bits(), (n as f64).to_bits(), "{n}");
         }
         for x in [
             0.0,
