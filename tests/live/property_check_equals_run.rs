@@ -516,7 +516,7 @@ fn grade(
             _ => (Outcome::Pass, ev),
         },
         (true, false) => match exec.code.as_deref() {
-            Some(c) if value_codes().contains(c) => (
+            Some(c) if expect != Expect::Pass && value_codes().contains(c) => (
                 Outcome::Pass,
                 format!("{ev} the executor refused on a value the pre-run cannot read"),
             ),
@@ -1247,6 +1247,10 @@ fn the_grade_reads_exit_class_and_code() {
     );
     assert_eq!(
         g(v(0, None), v(5, Some(by_value)), Expect::Pass),
+        Outcome::Red
+    );
+    assert_eq!(
+        g(v(0, None), v(5, Some(by_value)), Expect::Either),
         Outcome::Pass
     );
     assert_eq!(
