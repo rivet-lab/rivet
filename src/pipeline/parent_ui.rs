@@ -530,7 +530,7 @@ fn pick_width() -> usize {
     usize::from(cols).clamp(60, 100)
 }
 
-fn fmt_rows(rows: i64) -> String {
+pub(super) fn fmt_rows(rows: i64) -> String {
     if rows >= 1_000_000 {
         format!(
             "{:.1}M rows",

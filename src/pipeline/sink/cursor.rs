@@ -111,6 +111,40 @@ fn instant_text(source: SourceType, dt: chrono::NaiveDateTime, fraction_digits: 
     .unwrap_or_else(|| format!("{}T{clock}", dt.date()))
 }
 
+/// A 16-byte UUID as hyphenated lowercase text; `None` for a slice of another length.
+fn uuid_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() != 16 {
+        log::warn!(
+            "cursor extract: FixedSizeBinary slice was {} bytes, expected 16",
+            bytes.len()
+        );
+        return None;
+    }
+    Some(format!(
+        "{:02x}{:02x}{:02x}{:02x}-\
+         {:02x}{:02x}-\
+         {:02x}{:02x}-\
+         {:02x}{:02x}-\
+         {:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    ))
+}
+
 /// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
 fn render_cursor_value(
     array: &arrow::array::ArrayRef,
@@ -220,42 +254,12 @@ fn render_cursor_value(
                 .unwrap_or_else(|| date.to_string()),
             )
         }
-        DataType::FixedSizeBinary(16) => {
-            let bytes = array
+        DataType::FixedSizeBinary(16) => uuid_text(
+            array
                 .as_any()
                 .downcast_ref::<FixedSizeBinaryArray>()?
-                .value(last_row);
-            if bytes.len() != 16 {
-                log::warn!(
-                    "cursor extract: FixedSizeBinary slice was {} bytes, expected 16",
-                    bytes.len()
-                );
-                return None;
-            }
-            Some(format!(
-                "{:02x}{:02x}{:02x}{:02x}-\
-                 {:02x}{:02x}-\
-                 {:02x}{:02x}-\
-                 {:02x}{:02x}-\
-                 {:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                bytes[0],
-                bytes[1],
-                bytes[2],
-                bytes[3],
-                bytes[4],
-                bytes[5],
-                bytes[6],
-                bytes[7],
-                bytes[8],
-                bytes[9],
-                bytes[10],
-                bytes[11],
-                bytes[12],
-                bytes[13],
-                bytes[14],
-                bytes[15],
-            ))
-        }
+                .value(last_row),
+        ),
         DataType::Null
         | DataType::Boolean
         | DataType::Int8

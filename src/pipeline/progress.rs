@@ -8,6 +8,7 @@ use bigdecimal::num_traits::ToPrimitive as _;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 use super::ipc::{self, ChildEvent};
+use super::parent_ui::fmt_rows;
 
 /// Chunk progress bar shown during chunked export runs.
 pub(crate) struct ChunkProgress {
@@ -131,22 +132,6 @@ impl ChunkProgressHandle {
                 rows: total_rows_so_far,
             });
         }
-    }
-}
-
-fn fmt_rows(rows: i64) -> String {
-    if rows >= 1_000_000 {
-        format!(
-            "{:.1}M rows",
-            rows.to_f64().unwrap_or(f64::INFINITY) / 1_000_000.0
-        )
-    } else if rows >= 1_000 {
-        format!(
-            "{:.0}K rows",
-            rows.to_f64().unwrap_or(f64::INFINITY) / 1_000.0
-        )
-    } else {
-        format!("{rows} rows")
     }
 }
 
