@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Shrink-only census of the Rust rules: clippy violations per (lint, file) against a committed ledger.
 
-    rust_rules.py check            fail when a count is above or below its pin, a file has none, or the ledger rose against the
-                                   merge-base; NOT RUN (exit 2) off Linux x86_64, the CI host
-    rust_rules.py bless            lower the pins to what clippy measures now (never raises, never adds)
+    rust_rules.py check            fail when a count is above or below its pin, a file has none, or a lint's total in the ledger rose
+                                   against the merge-base; NOT RUN (exit 2) off Linux x86_64, the CI host
+    rust_rules.py bless            set the pins to what clippy measures now, for every lint whose total across all files does not rise
     rust_rules.py init             write the first ledger from a measurement (refuses when one exists)
     rust_rules.py report           print the measured counts per lint: total and top files
     rust_rules.py --self-test
@@ -239,14 +239,29 @@ def compare(pins: Counts, measured: Counts, moved: dict[str, str] | None = None)
     return failed, better
 
 
-def lowered(pins: Counts, measured: Counts) -> Counts:
-    """The pins after a bless: every pin that measured lower goes down, one at zero goes away, nothing rises or appears."""
+def rose(was: Counts, now: Counts) -> set[str]:
+    """The lints whose total across all files is higher in `now` than in `was`."""
+    return {lint for lint in set(was) | set(now) if sum(now.get(lint, {}).values()) > sum(was.get(lint, {}).values())}
+
+
+def raised(was: Counts, now: Counts, moved: dict[str, str] | None = None) -> list[str]:
+    """The one ratchet rule: an entry above its old pin, or a new file, is a raise only in a lint whose total rose; a violation may move between files."""
+    out: list[str] = []
+    for lint in sorted(rose(was, now)):
+        out += compare({lint: was.get(lint, {})}, {lint: now.get(lint, {})}, moved)[0]
+    return out
+
+
+def blessed(pins: Counts, measured: Counts) -> Counts:
+    """The pins after a bless: a lint whose total did not rise takes the measured counts (a moved violation moves its pin); one that rose only has its falls taken."""
+    grew = rose(pins, measured)
     out: Counts = {}
-    for lint, files in pins.items():
-        for name, old in files.items():
-            now = min(old, measured.get(lint, {}).get(name, 0))
-            if now:
-                out.setdefault(lint, {})[name] = now
+    for lint in set(pins) | set(measured):
+        for name in set(pins.get(lint, {})) | set(measured.get(lint, {})):
+            old, new = pins.get(lint, {}).get(name, 0), measured.get(lint, {}).get(name, 0)
+            keep = min(old, new) if lint in grew else new
+            if keep:
+                out.setdefault(lint, {})[name] = keep
     return out
 
 
@@ -261,12 +276,12 @@ def moves(base: str) -> dict[str, str]:
 
 
 def against_base(pins: Counts, lints: list[str], base: str) -> list[str]:
-    """What this branch raised against the ledger and the lint list at the merge-base with `base`: any entry up or new, any lint removed."""
+    """What this branch raised against the ledger and the lint list at the merge-base with `base`: an entry up or new in a lint whose total rose (`raised`), any lint removed."""
     mb = git("merge-base", base, "HEAD").stdout.strip()
     if not git("ls-tree", "--name-only", mb, "--", LEDGER_REL).stdout.strip():
         return []
     _, was = parse_ledger(git("show", f"{mb}:{LEDGER_REL}").stdout, f"{mb[:8]}:{LEDGER_REL}")
-    out = [f"ledger raises {f}" for f in compare(was, pins, moves(mb))[0]]
+    out = [f"ledger raises {f}" for f in raised(was, pins, moves(mb))]
     then = git("show", f"{mb}:Cargo.toml").stdout
     out += [f"lint `{n}` was removed from [lints.clippy]" for n in lint_names(then) if n not in lints]
     return out
@@ -308,12 +323,14 @@ def verdict(pins: Counts, measured: Counts) -> tuple[str, str]:
     """(PASS | FAIL, one line): a count above its pin fails, and so does one below it until the pin is blessed down."""
     if not any(measured.values()) and any(pins.values()):
         return "FAIL", "clippy reported no violation anywhere while the ledger holds some: the census is blind, not clean"
-    failed, better = compare(pins, measured)
+    failed = raised(pins, measured)
+    up, down = compare(pins, measured)
+    better = [f for f in up if f not in failed] + down
     total = sum(sum(f.values()) for f in measured.values())
     if failed:
         return "FAIL", "; ".join(failed[:8]) + (f"; +{len(failed) - 8} more" if len(failed) > 8 else "")
     if better:
-        return "FAIL", f"{len(better)} pin(s) can drop, run `python3 dev/pytools/rust_rules.py bless` in this change: " + "; ".join(better[:8]) + (f"; +{len(better) - 8} more" if len(better) > 8 else "")
+        return "FAIL", f"{len(better)} pin(s) can drop or move, run `python3 dev/pytools/rust_rules.py bless` in this change: " + "; ".join(better[:8]) + (f"; +{len(better) - 8} more" if len(better) > 8 else "")
     return "PASS", f"{total} violations, every count at its pin"
 
 
@@ -371,9 +388,9 @@ def command(args: argparse.Namespace) -> int:
     if args.command == "report":
         print(tables(measured))
         return 0
-    LEDGER.write_text(render(header, lowered(pins, measured), lints))
-    failed, _ = compare(pins, measured)
-    print("pins lowered" + (f"; NOT raised (hand edit, declared under Ratchets raised): {'; '.join(failed)}" if failed else ""))
+    LEDGER.write_text(render(header, blessed(pins, measured), lints))
+    failed = raised(pins, measured)
+    print("pins lowered or moved" + (f"; NOT raised (the total of its lint across all files is above the pins; remove the violation): {'; '.join(failed)}" if failed else ""))
     return 1 if failed else 0
 
 
@@ -438,13 +455,21 @@ def self_test() -> None:
     assert compare(up, {"unwrap_used": {"src/a.rs": 3}})[0] == ["src/a.rs: unwrap_used 1 -> 3"]
     assert compare({"unwrap_used": {"src/old.rs": 2}}, {"unwrap_used": {"src/new.rs": 2}}, {"src/new.rs": "src/old.rs"})[0] == [], "a renamed file keeps its pin"
     assert compare({"unwrap_used": {"src/a.rs": 5}}, {"unwrap_used": {"src/a.rs": 4, "src/b.rs": 1}})[0] == ["src/b.rs: unwrap_used 0 -> 1 (a file with no pin)"], "a fall in one file never pays for a rise in another"
-    assert lowered({"unwrap_used": {"src/a.rs": 5, "src/z.rs": 2}}, {"unwrap_used": {"src/a.rs": 3, "src/y.rs": 9}}) == {"unwrap_used": {"src/a.rs": 3}}
-    assert lowered({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 7}}) == {"unwrap_used": {"src/a.rs": 2}}, "bless never raises"
+    one = lambda **files: {"unwrap_used": {f"src/{k}.rs": v for k, v in files.items()}}
+    assert blessed(one(a=5, z=2), one(a=3, y=9)) == one(a=3), "a lint whose total rose takes only the falls"
+    assert blessed(one(a=2), one(a=7)) == one(a=2), "bless never raises a total"
+    assert blessed(one(a=2), one(a=1, b=1)) == one(a=1, b=1), "a violation that moved to a new file moves its pin"
+    assert blessed(one(a=2), one(a=1, b=2)) == one(a=1), "a split that adds one is not blessed"
+    assert blessed(one(a=2), {"expect_used": {"src/a.rs": 1}, "unwrap_used": {"src/a.rs": 1}}) == one(a=1), "a swap across lints is not blessed"
+    assert raised(one(a=2), one(a=1, b=1)) == [] and raised(one(a=2), one(a=2, b=1)) == ["src/b.rs: unwrap_used 0 -> 1 (a file with no pin)"]
+    assert raised(one(a=2), {"unwrap_used": {"src/a.rs": 1}, "expect_used": {"src/b.rs": 1}}) == ["src/b.rs: expect_used 0 -> 1 (a file with no pin)"], "a cross-lint swap raises"
     assert verdict({"unwrap_used": {"src/a.rs": 2}}, {})[0] == "FAIL", "a census that sees nothing is blind, not clean"
     below = verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 1}})
     assert below[0] == "FAIL" and "bless" in below[1], "a count below its pin fails until the pin is blessed down"
-    swap = verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 1, "src/b.rs": 1}})
-    assert swap[0] == "FAIL", "a removed violation never pays for a new one"
+    moved = verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 1, "src/b.rs": 1}})
+    assert moved[0] == "FAIL" and "can drop or move" in moved[1], "a moved violation asks for a bless"
+    grew = verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 2, "src/b.rs": 1}})
+    assert grew[0] == "FAIL" and "no pin" in grew[1], "a new violation is a failure, not a move"
     assert verdict({"unwrap_used": {"src/a.rs": 2}}, {"unwrap_used": {"src/a.rs": 2}})[0] == "PASS"
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "ledger.toml"
