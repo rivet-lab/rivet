@@ -350,3 +350,6 @@ impl Scenario for AfterCursorCommit {
         );
     }
 }
+
+#[cfg(test)]
+mod model;
