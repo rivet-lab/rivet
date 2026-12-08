@@ -693,7 +693,7 @@ fn matrix_every_mapped_test_exists() {
             for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
                 if let Some(test) = &cell.test {
                     assert!(
-                        fns.contains(test) || macro_cell_body(test).is_some(),
+                        fns.contains(test),
                         "{path} scenario '{}' column '{}' maps to test `{}`, but no `fn {}` exists \
                          under src/ or tests/ — a renamed/deleted test orphaned a matrix cell",
                         sc.id,
@@ -740,7 +740,7 @@ fn matrix_mapped_tests_are_real_test_functions() {
         for sc in &matrix.scenarios {
             for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
                 let Some(name) = &cell.test else { continue };
-                if test_fns.contains(name) || macro_cell_body(name).is_some() {
+                if test_fns.contains(name) {
                     continue;
                 }
                 let Some((_, why)) = exempt else {
@@ -1763,18 +1763,6 @@ fn shared_harness_items() -> &'static HashMap<String, String> {
         }
         items
     })
-}
-
-/// A `resilience::<scenario>::<engine>` cell is a test the `engine_cells!` expansion emits; its body is the shared `check_<scenario>`.
-pub(super) fn macro_cell_body(name: &str) -> Option<String> {
-    let (scenario, engine) = name.strip_prefix("resilience::")?.split_once("::")?;
-    let src =
-        std::fs::read_to_string(repo_root().join("tests/live/resilience_batch_crash.rs")).ok()?;
-    let expanded = src.contains(&format!("engine_cells!({scenario},"))
-        && src.contains(&format!("fn {engine}()"));
-    expanded
-        .then(|| test_closure(&format!("check_{scenario}")))
-        .flatten()
 }
 
 /// The cited test's body plus every `fn`/`const` it reaches by name, transitively: in its own file, else in tests/common (the shared harness).

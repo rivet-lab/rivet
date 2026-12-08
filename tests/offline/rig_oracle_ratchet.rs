@@ -52,7 +52,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 621 -> 626 (2026-11-20): the PG json/interval/oid/enum array cell and the Oracle number/interval cells read the delivered list back through DuckDB; closed when they move to the rig oracle.
 // 626 -> 625 (2026-11-22): the Oracle TIMESTAMP(9) declared-override cell reads the delivered value back through Arrow, not DuckDB; one helper call left.
 // 625 -> 611 (2026-12-08): the batch crash cells share one body (tests/live/resilience_batch_crash.rs), dropping 14 duplicate parquet reads.
-const DUCKDB_HELPER_CEILING: usize = 611; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 611 -> 608 (2026-12-08): the Oracle and Mongo crash cells fold into that body; their DuckDB reads leave with them.
+const DUCKDB_HELPER_CEILING: usize = 608; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];

@@ -37,6 +37,8 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "tests/live/resilience_batch_crash.rs::mssql": "shared body",
     "tests/live/resilience_batch_crash.rs::mysql": "shared body",
     "tests/live/resilience_batch_crash.rs::postgres": "shared body",
+    "tests/live/resilience_batch_crash.rs::oracle": "shared body",
+    "tests/live/resilience_batch_crash.rs::mongo": "shared body",
     "src/config/mod.rs::absolute_local_path_is_allowed": "must not error",
     "src/config/mod.rs::audit_csv_default_compression_still_validates": "must not error",
     "src/config/mod.rs::config_without_braces_is_untouched": "must not error",
