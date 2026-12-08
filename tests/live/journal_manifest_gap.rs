@@ -318,3 +318,75 @@ fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_oracle() {
 fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_mongo() {
     parallel_cards_the_gap(Target::Mongo);
 }
+
+/// A batch run whose `_SUCCESS` write failed fails, says `manifest.json` holds its parts, and the run after it marks the prefix.
+fn a_failed_success_write_says_what_the_prefix_holds(target: Target) {
+    let out_dir = tempfile::tempdir().unwrap();
+    let f = fixture(target, "gap_marker", out_dir.path());
+    let envs: Vec<(&str, &str)> = f.envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let rig = f.rig.oracle_known_defect(
+        "a failed run left: success-manifest",
+        "known defect: a batch run whose `_SUCCESS` write fails leaves `manifest.json` with status success beside the missing marker",
+    );
+    rig.config_path();
+    let marker = out_dir.path().join("_SUCCESS");
+    std::fs::create_dir_all(&marker).expect("block _SUCCESS");
+    let out = rig.run_args_env(&[], &envs);
+    let said = String::from_utf8_lossy(&out.stderr)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !files_with_extension(out_dir.path(), "parquet").is_empty(),
+        "fixture is inert: no part landed; stderr:\n{said}"
+    );
+    assert_eq!(
+        (
+            out.status.success(),
+            said.contains("RIVET_DEST_MANIFEST_NOT_WRITTEN"),
+            said.contains("the manifest write FAILED at _SUCCESS: manifest.json names the"),
+            said.contains("no manifest names"),
+        ),
+        (false, true, true, false),
+        "(run passed, coded, names manifest.json, claims no manifest names the parts)\n{said}"
+    );
+    assert_journal_says_failed_at_the_manifest(&rig, &envs, rig.export_name(), "rivet run");
+    std::fs::remove_dir(&marker).expect("unblock _SUCCESS");
+    let next = rig.run_args_env(&[], &envs);
+    assert!(
+        next.status.success() && out_dir.path().join("_SUCCESS").is_file(),
+        "the run after marks the prefix; stderr:\n{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn a_failed_success_write_says_what_the_prefix_holds_postgres() {
+    a_failed_success_write_says_what_the_prefix_holds(Target::Sql(SqlEngine::Pg));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn a_failed_success_write_says_what_the_prefix_holds_mysql() {
+    a_failed_success_write_says_what_the_prefix_holds(Target::Sql(SqlEngine::Mysql));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn a_failed_success_write_says_what_the_prefix_holds_mssql() {
+    a_failed_success_write_says_what_the_prefix_holds(Target::Sql(SqlEngine::Mssql));
+}
+
+#[test]
+#[cfg(feature = "oracle")]
+#[ignore = "live: oracle"]
+fn a_failed_success_write_says_what_the_prefix_holds_oracle() {
+    a_failed_success_write_says_what_the_prefix_holds(Target::Sql(SqlEngine::Oracle));
+}
+
+#[test]
+#[ignore = "live: mongo"]
+fn a_failed_success_write_says_what_the_prefix_holds_mongo() {
+    a_failed_success_write_says_what_the_prefix_holds(Target::Mongo);
+}

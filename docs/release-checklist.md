@@ -103,6 +103,10 @@ checklist is what a maintainer fills out **before** pushing the tag.
       or subcommand.
 - [ ] If the version bumps the schema version, `schemas/latest/`
       mirror is regenerated.
+- [ ] The docs/gifs GIFs show this release's output: `python3 -m dev.release_oracle.gifs` says every tape is current.
+      If it names stale tapes, run the printed `python3 -m dev.pytools.render_gifs NAME... && python3 -m dev.release_oracle.gifs --bless NAME...`
+      (vhs and a live stand, see [docs/gifs/README.md](gifs/README.md)) merge the result, then run the gate on that commit.
+      `release.py` refuses the tag with the same commands; the gate reports a stale GIF as a non-blocking line only.
 
 ## 6. Backward compatibility
 

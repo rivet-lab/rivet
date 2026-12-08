@@ -371,14 +371,29 @@ fn write_run_manifest(
             None
         }
         Err(e) => {
-            let why = format!(
-                "the manifest write FAILED, so the prefix has {} durable part(s) that no manifest \
-                 names — a manifest-authoritative `rivet load` will not read them: {e:#}",
-                manifest.part_count
-            );
+            let why = manifest_gap_text(&e, manifest.part_count);
             log::error!("{} '{}': {}", kind, summary.export_name, why);
             Some(why)
         }
+    }
+}
+
+/// What a failed manifest write left at the prefix, decided by the object that failed.
+fn manifest_gap_text(e: &anyhow::Error, parts: u32) -> String {
+    use crate::pipeline::manifest_writer::ManifestObject;
+    match e.downcast_ref::<ManifestObject>() {
+        Some(ManifestObject::SuccessMarker) => format!(
+            "the manifest write FAILED at _SUCCESS: manifest.json names the {parts} durable part(s) and a manifest-authoritative `rivet load` reads them, but the prefix is not marked complete: {e:#}"
+        ),
+        Some(ManifestObject::RunCopy) => format!(
+            "the manifest write FAILED at the run-unique copy: manifest.json names the {parts} durable part(s) and a manifest-authoritative `rivet load` reads them, but _SUCCESS was not written: {e:#}"
+        ),
+        Some(ManifestObject::ManifestJson) => format!(
+            "the manifest write FAILED, so the prefix has {parts} durable part(s) that no manifest names — a manifest-authoritative `rivet load` will not read them: {e:#}"
+        ),
+        None => format!(
+            "the manifest write FAILED before an object was written, so this run's {parts} durable part(s) are not named by a new manifest: {e:#}"
+        ),
     }
 }
 
@@ -855,6 +870,40 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::plan::test_support::test_plan;
+
+    /// The text of a failed manifest write follows the object that failed: manifest.json is named by no run, `_SUCCESS` leaves it naming the parts.
+    #[test]
+    fn a_manifest_gap_says_what_the_prefix_holds_by_the_object_that_failed() {
+        use super::manifest_gap_text;
+        use crate::pipeline::manifest_writer::ManifestObject;
+        let fail =
+            |o: ManifestObject| manifest_gap_text(&anyhow::Error::msg("denied").context(o), 3);
+        let marker = fail(ManifestObject::SuccessMarker);
+        assert!(
+            marker.starts_with(
+                "the manifest write FAILED at _SUCCESS: manifest.json names the 3 durable part(s)"
+            ),
+            "{marker}"
+        );
+        assert!(!marker.contains("no manifest names"), "{marker}");
+        let copy = fail(ManifestObject::RunCopy);
+        assert!(
+            copy.starts_with(
+                "the manifest write FAILED at the run-unique copy: manifest.json names the 3"
+            ),
+            "{copy}"
+        );
+        let json = fail(ManifestObject::ManifestJson);
+        assert!(
+            json.contains("3 durable part(s) that no manifest names"),
+            "{json}"
+        );
+        let none = manifest_gap_text(&anyhow::anyhow!("denied").context("other"), 3);
+        assert!(
+            none.starts_with("the manifest write FAILED before an object was written"),
+            "{none}"
+        );
+    }
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
     #[test]

@@ -479,10 +479,6 @@ def _golden_put(path: Path, engine: str, key: str, got: str) -> None:
     path.write_text(json.dumps(golden, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
 
 
-def docker_names() -> list[str]:
-    return docker("ps", "--format", "{{.Names}}").stdout.split()
-
-
 # ── object stores ────────────────────────────────────────────────────────────
 def store_probe_self_test() -> None:
     """A slow fake-gcs list is retried; a failed list or download raises instead of reading as 0 rows."""

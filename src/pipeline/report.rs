@@ -158,7 +158,7 @@ pub fn write_run_report(config_path: &str, summary: &RunSummary, kind: &str) -> 
 
 /// A failed run that already committed parts: its data is on the prefix, so there is something to resume.
 fn failed_with_durable_parts(summary: &RunSummary) -> bool {
-    summary.status == "failed" && summary.files_committed > 0
+    summary.status == "failed" && summary.left_parts()
 }
 
 /// The command that resumes a failed run with durable parts from this entry point (`export`/`apply`/`cdc`), if any.

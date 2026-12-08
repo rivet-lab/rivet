@@ -9243,6 +9243,67 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let (t, _guards, mut c) = pg_trio("cdc_nomark");
+    let slot = unique_name("rivet_nomark_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::pg_cdc(&t[0], &slot).oracle_known_defect(
+            "a failed run left: success-manifest",
+            "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success beside the missing marker",
+        ),
+        "_SUCCESS",
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor() {
+    let (t, _guards, mut c) = pg_trio("cdc_nomark");
+    let slot = unique_name("rivet_nomark_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::pg_cdc(&t[0], &slot),
+        "manifest.json",
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers() {
+    use crate::live_operator_contract::KeptAnchor;
+    let (t, _guards, mut c) = pg_trio("cdc_kept");
+    let slot = unique_name("rivet_kept_slot");
+    let _slot = Slot::new(slot.clone());
+    let source = || postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+    let held = || {
+        let n: i64 = source()
+            .query_one(
+                "SELECT count(*)::bigint FROM pg_replication_slots WHERE slot_name = $1",
+                &[&slot],
+            )
+            .unwrap()
+            .get(0);
+        n == 1
+    };
+    let mut run_printed = |sql: &str| source().batch_execute(sql).unwrap();
+    crate::live_operator_contract::kept_anchor_warns_and_its_printed_release_recovers(
+        Rig::pg_cdc(&t[0], &slot),
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+        KeptAnchor::Slot {
+            held: &held,
+            sql: &mut run_printed,
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
 fn pg_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let (t, _guards, mut c) = pg_trio("cdc_vfirst");
     let slot = unique_name("rivet_vfirst_slot");
@@ -9265,6 +9326,186 @@ fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         [&t[0], &t[1], &t[2]],
         "id",
         &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_release_recovers() {
+    use crate::live_operator_contract::{
+        Printed, declared_keys_below, parts_below, printed_release, stopped_after_parts, text,
+    };
+    let t = unique_name("cdc_inf");
+    let slot = unique_name("rivet_inf_slot");
+    let _slot = Slot::new(slot.clone());
+    let mut c =
+        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres");
+    c.batch_execute(&format!(
+        "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, ts TIMESTAMP NOT NULL); \
+         INSERT INTO {t} SELECT g, '2024-01-01'::timestamp + g * interval '1 day' FROM generate_series(1, 100) g; \
+         UPDATE {t} SET ts = 'infinity' WHERE id = 45"
+    ))
+    .unwrap();
+    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, t.clone());
+    let rig = stopped_after_parts(
+        Rig::pg_cdc(&t, &slot)
+            .cdc("backfill: auto")
+            .also_batch_export("baseline", &t, "chunked")
+            .also_export_line("chunk_column: id")
+            .also_export_line("chunk_size: 10"),
+    );
+    let snap = rig.out_dir().join("snapshot");
+    let failed = rig.run();
+    assert_refused(
+        &failed,
+        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+    );
+    let said = text(&failed);
+    let parts_left = parts_below(&snap).len();
+    let held = |q: &mut postgres::Client| -> i64 {
+        q.query_one(
+            "SELECT count(*)::bigint FROM pg_replication_slots WHERE slot_name = $1",
+            &[&slot],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let held_after_the_stop = held(&mut c);
+    let printed = printed_release(&said);
+    for command in &printed {
+        match command {
+            Printed::Sql(sql) => c.batch_execute(sql).unwrap(),
+            Printed::File(path) => panic!("a slot anchor prints no file: {path:?}"),
+        }
+    }
+    let held_after_the_command = held(&mut c);
+    c.batch_execute(&format!("UPDATE {t} SET ts = '2024-02-14' WHERE id = 45"))
+        .unwrap();
+    let next = rig.run();
+    let delivered = declared_keys_below(&snap, "id");
+    let source: std::collections::BTreeSet<i64> = c
+        .query(&format!("SELECT id FROM {t}"), &[])
+        .unwrap()
+        .iter()
+        .map(|r| i64::from(r.get::<_, i32>(0)))
+        .collect();
+    assert_eq!(
+        (
+            said.matches("RIVET_SOURCE_CDC_ANCHOR_KEPT").count(),
+            parts_left,
+            held_after_the_stop,
+            printed.len(),
+            held_after_the_command,
+            next.status.code(),
+            delivered == source,
+            source.len(),
+        ),
+        (1, 4, 1, 1, 0, Some(0), true, 100),
+        "(kept-anchor warnings, parts left, slots after the stop, printed commands, slots after the command, next exit, snapshot == source, source rows)\n{said}\n{}",
+        text(&next)
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor() {
+    let (t, _guards, mut c) = mysql_trio("cdc_nomark");
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mysql_cdc(&t[0]),
+        "manifest.json",
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers() {
+    let (t, _guards, mut c) = mysql_trio("cdc_kept");
+    crate::live_operator_contract::kept_anchor_warns_and_its_printed_release_recovers(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table() {
+    let (t, _guards, mut c) = pg_trio("cdc_keptr");
+    let slot = unique_name("rivet_keptr_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+        Rig::pg_cdc(&t[0], &slot),
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table() {
+    let (t, _guards, mut c) = mysql_trio("cdc_keptr");
+    crate::live_operator_contract::kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused() {
+    use crate::live_operator_contract::KeptAnchor;
+    let (t, _guards, mut c) = pg_trio("cdc_keptx");
+    let slot = unique_name("rivet_keptx_slot");
+    let _slot = Slot::new(slot.clone());
+    let source = || postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+    let held = || {
+        let n: i64 = source()
+            .query_one(
+                "SELECT count(*)::bigint FROM pg_replication_slots WHERE slot_name = $1",
+                &[&slot],
+            )
+            .unwrap()
+            .get(0);
+        n == 1
+    };
+    let mut run_printed = |sql: &str| source().batch_execute(sql).unwrap();
+    crate::live_operator_contract::printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+        Rig::pg_cdc(&t[0], &slot),
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+        KeptAnchor::Slot {
+            held: &held,
+            sql: &mut run_printed,
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused() {
+    let (t, _guards, mut c) = mysql_trio("cdc_keptx");
+    crate::live_operator_contract::printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+        Rig::mysql_cdc(&t[0]),
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let (t, _guards, mut c) = mysql_trio("cdc_nomark");
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mysql_cdc(&t[0]).oracle_known_defect(
+            "a failed run left: success-manifest",
+            "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success beside the missing marker",
+        ),
+        "_SUCCESS",
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
     );
 }
 

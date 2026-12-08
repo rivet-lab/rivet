@@ -53,7 +53,7 @@ MUTATES A SHARED SERVER and it MEASURES WALL-CLOCK.
   lockfile, no age heuristic, no clock. The tables keep fixed names because the
   lock already guarantees exclusivity, and a fixed name is what makes a
   leftover table identifiable.
-  Known gap, stated rather than hidden: `governor_ab.py` and
+  Known gap, stated rather than hidden: the governor A/B stand and
   `tests/live/live_governor.rs` flip the SAME globals and do not yet take this
   lock. Teaching them to take it is the follow-up that closes the class.
 

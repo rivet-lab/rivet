@@ -1341,6 +1341,92 @@ fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_swi
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor() {
+    let db = unique_name("cdc_nomark");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        "manifest.json",
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers() {
+    let db = unique_name("cdc_kept");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::kept_anchor_warns_and_its_printed_release_recovers(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table() {
+    let db = unique_name("cdc_keptr");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused() {
+    let db = unique_name("cdc_keptx");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+        &mut |op| mongo_churn(&m, "a", op),
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
+fn mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let db = unique_name("cdc_nomark");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _g = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)).oracle_known_defect(
+            "a failed run left: success-manifest",
+            "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success beside the missing marker",
+        ),
+        "_SUCCESS",
+        "_id",
+        &mut |op| mongo_churn(&m, "a", op),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let db = unique_name("cdc_vfirst");
     let m = MongoTest::connect(mongo_rs_port(), &db);

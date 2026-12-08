@@ -280,6 +280,38 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
         "undelivered rows",
         "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline",
     ),
+    // 2026-12-08 (#1353): the _SUCCESS-blocked cell leaves manifest.json with status success; closes when a failed marker write withdraws it.
+    (
+        "pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    // 2026-12-08 (#1435, entries 4 -> 9): the `_SUCCESS`-blocked cells of MySQL, MongoDB, SQL Server, Oracle and the batch cell leave manifest.json with status success; closes when a failed marker write withdraws it.
+    (
+        "mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "a_failed_success_write_says_what_the_prefix_holds",
+        "a failed run left: success-manifest",
+        "known defect: a batch run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
     (
         "pg_duplicate_run",
         "a failed run left: resume-point",

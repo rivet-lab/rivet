@@ -439,16 +439,34 @@ fn guarded(f: impl FnOnce() -> Output) -> Verdict {
 
 const READER_FAILED: i32 = -2;
 
+fn errors_md() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/reference/errors.md"))
+        .expect("read errors.md")
+}
+
 fn registry() -> BTreeSet<String> {
-    let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/reference/errors.md"),
-    )
-    .expect("read errors.md");
-    text.lines()
+    errors_md()
+        .lines()
         .filter_map(|l| l.strip_prefix("| `RIVET_"))
         .filter_map(|l| l.split('`').next())
         .map(|c| format!("RIVET_{c}"))
         .collect()
+}
+
+/// The codes errors.md lists under "Decided by a value": check reads at most one row, so only `run` can raise them.
+fn value_codes() -> &'static BTreeSet<String> {
+    static CODES: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    CODES.get_or_init(|| {
+        errors_md()
+            .lines()
+            .skip_while(|l| *l != "## Decided by a value")
+            .skip(1)
+            .take_while(|l| !l.starts_with("## "))
+            .filter_map(|l| l.strip_prefix("- `"))
+            .filter_map(|l| l.split('`').next())
+            .map(String::from)
+            .collect()
+    })
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -497,10 +515,16 @@ fn grade(
             ),
             _ => (Outcome::Pass, ev),
         },
-        (true, false) => (
-            Outcome::Red,
-            format!("{ev} pre-run passed, executor refused: {}", exec.first),
-        ),
+        (true, false) => match exec.code.as_deref() {
+            Some(c) if expect != Expect::Pass && value_codes().contains(c) => (
+                Outcome::Pass,
+                format!("{ev} the executor refused on a value the pre-run cannot read"),
+            ),
+            _ => (
+                Outcome::Red,
+                format!("{ev} pre-run passed, executor refused: {}", exec.first),
+            ),
+        },
         (false, true) => (
             Outcome::Red,
             format!("{ev} pre-run refused, executor passed: {}", pre.first),
@@ -1216,6 +1240,31 @@ fn the_grade_reads_exit_class_and_code() {
         Outcome::NotGraded
     );
     assert_eq!(g(v(1, None), v(1, None), Expect::Refuse), Outcome::Red);
+    let by_value = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
+    assert_eq!(
+        g(v(0, None), v(5, Some(by_value)), Expect::Refuse),
+        Outcome::Pass
+    );
+    assert_eq!(
+        g(v(0, None), v(5, Some(by_value)), Expect::Pass),
+        Outcome::Red
+    );
+    assert_eq!(
+        g(v(0, None), v(5, Some(by_value)), Expect::Either),
+        Outcome::Pass
+    );
+    assert_eq!(
+        g(v(0, None), v(5, Some("RIVET_B")), Expect::Refuse),
+        Outcome::Red
+    );
+    assert_eq!(g(v(0, None), v(5, None), Expect::Refuse), Outcome::Red);
+    assert_eq!(
+        g(v(5, Some(by_value)), v(0, None), Expect::Refuse),
+        Outcome::Red
+    );
+    assert!(
+        value_codes().contains(by_value) && !value_codes().contains("RIVET_SOURCE_QUERY_FAILED")
+    );
     assert_eq!(
         g(v(1, Some("RIVET_Z")), v(1, Some("RIVET_Z")), Expect::Refuse),
         Outcome::Red

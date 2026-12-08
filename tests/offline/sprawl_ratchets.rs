@@ -83,9 +83,9 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         196,
     ),
     ("src/pipeline/cli.rs::show_journal#1", 156),
-    ("src/pipeline/finalize.rs::write_run_manifest#1", 174),
+    ("src/pipeline/finalize.rs::write_run_manifest#1", 170),
     ("src/pipeline/job.rs::execute_resolved_plan#1", 243),
-    ("src/pipeline/job.rs::run_export_job_inner#1", 204),
+    ("src/pipeline/job.rs::run_export_job_inner#1", 198),
     ("src/pipeline/keyset.rs::run_keyset#1", 200),
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
     (
@@ -106,10 +106,10 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 238),
-    ("src/preflight/mod.rs::check#1", 220),
+    ("src/preflight/mod.rs::check#1", 203),
     ("src/source/mssql/arrow_convert.rs::build_array#1", 220),
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
-    ("src/source/mysql/cdc.rs::fill#1", 253),
+    ("src/source/mysql/cdc.rs::fill#1", 235),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
 ];
 

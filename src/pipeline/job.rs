@@ -6,6 +6,7 @@ use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate
 use crate::state::{ProgressClaim, StateStore};
 
 use super::RunOptions;
+use super::cdc_release::BaselineLeft;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
@@ -1599,18 +1600,13 @@ fn record_snapshot_done(
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
-    if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) = state.mark_snapshot_done(
-            export_name,
-            table,
-            &synth.destination.state_key(),
-            &summary.journal.run_id,
-        )
+    if let Some(key) = super::cdc_release::SnapshotKey::of(synth)
+        && let Err(e) = key.record(state, export_name, &summary.journal.run_id)
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",
             export_name,
-            table,
+            key.table(),
             e
         );
     }
@@ -1667,7 +1663,7 @@ fn stop_around_baseline(
     let summary = synthetic_failed_summary(&export.name, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
-        first.release_after(config, state, &stopped);
+        first.release_after(config, state, &stopped, BaselineLeft::none());
     }
     crate::notify::maybe_send(config.notifications.as_ref(), &summary);
     (stopped, summary)
@@ -1757,13 +1753,7 @@ fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let first_run = first_run.filter(|_| {
-            seeded!(
-                "validate-failed-baseline-releases-its-anchor",
-                true,
-                outcomes.iter().all(|(_, leg)| !leg.verdict_failed)
-            )
-        });
+        let baseline = BaselineLeft::of(&pending, outcomes.iter().map(|(_, leg)| leg));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
@@ -1778,7 +1768,7 @@ fn run_export_job_inner(
             outcome
         });
         if let Some(first) = first_run {
-            first.release_after(config, state, &outcome.0);
+            first.release_after(config, state, &outcome.0, baseline);
         }
         outcome.1.emit_finished();
         return outcome;

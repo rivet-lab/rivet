@@ -68,7 +68,7 @@ fn insert_ids(engine: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>
 }
 
 /// Everything an invocation printed, whitespace collapsed.
-fn text(out: &std::process::Output) -> String {
+pub(crate) fn text(out: &std::process::Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -344,12 +344,291 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     );
 }
 
-/// A first-run `initial: snapshot` rig whose failed verdict may leave the baseline, the anchor and the stream's state row.
-fn first_snapshot_rig(rig: Rig) -> Rig {
-    delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(
-        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
-        "a first run keeps the anchor it created and the stream's own state row",
+/// A first snapshot whose `blocked` object cannot be written keeps its anchor, so a row deleted before the retry reaches the destination as a delete.
+pub(crate) fn unrecorded_first_snapshot_keeps_its_anchor(
+    rig: Rig,
+    blocked: &str,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig);
+    let snap = rig.out_dir().join("snapshot");
+    let blocker = snap.join(blocked);
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let failed = rig.run();
+    let parts_left = parts_below(&snap).len();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    let next = rig.run();
+    exec(Churn::Insert(7));
+    let last = rig.run();
+    let delete_delivered = parts_below(&rig.out_dir())
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .any(|row| row == (1, Some("delete".to_string())));
+    assert_eq!(
+        (
+            failed.status.success(),
+            text(&failed).contains("RIVET_DEST_MANIFEST_NOT_WRITTEN"),
+            parts_left > 0,
+            next.status.code(),
+            last.status.code(),
+            delete_delivered,
+            snap.join("_SUCCESS").is_file(),
+        ),
+        (false, true, true, Some(0), Some(0), true, true),
+        "(failed run passed, coded, it left parts, next run exit, last run exit, delete of key 1 in the changes, _SUCCESS at the end)\n{}\n{}",
+        text(&failed),
+        text(&next)
+    );
+}
+
+/// How the operator sees and releases the anchor a stopped first run kept.
+pub(crate) enum KeptAnchor<'a> {
+    /// A replication slot: `held` reads the source, `sql` runs the printed statement there.
+    Slot {
+        held: &'a dyn Fn() -> bool,
+        sql: &'a mut dyn FnMut(&str),
+    },
+    /// The checkpoint file the rig's config names.
+    Checkpoint,
+}
+
+/// A command the kept-anchor warning prints.
+pub(crate) enum Printed {
+    Sql(String),
+    File(std::path::PathBuf),
+}
+
+/// The release commands in the kept-anchor warning `said`, in the order it prints them.
+pub(crate) fn printed_release(said: &str) -> Vec<Printed> {
+    let Some((_, tail)) = said.split_once("To abandon the export instead, ") else {
+        return Vec::new();
+    };
+    let tail = tail
+        .split_once(" (the parts already written")
+        .map_or(tail, |(c, _)| c);
+    tail.split(" and ")
+        .filter_map(|piece| {
+            if let Some((sql, _)) = piece
+                .strip_prefix("run `")
+                .and_then(|p| p.split_once("` on the source"))
+            {
+                return Some(Printed::Sql(sql.to_string()));
+            }
+            piece
+                .strip_prefix("delete the file '")
+                .and_then(|p| p.strip_suffix('\''))
+                .map(|p| Printed::File(p.into()))
+        })
+        .collect()
+}
+
+/// A first snapshot that stops after its parts keeps its anchor and says so; the command it prints releases it, and a run after that delivers the source.
+pub(crate) fn kept_anchor_warns_and_its_printed_release_recovers(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+    mut anchor: KeptAnchor<'_>,
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig);
+    let snap = rig.out_dir().join("snapshot");
+    let blocker = snap.join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let failed = rig.run();
+    let said = text(&failed);
+    let checkpoint = rig.checkpoint();
+    let held = |anchor: &KeptAnchor<'_>| match anchor {
+        KeptAnchor::Slot { held, .. } => held(),
+        KeptAnchor::Checkpoint => checkpoint.is_file(),
+    };
+    let held_after_the_stop = held(&anchor);
+    let printed = printed_release(&said);
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    for command in &printed {
+        match (command, &mut anchor) {
+            (Printed::Sql(sql), KeptAnchor::Slot { sql: run, .. }) => run(sql),
+            (Printed::File(path), KeptAnchor::Checkpoint) => {
+                std::fs::remove_file(path).expect("the checkpoint file the warning names")
+            }
+            _ => panic!("the warning prints a command this anchor has no use for: {said}"),
+        }
+    }
+    let held_after_the_command = held(&anchor);
+    let next = rig.run();
+    exec(Churn::Insert(7));
+    let last = rig.run();
+    let snapshot_keys = declared_keys_below(&snap, key);
+    let changed: std::collections::BTreeSet<i64> = parts_below(&rig.out_dir())
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .filter(|(_, op)| op.as_deref() != Some("delete"))
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(
+        (
+            failed.status.success(),
+            said.matches("RIVET_SOURCE_CDC_ANCHOR_KEPT").count(),
+            printed.len(),
+            held_after_the_stop,
+            held_after_the_command,
+            next.status.code(),
+            last.status.code(),
+            snapshot_keys.into_iter().collect::<Vec<_>>(),
+            changed.into_iter().collect::<Vec<_>>(),
+            snap.join("_SUCCESS").is_file(),
+        ),
+        (
+            false,
+            1,
+            1,
+            true,
+            false,
+            Some(0),
+            Some(0),
+            vec![3, 5],
+            vec![7],
+            true
+        ),
+        "(failed run passed, kept-anchor warnings, printed commands, anchor held after the stop, held after the printed command, next exit, last exit, declared snapshot keys, non-delete change keys, _SUCCESS)\n{said}\n{}",
+        text(&next)
+    );
+}
+
+/// A first run whose snapshot is recorded and whose stream manifest cannot be written keeps its anchor and says the next run takes no table again; the next run does exactly that.
+pub(crate) fn kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig).a_failed_run_may_leave(
+        &[Leftover::DeliveredRun, Leftover::ResumePoint],
+        "the snapshot leg completed and was recorded before the stream's own manifest could not be written",
+    );
+    let out = rig.out_dir();
+    let snap = out.join("snapshot");
+    let blocker = out.join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let failed = rig.run();
+    let said = text(&failed);
+    let parts_before = parts_below(&snap).len();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    let next = rig.run();
+    let parts_after = parts_below(&snap).len();
+    let delete_delivered = parts_below(&out)
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .any(|row| row == (1, Some("delete".to_string())));
+    assert_eq!(
+        (
+            failed.status.success(),
+            said.matches("RIVET_SOURCE_CDC_ANCHOR_KEPT").count(),
+            parts_before > 0,
+            parts_after > parts_before,
+            said.contains("takes `"),
+            said.contains("takes no table again"),
+            next.status.code(),
+            delete_delivered,
+        ),
+        (false, 1, true, false, false, true, Some(0), true),
+        "(failed run passed, kept-anchor warnings, snapshot parts before, the next run took the table again, the warning says it will, the warning says it will not, next exit, delete of key 1 delivered)\n{said}\n{}",
+        text(&next)
+    );
+}
+
+/// A first run whose snapshot is recorded and whose stream manifest cannot be written: the printed release alone leaves the next run refused, and the warning says so.
+pub(crate) fn printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+    rig: Rig,
+    exec: &mut dyn FnMut(Churn),
+    mut anchor: KeptAnchor<'_>,
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig);
+    let failing = rig.twin().a_failed_run_may_leave(
+        &[Leftover::DeliveredRun, Leftover::ResumePoint],
+        "the snapshot leg completed and was recorded before the stream's own manifest could not be written",
+    );
+    let blocker = rig.out_dir().join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let said = text(&failing.run());
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    let printed = printed_release(&said);
+    for command in &printed {
+        match (command, &mut anchor) {
+            (Printed::Sql(sql), KeptAnchor::Slot { sql: run, .. }) => run(sql),
+            (Printed::File(path), KeptAnchor::Checkpoint) => {
+                std::fs::remove_file(path).expect("the checkpoint file the warning names")
+            }
+            _ => panic!("the warning prints a command this anchor has no use for: {said}"),
+        }
+    }
+    let next = rig.run();
+    let refused = text(&next);
+    assert_eq!(
+        (
+            printed.len(),
+            said.contains(
+                "so a run after the release is refused (exit 5) until the stream is re-baselined. Re-baseline the stream in one run:"
+            ),
+            next.status.code(),
+            refused.contains("cdc_snapshot"),
+        ),
+        (1, true, Some(5), true),
+        "(printed commands, the warning says the run after the release is refused, next exit, the refusal names the cdc_snapshot rows)\n{said}\n{refused}"
+    );
+}
+
+/// A first-run `initial: snapshot` rig for a stop after the baseline's parts: the anchor, the stream's state row and the baseline it committed stay.
+pub(crate) fn stopped_baseline_rig(rig: Rig) -> Rig {
+    stopped_after_parts(rig.cdc_line("initial: snapshot"))
+}
+
+/// The rig of a stop after the baseline's parts, whichever way the config describes the baseline.
+pub(crate) fn stopped_after_parts(rig: Rig) -> Rig {
+    anchored_rig(
+        rig,
+        &[
+            Leftover::OrphanPart,
+            Leftover::ObservedSchema,
+            Leftover::FileLog,
+            Leftover::CdcFlush,
+        ],
     )
+}
+
+/// A first-run `initial: snapshot` rig whose failed run may leave the anchor it created, the stream's own state row and the `also` it had written.
+fn anchored_snapshot_rig(rig: Rig, also: &[Leftover]) -> Rig {
+    anchored_rig(rig.cdc_line("initial: snapshot"), also)
+}
+
+/// A first-run rig whose failed run may leave the anchor it created, the stream's own state row and the `also` it had written.
+fn anchored_rig(rig: Rig, also: &[Leftover]) -> Rig {
+    let mut left = vec![Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint];
+    left.extend_from_slice(also);
+    rig.a_failed_run_may_leave(
+        &left,
+        "a first run keeps the anchor it created, the stream's own state row and the baseline parts it committed before the write that failed",
+    )
+}
+
+/// An [`anchored_snapshot_rig`] whose failed verdict also leaves the baseline it delivered.
+fn first_snapshot_rig(rig: Rig) -> Rig {
+    delivered_run_may_stay(anchored_snapshot_rig(rig, &[]))
 }
 
 /// A first snapshot that fails `--reconcile` leaves no `_SUCCESS` and keeps its anchor, so every later change is delivered.
@@ -551,8 +830,25 @@ fn keys_and_ops(part: &std::path::Path, key: &str) -> Vec<(i64, Option<String>)>
         .collect()
 }
 
+/// The keys of every part a success manifest under `dir` declares, whichever sub-prefix holds the manifest.
+pub(crate) fn declared_keys_below(
+    dir: &std::path::Path,
+    key: &str,
+) -> std::collections::BTreeSet<i64> {
+    let prefixes: std::collections::BTreeSet<_> = parts_below(dir)
+        .iter()
+        .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    prefixes
+        .iter()
+        .flat_map(|d| declared_parquet_parts(d))
+        .flat_map(|p| keys_and_ops(&p, key))
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// Every parquet part under `out`.
-fn parts_below(out: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn parts_below(out: &std::path::Path) -> Vec<std::path::PathBuf> {
     files_below(out)
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
@@ -1954,15 +2250,19 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     );
 }
 
-/// Move the slot named in the rig's config to the server's current WAL position.
-fn advance_the_slot(rig: &mut Rig) {
+/// The slot the rig's config names.
+fn slot_of(rig: &Rig) -> String {
     let yaml = std::fs::read_to_string(rig.config_path()).expect("the rendered config");
-    let slot = yaml
-        .split("slot: ")
+    yaml.split("slot: ")
         .nth(1)
         .and_then(|rest| rest.split([',', '}', '\n', ' ']).next())
         .expect("fixture: the config names its slot")
-        .to_string();
+        .to_string()
+}
+
+/// Move the slot named in the rig's config to the server's current WAL position.
+fn advance_the_slot(rig: &mut Rig) {
+    let slot = slot_of(rig);
     postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
@@ -4506,6 +4806,130 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
                     apply_rebaseline_remedy(r, true)
                 },
             ),
+        ],
+    );
+}
+
+/// Drops the domains a PostgreSQL cell created, under either name.
+struct PgDomains(Vec<String>);
+
+impl Drop for PgDomains {
+    fn drop(&mut self) {
+        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+            let _ = c.batch_execute(&format!(
+                "DROP DOMAIN IF EXISTS {} CASCADE",
+                self.0.join(", ")
+            ));
+        }
+    }
+}
+
+/// The destination's files moved out and the export's `cdc_snapshot` rows deleted, as the printed text says; returns how many rows went.
+fn move_the_destination_out_and_clear_the_snapshot_rows(rig: &Rig, tag: &str) -> u64 {
+    let out = rig.out_dir();
+    std::fs::rename(&out, out.with_extension(tag)).expect("move the destination's files aside");
+    std::fs::create_dir_all(&out).expect("recreate the destination");
+    clear_cdc_snapshot(
+        &rig.config_path(),
+        rig.export_name(),
+        &out.to_string_lossy(),
+    )
+}
+
+fn drop_the_slot(slot: &str) {
+    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        .expect("connect postgres-cdc")
+        .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .expect("drop the cell's own slot");
+}
+
+/// A renamed bytea domain with one change written under its old name, refused on the next read: the scenario, its domains' guard and the slot.
+fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String) {
+    let dom = unique_name("oc_dom");
+    let renamed = format!("{dom}_r");
+    let domains = PgDomains(vec![dom.clone(), renamed.clone()]);
+    let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+        r.cdc("initial: snapshot")
+    });
+    let table = s.table.clone();
+    s.sql(&format!(
+        "CREATE DOMAIN {dom} AS bytea; ALTER TABLE {table} ADD COLUMN b {dom}"
+    ));
+    s.insert(1);
+    s.rig.run_ok();
+    s.sql(&format!(
+        "INSERT INTO {table} VALUES (2, 2, '\\x0102ff'); ALTER DOMAIN {dom} RENAME TO {renamed}; INSERT INTO {table} VALUES (3, 3, '\\x03')"
+    ));
+    let slot = slot_of(&s.rig);
+    (s, domains, slot)
+}
+
+/// A value under a bytea domain renamed after it was written is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence =
+        format!("first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source)");
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(&sentence, Then::DeliversTheSource, move |r| {
+                drop_the_slot(&slot);
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+            }),
+        ],
+    );
+}
+
+/// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
+    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence = "If a re-baseline already ran before the slot was dropped";
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(sentence, Then::DeliversTheSource, move |r| {
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+                let config = r.config_path().display().to_string();
+                let early = rivet_command(&["run", "--config", &config], &[])
+                    .output()
+                    .expect("run the early re-baseline");
+                assert_eq!(
+                    early.status.code(),
+                    Some(5),
+                    "the early re-baseline is refused"
+                );
+                drop_the_slot(&slot);
+                let gap = rivet_command(&["run", "--config", &config], &[])
+                    .output()
+                    .expect("run after the slot drop");
+                let said = String::from_utf8_lossy(&gap.stderr).into_owned();
+                assert!(
+                    gap.status.code() == Some(5) && said.contains("RIVET_SOURCE_CDC_LOG_GAP"),
+                    "the slot dropped after the early run is a log gap:\n{said}"
+                );
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-recovery");
+                assert!(
+                    cleared > 0,
+                    "the early run wrote `cdc_snapshot` rows to delete"
+                );
+            }),
         ],
     );
 }
