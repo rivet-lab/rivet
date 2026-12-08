@@ -1208,6 +1208,40 @@ def _stand_down_self_test() -> None:
             raise AssertionError("an engine that cannot start raises, it does not return None")
 
 
+def _known_red_lanes_follow_the_measured_stages() -> None:
+    """A message a measured stage prints is owed by the island and by no per-run run, whatever the ledger holds today; no message is claimed by two stages."""
+    import re
+    from unittest import mock
+
+    from . import known_red as kr
+
+    table = gate_stages(parse_args([]))
+    island, measured_names = island_keys(table), {st.name for st in island_stages(table)}
+    per_run = {st.name for st in selected_stages(parse_args([]), table)}
+    assert measured_names and not measured_names & per_run, "the island is the measured stages and the per-run gate runs none of them"
+    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
+                 "field replay: x", "release regression: x", "scale[mysql]: x", "flat-rss[mysql/cdc]: x"):
+        assert kr.lane_of(owed, island) == kr.ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
+    for k in kr.KNOWN_RED:
+        for key in k.keys():
+            claims, lane = [st.name for st in island_stages(table) if re.search(st.keys, key)], kr.lane_of(key, island)
+            assert len(claims) <= 1, f"{key}: claimed by two stages {claims}"
+            assert lane == kr.NIGHTLY or (lane == kr.ISLAND) == bool(claims), f"{key}: the stages {claims} claim it but its lane is {lane}"
+    for engine in memory_within_budget.ENGINES:
+        for leg in memory_within_budget.legs(engine):
+            line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
+            assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
+            entry = kr.KnownRed(line, "2026-12-08: self-test", "2099-01-01")
+            assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
+            for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
+                led = Ledger(colour=False)
+                led._buf = []
+                with mock.patch.object(kr, "KNOWN_RED", (entry,)):
+                    led.close_known_red(lane, island)
+                assert len([c for c in led.cells if c.status is Status.FAIL]) == fails, f"{line}: a full {lane} run that never saw it owes it {bool(fails)}"
+    print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
+
+
 def _self_test() -> int:
     """Grade this module's env-flag grammar against `regression`'s.
 
@@ -1235,6 +1269,7 @@ def _self_test() -> int:
     seeded.self_test()
     guarantees.self_test()
     memory_within_budget.self_test()
+    _known_red_lanes_follow_the_measured_stages()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
@@ -1260,7 +1295,7 @@ def _self_test() -> int:
         "the start floor follows the run's mode"
     assert "verify_oracle_verdict_census(led, kept, may_be_empty=(live_shard(ns) or (1, 1))[0] == 0)" in inspect.getsource(main), \
         "only slice 0 of the hosted half may log no rig oracle verdict"
-    assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE)" in inspect.getsource(main), \
+    assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
     assert "stand_profiles.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
         "the gate must run the stand preflight (profiles of the run's halves, replica topologies, stores) before any cell"
@@ -1761,12 +1796,12 @@ def _self_test() -> int:
     via = Ledger(colour=False)
     _failed(via, "-", "-", "s", "-", k.match, "detail")
     assert via.cells[-1].status is Status.KNOWN, "a scenario failure must meet the known-red registry"
-    probe.close_known_red()
+    probe.close_known_red(kr.GATE, kr.NO_ISLAND)
     assert probe.red, "an entry that matched nothing in a full run must fail"
     other = kr.KNOWN_RED[-1]
     shown = Ledger(colour=False)
     shown.passed("-", "-", "s", "-", other.match)
-    shown.close_known_red()
+    shown.close_known_red(kr.GATE, kr.NO_ISLAND)
     said = [c.detail for c in shown.cells if c.scenario == "known_red"]
     assert any(other.match in d and "PASSED" in d for d in said), said
     assert any(k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for d in said), said
@@ -1776,16 +1811,17 @@ def _self_test() -> int:
     smoke_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="smoke")
     offline_red = cloud_legs.ledger_message("check_equals_run_cloud", "offline", "CHECK_RUN_SPLIT", [])
     cloud_red = cloud_legs.ledger_message("check_equals_run_cloud", "cloud", "CHECK_RUN_SPLIT", [])
-    assert [kr.lane_of(m) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
+    island = island_keys(gate_stages(parse_args([])))
+    assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
     kr.KNOWN_RED = (kr.KnownRed(full_red, "self-test", "2099-01-01"), kr.KnownRed(smoke_red, "self-test", "2099-01-01"),
                     kr.KnownRed(offline_red, "self-test", "2099-01-01", alt=(cloud_red,)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
-    gate_run.close_known_red(kr.GATE)
+    gate_run.close_known_red(kr.GATE, island)
     assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
-    island_run.close_known_red(kr.ISLAND)
+    island_run.close_known_red(kr.ISLAND, island)
     assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
         f"known-red entry `{full_red}` matched no failure: no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
         "run that leg again, and remove the entry only after a run in which its cell passed"], "the island owes exactly the full tier"
@@ -2136,6 +2172,7 @@ class Stage:
     run: Callable[[Ledger], None]
     needs: frozenset[str]
     uses: frozenset[str] = frozenset()
+    keys: str = ""
 
     def conflicts(self, other: "Stage") -> bool:
         """Whether the two may not overlap: one measures, or one holds what the other holds or uses."""
@@ -2165,6 +2202,14 @@ def run_stages(led: Ledger, stages: Sequence[Stage]) -> None:
 def island_stages(table: Sequence[Stage]) -> list[Stage]:
     """The measured island: every stage that holds the whole machine."""
     return [st for st in table if ALONE in st.needs]
+
+
+def island_keys(table: Sequence[Stage]) -> re.Pattern[str]:
+    """The failure messages the island grades: what the keys of the measured stages of `table` match."""
+    import re
+
+    keys = [st.keys for st in island_stages(table) if st.keys]
+    return re.compile("|".join(keys)) if keys else known_red.NO_ISLAND
 
 
 def selected_stages(ns: argparse.Namespace, table: Sequence[Stage]) -> list[Stage]:
@@ -2224,8 +2269,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     def serial(name: str, run: Callable[[Ledger], None]) -> Stage:
         return Stage(name, run, SERIAL)
 
-    def measured(name: str, run: Callable[[Ledger], None]) -> Stage:
-        return Stage(name, run, frozenset({ALONE}))
+    def measured(name: str, run: Callable[[Ledger], None], keys: str) -> Stage:
+        return Stage(name, run, frozenset({ALONE}), keys=keys)
 
     def warehouse(name: str, run: Callable[[Ledger], None]) -> Stage:
         # Four nextest runs side by side since 2026-09: each waits on its own BigQuery dataset.
@@ -2263,19 +2308,19 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led)),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
         serial("cdc differential", lambda led: cdc.verify_cdc_differential(led)),
-        measured("release regression", regression.verify_release_regression),
+        measured("release regression", regression.verify_release_regression, r"^release regression"),
         # The offline battery under llvm-cov compiles and reads no server; the upgrade cells wait on servers and BigQuery.
         Stage("live-only coverage", lambda led: scenarios.verify_live_only_coverage(led), frozenset({CARGO})),
         Stage("upgrade continuity", lambda led: upgrade.verify_upgrade_continuity(led), frozenset({STAND})),
         Stage("upgrade from a field state", lambda led: field_state.verify_upgrade_from_field_state(led), frozenset({STAND})),
-        measured("perf regression", perf.verify_perf_regression),
-        measured("source harm regression", regression.verify_harm_regression),
-        measured("previous-release differential", regression.verify_previous_release_differential),
-        measured("field symptom replay", regression.verify_field_symptom_replay),
-        measured("scale memory", regression.verify_scale_memory),
-        measured("flat rss", guarantees.verify_flat_rss),
-        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full),
-        measured("memory within budget", memory_within_budget.verify_memory_within_budget),
+        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)"),
+        measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
+        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
+        measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay"),
+        measured("scale memory", regression.verify_scale_memory, r"^scale\["),
+        measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
+        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full, r"\] full: "),
+        measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
         serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state)),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
@@ -2915,7 +2960,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"known-red and matrix-row closing: the {ns.half} half cannot see the other half's cells; graded on a whole run",
                         cause=SkipCause.DESIGN)
         elif full:
-            led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE)
+            led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))
             # A bless run returns before most stages on purpose (run_scenarios), so it cannot grade the matrix.
             if not (ns.bless_local or ns.bless_cdc):
                 led.close_matrix_rows(owned=(lambda fn: fn in island) if ns.island else (lambda fn: fn not in island))

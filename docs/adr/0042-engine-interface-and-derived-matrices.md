@@ -18,7 +18,7 @@
     - The first two drifts are tracked. The MySQL row-count drift is not.
   - **Found while writing this ADR:**
     - Mongo `columns_from: grants` makes `check --strict` exit 1, because the type report probes the base collection through the `_` arm at `src/preflight/type_report.rs:320`, while `run --strict` exits 0. Verified live on devbox by the coordinator; not re-run for this ADR (offline scope).
-    - The memory budget is exceeded on wide rows by the first 500-row probe batch on MySQL, MSSQL and Postgres. Verified live by the coordinator on devbox: about 1 GB peak against a 32 MB budget. Oracle stays at about 125 MB because its LOB probe is 16 rows. The per-engine floor is therefore secondary; the probe size is the first-order cause (D6).
+    - The memory budget is exceeded on wide rows by the first 500-row probe batch on MySQL, MSSQL and Postgres. Verified live by the coordinator on devbox: about 1 GB peak against a 32 MB budget. Oracle stays at about 125 MB because its LOB probe is 16 rows. The owner decided on 2026-12-08 to keep the probe and the floors; the bound this leaves is documented and graded (D6).
   - **Earlier spot fixes of the same class:** #186 (keyset did not record what chunked recorded), #419 (one home for the quality gate, at the finalize seam) and #424 (one home for committing a unit, for every runner).
   - **Load side already has the target shape:** a warehouse-neutral driver over a coarse adapter, `TargetLoader` (`src/load/mod.rs:109`; `CONTEXT.md:76-95`).
   - **A shared pacer already exists.** `AdaptiveBatchController` (`src/source/batch_controller.rs`) holds the batch-size state machine for the engine export loops. The memory-cap rule is not in it: each engine computes its own `safe` value before calling `apply_memory_cap`, and the first probe is fixed at `PROBE_BATCH_SIZE` rather than sized from the row width.
@@ -71,9 +71,11 @@ One module holds the dialect facts shared by SQL engines: identifier quoting, th
 
 The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
 
-### D6 - One batch pacer, sized by the row width and the byte budget
+### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
 
-`AdaptiveBatchController` (`src/source/batch_controller.rs`) takes the memory budget and a schema width estimate as inputs and applies one rule: the first probe is sized as the budget divided by the estimated bytes per row, and the floor is a bound below that size, not the size itself. Each engine supplies its per-row bytes, not its own floor formula. A wide-row probe therefore cannot exceed the budget on any engine: the first 500-row probe on MySQL, MSSQL and Postgres (about 1 GB peak against a 32 MB budget, verified live by the coordinator) is the case this rule removes. The floor values are an owner decision (see *Left to the owner*).
+`AdaptiveBatchController` (`src/source/batch_controller.rs`) stays the one place of the batch-size state machine. The first read call is `PROBE_BATCH_SIZE` (500) rows, and the per-engine floors stay as they are: Oracle `.max(1)`, MySQL and MSSQL `.max(PROBE_BATCH_SIZE)`, Postgres `.max(100)`. The owner decided this on 2026-12-08, and step 5 does not change it.
+
+What this leaves is a bound, not a defect to close. On wide rows the peak RSS of MySQL, MSSQL and Postgres is about `min(batch_size, 500) x row width + overhead`, whatever `batch_size_memory_mb` is: the budget cannot hold rows wider than about budget / 500. Oracle (LOB probe of 16 rows) and MongoDB (`max_batch_memory_mb`) honour the budget. The operator remedy is an explicit `tuning.batch_size`, which switches adaptive sizing off (`docs/reference/tuning.md`, "Wide rows and the memory budget"). The `memory_within_budget` cell grades the bound for every engine, computed from the seed's row width and `PROBE_BATCH_SIZE` read from the source, and grades the remedy on the three SQL engines with `batch_size: 16`.
 
 ### D7 - What stays per engine
 
@@ -113,7 +115,7 @@ Each step is one PR. A step is behaviour-preserving and proven by a byte-identic
 | 2 | identity (D3), with the golden key pinned first | golden key test; byte-identical state | owner review |
 | 3 | catalog step (D2): the test fakes move onto one scriptable fake; the five universally overridden defaults become required; one catalog read for check and run | check-equals-run per engine | rivet-verifier. **The MySQL row-estimate decision is the owner's** |
 | 4 | read-unit template (D1), one PR per runner | manifest byte-identical oracle per runner | owner review |
-| 5 | pacer and memory-cap rule (D6) | byte-identical manifest; floors as stated by the owner; wide-row probe within budget on MySQL, MSSQL and PG | rivet-verifier. **The batch floor decision is the owner's** |
+| 5 | pacer and memory-cap rule (D6) | byte-identical manifest; the probe and the floors unchanged; the `memory_within_budget` cell holds its documented bound and its `batch_size` leg on MySQL, MSSQL and PG | rivet-verifier |
 | 6 | Mongo parallel onto `run_keyset_parallel`. Mongo resume becomes accepted | this is a **behaviour change** and is not byte-identical; it is proven by the Mongo cells RED before and GREEN after | owner review. **Mongo resume acceptance is the owner's** |
 | 7 | capability answers (D4) | engine × capability matrix generated from the answers | rivet-verifier |
 
@@ -131,13 +133,12 @@ Blast-radius order, as the owner ranked the steps (highest first): Mongo paralle
 ## Left to the owner
 
 - **The MySQL row-count decision** (step 3). `src/sql.rs:344` refuses the estimate on MySQL; `src/pipeline/keyset.rs:396-412` reads `TABLE_ROWS`. The owner decides whether MySQL keeps the estimate in the keyset sampler or loses it everywhere.
-- **The batch floors** (step 5). The floors differ per engine today (1, 100 and 500). The owner decides one floor for the shared rule, or a per-engine floor declared in the pacer's input.
 - **Mongo resume acceptance** (step 6). Mongo parallel moves onto `run_keyset_parallel`, and resume becomes accepted for it. That is a behaviour change and needs the owner's approval before the PR.
 
 ## Consequences
 
 - One template means a change to the order of a unit is made once; the matrix for the crash points is generated from the same phases.
 - The persisted key is pinned before it moves; a key written before the change still resolves after it.
-- Two drifts in the list above (`columns_from: grants` on Mongo, the memory-cap floor and probe size) close by construction when their steps land, not by a spot fix at each site.
+- The `columns_from: grants` drift on Mongo closes by construction when its step lands, not by a spot fix at each site. The memory-cap floors and the probe size stay by the owner's decision of 2026-12-08 (D6).
 - Cost: a template change touches every runner once. The alternative, per-site fixes, costs one new instance per audit per class.
 - Not covered: state, lease and checkpoint identity, which ADR-0040 lists as its own candidate.
