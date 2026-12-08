@@ -19,7 +19,7 @@ const CREDENTIAL_WORDS: &[&str] = &[
 ];
 
 /// `path` relative to the crate root, for a failure line.
-fn rel(path: &std::path::Path) -> String {
+pub(crate) fn rel(path: &std::path::Path) -> String {
     path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
         .unwrap_or(path)
         .display()
