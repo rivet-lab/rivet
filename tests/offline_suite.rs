@@ -78,8 +78,6 @@ mod config_knob_counts;
 mod config_parse_errors;
 #[path = "offline/config_secrets.rs"]
 mod config_secrets;
-#[path = "offline/destination_reads.rs"]
-mod destination_reads;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
 #[path = "offline/error_sites_guard.rs"]

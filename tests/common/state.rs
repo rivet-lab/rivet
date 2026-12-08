@@ -607,6 +607,24 @@ pub fn run_statuses_and_cursor(
     }
 }
 
+/// File-log rows the state holds for `export`, from the backend the run USED (Postgres under the gate's Postgres pass, else the SQLite file beside `cfg`).
+pub fn file_log_rows(cfg: &std::path::Path, export: &str) -> i64 {
+    const COUNT: &str = "SELECT COUNT(*) FROM file_log WHERE export_name = $1";
+    match state_url_under_test() {
+        Some(url) => postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap_or_else(|e| {
+                panic!("connect to the Postgres state at RIVET_GATE_STATE_URL: {e}")
+            })
+            .query_one(COUNT, &[&export])
+            .expect("count file_log rows")
+            .get::<_, i64>(0),
+        None => StateDb::next_to_config(cfg)
+            .conn
+            .query_row(&COUNT.replace("$1", "?1"), [export], |r| r.get(0))
+            .expect("count file_log rows"),
+    }
+}
+
 /// `load_run.status` for `target_table`, oldest first, from the backend the run
 /// USED: Postgres when `RIVET_STATE_URL` names one (the gate's Postgres pass sets
 /// it for every cell), else the SQLite file beside `cfg`. Reading the SQLite file

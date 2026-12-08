@@ -13,7 +13,7 @@
 #              { test: <fn>, asserts: "<text copied from the body of that test>" }
 #              { gate: <stage fn under dev/release_oracle>, asserts: "<text from its module>" }
 #              { guarantee: <Id> }  the row id in CamelCase: a variant of `Guarantee` in
-#                       tests/live/resilience_batch_crash.rs that a `boundary_cells!` body holds
+#                       tests/scenarios/src/lib.rs that a boundary body declares
 #              { gap: "<why no cell holds it here>" }
 #            A `test` counts only when its body would fail if the sentence were false; the
 #            quoted assertion is the evidence, and the guard fails when the body loses it.

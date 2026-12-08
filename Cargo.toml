@@ -167,7 +167,12 @@ sha2 = { version = "0.10", features = ["oid"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.6"
 
+[workspace]
+members = [".", "tests/scenarios"]
+default-members = [".", "tests/scenarios"]
+
 [dev-dependencies]
+rivet-scenarios = { path = "tests/scenarios" }
 # Used by tests/offline/mutation_gate_config.rs to compile the mutation gate's own
 # exclusion patterns and prove none of them is over-broad. Already in the tree
 # transitively; pinned here so the guard cannot silently lose its engine.

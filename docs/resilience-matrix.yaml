@@ -1,7 +1,8 @@
 # Resilience / crash-recovery coverage matrix — BATCH + cross-cutting fault surface
 # (CDC-side resilience lives in docs/cdc-matrix.yaml + tests/cdc_conformance_gate.rs;
 # this matrix complements them for the batch/chunked/clobber/destination paths, which
-# have no gate). Cell = { test } | { gap } | { na }.
+# have no gate). Cell = { test } | { guarantee } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
+# guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
 #
 # The fault-injection engine is src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
@@ -20,6 +21,43 @@
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:
+  # ── batch at-least-once: the 4 crash boundaries (one shared body each, tests/scenarios) ──
+  - id: batch_crash_after_source_read
+    what: "crash after reading the source, before any write → state stays completely clean"
+    holds: [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination]
+    postgres: { guarantee: NoIncompleteFileAtTheDestination }
+    mysql:    { guarantee: NoIncompleteFileAtTheDestination }
+    mssql:    { guarantee: NoIncompleteFileAtTheDestination }
+    mongo:    { na: "a Mongo `mode: full` WITHOUT source.mongo.page_size resolves to Snapshot (src/plan/build.rs:168) and DOES fire after_source_read in single.rs — but that boundary is PRE-WRITE (crash → no file, no manifest, no cursor) and the post-read code (single.rs:266→record_part) is byte-identical across source engines, so it is covered by the shared single.rs path the postgres/mysql/mssql cells test, not immune from it. (With page_size it takes the keyset/mongo_parallel path whose boundaries are the after_file_write cells tested below.)" }
+    oracle:   { guarantee: NoIncompleteFileAtTheDestination }
+
+  - id: batch_crash_after_file_write
+    what: "crash after the part file, before the manifest → file present, no manifest/cursor, recoverable"
+    holds: [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination, AtLeastOnceAtTheDestination, CursorAndManifestStayBehindACrashAfterTheWrite, ManifestDrivenRecovery]
+    postgres: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mysql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mssql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mongo:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    oracle:   { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+
+  - id: batch_crash_after_manifest_update
+    what: "crash after the manifest, before the cursor → file+manifest present, no cursor, recoverable"
+    holds: [NoRowSilentlySkipped, AtLeastOnceAtTheDestination, ManifestDurableBeforeStateAdvance]
+    postgres: { guarantee: ManifestDurableBeforeStateAdvance }
+    mysql:    { guarantee: ManifestDurableBeforeStateAdvance }
+    mssql:    { guarantee: ManifestDurableBeforeStateAdvance }
+    mongo:    { guarantee: ManifestDurableBeforeStateAdvance }
+    oracle:   { guarantee: ManifestDurableBeforeStateAdvance }
+
+  - id: batch_crash_after_cursor_commit
+    what: "crash after the cursor commit → fully recoverable with complete state"
+    holds: [NoRowSilentlySkipped, ManifestDrivenRecovery, ManifestDurableBeforeStateAdvance]
+    postgres: { guarantee: ManifestDrivenRecovery }
+    mysql:    { guarantee: ManifestDrivenRecovery }
+    mssql:    { guarantee: ManifestDrivenRecovery }
+    mongo:    { guarantee: ManifestDrivenRecovery }
+    oracle:   { guarantee: ManifestDrivenRecovery }
+
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────
   - id: chunked_crash_after_chunk_complete
     what: "crash after a chunk completes → resume finishes the export, no gap"

@@ -5,8 +5,8 @@
 # Rows = a chunking scenario (strategy or guard × table shape). Columns = engine.
 # Each cell is exactly one of:
 #   { test: <fn_name> }   a live/unit test fn that pins this cell (guard greps for `fn <name>`)
-#   { guarantee: <Id> }   a variant of `Guarantee` in tests/live/resilience_batch_crash.rs that a
-#                         `boundary_cells!` body holds (the guard resolves the id there)
+#   { guarantee: <Id> }   a variant of `Guarantee` in tests/scenarios/src/lib.rs that a
+#                         boundary body declares (the guard resolves the id there)
 #   { gap:  "<why>"   }   an ADMITTED hole — allowed, but counted and ratcheted (no NEW gaps)
 #   { na:   "<why>"   }   not applicable to this engine by design (not counted)
 #

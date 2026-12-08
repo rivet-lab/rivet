@@ -448,6 +448,10 @@ struct Scenario {
     /// a hand-kept list here.
     #[serde(default)]
     what: Option<String>,
+    /// Guarantee ids the row's body pins; `guarantee_cells` grades them against the body.
+    #[serde(default)]
+    #[allow(dead_code)]
+    holds: Vec<String>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }

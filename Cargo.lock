@@ -3918,6 +3918,7 @@ dependencies = [
  "regex",
  "reqsign",
  "reqwest",
+ "rivet-scenarios",
  "rsa",
  "rusqlite",
  "rustls",
@@ -3936,6 +3937,10 @@ dependencies = [
  "xxhash-rust",
  "zeroize",
 ]
+
+[[package]]
+name = "rivet-scenarios"
+version = "0.0.0"
 
 [[package]]
 name = "rsa"
