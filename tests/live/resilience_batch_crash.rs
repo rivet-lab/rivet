@@ -1,10 +1,9 @@
 //! Batch crash-point cells: one shared body per boundary, one `#[test]` per SourceType.
 //!
-//! Guarantees held at the four boundaries: no row silently skipped; no incomplete file at the destination;
-//! at-least-once at the destination; cursor and manifest stay behind a crash after the write.
+//! Each `boundary_cells!` invocation declares the `Guarantee` ids its body holds; the ledgers cite those ids.
 //!
-//! Module path `resilience::<boundary>::<engine>`. The engine axis is `SourceType`, matched
-//! exhaustively in `boundary_cells!`; a new engine is one adapter plus one arm there.
+//! Module path `resilience_batch_crash::<boundary>::<engine>`. The engine axis is `SourceType`, matched
+//! exhaustively in `boundary_cells!`; a new engine is one adapter plus one row in its engine list.
 
 use crate::common::*;
 use mysql::prelude::Queryable;
@@ -14,6 +13,17 @@ use std::path::Path;
 
 const PANIC_ENV: &str = "RIVET_TEST_PANIC_AT";
 const INJECTED: &str = "rivet test-hook: injected";
+
+/// A delivery guarantee a boundary body holds; the ledgers cite these ids and an offline guard resolves them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Guarantee {
+    NoRowSilentlySkipped,
+    NoIncompleteFileAtTheDestination,
+    AtLeastOnceAtTheDestination,
+    CursorAndManifestStayBehindACrashAfterTheWrite,
+    ManifestDrivenRecovery,
+    ManifestDurableBeforeStateAdvance,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Boundary {
@@ -59,15 +69,21 @@ pub trait BatchEngine {
     const SERVICE: LiveService;
     /// Whether an incremental run stores a cursor the cells can assert on.
     const TRACKS_CURSOR: bool;
+    /// Name of the integer id column in the delivered parquet.
+    const ID_COLUMN: &'static str;
     /// Seed `rows` rows with ids 1..=rows and an updated_at column ascending in id.
     fn seed(rows: i64) -> SeededTable;
     /// Rig that exports `table` as `export`.
     fn rig(table: &str, export: &str) -> Rig;
     /// Insert ids 7..=9 with updated_at past the seeded cursor.
     fn insert_late(table: &str);
-    /// Distinct ids and physical rows the destination's success manifests declare.
-    fn read_back(rig: &Rig) -> (BTreeSet<i64>, usize) {
-        ids_and_rows(&rig.read_declared_parts())
+    /// Parts one full export of `rows` rows writes.
+    fn parts(_rows: i64) -> usize {
+        1
+    }
+    /// Rows the first part holds, which a crash right after its write leaves orphaned.
+    fn first_part_rows(rows: i64) -> i64 {
+        rows
     }
 }
 
@@ -90,6 +106,7 @@ impl Drop for Drops {
 pub struct Postgres;
 pub struct Mysql;
 pub struct Mssql;
+#[cfg(feature = "oracle")]
 pub struct Oracle;
 pub struct Mongo;
 
@@ -97,6 +114,7 @@ impl BatchEngine for Postgres {
     const KIND: SourceType = SourceType::Postgres;
     const SERVICE: LiveService = LiveService::Postgres;
     const TRACKS_CURSOR: bool = true;
+    const ID_COLUMN: &'static str = "id";
 
     /// Seed `(id BIGINT PK, updated_at TIMESTAMPTZ)`.
     fn seed(rows: i64) -> SeededTable {
@@ -143,6 +161,7 @@ impl BatchEngine for Mysql {
     const KIND: SourceType = SourceType::Mysql;
     const SERVICE: LiveService = LiveService::Mysql;
     const TRACKS_CURSOR: bool = true;
+    const ID_COLUMN: &'static str = "id";
 
     /// Seed `(id BIGINT PK, updated_at DATETIME)`.
     fn seed(rows: i64) -> SeededTable {
@@ -200,6 +219,7 @@ impl BatchEngine for Mssql {
     const KIND: SourceType = SourceType::Mssql;
     const SERVICE: LiveService = LiveService::Mssql;
     const TRACKS_CURSOR: bool = true;
+    const ID_COLUMN: &'static str = "id";
 
     /// Seed `(id BIGINT PK, updated_at DATETIME2(6))`, matching rivet's microsecond mapping.
     fn seed(rows: i64) -> SeededTable {
@@ -242,10 +262,12 @@ impl BatchEngine for Mssql {
     }
 }
 
+#[cfg(feature = "oracle")]
 impl BatchEngine for Oracle {
     const KIND: SourceType = SourceType::Oracle;
     const SERVICE: LiveService = LiveService::Oracle;
     const TRACKS_CURSOR: bool = true;
+    const ID_COLUMN: &'static str = "id";
 
     /// Seed `(ID NUMBER PK, UPDATED_AT TIMESTAMP)` with one row per id.
     fn seed(rows: i64) -> SeededTable {
@@ -285,6 +307,7 @@ impl BatchEngine for Mongo {
     const KIND: SourceType = SourceType::Mongo;
     const SERVICE: LiveService = LiveService::Mongo;
     const TRACKS_CURSOR: bool = false;
+    const ID_COLUMN: &'static str = "_id";
 
     /// Seed collection `t` of a fresh database with ids 1..=rows; the database is the table name.
     fn seed(rows: i64) -> SeededTable {
@@ -300,12 +323,12 @@ impl BatchEngine for Mongo {
         }
     }
 
-    /// Keyset full export of `t` in the database `table`, 1000 per page, read back by DuckDB.
+    /// Keyset full export of `t` in the database `table`, `MONGO_PAGE` rows per page.
     fn rig(table: &str, export: &str) -> Rig {
         Rig::mongo_batch("t")
             .export_named(export)
             .source_url(&MongoTest::url(MONGO_PORT, table))
-            .mongo("page_size: 1000")
+            .mongo(&format!("page_size: {MONGO_PAGE}"))
             .duckdb_oracle()
     }
 
@@ -314,14 +337,19 @@ impl BatchEngine for Mongo {
         MongoTest::connect(MONGO_PORT, table).seed_int_id_from("t", 7, 3);
     }
 
-    /// Distinct `_id` values and rows DuckDB finds in the out dir.
-    fn read_back(rig: &Rig) -> (BTreeSet<i64>, usize) {
-        let v = duckdb_dir_parquet_i64(&rig.out_dir(), "_id");
-        (v.iter().copied().collect(), v.len())
+    /// One part per page.
+    fn parts(rows: i64) -> usize {
+        usize::try_from((rows + MONGO_PAGE - 1) / MONGO_PAGE).expect("a positive page count")
+    }
+
+    /// One page.
+    fn first_part_rows(rows: i64) -> i64 {
+        rows.min(MONGO_PAGE)
     }
 }
 
 const MONGO_PORT: u16 = 27017;
+const MONGO_PAGE: i64 = 3;
 
 /// The exception naming this cell, if the cell is non-applicable.
 fn exception_for<E: BatchEngine>(b: Boundary) -> Option<&'static Exception> {
@@ -402,7 +430,51 @@ fn assert_cursor_set<E: BatchEngine>(cfg: &Path, export: &str) -> Option<String>
     cursor
 }
 
-/// Source drained, writer not finalised: no part, no manifest, no cursor, no success; recovery exports every row.
+/// A part or row count as the signed type the state db and DuckDB return.
+fn rows_i64(n: usize) -> i64 {
+    i64::try_from(n).expect("a small count")
+}
+
+/// Rows, distinct ids, smallest and largest id among the parts the success manifests declare, read by DuckDB.
+fn declared<E: BatchEngine>(rig: &Rig) -> [i64; 4] {
+    let dir = rig.out_dir();
+    let id = E::ID_COLUMN;
+    let q = |expr: &str| duckdb_declared_dir_scalar(&dir, expr);
+    [
+        q("count(*)"),
+        q(&format!("count(DISTINCT {id})")),
+        q(&format!("CAST(min({id}) AS BIGINT)")),
+        q(&format!("CAST(max({id}) AS BIGINT)")),
+    ]
+}
+
+/// The declared parts hold `rows` rows of exactly the ids 1..=`ids`.
+fn assert_declared<E: BatchEngine>(rig: &Rig, rows: i64, ids: i64, what: &str) {
+    assert_eq!(
+        declared::<E>(rig),
+        [rows, ids, 1, ids],
+        "{what}: [rows, distinct ids, min id, max id] over the manifest-declared parts"
+    );
+}
+
+/// Ids and physical rows of every part in the out dir, orphans included, read by DuckDB.
+fn physical<E: BatchEngine>(rig: &Rig) -> (BTreeSet<i64>, usize) {
+    let v = duckdb_dir_parquet_i64(&rig.out_dir(), E::ID_COLUMN);
+    (v.iter().copied().collect(), v.len())
+}
+
+/// Every part on disk holds exactly the ids 1..=`ids` and `rows` rows in all.
+fn assert_physical<E: BatchEngine>(rig: &Rig, ids: i64, rows: i64, what: &str) {
+    let (got, n) = physical::<E>(rig);
+    assert_eq!(
+        got,
+        (1..=ids).collect::<BTreeSet<i64>>(),
+        "{what}: ids on disk"
+    );
+    assert_eq!(rows_i64(n), rows, "{what}: physical rows on disk");
+}
+
+/// Source drained, writer not finalised: no part, no manifest row, no cursor, no success; recovery exports every row.
 pub fn check_after_source_read<E: BatchEngine>() {
     if exception_for::<E>(Boundary::SourceRead).is_some() {
         return hook_stays_silent::<E>(Boundary::SourceRead);
@@ -414,9 +486,10 @@ pub fn check_after_source_read<E: BatchEngine>() {
         files_with_extension(&rig.out_dir(), "parquet").is_empty(),
         "no part before the first write"
     );
-    assert!(
-        files_with_extension(&rig.out_dir(), "json").is_empty(),
-        "no manifest before the first write"
+    assert_eq!(
+        manifest_rows(&cfg, &export),
+        0,
+        "no manifest row before the first write"
     );
     let (runs, cursor) = run_statuses_and_cursor(&cfg, &export);
     assert_eq!(cursor, None, "the cursor must not advance");
@@ -425,11 +498,12 @@ pub fn check_after_source_read<E: BatchEngine>() {
         "no run may be recorded successful: {runs:?}"
     );
     recover(&rig, &export);
-    assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), 1);
+    let parts = E::parts(10);
+    assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), parts);
+    assert_eq!(manifest_rows(&cfg, &export), rows_i64(parts));
     assert_cursor_set::<E>(&cfg, &export);
-    let (ids, physical) = E::read_back(&rig);
-    assert_eq!(ids, (1..=10).collect::<BTreeSet<i64>>());
-    assert_eq!(physical, 10);
+    assert_declared::<E>(&rig, 10, 10, "recovery after a pre-write crash");
+    assert_physical::<E>(&rig, 10, 10, "recovery after a pre-write crash");
 }
 
 /// Part on disk, manifest and cursor absent, no success run; recovery re-exports at least once with no row lost and the manifest declares every id.
@@ -445,9 +519,10 @@ pub fn check_after_file_write<E: BatchEngine>() {
         1,
         "exactly one part on disk"
     );
-    assert!(
-        files_with_extension(&rig.out_dir(), "json").is_empty(),
-        "after_file_write must leave manifest empty"
+    assert_eq!(
+        manifest_rows(&cfg, &export),
+        0,
+        "after_file_write must leave no manifest row"
     );
     let (runs, cursor) = run_statuses_and_cursor(&cfg, &export);
     assert_eq!(cursor, None, "the cursor must not advance");
@@ -456,18 +531,25 @@ pub fn check_after_file_write<E: BatchEngine>() {
         "no run may be recorded successful: {runs:?}"
     );
     recover(&rig, &export);
-    assert_eq!(manifest_rows(&cfg, &export), 1);
+    let parts = E::parts(8);
+    assert_eq!(manifest_rows(&cfg, &export), rows_i64(parts));
     assert_cursor_set::<E>(&cfg, &export);
-    assert!(files_with_extension(&rig.out_dir(), "parquet").len() >= 2);
-    let (ids, physical) = E::read_back(&rig);
     assert_eq!(
-        ids,
-        (1..=8).collect::<BTreeSet<i64>>(),
-        "recovery must leave every source id (1..=8) at the destination"
+        files_with_extension(&rig.out_dir(), "parquet").len(),
+        1 + parts,
+        "the orphan part stays beside the recovery's parts"
     );
-    assert!(
-        physical >= 8,
-        "at-least-once: physical destination rows ({physical}) must be >= source (8)"
+    assert_declared::<E>(
+        &rig,
+        8,
+        8,
+        "recovery must leave every source id (1..=8) at the destination",
+    );
+    assert_physical::<E>(
+        &rig,
+        8,
+        8 + E::first_part_rows(8),
+        "at-least-once: the orphan duplicates exactly the first part",
     );
 }
 
@@ -480,24 +562,34 @@ pub fn check_after_manifest_update<E: BatchEngine>() {
     let cfg = rig.config_path();
     crash_at(&rig, &export, Boundary::ManifestUpdate);
     assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), 1);
-    assert_eq!(manifest_rows(&cfg, &export), 1);
+    assert_eq!(
+        manifest_rows(&cfg, &export),
+        1,
+        "the manifest row is durable before the crash"
+    );
     assert_eq!(
         run_statuses_and_cursor(&cfg, &export).1,
         None,
-        "the cursor must not advance"
+        "the cursor must not advance past the manifest"
     );
     recover(&rig, &export);
-    assert_eq!(manifest_rows(&cfg, &export), 2);
+    let parts = E::parts(7);
+    assert_eq!(manifest_rows(&cfg, &export), 1 + rows_i64(parts));
     assert_cursor_set::<E>(&cfg, &export);
-    let (ids, physical) = E::read_back(&rig);
-    assert_eq!(ids, (1..=7).collect::<BTreeSet<i64>>());
-    assert!(
-        physical >= 7,
-        "at-least-once: physical rows ({physical}) >= 7"
+    assert_eq!(
+        files_with_extension(&rig.out_dir(), "parquet").len(),
+        1 + parts
+    );
+    assert_declared::<E>(&rig, 7, 7, "recovery re-exports the full source");
+    assert_physical::<E>(
+        &rig,
+        7,
+        7 + E::first_part_rows(7),
+        "at-least-once: the crashed part is delivered again",
     );
 }
 
-/// Cursor advanced after the manifest: recovery exports nothing new and keeps the cursor; rows added past it are then reachable through the success manifests.
+/// Cursor advanced after the manifest: recovery keeps the cursor and exports only what is past it, or the full source where no cursor is kept; rows added past it are then reachable through the success manifests.
 pub fn check_after_cursor_commit<E: BatchEngine>() {
     if exception_for::<E>(Boundary::CursorCommit).is_some() {
         return hook_stays_silent::<E>(Boundary::CursorCommit);
@@ -505,83 +597,116 @@ pub fn check_after_cursor_commit<E: BatchEngine>() {
     let (table, rig, export) = setup::<E>(6, "qa11_curs");
     let cfg = rig.config_path();
     crash_at(&rig, &export, Boundary::CursorCommit);
-    assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), 1);
-    assert_eq!(manifest_rows(&cfg, &export), 1);
+    let written = E::parts(6);
+    assert_eq!(
+        files_with_extension(&rig.out_dir(), "parquet").len(),
+        written
+    );
+    assert_eq!(manifest_rows(&cfg, &export), rows_i64(written));
     let after_crash = assert_cursor_set::<E>(&cfg, &export);
     recover(&rig, &export);
     let parts = files_with_extension(&rig.out_dir(), "parquet").len();
-    if E::TRACKS_CURSOR {
-        assert_eq!(
-            parts, 1,
-            "a cursor past the write: recovery exports nothing new"
-        );
+    let (expected_parts, expected_rows) = if E::TRACKS_CURSOR {
+        (written, 6)
     } else {
-        assert!(
-            parts >= 2,
-            "no cursor kept: recovery re-exports the full source ({parts} parts)"
-        );
-    }
+        (2 * written, 12)
+    };
+    assert_eq!(
+        parts, expected_parts,
+        "a cursor past the write: recovery exports nothing new; no cursor kept: it re-exports the full source"
+    );
     assert_eq!(assert_cursor_set::<E>(&cfg, &export), after_crash);
+    assert_physical::<E>(&rig, 6, expected_rows, "recovery after the cursor commit");
+    let before_late = declared::<E>(&rig)[0];
     E::insert_late(&table.name);
     recover(&rig, &export);
-    let (ids, _) = E::read_back(&rig);
-    assert_eq!(
-        ids,
-        (1..=9).collect::<BTreeSet<i64>>(),
-        "every row must be reachable via a Success manifest"
+    assert_declared::<E>(
+        &rig,
+        before_late + 3,
+        9,
+        "every row must be reachable via a Success manifest",
     );
 }
 
-/// One `#[test]` per SourceType for a boundary body; the match has no `_` arm, so a new engine must name its cell.
+/// One `#[test]` per SourceType for a boundary body, and the guarantees it holds; the engine list below feeds both the exhaustive match and the tests.
 macro_rules! boundary_cells {
-    ($scenario:ident, $body:ident) => {
+    ($scenario:ident, $body:ident, [$($held:ident),+ $(,)?]) => {
         pub mod $scenario {
             use super::*;
 
-            fn cell(kind: SourceType) -> fn() {
-                match kind {
-                    SourceType::Postgres => $body::<Postgres>,
-                    SourceType::Mysql => $body::<Mysql>,
-                    SourceType::Mssql => $body::<Mssql>,
-                    SourceType::Oracle => $body::<Oracle>,
-                    SourceType::Mongo => $body::<Mongo>,
-                }
-            }
+            /// Guarantees this boundary's body holds.
+            pub const HOLDS: &[Guarantee] = &[$(Guarantee::$held),+];
 
-            #[test]
-            #[ignore = "live: requires docker compose stand"]
-            fn postgres() {
-                cell(SourceType::Postgres)()
-            }
-
-            #[test]
-            #[ignore = "live: requires docker compose stand"]
-            fn mysql() {
-                cell(SourceType::Mysql)()
-            }
-
-            #[test]
-            #[ignore = "live: requires docker compose stand"]
-            fn mssql() {
-                cell(SourceType::Mssql)()
-            }
-
-            #[test]
-            #[ignore = "live: requires docker compose oracle"]
-            fn oracle() {
-                cell(SourceType::Oracle)()
-            }
-
-            #[test]
-            #[ignore = "live: requires docker compose up -d mongo"]
-            fn mongo() {
-                cell(SourceType::Mongo)()
+            boundary_cells!(@engines $body;
+                postgres: Postgres, "live: requires docker compose stand";
+                mysql: Mysql, "live: requires docker compose stand";
+                mssql: Mssql, "live: requires docker compose stand";
+                #[cfg(feature = "oracle")]
+                oracle: Oracle, "live: requires docker compose oracle";
+                mongo: Mongo, "live: requires docker compose up -d mongo";
+            );
+        }
+    };
+    (@engines $body:ident; $($(#[cfg($($gate:tt)*)])? $test:ident: $kind:ident, $why:literal;)+) => {
+        fn cell(kind: SourceType) -> fn() {
+            println!("guarantees at stake in this cell: {HOLDS:?}");
+            match kind {
+                $(
+                    $(#[cfg($($gate)*)])?
+                    SourceType::$kind => $body::<$kind>,
+                    $(#[cfg(not($($gate)*))] SourceType::$kind => engine_not_built,)?
+                )+
             }
         }
+
+        $(
+            $(#[cfg($($gate)*)])?
+            #[test]
+            #[ignore = $why]
+            fn $test() {
+                cell(SourceType::$kind)()
+            }
+        )+
     };
 }
 
-boundary_cells!(after_source_read, check_after_source_read);
-boundary_cells!(after_file_write, check_after_file_write);
-boundary_cells!(after_manifest_update, check_after_manifest_update);
-boundary_cells!(after_cursor_commit, check_after_cursor_commit);
+/// The cell of an engine this build leaves out; no `#[test]` reaches it, and it is unused when every engine is built.
+#[allow(dead_code)]
+fn engine_not_built() {
+    panic!("this engine's feature is not compiled into the test build");
+}
+
+boundary_cells!(
+    after_source_read,
+    check_after_source_read,
+    [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination]
+);
+boundary_cells!(
+    after_file_write,
+    check_after_file_write,
+    [
+        NoRowSilentlySkipped,
+        NoIncompleteFileAtTheDestination,
+        AtLeastOnceAtTheDestination,
+        CursorAndManifestStayBehindACrashAfterTheWrite,
+        ManifestDrivenRecovery
+    ]
+);
+boundary_cells!(
+    after_manifest_update,
+    check_after_manifest_update,
+    [
+        NoRowSilentlySkipped,
+        AtLeastOnceAtTheDestination,
+        ManifestDurableBeforeStateAdvance
+    ]
+);
+boundary_cells!(
+    after_cursor_commit,
+    check_after_cursor_commit,
+    [
+        NoRowSilentlySkipped,
+        ManifestDrivenRecovery,
+        ManifestDurableBeforeStateAdvance
+    ]
+);

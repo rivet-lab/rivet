@@ -1,6 +1,6 @@
 [
  {
-  "scenario": "resilience::after_source_read::postgres",
+  "scenario": "resilience_batch_crash::after_source_read::postgres",
   "engine": "mongo",
   "kind": "na",
   "reason": "a Mongo `mode: full` WITHOUT source.mongo.page_size resolves to Snapshot (src/plan/build.rs:168) and DOES fire after_source_read in single.rs \u2014 but that boundary is PRE-WRITE (crash \u2192 no file, no manifest, no cursor) and the post-read code (single.rs:266\u2192record_part) is byte-identical across source engines, so it is covered by the shared single.rs path the postgres/mysql/mssql cells test, not immune from it. (With page_size it takes the keyset/mongo_parallel path whose boundaries are the after_file_write cells tested below.)",

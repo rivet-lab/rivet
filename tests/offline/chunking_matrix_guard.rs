@@ -8,7 +8,7 @@
 //!    its `engines:` list — no silently-missing column. Columns are dynamic
 //!    (engine names like `postgres`, or warehouse targets like `bigquery`), so
 //!    one guard covers ledgers keyed on either axis.
-//! 2. Every cell is EXACTLY one of `test:` / `gap:` / `na:`.
+//! 2. Every cell is EXACTLY one of `test:` / `guarantee:` / `gap:` / `na:`.
 //! 3. Every `test:` fn named in the ledger MUST exist in the repo — a renamed or
 //!    deleted test can't silently orphan a matrix cell.
 //! 4. The number of `gap:` cells MUST NOT exceed the ratchet baseline — you
@@ -53,6 +53,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+
+use super::guarantee_cells::pointer_problem;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
 /// ceiling every time a gap flips to a test; never raise it (the ratchet only
@@ -453,6 +455,7 @@ struct Scenario {
 #[derive(Deserialize)]
 struct Cell {
     test: Option<String>,
+    guarantee: Option<String>,
     gap: Option<String>,
     na: Option<String>,
     /// Oracle STRENGTH of a `test:` cell (guard #7, on oracle-tracked matrices):
@@ -466,9 +469,17 @@ struct Cell {
 }
 
 impl Cell {
-    /// Exactly one of test/gap/na must be set.
+    /// Exactly one of test/guarantee/gap/na must be set.
     fn kind_count(&self) -> usize {
-        self.test.is_some() as usize + self.gap.is_some() as usize + self.na.is_some() as usize
+        [
+            self.test.is_some(),
+            self.guarantee.is_some(),
+            self.gap.is_some(),
+            self.na.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
     }
 
     /// Is this a `test:` cell whose oracle could HIDE a shared-decode value bug?
@@ -675,7 +686,7 @@ fn matrix_every_cell_is_exactly_one_kind() {
                 assert_eq!(
                     cell.kind_count(),
                     1,
-                    "{path} scenario '{}' column '{}': a cell must be exactly one of test/gap/na",
+                    "{path} scenario '{}' column '{}': a cell must be exactly one of test/guarantee/gap/na",
                     sc.id,
                     eng
                 );
@@ -701,6 +712,9 @@ fn matrix_every_mapped_test_exists() {
                         test,
                         test
                     );
+                }
+                if let Some(why) = cell.guarantee.as_deref().and_then(pointer_problem) {
+                    panic!("{path} scenario '{}' column '{}': {why}", sc.id, eng);
                 }
             }
         }
@@ -890,10 +904,14 @@ fn matrix_gaps_do_not_exceed_ratchet() {
 pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
     let text = std::fs::read_to_string(repo_root().join(rel))
         .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    enum_variants_in(&text, enum_name)
+        .unwrap_or_else(|| panic!("`enum {enum_name} {{` not found in {rel}"))
+}
+
+/// [`enum_variants`] over text already read; `None` when the enum is not declared there.
+pub(crate) fn enum_variants_in(text: &str, enum_name: &str) -> Option<HashSet<String>> {
     let needle = format!("enum {enum_name} {{");
-    let start = text
-        .find(&needle)
-        .unwrap_or_else(|| panic!("`{needle}` not found in {rel}"));
+    let start = text.find(&needle)?;
     let body = &text[start + needle.len()..];
     let mut out = HashSet::new();
     let mut depth = 1usize; // already inside the enum's `{`
@@ -918,7 +936,7 @@ pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
             break; // enum's closing brace
         }
     }
-    out
+    Some(out)
 }
 
 /// [`enum_variants`] lowercased — `SourceType::Postgres` → `"postgres"`,

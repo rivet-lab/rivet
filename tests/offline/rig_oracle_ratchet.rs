@@ -53,7 +53,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 626 -> 625 (2026-11-22): the Oracle TIMESTAMP(9) declared-override cell reads the delivered value back through Arrow, not DuckDB; one helper call left.
 // 625 -> 611 (2026-12-08): the batch crash cells share one body (tests/live/resilience_batch_crash.rs), dropping 14 duplicate parquet reads.
 // 611 -> 608 (2026-12-08): the Oracle and Mongo crash cells fold into that body; their DuckDB reads leave with them.
-const DUCKDB_HELPER_CEILING: usize = 608; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 608 -> 609 (2026-12-08): the shared crash body reads the delivered ids back through DuckDB over the parquet glob again, beside the declared-parts read; closed when the rig oracle reads a crashed run's parts.
+const DUCKDB_HELPER_CEILING: usize = 609; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use serde_yaml_ng::Value;
 
 use super::chunking_matrix_guard::{all_test_fn_names, test_closure};
+use super::guarantee_cells::{camel, pointer_problem};
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const MATRIX: &str = "docs/guarantee-matrix.yaml";
@@ -53,10 +54,11 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// One cell: a Rust test, a gate stage, or an admitted gap.
+/// One cell: a Rust test, a gate stage, a boundary-body guarantee id, or an admitted gap.
 enum Cell {
     Test { name: String, asserts: String },
     Gate { stage: String, asserts: String },
+    Guarantee { id: String },
     Gap,
 }
 
@@ -69,7 +71,7 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
     let mut out = Vec::new();
     for (col, cell) in held {
         let col = col.as_str().unwrap_or("<non-string column>").to_string();
-        let kinds: Vec<&str> = ["test", "gate", "gap"]
+        let kinds: Vec<&str> = ["test", "gate", "guarantee", "gap"]
             .into_iter()
             .filter(|k| cell.get(k).is_some())
             .collect();
@@ -93,6 +95,13 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
                     }
                 }
             }
+            ["guarantee"] => {
+                let id = text(cell, "guarantee").unwrap_or_default();
+                if id.is_empty() {
+                    return Err(format!("{col}: a `guarantee:` cell names its id"));
+                }
+                Cell::Guarantee { id }
+            }
             ["gap"] => {
                 let why = text(cell, "gap").unwrap_or_default();
                 if why.trim().len() < 20 {
@@ -102,7 +111,7 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
             }
             _ => {
                 return Err(format!(
-                    "{col}: exactly one of test / gate / gap, got {kinds:?}"
+                    "{col}: exactly one of test / gate / guarantee / gap, got {kinds:?}"
                 ));
             }
         };
@@ -149,6 +158,14 @@ fn gate_cell_problem(sources: &[(String, String)], stage: &str, asserts: &str) -
     }
     (!squash(body).contains(&squash(asserts)))
         .then(|| format!("the module of `{stage}` does not contain {asserts:?}"))
+}
+
+/// What is wrong with a guarantee cell: it names the row's own id, as a variant the boundary bodies declare.
+fn guarantee_cell_problem(row_id: &str, held: &str) -> Option<String> {
+    pointer_problem(held).or_else(|| {
+        (camel(row_id) != held)
+            .then(|| format!("`{held}` is not the id `{}` this row spells", camel(row_id)))
+    })
 }
 
 /// The contradictions a row lists, as (kind, reference).
@@ -274,6 +291,7 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
                     }
                 }
                 Cell::Gate { stage, asserts } => gate_cell_problem(&gate, &stage, &asserts),
+                Cell::Guarantee { id: held } => guarantee_cell_problem(&id(&row), &held),
                 Cell::Gap => None,
             };
             if let Some(p) = problem {
@@ -398,6 +416,27 @@ fn a_malformed_cell_is_reported() {
         ))
         .is_ok()
     );
+    assert!(cells(&row("held_by: { all: { guarantee: SomeId } }")).is_ok());
+    assert!(cells(&row("held_by: { all: { guarantee: \"\" } }")).is_err());
+    assert!(
+        cells(&row(
+            "held_by: { all: { guarantee: SomeId, gap: \"both kinds at once, which is not one\" } }"
+        ))
+        .is_err()
+    );
+}
+
+/// A guarantee cell names a declared id that its row spells.
+#[test]
+fn a_guarantee_cell_that_names_another_row_or_no_variant_is_reported() {
+    assert_eq!(
+        guarantee_cell_problem("no_row_silently_skipped", "NoRowSilentlySkipped"),
+        None
+    );
+    assert!(
+        guarantee_cell_problem("no_row_silently_skipped", "AtLeastOnceAtDestination").is_some()
+    );
+    assert!(guarantee_cell_problem("not_a_guarantee", "NotAGuarantee").is_some());
 }
 
 /// A gate cell needs a stage that is defined, referenced, and carries the quoted assertion.

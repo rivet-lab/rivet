@@ -378,7 +378,7 @@ mod property_no_debris_after_stop;
 #[path = "live/property_no_debris_after_stop_axes.rs"]
 mod property_no_debris_after_stop_axes;
 #[path = "live/resilience_batch_crash.rs"]
-mod resilience;
+mod resilience_batch_crash;
 
 #[path = "live/quality_live.rs"]
 mod quality_live;

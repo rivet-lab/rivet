@@ -71,16 +71,16 @@ relaxed atomic load per call (≈ 1 ns).
 | `after_manifest_update` | After `record_file`, before cursor advance | I2 written, I3 pending | File + manifest, cursor absent |
 | `after_cursor_commit` | After `state.update`, before final metric | I3 written, I4 pending | File + manifest + cursor; metric may or may not exist |
 
-The crash-point recovery matrix lives in `tests/live_crash_recovery.rs` —
+The crash-point recovery matrix lives in `tests/live/resilience_batch_crash.rs` (one body per boundary, one cell per source engine) —
 each row in the table above has an automated test that (1) injects the crash,
 (2) asserts the observable state, (3) re-runs without the injection and
 asserts recovery produces the full export.  Run with:
 
 ```bash
 docker compose up -d postgres
-# live_crash_recovery is now part of the consolidated live_suite binary; the
+# the crash matrix is part of the consolidated live_suite binary; the
 # test-name filter selects just its cases.
-cargo test --test live_suite crash_recovery -- --ignored
+cargo test --test live_suite resilience_batch_crash:: -- --ignored
 ```
 
 See also: [docs/reference/testing.md](../docs/reference/testing.md) for the
@@ -101,7 +101,7 @@ as the **weaker** engine:
 
 | Trigger | In-process | Subprocess |
 |---|---|---|
-| Panic at a write-cycle boundary (`RIVET_TEST_PANIC_AT`) | ✅ `live_crash_recovery.rs` (all 4 boundaries) + per-chunk `maybe_panic_at_chunk` | ✅ `after_source_read` (no partial — `parallel_processes_hard_crash_writes_no_partial_file`); `after_file_write` / `after_manifest_update` / `after_cursor_commit` recover with no row loss (`parallel_processes_recovers_from_child_crash_at_each_boundary`) |
+| Panic at a write-cycle boundary (`RIVET_TEST_PANIC_AT`) | ✅ `resilience_batch_crash.rs` (all 4 boundaries, every source engine) + per-chunk `maybe_panic_at_chunk` | ✅ `after_source_read` (no partial — `parallel_processes_hard_crash_writes_no_partial_file`); `after_file_write` / `after_manifest_update` / `after_cursor_commit` recover with no row loss (`parallel_processes_recovers_from_child_crash_at_each_boundary`) |
 | One child fails (sibling isolation) | n/a | ✅ `parallel_processes_one_child_failure_isolated_from_siblings` — healthy sibling completes, failed child leaves no partial |
 | External **SIGKILL** mid-write (no Drop) | ✅ `sigkill_in_commit_window_leaves_no_committed_file` — staged temp, no committed file, clean recovery | ✅ same write cycle (each child is a single export through `local::write`) |
 | External **SIGTERM / SIGINT** to the orchestrator | n/a (no child processes) | ✅ `child_reaper` reaps tracked children, then re-raises (`parallel_processes_sigterm_reaps_children_no_orphans`) |

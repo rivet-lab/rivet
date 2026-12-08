@@ -29,16 +29,10 @@ REASONS = {
     "must not error": "the claim is that the call returns Ok; `expect` is the check",
     "compile-time": "the claim is a trait bound or a type; compiling is the check",
     "unchecked": "checks nothing; listed 2026-10-08 as work: give it an assertion or delete it",
-    "shared body": "a macro cell whose body is a shared check_* fn that asserts; listed 2026-12-08",
 }
 
 #: `file::test` → reason. Shrink-only.
 NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-02-01) strings
-    "tests/live/resilience_batch_crash.rs::mssql": "shared body",
-    "tests/live/resilience_batch_crash.rs::mysql": "shared body",
-    "tests/live/resilience_batch_crash.rs::postgres": "shared body",
-    "tests/live/resilience_batch_crash.rs::oracle": "shared body",
-    "tests/live/resilience_batch_crash.rs::mongo": "shared body",
     "src/config/mod.rs::absolute_local_path_is_allowed": "must not error",
     "src/config/mod.rs::audit_csv_default_compression_still_validates": "must not error",
     "src/config/mod.rs::config_without_braces_is_untouched": "must not error",

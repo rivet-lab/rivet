@@ -12,6 +12,8 @@
 #            `all` where the promise is engine-independent). A cell is exactly one of
 #              { test: <fn>, asserts: "<text copied from the body of that test>" }
 #              { gate: <stage fn under dev/release_oracle>, asserts: "<text from its module>" }
+#              { guarantee: <Id> }  the row id in CamelCase: a variant of `Guarantee` in
+#                       tests/live/resilience_batch_crash.rs that a `boundary_cells!` body holds
 #              { gap: "<why no cell holds it here>" }
 #            A `test` counts only when its body would fail if the sentence were false; the
 #            quoted assertion is the evidence, and the guard fails when the body loses it.
@@ -30,14 +32,29 @@ pending:
 
 guarantees:
   # ── Batch: delivery and crash safety (docs/semantics.md) ─────────────────────────────────
+  - id: no_row_silently_skipped
+    stated:
+      - file: docs/semantics.md
+        sentence: "**No row is silently skipped.** The cursor only advances after the corresponding write succeeds (I3)."
+    held_by:
+      all: { guarantee: NoRowSilentlySkipped }
+
   - id: no_incomplete_file_at_the_destination
     stated:
       - file: docs/semantics.md
         sentence: "**No file at the destination is incomplete.** Writers are finalized before destination upload (I1)."
     held_by:
+      local: { guarantee: NoIncompleteFileAtTheDestination }
       s3: { gap: "no cell cuts an S3 upload mid-part and lists the prefix" }
       gcs: { test: gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber, asserts: "after healing, the union of GCS parts must hold every row (no gap, no clobber)" }
       azure: { gap: "no cell cuts an Azure upload mid-part and lists the container" }
+
+  - id: at_least_once_at_the_destination
+    stated:
+      - file: docs/semantics.md
+        sentence: "The trade-off is **at-least-once at the destination**: a crash between write and cursor advancement produces a duplicate file."
+    held_by:
+      all: { guarantee: AtLeastOnceAtTheDestination }
 
   - id: uncategorized_errors_are_not_retried
     stated:
@@ -45,6 +62,13 @@ guarantees:
         sentence: "**Uncategorized errors default to `Permanent`** (they are *not* retried)"
     held_by:
       all: { test: test_classify_permanent_errors, asserts: "should NOT be transient: {}" }
+
+  - id: cursor_and_manifest_stay_behind_a_crash_after_the_write
+    stated:
+      - file: docs/semantics.md
+        sentence: "| After `dest.write`, before manifest | file present | no entry | not advanced | re-extract → duplicate file at destination |"
+    held_by:
+      all: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 
   - id: a_plain_run_never_skips_a_finished_run
     stated:
