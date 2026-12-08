@@ -1,4 +1,7 @@
-//! Crash-boundary scenario bodies. A body sees a stand and its destination only through `Stand` and `Destination`; this crate has no path to a parquet reader, DuckDB, the file system or the rig.
+//! Crash-boundary scenario bodies. A body sees a stand and its destination only through `Stand` and `Destination`; this crate has no dependency on a parquet reader, DuckDB or the rig, and clippy.toml refuses `std::fs` reads and `std::process::Command`.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::collections::BTreeSet;
 
