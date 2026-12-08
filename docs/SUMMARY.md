@@ -141,4 +141,4 @@
 - [ADR-0027 — Structured read relation seam](adr/0027-structured-read-relation-seam.md)
 - [ADR-0039 — The scheduler contract](adr/0039-scheduler-contract.md)
 - [ADR-0040 — Invariants by construction](adr/0040-invariants-by-construction.md)
-- [ADR-0041 — Engine interface and matrices derived from code](adr/0041-engine-interface-and-derived-matrices.md)
+- [ADR-0042 — Engine interface and matrices derived from code](adr/0042-engine-interface-and-derived-matrices.md)

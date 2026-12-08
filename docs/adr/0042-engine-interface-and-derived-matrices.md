@@ -1,23 +1,27 @@
-# ADR-0041: Engine Interface and Matrices Derived from Code
+# ADR-0042: Engine Interface and Matrices Derived from Code
 
 - **Status:** Proposed. Nothing in this ADR is implemented at its date; the steps in *Migration order* are the target state.
 - **Date:** 2026-12-08
 - **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
-  - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 274 times, in 90 functions and 56 files (`src/config/source.rs:558` is the enum). The count is by a Rust-aware scan with comments, string literals and `#[cfg(test)]` items removed. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
+  - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
   - **Four enums name the engines.** `SourceType` (`src/config/source.rs:558`), `CdcEngine` (`src/source/cdc/mod.rs:765`), `types::override_table::Engine` (`src/types/override_table.rs:9`) and `load::cdc::SourceEngine` (`src/load/cdc.rs:34`). `SourceEngine` has no Oracle variant; the Oracle arm is refused with a coded error at `src/load/plan.rs:1250`.
   - **A persisted key is built from `Debug`.** `source_state_key` (`src/config/source.rs:611-619`) formats `{source_type:?}://…` and lowercases it at `:617`. Renaming a variant or changing its `Debug` output changes the key of every existing state.
   - **The `Source` trait has 18 methods** (`src/source/mod.rs:303-398`). Three are required: `export` (`:310`), `query_scalar` (`:315`) and `type_mappings` (`:353`). Fifteen have a default body. Twelve of the defaults answer "nothing" (`None`, `Ok(())`, `Ok(None)` or `Ok(Vec::new())`): `source_type`, `pin_incarnation`, `refuse_unstreamable`, `readable_columns`, `column_nullable`, `sample_governor_pressure`, `harm_counters`, `server_context`, `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `primary_key`, `native_column_types`. The other three are not "nothing": `query_scalar_within` delegates and ignores its timeout argument, `replication_slot_exists` and `introspect_for_chunking` refuse. Five defaults are overridden by all five engines (`source_type`, `readable_columns`, `harm_counters`, `server_context`, `primary_key`). `native_column_types` is overridden only by MySQL; `refuse_unstreamable` only by Oracle.
   - **The read sequence is repeated per runner.** `Source::export` is called at 7 sites: `src/pipeline/single.rs:379` and `:385`, `src/pipeline/keyset.rs:165`, `src/pipeline/chunked/exec.rs:77` and `:237`, `src/pipeline/chunked/parallel_checkpoint.rs:178`, `src/pipeline/chunked/sequential_checkpoint.rs:48`. The schema fingerprint is recorded three ways: in `finalize.rs:17-18` (the drift schema, also `:117`), by a direct `record_run_schema_fingerprint` call at `src/pipeline/chunked/exec.rs:89` and `sequential_checkpoint.rs:60`, and through a `OnceLock` at `exec.rs:172/251/291` and `parallel_checkpoint.rs:76/191/326`. Each runner names its crash points differently (`src/test_hook.rs:22-26`). This is duplication with no demonstrated wrong answer.
   - **Identifier quoting is spelled at four sites:** `src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`. The `load/plan.rs` one does not escape the quote character; no input reaches it today.
   - **Shared SQL functions carry `Mongo => unreachable!` arms.** Ten such arms sit in shared code outside `src/source/mongo/` (three in `src/sql.rs:40`, `:275`, `:311`). The count is by grep and includes a few arms inside test modules.
+  - **Over `SourceType`, 20 matches use a `_` arm.** The count is verified. A 21st match has a binding arm `other =>` at `src/source/query.rs:435`.
   - **Real behaviour drifts that come from this shape:**
     - The memory-cap batch floor differs per engine: Oracle `.max(1)` (`src/source/oracle/mod.rs:723`), MSSQL and MySQL `.max(PROBE_BATCH_SIZE)`, which is 500 (`src/source/mssql/mod.rs:654`, `src/source/mysql/mod.rs:771`), and Postgres `.max(100)` in `work_mem_fetch_cap` (`src/source/postgres/mod.rs:902`). Each floor is written in the engine's own cap formula, not in the shared pacer.
     - Mongo with `columns_from: grants`: check answers empty (`src/preflight/type_report.rs:320`, `_ => Ok(HashMap::new())`), while run resolves the grants through `resolve_column_grants` (`src/source/mod.rs:487-508`).
     - MySQL row count: the row-estimate SQL returns `None` for MySQL (`src/sql.rs:344`), while the keyset sampler reads `information_schema.TABLES.TABLE_ROWS` directly (`src/pipeline/keyset.rs:396-412`).
     - The first two drifts are tracked. The MySQL row-count drift is not.
+  - **Found while writing this ADR:**
+    - Mongo `columns_from: grants` makes `check --strict` exit 1, because the type report probes the base collection through the `_` arm at `src/preflight/type_report.rs:320`, while `run --strict` exits 0. Verified live on devbox by the coordinator; not re-run for this ADR (offline scope).
+    - The memory budget is exceeded on wide rows by the first 500-row probe batch on MySQL, MSSQL and Postgres. Verified live by the coordinator on devbox: about 1 GB peak against a 32 MB budget. Oracle stays at about 125 MB because its LOB probe is 16 rows. The per-engine floor is therefore secondary; the probe size is the first-order cause (D6).
   - **Earlier spot fixes of the same class:** #186 (keyset did not record what chunked recorded), #419 (one home for the quality gate, at the finalize seam) and #424 (one home for committing a unit, for every runner).
   - **Load side already has the target shape:** a warehouse-neutral driver over a coarse adapter, `TargetLoader` (`src/load/mod.rs:109`; `CONTEXT.md:76-95`).
-  - **A shared pacer already exists.** `AdaptiveBatchController` (`src/source/batch_controller.rs`) holds the batch-size state machine for the engine export loops. The memory-cap rule is not in it: each engine computes its own `safe` value before calling `apply_memory_cap`.
+  - **A shared pacer already exists.** `AdaptiveBatchController` (`src/source/batch_controller.rs`) holds the batch-size state machine for the engine export loops. The memory-cap rule is not in it: each engine computes its own `safe` value before calling `apply_memory_cap`, and the first probe is fixed at `PROBE_BATCH_SIZE` rather than sized from the row width.
   - **Wildcard-enum linting is off** at the crate level (`Cargo.toml:229`, `wildcard_enum_match_arm = "allow"`).
 
 ---
@@ -55,7 +59,7 @@ The catalog step is one read: check and run both take the answer from it, so an 
 
 `SourceType` is the one engine identity. `CdcEngine`, `types::override_table::Engine` and `load::cdc::SourceEngine` become exhaustive views derived from it, with no reverse conversion. The view of an engine that does not exist for a leg (Oracle in `load::cdc`) is a coded refusal produced where the view is derived, not a `_` arm.
 
-The persisted key bytes are pinned before any move off `Debug`. A golden test holds the current key for every engine and URL shape, and the key is produced by an explicit function (`SourceType::key_name`), so renaming a variant cannot change a key. This is step 2 and is owner-reviewed (E1 in the blast-radius order below).
+The persisted key bytes are pinned before any move off `Debug`. A golden test holds the current key for every engine and URL shape, and the key is produced by an explicit function (`SourceType::key_name`), so renaming a variant cannot change a key. This is step 2 and is owner-reviewed (the persisted state key, in the blast-radius order below).
 
 ### D4 - Capabilities are an exhaustive answer
 
@@ -67,9 +71,9 @@ One module holds the dialect facts shared by SQL engines: identifier quoting, th
 
 The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
 
-### D6 - One batch pacer with one memory-cap rule
+### D6 - One batch pacer, sized by the row width and the byte budget
 
-`AdaptiveBatchController` (`src/source/batch_controller.rs`) takes the memory cap as an input and applies one rule: the target rows are the cap's rows, bounded below by a floor the rule names. Each engine supplies its per-row bytes, not its own floor formula. The floor values are an owner decision (see *Left to the owner*).
+`AdaptiveBatchController` (`src/source/batch_controller.rs`) takes the memory budget and a schema width estimate as inputs and applies one rule: the first probe is sized as the budget divided by the estimated bytes per row, and the floor is a bound below that size, not the size itself. Each engine supplies its per-row bytes, not its own floor formula. A wide-row probe therefore cannot exceed the budget on any engine: the first 500-row probe on MySQL, MSSQL and Postgres (about 1 GB peak against a 32 MB budget, verified live by the coordinator) is the case this rule removes. The floor values are an owner decision (see *Left to the owner*).
 
 ### D7 - What stays per engine
 
@@ -93,7 +97,7 @@ Generation catches a forgotten engine, a forgotten boundary or a forgotten type 
 
 ### D9 - Enforcement
 
-- The two default-hiding ledgers, `tests/offline/ledgers/engine-branches.txt` and `tests/offline/ledgers/source-trait-defaults.txt`, are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. Their creation is step 0. The ledger files are not in the tree at c1982074; the step-0 PR is not yet on GitHub, so this ADR does not cite one.
+- The two default-hiding ledgers are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. They are `tests/offline/ledgers/engine-branches.txt` (422 lines) and `tests/offline/ledgers/source-trait-defaults.txt` (17 lines: 15 `Source` defaults and 2 `BatchSink` defaults). Both come from the step-0 PR #1438 (`harness/engine-interface-ledgers`), which holds them in `tests/offline/engine_interface_ratchets.rs`.
 - Clippy's `wildcard_enum_match_arm` is enabled per shared module once that module's matches are exhaustive (`Cargo.toml:229` keeps it `allow` until then).
 
 ---
@@ -104,16 +108,16 @@ Each step is one PR. A step is behaviour-preserving and proven by a byte-identic
 
 | Step | Scope | Proof | Review |
 |---|---|---|---|
-| 0 | ledgers: `engine-branches.txt` and `source-trait-defaults.txt`, shrink-only through `hold` | the ledgers hold the current sites | rivet-verifier |
+| 0 | ledgers from PR #1438: `engine-branches.txt` (422 lines) and `source-trait-defaults.txt` (17 lines), shrink-only through `hold` | the ledgers hold the current sites | rivet-verifier |
 | 1 | dialect (D5). The `load/plan.rs` quote escape goes in its own PR; it is not reachable today | byte-identical oracle per SQL engine | rivet-verifier |
 | 2 | identity (D3), with the golden key pinned first | golden key test; byte-identical state | owner review |
 | 3 | catalog step (D2): the test fakes move onto one scriptable fake; the five universally overridden defaults become required; one catalog read for check and run | check-equals-run per engine | rivet-verifier. **The MySQL row-estimate decision is the owner's** |
 | 4 | read-unit template (D1), one PR per runner | manifest byte-identical oracle per runner | owner review |
-| 5 | pacer and memory-cap rule (D6) | byte-identical manifest; floors as stated by the owner | rivet-verifier. **The batch floor decision is the owner's** |
+| 5 | pacer and memory-cap rule (D6) | byte-identical manifest; floors as stated by the owner; wide-row probe within budget on MySQL, MSSQL and PG | rivet-verifier. **The batch floor decision is the owner's** |
 | 6 | Mongo parallel onto `run_keyset_parallel`. Mongo resume becomes accepted | this is a **behaviour change** and is not byte-identical; it is proven by the Mongo cells RED before and GREEN after | owner review. **Mongo resume acceptance is the owner's** |
 | 7 | capability answers (D4) | engine × capability matrix generated from the answers | rivet-verifier |
 
-Blast-radius order, as the owner ranked the steps: B (Mongo resume, step 6) > E1 (persisted key, step 2) > C > A > D > F.
+Blast-radius order, as the owner ranked the steps (highest first): Mongo parallel resume (step 6) > persisted state key (step 2) > check/run catalog (step 3) > read-unit template (step 4) > SQL dialect (step 1) > pacer (step 5).
 
 ## Relation to other ADRs
 
@@ -134,6 +138,6 @@ Blast-radius order, as the owner ranked the steps: B (Mongo resume, step 6) > E1
 
 - One template means a change to the order of a unit is made once; the matrix for the crash points is generated from the same phases.
 - The persisted key is pinned before it moves; a key written before the change still resolves after it.
-- Two drifts in the list above (`columns_from: grants` on Mongo, the memory-cap floor) close by construction when their steps land, not by a spot fix at each site.
+- Two drifts in the list above (`columns_from: grants` on Mongo, the memory-cap floor and probe size) close by construction when their steps land, not by a spot fix at each site.
 - Cost: a template change touches every runner once. The alternative, per-site fixes, costs one new instance per audit per class.
 - Not covered: state, lease and checkpoint identity, which ADR-0040 lists as its own candidate.
