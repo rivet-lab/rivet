@@ -2012,15 +2012,19 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     );
 }
 
-/// Move the slot named in the rig's config to the server's current WAL position.
-fn advance_the_slot(rig: &mut Rig) {
+/// The slot the rig's config names.
+fn slot_of(rig: &Rig) -> String {
     let yaml = std::fs::read_to_string(rig.config_path()).expect("the rendered config");
-    let slot = yaml
-        .split("slot: ")
+    yaml.split("slot: ")
         .nth(1)
         .and_then(|rest| rest.split([',', '}', '\n', ' ']).next())
         .expect("fixture: the config names its slot")
-        .to_string();
+        .to_string()
+}
+
+/// Move the slot named in the rig's config to the server's current WAL position.
+fn advance_the_slot(rig: &mut Rig) {
+    let slot = slot_of(rig);
     postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
@@ -4564,6 +4568,130 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
                     apply_rebaseline_remedy(r, true)
                 },
             ),
+        ],
+    );
+}
+
+/// Drops the domains a PostgreSQL cell created, under either name.
+struct PgDomains(Vec<String>);
+
+impl Drop for PgDomains {
+    fn drop(&mut self) {
+        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+            let _ = c.batch_execute(&format!(
+                "DROP DOMAIN IF EXISTS {} CASCADE",
+                self.0.join(", ")
+            ));
+        }
+    }
+}
+
+/// The destination's files moved out and the export's `cdc_snapshot` rows deleted, as the printed text says; returns how many rows went.
+fn move_the_destination_out_and_clear_the_snapshot_rows(rig: &Rig, tag: &str) -> u64 {
+    let out = rig.out_dir();
+    std::fs::rename(&out, out.with_extension(tag)).expect("move the destination's files aside");
+    std::fs::create_dir_all(&out).expect("recreate the destination");
+    clear_cdc_snapshot(
+        &rig.config_path(),
+        rig.export_name(),
+        &out.to_string_lossy(),
+    )
+}
+
+fn drop_the_slot(slot: &str) {
+    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        .expect("connect postgres-cdc")
+        .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .expect("drop the cell's own slot");
+}
+
+/// A renamed bytea domain with one change written under its old name, refused on the next read: the scenario, its domains' guard and the slot.
+fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String) {
+    let dom = unique_name("oc_dom");
+    let renamed = format!("{dom}_r");
+    let domains = PgDomains(vec![dom.clone(), renamed.clone()]);
+    let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+        r.cdc("initial: snapshot")
+    });
+    let table = s.table.clone();
+    s.sql(&format!(
+        "CREATE DOMAIN {dom} AS bytea; ALTER TABLE {table} ADD COLUMN b {dom}"
+    ));
+    s.insert(1);
+    s.rig.run_ok();
+    s.sql(&format!(
+        "INSERT INTO {table} VALUES (2, 2, '\\x0102ff'); ALTER DOMAIN {dom} RENAME TO {renamed}; INSERT INTO {table} VALUES (3, 3, '\\x03')"
+    ));
+    let slot = slot_of(&s.rig);
+    (s, domains, slot)
+}
+
+/// A value under a bytea domain renamed after it was written is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence =
+        format!("first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source)");
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(&sentence, Then::DeliversTheSource, move |r| {
+                drop_the_slot(&slot);
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+            }),
+        ],
+    );
+}
+
+/// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
+    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence = "If a re-baseline already ran before the slot was dropped";
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(sentence, Then::DeliversTheSource, move |r| {
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+                let config = r.config_path().display().to_string();
+                let early = rivet_command(&["run", "--config", &config], &[])
+                    .output()
+                    .expect("run the early re-baseline");
+                assert_eq!(
+                    early.status.code(),
+                    Some(5),
+                    "the early re-baseline is refused"
+                );
+                drop_the_slot(&slot);
+                let gap = rivet_command(&["run", "--config", &config], &[])
+                    .output()
+                    .expect("run after the slot drop");
+                let said = String::from_utf8_lossy(&gap.stderr).into_owned();
+                assert!(
+                    gap.status.code() == Some(5) && said.contains("RIVET_SOURCE_CDC_LOG_GAP"),
+                    "the slot dropped after the early run is a log gap:\n{said}"
+                );
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-recovery");
+                assert!(
+                    cleared > 0,
+                    "the early run wrote `cdc_snapshot` rows to delete"
+                );
+            }),
         ],
     );
 }

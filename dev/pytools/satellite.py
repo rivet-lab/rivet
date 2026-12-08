@@ -60,12 +60,23 @@ def previous_release(version: str, changelog: str) -> str:
     key = lambda v: tuple(int(x) for x in v.split("."))  # noqa: E731
     older = [v for v in re.findall(r"^## (\d+\.\d+\.\d+) — ", changelog, re.M) if key(v) <= key(version)]
     if not older:
-        raise SystemExit(f"CHANGELOG.md has no release up to {version}: the satellite has nothing to upgrade from")
+        raise ValueError(f"CHANGELOG.md has no release up to {version}: the satellite has nothing to upgrade from")
     return max(older, key=key)
 
 
-_ROOT = Path(__file__).resolve().parents[2]
-OLD_RELEASE = previous_release(re.search(r'^version = "([^"]+)"', (_ROOT / "Cargo.toml").read_text(), re.M)[1], (_ROOT / "CHANGELOG.md").read_text())
+def old_release(repo: Path) -> str:
+    """The release the checkout at `repo` upgrades from, read from its Cargo.toml and CHANGELOG.md."""
+    version = re.search(r'^version = "([^"]+)"', (repo / "Cargo.toml").read_text(), re.M)
+    if not version:
+        raise ValueError(f"{repo}/Cargo.toml names no version")
+    return previous_release(version[1], (repo / "CHANGELOG.md").read_text())
+
+
+def old_binary(cache: Path, release: str) -> Path:
+    """Where the published `release` binary is unpacked in `cache`."""
+    return cache / f"rivet-{release}"
+
+
 RELEASES = "https://github.com/rivet-lab/rivet/releases/download"
 ASSET = "rivet-v{v}-x86_64-unknown-linux-gnu-glibc2.28"
 UV_VERSION = "0.6.3"
@@ -278,13 +289,17 @@ def build_release(run: Run, repo: Path, sha: str) -> tuple[str, str]:
     return built_verdict(target / "release" / "rivet", sha, rc, time.monotonic() - t, text, run.log("build-release"))
 
 
-def offline_suite(run: Run, repo: Path, py: Path | None) -> tuple[str, str]:
-    """The repo's own offline suite (pr_ready.offline_suite) with the locked python first on PATH."""
+def tool_path(py: Path | None, uv: str, path: str) -> str:
+    """`path` led by the locked python's directory and by the directory of the uv this run resolved."""
+    return os.pathsep.join([*([str(py.parent)] if py else []), str(Path(uv).parent), path])
+
+
+def offline_suite(run: Run, repo: Path, py: Path | None, cache: Path) -> tuple[str, str]:
+    """The repo's own offline suite (pr_ready.offline_suite) with the locked python and uv first on PATH."""
     code = "import sys; from pathlib import Path; from dev.pytools import pr_ready; v, l = pr_ready.offline_suite(Path(sys.argv[1])); print(v); print(l); sys.exit(0 if v == 'PASS' else 1)"
     (run.out / "offline").mkdir(exist_ok=True)
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir())}
-    if py:
-        env["PATH"] = f"{py.parent}{os.pathsep}{os.environ['PATH']}"
+    env["PATH"] = tool_path(py, uv_binary(cache), os.environ["PATH"])
     rc, text = sh([sys.executable, "-c", code, str(run.out / "offline")], run.log("offline-suite"), cwd=repo, env=env)
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("[exit")]
     tail = lines[-1] if lines else "no output"
@@ -308,17 +323,17 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def fetch_old_release(run: Run, cache: Path) -> tuple[str, str]:
-    """Download the published OLD_RELEASE linux x86_64 asset, verify it against SHA256SUMS.txt, unpack `rivet`."""
+def fetch_old_release(run: Run, cache: Path, release: str) -> tuple[str, str]:
+    """Download the published `release` linux x86_64 asset, verify it against SHA256SUMS.txt, unpack `rivet`."""
     cache.mkdir(parents=True, exist_ok=True)
-    name = ASSET.format(v=OLD_RELEASE)
-    tarball, sums = cache / f"{name}.tar.gz", cache / f"SHA256SUMS-{OLD_RELEASE}.txt"
-    binary = cache / f"rivet-{OLD_RELEASE}"
-    base = f"{RELEASES}/v{OLD_RELEASE}"
+    name = ASSET.format(v=release)
+    tarball, sums = cache / f"{name}.tar.gz", cache / f"SHA256SUMS-{release}.txt"
+    binary = old_binary(cache, release)
+    base = f"{RELEASES}/v{release}"
     download(f"{base}/SHA256SUMS.txt", sums)
     want = next((ln.split()[0] for ln in sums.read_text().splitlines() if ln.endswith(f"{name}.tar.gz")), "")
     if not want:
-        return FAIL, f"SHA256SUMS.txt of v{OLD_RELEASE} lists no {name}.tar.gz"
+        return FAIL, f"SHA256SUMS.txt of v{release} lists no {name}.tar.gz"
     if not tarball.exists() or sha256_of(tarball) != want:
         download(f"{base}/{name}.tar.gz", tarball)
     got = sha256_of(tarball)
@@ -330,8 +345,8 @@ def fetch_old_release(run: Run, cache: Path) -> tuple[str, str]:
         tf.extract(member, cache, filter="data") if sys.version_info >= (3, 12) else tf.extract(member, cache)
     binary.chmod(0o755)
     version = binary_version(binary, run.log("pilot-download"))
-    if f"rivet {OLD_RELEASE}" not in version:
-        return FAIL, f"the downloaded binary says `{version}`, not {OLD_RELEASE}"
+    if f"rivet {release}" not in version:
+        return FAIL, f"the downloaded binary says `{version}`, not {release}"
     return PASS, f"{version} (sha256 {want[:12]} as published)"
 
 
@@ -534,7 +549,7 @@ def newest_backup(cfg: Path) -> Path | None:
     return copies[-1] if copies else None
 
 
-def pilot_upgrade(engine: str, old: Path, new: Path, py: Path, work: Path, log: Path) -> tuple[str, str]:
+def pilot_upgrade(engine: str, release: str, old: Path, new: Path, py: Path, work: Path, log: Path) -> tuple[str, str]:
     """OLD on a fresh state, NEW on the same state, OLD again: the delta lands once, and the way back loses nothing."""
     cfg, out = work / f"upgrade-{engine}", work / f"upgrade-{engine}" / "out"
     write_config(cfg, engine, "pilot_items", "SELECT id, grp, payload FROM pilot_items", out)
@@ -546,7 +561,7 @@ def pilot_upgrade(engine: str, old: Path, new: Path, py: Path, work: Path, log: 
         verdict, line = pilot_grade(source_rows(engine, log), read_destination(py, out), allowed)
         return None if verdict == PASS else (FAIL, f"[{label}] {line}")
 
-    if (bad := stage(f"{OLD_RELEASE} first run", old)):
+    if (bad := stage(f"{release} first run", old)):
         return bad
     sql(engine, insert_sql(engine, *DELTA_A), log)
     if (bad := stage("new binary continues the state", new)):
@@ -557,18 +572,18 @@ def pilot_upgrade(engine: str, old: Path, new: Path, py: Path, work: Path, log: 
     if rc != 0 and "RIVET_STATE_SCHEMA_NEWER" in text:
         copy = newest_backup(cfg)
         if copy is None:
-            return FAIL, f"[way back] {OLD_RELEASE} refuses the migrated state and no .bak copy exists"
+            return FAIL, f"[way back] {release} refuses the migrated state and no .bak copy exists"
         shutil.copy2(copy, cfg / ".rivet_state.db")
         for suffix in ("-wal", "-shm"):
             (cfg / f".rivet_state.db{suffix}").unlink(missing_ok=True)
         way, allowed = f"from {copy.name.split('.db.')[1]}", {str(i) for i in range(DELTA_A[0], DELTA_A[1] + 1)}
         rc, text = rivet_run(old, engine, cfg, log)
     if rc:
-        return FAIL, f"[way back] {OLD_RELEASE} exit {rc}: {first_failing_line(text)}"
+        return FAIL, f"[way back] {release} exit {rc}: {first_failing_line(text)}"
     verdict, line = pilot_grade(source_rows(engine, log), read_destination(py, out), allowed)
     if verdict != PASS:
         return FAIL, f"[way back] {line}"
-    return PASS, f"{OLD_RELEASE} -> new -> {OLD_RELEASE} ({way}): {line}"
+    return PASS, f"{release} -> new -> {release} ({way}): {line}"
 
 
 def state_running(cfg: Path) -> bool:
@@ -638,8 +653,12 @@ def run_linux(args: argparse.Namespace) -> int:
         for name in ("pilot-download", "pilot-stand", "pilot-upgrade[postgres]", "pilot-upgrade[mysql]", "pilot-lease[postgres]", "pilot-lease[mysql]"):
             run.add(name, NOT_RUN, "build-release or locked-python did not pass: nothing to continue the state with")
     else:
-        old = cache / f"rivet-{OLD_RELEASE}"
-        if run.step("pilot-download", lambda: fetch_old_release(run, cache)).status != PASS:
+        def download_old() -> tuple[str, str]:
+            """Read the release this checkout upgrades from, then fetch it."""
+            state["release"] = old_release(repo)
+            return fetch_old_release(run, cache, state["release"])
+
+        if run.step("pilot-download", download_old).status != PASS:
             for name in ("pilot-stand", "pilot-upgrade[postgres]", "pilot-upgrade[mysql]", "pilot-lease[postgres]", "pilot-lease[mysql]"):
                 run.add(name, NOT_RUN, "pilot-download did not pass")
         else:
@@ -648,7 +667,7 @@ def run_linux(args: argparse.Namespace) -> int:
             try:
                 if run.step("pilot-stand", lambda: stand_up(run)).status == PASS:
                     for engine in ENGINES:
-                        run.step(f"pilot-upgrade[{engine}]", lambda e=engine: pilot_upgrade(e, old, new, state["py"], work, run.log(f"pilot-upgrade-{e}")))
+                        run.step(f"pilot-upgrade[{engine}]", lambda e=engine: pilot_upgrade(e, state["release"], old_binary(cache, state["release"]), new, state["py"], work, run.log(f"pilot-upgrade-{e}")))
                     for engine in ENGINES:
                         run.step(f"pilot-lease[{engine}]", lambda e=engine: pilot_lease(e, new, state["py"], work, run.log(f"pilot-lease-{e}")))
                 else:
@@ -657,7 +676,7 @@ def run_linux(args: argparse.Namespace) -> int:
             finally:
                 run.step("pilot-cleanup", lambda: stand_clean(run))
     if run.checks[0].status == PASS and "py" in state:
-        run.step("offline-suite", lambda: offline_suite(run, repo, state.get("py")))
+        run.step("offline-suite", lambda: offline_suite(run, repo, state.get("py"), cache))
     else:
         run.add("offline-suite", NOT_RUN, "no checkout of the sha or no locked python")
     return finish(run, args)
@@ -917,11 +936,21 @@ def self_test() -> int:
     assert previous_release("0.32.3", log) == "0.32.2" and previous_release("0.10.0", log) == "0.9.5", "releases are compared as numbers, not as text"
     try:
         previous_release("0.9.4", log)
-    except SystemExit:
+    except ValueError:
         pass
     else:
         raise AssertionError("a first release has no previous release and was not refused")
-    assert re.fullmatch(r"\d+\.\d+\.\d+", OLD_RELEASE), OLD_RELEASE
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "Cargo.toml").write_text('[package]\nname = "rivet"\nversion = "0.34.0"\n')
+        (Path(tmp) / "CHANGELOG.md").write_text(log)
+        assert old_release(Path(tmp)) == "0.33.0", "the release is read from the checkout it is asked about"
+        alone = Path(tmp) / "alone"
+        alone.mkdir()
+        shutil.copy(Path(__file__).resolve(), alone / "satellite.py")
+        shipped = subprocess.run([sys.executable, str(alone / "satellite.py"), "--help"], capture_output=True, text=True, cwd=alone)
+        assert shipped.returncode == 0, f"satellite.py shipped alone fails on import: {first_failing_line(shipped.stderr)}"
+    assert tool_path(Path("/r/.venv/bin/python"), "/c/uv", "/usr/bin") == "/r/.venv/bin:/c:/usr/bin", "the offline suite sees the uv this run resolved"
+    assert tool_path(None, "/c/uv", "/usr/bin") == "/c:/usr/bin"
     assert expiry_verdict([["a", "2026-11-15"]], "2026-11-09")[0] == PASS
     assert expiry_verdict([["a", "2026-11-09"]], "2026-11-09")[0] == PASS, "an entry is in date through its expiry day"
     assert expiry_verdict([["a", "2026-11-08"]], "2026-11-09")[0] == FAIL, "an expired entry fails"

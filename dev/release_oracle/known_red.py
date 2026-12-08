@@ -12,9 +12,13 @@ the defect's own symptom. The fix PR deletes the entry; the cell stays as the re
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
 import sys
 from dataclasses import dataclass
+from unittest import mock
+
+from .perf_matrix import SCENARIO as PERF_SCENARIO
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,7 @@ class KnownRed:
     expires: str  # YYYY-MM-DD
     alt: tuple[str, ...] = ()
     by_class: bool = False
+    platform: str | None = None
 
     def keys(self) -> tuple[str, ...]:
         """Every whole failure message this one defect may print."""
@@ -37,15 +42,64 @@ _OFFLINE_TIER = re.compile(r"\[offline\]: ")
 _NIGHTLY_KEY = re.compile(r"^nightly\[")
 _GATE_CLASS = re.compile(r"^(?P<matrix>[a-z_]+)\[(?P<kind>[a-z_]+)\](?: (?P<tier>[a-z]+))?: (?P<cause>[A-Z_]+) over ")
 _CELL = re.compile(r"^(?P<cell>[A-Za-z_]\w*::\w[\w:]*) — ")
+_PERF_LINE = re.compile(r"^perf\[(?P<engine>[^\]/]+)/(?P<cell>[^\]]+)\]: (?P<body>.+)$", re.S)
+_PERF_RATIO = r"[\d.e+\-]+"
+_PERF_ITEM = re.compile(
+    rf"(?P<counter>[A-Za-z]\w*) -?\d+ (?:(?P<gt>>) -?\d+×{_PERF_RATIO}\+-?\d+"
+    rf"|(?P<lt><) -?\d+/{_PERF_RATIO}: either the counter lost the run's cursors or the run improved more than {_PERF_RATIO}x; "
+    rf"run again, and when the reading holds raise RIVET_LOSS_RATIO above {_PERF_RATIO})"
+)
+_PERF_RED = re.compile(r"^\s*✗ (?P<msg>perf\[.*)$")
 _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
 _ORACLE_CDC_LOAD = (
     "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` grades what the scaffold does promise (the baseline Parquet equals the source). The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (cdc_refusal_into), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; re-review 2026-12-15"
 )
 
 
+def host() -> str:
+    """The platform of this gate run, as the seeded recall names it: `linux` or `macos`."""
+    from dev.seeded.recall import host_platform
+
+    return host_platform()
+
+
+def here(k: KnownRed) -> bool:
+    """Whether `k` holds on this host: an entry that names no platform holds on every one."""
+    return k.platform is None or k.platform == host()
+
+
 def nightly_key(matrix: str, kind: str, cause: str) -> str:
     """The class of a nightly red: the matrix, the engine or kind its cell names, and the first word of its cause."""
     return f"nightly[{matrix}|{kind}] {cause}"
+
+
+def perf_key(msg: str) -> str | None:
+    """`perf[engine/cell]: counter op; ...` of a perf line whose every finding is a whole counter reading, numbers cut; None when any text is left over."""
+    m = _PERF_LINE.match(msg)
+    if not m:
+        return None
+    body, pos, reads = m["body"], 0, []
+    while item := _PERF_ITEM.match(body, pos):
+        reads.append(f"{item['counter']} {'>' if item['gt'] else '<'}")
+        pos = item.end()
+        if pos == len(body):
+            return f"perf[{m['engine']}/{m['cell']}]: " + "; ".join(reads)
+        if not body.startswith("; ", pos):
+            return None
+        pos += 2
+    return None
+
+
+def perf_class(msg: str) -> str | None:
+    """The nightly class of a perf line or key: the cell it names and its counters with their direction (the whole text when none is read); None for no perf line."""
+    m = _PERF_LINE.match(perf_key(msg) or msg)
+    return m and nightly_key("gate", f"{m['engine']}/{PERF_SCENARIO}/{m['cell']}", f"PERF {m['body']}")
+
+
+def perf_red(line: str) -> str | None:
+    """The class of a `✗ perf[...]` line of a gate log, else None."""
+    m = _PERF_RED.match(line)
+    return perf_class(m["msg"]) if m else None
 
 
 def _open(cell: str, symptom: str, reason: str) -> KnownRed:
@@ -84,6 +138,13 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed("byte-identical[mongo/full]: 1 of 1 parts differ in bytes",
              "2026-11-24: v0.33.0 against this binary, same documents, same init config: the part's bytes differ and nothing else does; the flat _id column of a collection holding int keys is labelled rivet.native_type number (int, long, double or decimal) with rivet.fidelity logical_string where v0.33.0 wrote objectid and exact (#1045, see #996, changelog.d/fix-996-mongo-flat-id-label.md, a declared Behaviour change); the value of every cell and the column's Arrow type are unchanged, which is why the stamped cell passes; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-document seed; open, closes when the release the gate grades against carries #1045: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed this exact key, still red; re-review 2026-12-15",
              _EXPIRES),
+    KnownRed("perf[oracle/cdc]: oracle_logical_reads >",
+             "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; scoped to linux 2026-12-07: the devbox (macos) reads 454-531 against 453 and the cell passes there, so the entry excuses and is owed on linux only; closes with #1407",
+             _EXPIRES,
+             platform="linux"),
+    KnownRed("perf[mssql/incremental]: mssql_logical_reads <",
+             "2026-12-06: accepted by the owner for 0.34.0; mssql_logical_reads 126 < 1359/4 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; closes with #1408",
+             _EXPIRES),
     KnownRed(nightly_key("refusal_names_true_cause", "source", "named"),
              "2026-11-14: #917, the nightly refusal-names-true-cause part: refusals stay uncoded, name the wrong cause or a remedy flag that does not exist; open, closes with the fix of #917; reviewed 2026-11-28 on main cfefd496: nightly run 46123315079 printed exactly these 4 red classes (Gate parts verdict refusal-names-true-cause KNOWN 4, new 0): source|named (21 source/RIVET_VERIFY_* named in src and in neither errors.md nor codes::ALL), reader|the (metrics, metrics_json and journal name RIVET_SOURCE_CONNECT_FAILED, TABLE_NOT_FOUND or COLLECTION_NOT_FOUND where the reader does not, 15 rows offline and 15 live), word|printed (mysql max_execution_time prints RIVET_SOURCE_STATEMENT_TIMEOUT where TABLE_NOT_FOUND was injected), wording|remedy (RIVET_STATE_CHUNK_CHECKPOINT_GONE leads with a bare retry on exit 5); the 8 classes this entry held before (cause|uncoded, cmd|printed, cmd|uncoded, decoy|uncoded, field|uncoded, guard|printed, remedy|remedy, site|remedy) printed green and are removed so that a regression in them is a new red; re-review 2026-12-15",
              _EXPIRES,
@@ -98,6 +159,9 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     _open("live_cdc_oracledb::open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it",
           "stream was refused: refused[RIVET_SOURCE_CDC_CELL_UNSUPPORTED exit 5]",
           "2026-11-22: an Oracle DATE only the Julian calendar holds (1500-02-29) declared `text` is delivered by batch and refused by the stream; closes when the stream delivers the text batch delivers; found in #1162, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
+    _open("live_partition_cloud::open_defect_gcs_anonymous_partition_names",
+          "rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes)",
+          "2026-12-05: GCS anonymous write double-encodes object names (opendal 0.55); closes with #1388; re-review 2026-12-15"),
     _open("check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run",
           "refusal contract: the invocation ended with success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
           "2026-11-24: `SELECT NULL AS g` reads as binary through check's derived-table probe and as wire type NULL through the run, which refuses RIVET_TYPE_UNSAFE_MAPPING; closes when check reads the wire type the run reads; found in the MySQL spatial change, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
@@ -119,6 +183,8 @@ def nightly_classes(entries: tuple[KnownRed, ...] | None = None) -> dict[str, Kn
                 out[key] = k
             elif m := _GATE_CLASS.match(key):
                 out[nightly_key(m["matrix"], m["kind"], m["cause"])] = k
+            elif cls := perf_class(key):
+                out[cls] = k
     return out
 
 
@@ -133,7 +199,7 @@ def lane_of(key: str) -> str:
 
 def owed_by(k: KnownRed, lane: str) -> bool:
     """Whether a full run of `lane` must see this entry fire: one of its messages is graded by that lane."""
-    return any(lane_of(key) == lane for key in k.keys())
+    return here(k) and any(lane_of(key) == lane for key in k.keys())
 
 
 def unframed(msg: str) -> str:
@@ -162,14 +228,18 @@ def _of_class(msg: str, k: KnownRed) -> bool:
 def match(msg: str, today: _dt.date | None = None) -> tuple[KnownRed | None, bool]:
     """The entry `msg` matches and whether it is still in date."""
     today = today or _dt.date.today()
-    for k in KNOWN_RED:
-        if msg in k.keys() or unframed(msg) in k.keys() or (k.by_class and _of_class(msg, k)):
+    read = unframed(msg)
+    cut = perf_key(read)
+    for k in filter(here, KNOWN_RED):
+        if msg in k.keys() or read in k.keys() or cut in k.keys() or (k.by_class and _of_class(msg, k)):
             return k, today <= _dt.date.fromisoformat(k.expires)
     return None, False
 
 
 def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
-    """Entries with an empty match, a reason that carries no ISO date, or an expiry that is not a date."""
+    """Entries with an empty match, a reason that carries no ISO date, an expiry that is not a date, or a platform the seeded recall does not name."""
+    from dev.seeded.recall import PLATFORMS
+
     out = []
     for k in KNOWN_RED if entries is None else entries:
         name = k.match[:80] or "<empty match>"
@@ -179,6 +249,8 @@ def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
             out.append(f"{name}: keyed by class but not a per-cell-set message")
         if not _DATED.search(k.reason):
             out.append(f"{name}: the reason carries no date (YYYY-MM-DD)")
+        if k.platform is not None and k.platform not in PLATFORMS:
+            out.append(f"{name}: platform {k.platform!r} is not one of {list(PLATFORMS)}")
         try:
             _dt.date.fromisoformat(k.expires)
         except ValueError:
@@ -233,6 +305,9 @@ def self_test() -> int:
         "a gate class keeps its key when its count and digest change"
     _byte_identical_keys_are_the_stage_messages()
     _class_entries_hold_the_stage_messages()
+    with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
+        _perf_entries_hold_the_stage_messages()
+    _platform_entries_are_owed_where_measured()
     print("known_red self-test: ok")
     return 0
 
@@ -270,10 +345,105 @@ def _class_entries_hold_the_stage_messages() -> None:
         "a gate entry whose reason says the pair set flaps between runs is keyed by class"
 
 
+def _perf_entries_hold_the_stage_messages() -> None:
+    """Each perf entry holds the lines `_grade` prints for its cell, counter and direction whatever the numbers, and no other perf line."""
+    from .perf import Sample, _grade
+
+    class Recorder:
+        """A ledger that keeps the failure messages `_grade` records."""
+
+        def __init__(self) -> None:
+            self.msgs: list[str] = []
+
+        def failed(self, engine, version, scenario, store, msg, detail="") -> None:
+            """Keep the message of a failed cell."""
+            self.msgs.append(msg)
+
+        def passed(self, engine, version, scenario, store, msg, detail="") -> None:
+            """A passed cell prints no failure."""
+
+    def printed(engine: str, path: str, prev: dict[str, int], cur: dict[str, int], wall: float = 1.0, **env: str) -> str:
+        """The failure line of one graded cell, whatever its counters, under the given RIVET_* settings."""
+        led = Recorder()
+        before = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            _grade(led, engine, path, Sample(True, 1.0, 0.1, 0, prev), Sample(True, wall, 0.1, 0, cur))
+        finally:
+            for k, v in before.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        assert len(led.msgs) == 1, led.msgs
+        return led.msgs[0]
+
+    day = _dt.date(2026, 12, 6)
+    held = lambda msg: (m := match(msg, day)[0]) and m.match  # noqa: E731
+    ora = lambda lr, rp=100: {"oracle_logical_reads": lr, "oracle_rows_processed": rp}  # noqa: E731
+    oracle = "perf[oracle/cdc]: oracle_logical_reads >"
+    mssql = "perf[mssql/incremental]: mssql_logical_reads <"
+    for prev, cur in ((6497, 8994), (6600, 9500), (100, 4000)):
+        assert held(printed("oracle", "cdc", ora(prev), ora(cur))) == oracle, "the oracle cdc entry holds its counter whatever the numbers"
+    for prev, cur in ((1359, 126), (1400, 140), (5000, 1)):
+        assert held(printed("mssql", "incremental", {"mssql_logical_reads": prev}, {"mssql_logical_reads": cur})) == mssql, "the mssql incremental entry holds its counter whatever the numbers"
+    for engine, path, prev, cur, why in (
+        ("oracle", "batch", ora(6497), ora(8994), "another cell of the engine with the same counter"),
+        ("oracle", "cdc-snapshot", ora(6497), ora(8994), "another cell of the engine with the same counter"),
+        ("oracle", "cdc", ora(6497, 100), ora(6497, 9000), "the same cell with another counter"),
+        ("oracle", "cdc", ora(6497, 100), ora(9000, 9000), "the same cell with the held counter and another one"),
+        ("oracle", "cdc", ora(6497), ora(100), "the same cell and counter in the other direction"),
+        ("mssql", "cdc", {"mssql_logical_reads": 1359}, {"mssql_logical_reads": 126}, "another cell of the engine with the same counter"),
+        ("mssql", "incremental", {"mssql_logical_reads": 126}, {"mssql_logical_reads": 4000}, "the same cell and counter in the other direction"),
+    ):
+        assert held(printed(engine, path, prev, cur)) is None, f"a perf line stays red: {why}"
+    assert held(printed("oracle", "cdc", ora(6497), ora(8994), wall=9.0)) is None, "a second regression on the cell keeps the line red"
+    lone = {"oracle_logical_reads": 8994}
+    full = {"oracle_logical_reads": 6497, "oracle_disk_reads": 5, "oracle_rows_processed": 100}
+    for prev, cur, side in ((full, dict(full, oracle_logical_reads=8994), ""), (full, lone, "this"), (lone, dict(full, oracle_logical_reads=8994), "prev")):
+        line = printed("oracle", "cdc", prev, cur)
+        assert (f"not measured on {side}" in line) == bool(side), line
+        assert held(line) == (None if side else oracle) and (perf_key(line) is None) == bool(side), f"a counter reading beside a not-measured finding stays red: {line}"
+    bad = printed("oracle", "cdc", ora(6497), ora(8994), RIVET_LOSS_RATIO="abc")
+    assert "does not parse as a finite ratio" in bad and held(bad) is None and perf_key(bad) is None, f"a counter reading beside the loss-ratio refusal stays red: {bad}"
+    signed = printed("oracle", "cdc", ora(6497), ora(8994), RIVET_HARM_SLACK="-5")
+    assert "×1.25+-5" in signed and held(signed) == oracle, f"a negative harm slack is a whole counter reading: {signed}"
+    for mark in ("✓", "⊘"):
+        assert perf_red(f"  {mark} perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200") is None, "a passed or skipped perf line is never a red class"
+    failed = "perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200; harm not measured: no counters from host"
+    assert held(failed) is None and perf_key(failed) is None, "a counter reading beside any leftover text stays red"
+    assert held(failed.replace("; harm not measured: no counters from host", "; ")) is None, "a trailing separator is leftover text"
+    assert held("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None and perf_key("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None
+    assert held("perf[oracle/cdc]: oracle_logical_reads") is None and perf_key("byte-identical[mysql/full]: 1 of 1 parts differ in bytes") is None
+    assert all(lane_of(k.match) == ISLAND and perf_class(k.match) in nightly_classes() for k in KNOWN_RED if k.match.startswith("perf[")), "a perf entry is graded by the island and is a nightly class"
+    assert held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes; oracle_logical_reads 9 > 3") is None, "a line that is no perf line keeps whole-message matching"
+
+
+def _platform_entries_are_owed_where_measured() -> None:
+    """An entry scoped to a platform excuses and is owed there only; an unscoped entry is owed everywhere, a stale one fails the full run."""
+    from . import known_red as kr
+    from .core import Ledger, Status
+
+    stale = KnownRed("perf[mssql/incremental]: mssql_logical_reads <", "2026-12-07: x", _EXPIRES)
+    scoped = KnownRed("perf[oracle/cdc]: oracle_logical_reads >", "2026-12-07: x", _EXPIRES, platform="linux")
+    line = "perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200"
+    day = _dt.date(2026, 12, 6)
+    assert problems((scoped,)) == [] and problems((KnownRed("m", "2026-12-07: x", _EXPIRES, platform="plan9"),)), "a platform the seeded recall does not name is refused"
+    for this, on_linux in (("linux", True), ("macos", False)):
+        with mock.patch.object(kr, "KNOWN_RED", (stale, scoped)), mock.patch.object(kr, "host", lambda: this):
+            assert (kr.match(line, day)[0] is scoped) == on_linux, f"a scoped entry excuses the cell on {on_linux and 'its own' or 'another'} platform only: {this}"
+            led = Ledger(colour=False)
+            led._buf = []
+            led.close_known_red("island")
+            unmatched = [c.detail for c in led.cells if c.status is Status.FAIL]
+            assert len(unmatched) == 1 + on_linux and any(stale.match in d for d in unmatched), f"every unscoped entry still fails a full run that never saw it: {unmatched}"
+            assert any(scoped.match in d for d in unmatched) == on_linux, "a scoped entry is owed on its own platform only"
+
+
 def main() -> int:
     """Print the entry count when every entry is well formed, else the problems and exit 1."""
     if sys.argv[1:] == ["--self-test"]:
-        return self_test()
+        from .core import cleared_rivet_env
+
+        with cleared_rivet_env():
+            return self_test()
     bad = problems()
     for b in bad:
         print(f"known_red: {b}", file=sys.stderr)

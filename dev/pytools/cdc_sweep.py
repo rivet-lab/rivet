@@ -1,6 +1,6 @@
 """Every CDC axis and mechanic, run for real, judged by three oracles.
 
-The batch sibling (`extraction_sweep.py`) reconciles SOURCE / DESTINATION /
+The batch extraction sweep reconciles SOURCE / DESTINATION /
 META-DB for the extraction surface. CDC needs the same treatment, a different
 notion of truth, and — because a CDC run's output is a SET OF SIDECARS as much as
 a set of rows — a third oracle that reads the artifacts as artifacts.

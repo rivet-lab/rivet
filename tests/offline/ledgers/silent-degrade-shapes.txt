@@ -14,6 +14,7 @@ src/source/mysql/arrow_convert.rs::int64: .ok().flatten()	2026-11-08 counted at 
 src/source/mysql/arrow_convert.rs::time64_micros: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
 src/source/postgres/arrow_convert.rs::side_a: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
 src/source/postgres/cdc.rs::map_columns: unwrap_or(RivetValue::Null)	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
+src/source/postgres/cdc.rs::map_columns: unwrap_or(RivetValue::Null) #2	2026-12-06 placeholder under an unresolved label; the event carries `unresolved` and the sink refuses it with SOURCE_CDC_CELL_UNSUPPORTED when it routes the row, so the Null is never written
 src/source/postgres/mod.rs::server_context: .ok().flatten()	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
 src/source/postgres/pgoutput.rs::array_of: map_or(V::Null	2026-11-08 counted at the 35 -> 24 cut; refuse with SOURCE_VALUE_UNREPRESENTABLE when the arm is not a genuine NULL
 src/source/postgres/cdc.rs::decode_line: => RivetValue::Null	2026-11-14 the NULL arm of the absent-old-cell-read-as-moved-key seeded defect, compiled only with the seeded feature; goes when the seeded build stops carrying product-shaped defects

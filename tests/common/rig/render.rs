@@ -94,7 +94,13 @@ impl Rig {
                     n = e.name,
                     m = e.mode,
                     f = self.format,
-                    o = self.dest_yaml(&e.name),
+                    o = match (&e.dest_suffix, &self.cloud_dest) {
+                        (Some(suffix), None) => format!(
+                            "{{ type: local, path: \"{}/{suffix}\" }}",
+                            self.out_dir_for(&e.name).display()
+                        ),
+                        _ => self.dest_yaml(&e.name),
+                    },
                 )
             })
             .collect();

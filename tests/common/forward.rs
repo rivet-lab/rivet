@@ -1,14 +1,15 @@
 //! A loopback TCP forwarder in front of a stand service: the same server at another address.
 
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 /// Relays every connection accepted on `addr()` to the upstream until dropped.
 pub struct TcpForward {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
+    sent: Arc<Mutex<Vec<u8>>>,
 }
 
 impl TcpForward {
@@ -31,6 +32,8 @@ impl TcpForward {
         let stopped = stop.clone();
         let accepted = Arc::new(AtomicUsize::new(0));
         let counted = accepted.clone();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let sink = sent.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 if stopped.load(SeqCst) {
@@ -43,15 +46,27 @@ impl TcpForward {
                 relay(
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
+                    Some(sink.clone()),
                 );
-                relay(server, client);
+                relay(server, client, None);
             }
         });
         TcpForward {
             addr,
             stop,
             accepted,
+            sent,
         }
+    }
+
+    /// The times `needle` was sent upstream in clear text, as ASCII or UTF-16LE.
+    pub fn sent_count(&self, needle: &str) -> usize {
+        let sent = self.sent.lock().expect("sent bytes");
+        let wide: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        [needle.as_bytes(), wide.as_slice()]
+            .iter()
+            .map(|n| sent.windows(n.len()).filter(|w| w == n).count())
+            .sum()
     }
 
     /// The connections this forwarder has accepted so far.
@@ -68,10 +83,18 @@ impl Drop for TcpForward {
     }
 }
 
-/// Copy `from` into `to` on its own thread, then close both directions.
-fn relay(mut from: TcpStream, mut to: TcpStream) {
+/// Copy `from` into `to` on its own thread, recording what it carries into `tap`, then close both directions.
+fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Arc<Mutex<Vec<u8>>>>) {
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut from, &mut to);
+        let mut buf = [0u8; 16384];
+        while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
+            if n == 0 || std::io::Write::write_all(&mut to, &buf[..n]).is_err() {
+                break;
+            }
+            if let Some(tap) = &tap {
+                tap.lock().expect("sent bytes").extend_from_slice(&buf[..n]);
+            }
+        }
         let _ = to.shutdown(Shutdown::Both);
         let _ = from.shutdown(Shutdown::Both);
     });

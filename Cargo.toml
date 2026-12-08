@@ -1,6 +1,6 @@
 [package]
 name = "rivet-cli"
-version = "0.33.0"
+version = "0.34.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -221,6 +221,16 @@ fuzzing = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
+[lints.clippy]
+unwrap_used = "allow"
+expect_used = "allow"
+as_conversions = "allow"
+wildcard_enum_match_arm = "allow"
+dbg_macro = "allow"
+todo = "allow"
+unimplemented = "allow"
+undocumented_unsafe_blocks = "allow"
 
 [profile.release]
 strip = true

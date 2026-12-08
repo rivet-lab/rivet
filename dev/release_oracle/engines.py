@@ -28,6 +28,13 @@ def rows(engine: str, url: str, table: str) -> int | None:
     """`table`'s row count, read by the engine's own client; None when it could not be read."""
     from .cdc import _mongosh, _mysql, _psql, _sqlcmd
 
+    if engine == "oracle":
+        from .value_diff import oracle_rows
+
+        try:
+            return int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])
+        except Exception:
+            return None
     if engine == "postgres":
         p = _psql(url, "-Atc", f"SELECT count(*) FROM {table}")
     elif engine == "mysql":
