@@ -47,6 +47,11 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
              reader; a missing page REFUSES the resume, writes nothing",
         ),
         (
+            "dead_parts.rs",
+            "2026-12-08: removes the parts a dead run left before this run writes anything; \
+             a remover of earlier runs' files, it writes nothing and runs before the frame opens",
+        ),
+        (
             "split.rs",
             "#167 --split resume: completed_units_in_prefix READS sibling units' \
              manifest copies to decide per-unit skip — a reader, no parts written",

@@ -1234,14 +1234,6 @@ scenarios:
     mongo:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
     oracle:   { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
 
-  - id: refusal_dest_dead_run_part_unremovable
-    what: "RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE: a part a dead `mode: full` run left in the destination could not be listed or removed before this run writes"
-    postgres: { gap: "asserted by its code offline (dead_parts: a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running); the walk needs a cell whose destination refuses the delete: refuse twice, restore delete access, delete the named file, and one wrong remedy" }
-    mysql:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    mssql:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    mongo:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    oracle:   { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-
   - id: refusal_dest_control_artifact_invalid
     what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap"
     postgres: { gap: "asserted by its code offline (validate_manifest: read_capped_boundary_is_exact; repair_cmd: a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code); the walk needs a cell with a damaged manifest.json: refuse twice, restore it, remove it, and one wrong remedy" }
