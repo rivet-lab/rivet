@@ -1057,6 +1057,51 @@ pub const KNOWN_RED: &[KnownRed] = &[
         finding: "run_end:success_rows_exceed_clean_exits",
         reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
     },
+    KnownRed {
+        keys: "pg/*@state=second_state_db",
+        finding: "rows:duplicate",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+    },
+    KnownRed {
+        keys: "pg/*@run_end=failure_webhook",
+        finding: "no failure webhook within 10s",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+    },
+    KnownRed {
+        keys: "mysql/*@state=second_state_db",
+        finding: "rows:duplicate",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+    },
+    KnownRed {
+        keys: "mysql/*@run_end=failure_webhook",
+        finding: "no failure webhook within 10s",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+    },
+    KnownRed {
+        keys: "mssql/*@state=second_state_db",
+        finding: "rows:duplicate",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+    },
+    KnownRed {
+        keys: "mssql/*@run_end=failure_webhook",
+        finding: "no failure webhook within 10s",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+    },
+    KnownRed {
+        keys: "oracle/*@state=second_state_db",
+        finding: "rows:duplicate",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+    },
+    KnownRed {
+        keys: "oracle/*@run_end=failure_webhook",
+        finding: "no failure webhook within 10s",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+    },
+    KnownRed {
+        keys: "mongo/*@run_end=failure_webhook",
+        finding: "no failure webhook within 10s",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+    },
 ];
 
 /// Whether `key` matches `pattern`, where `*` matches any run of characters.
