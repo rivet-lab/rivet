@@ -25,6 +25,10 @@ pub enum FinishOutcome {
     NotFound,
 }
 
+/// The `run_status` rows of `?1` (export) reading `?2` (source) that are still `running`, or were recorded before sources were.
+const DEAD_RUN_ROWS: &str =
+    "export_name = ?1 AND status = 'running' AND (source = ?2 OR source IS NULL)";
+
 impl StateStore {
     /// Record an export run as `running` at its START.
     pub fn begin_run(
@@ -218,6 +222,15 @@ impl StateStore {
         Ok(())
     }
 
+    /// The run ids [`Self::interrupt_dead_runs`] stamps for `export_name` reading `source`.
+    pub fn dead_run_ids(&self, export_name: &str, source: &str) -> Result<Vec<String>> {
+        self.query(
+            &format!("SELECT run_id FROM run_status WHERE {DEAD_RUN_ROWS}"),
+            &[export_name.into(), source.into()],
+            |r| r.text(0),
+        )
+    }
+
     /// Stamp `interrupted` on every `running` row of `export_name` reading `source` or recorded before sources were (run status, and the metrics of those runs or of runs with no status row).
     pub fn interrupt_dead_runs(
         &self,
@@ -227,17 +240,19 @@ impl StateStore {
     ) -> Result<usize> {
         self.transaction(|| {
             self.execute(
-                "UPDATE export_metrics SET status = 'interrupted' \
-                 WHERE export_name = ?1 AND status = 'running' AND ( \
-                     run_id IN (SELECT run_id FROM run_status WHERE export_name = ?1 \
-                                AND status = 'running' AND (source = ?2 OR source IS NULL)) \
-                     OR run_id IS NULL \
-                     OR run_id NOT IN (SELECT run_id FROM run_status))",
+                &format!(
+                    "UPDATE export_metrics SET status = 'interrupted' \
+                     WHERE export_name = ?1 AND status = 'running' AND ( \
+                         run_id IN (SELECT run_id FROM run_status WHERE {DEAD_RUN_ROWS}) \
+                         OR run_id IS NULL \
+                         OR run_id NOT IN (SELECT run_id FROM run_status))"
+                ),
                 &[export_name.into(), source.into()],
             )?;
             self.execute(
-                "UPDATE run_status SET status = 'interrupted', finished_at = ?3 \
-                 WHERE export_name = ?1 AND status = 'running' AND (source = ?2 OR source IS NULL)",
+                &format!(
+                    "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {DEAD_RUN_ROWS}"
+                ),
                 &[export_name.into(), source.into(), finished_at.into()],
             )
         })

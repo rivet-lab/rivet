@@ -1622,6 +1622,12 @@ pub mod codes {
         Retry::ByCause,
         "restore list access to the destination prefix and retry the resume",
     );
+    /// A part a dead run left in the destination could not be listed or removed, so this run would deliver its rows twice.
+    pub const DEST_DEAD_RUN_PART_UNREMOVABLE: Code = environment(
+        "RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE",
+        Retry::ByCause,
+        "restore list and delete access to the destination, or delete the files the message names, then run again: the dead run stays recorded as running until its parts are gone, so the next run removes them itself",
+    );
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
@@ -2107,6 +2113,7 @@ pub mod codes {
         DEST_OBJECT_NOT_FOUND,
         DEST_UPLOAD_CORRUPTED,
         DEST_PREFIX_UNLISTABLE,
+        DEST_DEAD_RUN_PART_UNREMOVABLE,
         DEST_COMMITTED_PART_GONE,
         DEST_CONTROL_ARTIFACT_INVALID,
         DEST_PART_ROWS_MISMATCH,

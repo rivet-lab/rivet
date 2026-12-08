@@ -3553,6 +3553,38 @@ seeds:
         cells: [a_crashed_runs_rows_are_closed_by_the_next_mongo]
       oracle:
         cells: [a_crashed_runs_rows_are_closed_by_the_next_oracle]
+  - name: dead-staging-file-kept
+    class: "a stop between a part's staged copy and its rename (SIGKILL or SIGTERM) leaves a hidden `.tmp` in the output directory and no later run removes it"
+    history: "2026-12-08 - open defect (matrix cell no_debris_after_stop, debris:tmp on every engine and shape, a known red since 2026-11-10); fixed by the local writer's once-per-directory sweep of the staging files whose writer no longer holds their lock"
+    scope: source
+    switch: dead-staging-file-kept
+    engines:
+      postgres:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_postgres", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+      mysql:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mysql", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+      mssql:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mssql", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+      mongo:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+      oracle:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:a_staging_file_nobody_holds_is_swept_before_the_first_write"]
+  - name: dead-snapshot-parts-kept
+    class: "a `mode: full` run that died after publishing a part leaves the part in the destination, and the next run delivers every row again beside it"
+    history: "2026-12-08 - open defect (matrix cell no_debris_after_stop, rows:duplicate: the re-run holds 80 rows for 40 source ids, a known red since 2026-11-10); fixed by the run that proves the dead one dead removing its parts before it writes"
+    scope: source
+    switch: dead-snapshot-parts-kept
+    engines:
+      postgres:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_postgres", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+      mysql:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mysql", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+      mssql:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mssql", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+      mongo:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+      oracle:
+        cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
   - name: partition-child-loses-catalog-hints
     class: a `partition_by` child resolves catalog type hints from the bucket wrapper, which hides the source table, so a PostgreSQL NUMERIC(p,s) column refuses the export
     history: 2026-10-14 - open defect (partition_by over a NUMERIC column refused with `precision/scale unavailable`) through 0.31.0; fixed by the plan's catalog_query

@@ -998,6 +998,7 @@ fn begin_batch_run(
     export_family: &str,
     run_id: &str,
 ) -> Result<()> {
+    super::dead_parts::remove_dead_snapshot_parts(state, plan)?;
     let started_at = ledger_begin_run(
         state,
         &plan.export_name,
