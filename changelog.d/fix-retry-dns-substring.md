@@ -18,6 +18,6 @@
 | ClickHouse load, port refused, https to a plain-HTTP port, good load | 2, 1, 0 | 2, 1, 0 (unchanged) |
 | BigQuery `tables.patch` and Secret Manager read, host does not resolve | 2 (by text) | 2 (by the typed marker) |
 
-An HTTP client's connect failure (ClickHouse, Secret Manager, BigQuery `tables.patch`) is read at the same connect seam as a driver's (`describe_http_error` beside `describe_connect_error`), so no destination relies on a resolver word in the shared text arm. BigQuery job calls, Snowflake and the Google token endpoint were already typed (`RIVET_LOAD_WAREHOUSE_UNAVAILABLE`, `RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE`) and are unchanged.
+An HTTP client's connect failure (ClickHouse, Secret Manager, BigQuery `tables.patch`) is read at the same connect seam as a driver's (`describe_http_error` in `src/unreachable.rs`, the module `describe_connect_error` also reads through), so no destination relies on a resolver word in the shared text arm. BigQuery job calls, Snowflake and the Google token endpoint were already typed (`RIVET_LOAD_WAREHOUSE_UNAVAILABLE`, `RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE`) and are unchanged.
 
 **Ratchet raised:** `tests/offline/ledgers/retry-text-needles.txt` 63 → 75 rows (2026-12-08). The guard now scans `src/error.rs` as well as `src/error/retry.rs`, because the resolver phrases moved there; the 12 new rows are the one list `names_unresolved_host` (8 phrases), `unreachable_kind` (3: refused, timed out, timeout) and the seeded defect arm of `resolver_text_defect`.
