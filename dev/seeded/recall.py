@@ -109,7 +109,45 @@ def host_platform() -> str:
     return "linux" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else sys.platform
 
 
-def parse_manifest(doc: dict, patch_dir: Path = HERE) -> list[Row]:
+BOUNDARY_INVOCATION = r"\bboundary_cells!\(\s*{boundary}\s*,"
+BOUNDARY_ENGINE = re.compile(r'^\s*(\w+): [A-Z]\w*, "', re.M)
+
+
+def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
+    """The test id `<scenario>::<boundary>::<engine>` that `boundary_cells!(<boundary>, ..)` generates in tests/live/<scenario>.rs; ValueError when the file, the invocation or the engine's cell is missing."""
+    path = root / "tests" / "live" / f"{scenario}.rs"
+    if not path.is_file():
+        raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
+    text = path.read_text()
+    if not re.search(BOUNDARY_INVOCATION.format(boundary=re.escape(boundary)), text):
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs has no `boundary_cells!({boundary}, ..)` invocation")
+    if engine not in BOUNDARY_ENGINE.findall(text):
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs generates no cell for engine {engine!r}")
+    return f"{scenario}::{boundary}::{engine}"
+
+
+def selector_cells(selectors: object, engine: str, scope: tuple[str, ...], where: str, default_engines: object, root: Path = ROOT) -> list[str]:
+    """The cells a list of `{scenario, boundary, engines: all|[names]}` selectors names for `engine`; a selector without `engines:` takes `default_engines`."""
+    if not isinstance(selectors, list):
+        raise ValueError(f"{where}: `cells:` is a list")
+    out: list[str] = []
+    for sel in selectors:
+        if not isinstance(sel, dict):
+            out.append(str(sel))
+            continue
+        if not {"scenario", "boundary"} <= set(sel) or set(sel) - {"scenario", "boundary", "engines"}:
+            raise ValueError(f"{where}: a cell selector is `scenario:`, `boundary:` and optionally `engines:`, not {sorted(sel)}")
+        engines = sel.get("engines", default_engines)
+        named = list(scope) if engines == "all" else [engines] if isinstance(engines, str) else list(engines or [])
+        bad = [e for e in named if e not in scope]
+        if bad:
+            raise ValueError(f"{where}: selector engines {bad} are outside the scope")
+        if engine in named:
+            out.append(generated_cell(str(sel["scenario"]), str(sel["boundary"]), engine, root))
+    return out
+
+
+def parse_manifest(doc: dict, patch_dir: Path = HERE, root: Path = ROOT) -> list[Row]:
     """The manifest's seed x engine rows; raises ValueError naming the first malformed entry."""
     rows: list[Row] = []
     names: set[str] = set()
@@ -134,18 +172,22 @@ def parse_manifest(doc: dict, patch_dir: Path = HERE) -> list[Row]:
                     raise ValueError(f"seed {name}/{eng}: `na:` takes a reason of at least {MIN_NA_REASON} characters and nothing else")
                 rows.append(Row(name, eng, na=str(e["na"]).strip()))
                 continue
-            patch, cells = e.get("patch", s.get("patch")), e.get("cells")
+            patch = e.get("patch", s.get("patch"))
             platform = e.get("platform", s.get("platform"))
             switch = e.get("switch", s.get("switch"))
             if platform is not None and platform not in PLATFORMS:
                 raise ValueError(f"seed {name}/{eng}: platform must be one of {list(PLATFORMS)}")
             if switch and patch:
                 raise ValueError(f"seed {name}/{eng}: a `switch:` row has no `patch:` — one source for the defect")
-            if not (patch or switch) or not isinstance(cells, list):
+            if not (patch or switch) or ("cells" not in e and not s.get("cells")):
                 raise ValueError(f"seed {name}/{eng}: needs a patch (or a `switch:`) and a `cells:` list, or `na:`")
             if patch and not (patch_dir / patch).is_file():
                 raise ValueError(f"seed {name}/{eng}: patch {patch} does not exist under {patch_dir}")
-            rows.append(Row(name, eng, patch, tuple(str(c) for c in cells), platform=platform, switch=switch))
+            cells = (selector_cells(e["cells"], eng, scope, f"seed {name}/{eng}", eng, root) if "cells" in e
+                     else selector_cells(s["cells"], eng, scope, f"seed {name} cells", "all", root))
+            if "cells" not in e and not cells:
+                raise ValueError(f"seed {name}/{eng}: no seed-level selector names this engine — give it `cells:` or `na:`")
+            rows.append(Row(name, eng, patch, tuple(cells), platform=platform, switch=switch))
     if not rows:
         raise ValueError("the manifest declares no seeds")
     return rows
@@ -157,6 +199,13 @@ def unknown_cells(rows: list[Row], root: Path = ROOT) -> list[tuple[Row, str]]:
     out = []
     for r in rows:
         for c in r.cells:
+            if "::" in c:
+                scenario, boundary, engine = c.split("::")
+                try:
+                    generated_cell(scenario, boundary, engine, root)
+                except ValueError:
+                    out.append((r, c))
+                continue
             names, name = (lib, c[len(LIB):]) if c.startswith(LIB) else (live, c)
             if name not in names:
                 out.append((r, c))
@@ -217,11 +266,22 @@ def stale_message(seed: str, patch_text: str, git_out: str) -> str:
     return f"seed {seed} no longer applies to {', '.join(named)}: update the patch"
 
 
+def skip_keys(skipped: dict[str, str], cell: str) -> list[str]:
+    """The self-skip records (`module::fn`) that are this cell: its whole test path, or a whole-segment suffix of the record."""
+    bare = cell.removeprefix(LIB)
+    return [k for k in skipped if k == bare or k.endswith("::" + bare)]
+
+
+def drop_skips(skipped: dict[str, str], cell: str) -> None:
+    """Forget the self-skip records of `cell`, before its re-run writes its own."""
+    for k in skip_keys(skipped, cell):
+        del skipped[k]
+
+
 def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> dict[str, str]:
     """Each cell's verdict in one nextest run: PASS, FAIL (a failed test), STAND (every failure is the stand's own panic), SKIP (self-skipped), ABSENT, or the raw status of a test nextest stopped (TIMEOUT, ABORT, ...)."""
     final = nextest_outcomes(out)
     panics = nextest_panics(out)
-    skip_names = {k.split("::")[-1] for k in skipped}
     res: dict[str, str] = {}
     for c in cells:
         bare = c.removeprefix(LIB)
@@ -235,7 +295,7 @@ def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> 
         elif any(s not in ("PASS", "LEAK") for s in seen):
             res[c] = next(s for s in seen if s not in ("PASS", "LEAK"))
         else:
-            res[c] = "SKIP" if bare in skip_names else "PASS"
+            res[c] = "SKIP" if skip_keys(skipped, c) else "PASS"
     return res
 
 
@@ -258,7 +318,7 @@ def grade(row: Row, control: dict[str, str], seeded: dict[str, str] | None,
     if hit and not red:
         return Verdict(row, STAND_DOWN, f"cell(s) {', '.join(hit)} failed on the stand's own panic, so no catch or miss is read")
     if not green and all(control.get(c) == "SKIP" for c in row.cells):
-        why = "; ".join(f"{c}: {(skipped or {}).get(c, 'skipped')}" for c in row.cells)
+        why = "; ".join(f"{c}: {'; '.join((skipped or {}).get(k, 'skipped') for k in skip_keys(skipped or {}, c)) or 'skipped'}" for c in row.cells)
         return Verdict(row, NOT_GRADED_HERE, f"every declared cell skipped on this stand ({why})")
     if not green:
         said = ", ".join(f"{c}={control.get(c, 'ABSENT')}" for c in row.cells)
@@ -392,7 +452,7 @@ class Cargo:
             if c.startswith(LIB):
                 one: tuple[str, ...] = ("--lib",)
             else:
-                owner = [f.stem for f in tops if re.search(rf"\bfn {re.escape(c)}\(", f.read_text())]
+                owner = [] if "::" in c else [f.stem for f in tops if re.search(rf"\bfn {re.escape(c)}\(", f.read_text())]
                 if not owner and re.search(rf"\bfn {re.escape(c)}\(", offline):
                     owner = ["offline_suite"]
                 one = ("--test", owner[0] if owner else "live_suite")
@@ -454,15 +514,15 @@ class Cargo:
                    cwd=self.tree, env={**self.env, **extra, **env, "RIVET_SKIP_LOG": str(skip_log)})
             (log if not tag else log.with_suffix(f"{tag}.log")).write_text(p.stdout)
             skipped = self_skipped(skip_log)
-            return cell_outcomes(p.stdout, skipped, tuple(group)), {k.split("::")[-1]: v for k, v in skipped.items()}
+            return cell_outcomes(p.stdout, skipped, tuple(group)), skipped
 
         out, why = again(cells, "", {})
-        owed = [c for c in cells if self.again and out.get(c) == "SKIP" and self.again[0] in why.get(c.removeprefix(LIB), "")]
+        owed = [c for c in cells if self.again and out.get(c) == "SKIP" and any(self.again[0] in why[k] for k in skip_keys(why, c))]
         if owed:
             second, second_why = again(owed, ".again", self.again[1])
             out.update(second)
             for c in owed:
-                why.pop(c.removeprefix(LIB), None)
+                drop_skips(why, c)
             why.update(second_why)
         for leg, tag, env in ((owed, ".stand.again", self.again[1] if self.again else {}), ([c for c in cells if c not in owed], ".stand", {})):
             stood = [c for c in leg if out.get(c) == STAND]
@@ -470,7 +530,7 @@ class Cargo:
                 second, second_why = again(stood, tag, env)
                 out.update(second)
                 for c in stood:
-                    why.pop(c.removeprefix(LIB), None)
+                    drop_skips(why, c)
                 why.update(second_why)
         return out, why
 
@@ -646,7 +706,7 @@ def grade_seeds(led: Ledger, live: list[Row], control: dict[str, str], control_s
 
 def control_line(led: Ledger, label: str, cell: str, verdict: str, skipped: dict[str, str]) -> None:
     """One control cell's line: green on PASS, a named skip on a self-skip `SKIP_ALLOWED` lists, red otherwise."""
-    keys = [k for k in skipped if k.split("::")[-1] == cell.removeprefix(LIB)]
+    keys = skip_keys(skipped, cell)
     if verdict == "SKIP" and keys and all(k in SKIP_ALLOWED for k in keys):
         led.skip(f"{label} {cell}: SKIP, listed in SKIP_ALLOWED: {SKIP_ALLOWED[keys[0]]}")
     else:
@@ -910,6 +970,64 @@ def switch_self_test() -> None:
     assert clean.feature_args == [] and switched.feature_args == ["--features", "seeded"]
     flagged = [str(f) for f in [ROOT / "Makefile", *(ROOT / ".github").rglob("*.yml")] if "--all-features" in f.read_text()]
     assert not flagged, f"--all-features turns the `seeded` feature on: {flagged}"
+
+
+def selector_self_test() -> None:
+    """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
+    import tempfile
+    macro = ('macro_rules! boundary_cells {\n    (@engines $body:ident; $($test:ident: $kind:ident, $why:literal;)+) => {};\n}\n'
+             'boundary_cells!(@engines body;\n    postgres: Postgres, "live: x";\n    mongo: Mongo, "live: y";\n);\n'
+             'boundary_cells!(first, body_one, [One]);\nboundary_cells!(\n    second,\n    body_two,\n    [One]\n);\n')
+    why = "the code path does not exist on this engine"
+    sel = {"scenario": "scn", "boundary": "first"}
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "tests" / "live").mkdir(parents=True)
+        (root / "tests" / "live" / "scn.rs").write_text(macro)
+        assert generated_cell("scn", "second", "mongo", root) == "scn::second::mongo"
+
+        def seed(**kw):
+            """A one-seed manifest over the source scope, every engine N/A unless `kw` overrides it."""
+            engines = {e: {"na": why} for e in SCOPES["source"]}
+            engines.update(kw.pop("engines", {}))
+            return {"seeds": [{"name": "s", "scope": "source", "switch": "sw", **kw, "engines": engines}]}
+
+        rows = {r.engine: r for r in parse_manifest(seed(cells=[{**sel, "engines": ["postgres", "mongo"]}],
+                                                         engines={"postgres": {}, "mongo": {}}), root=root)}
+        assert rows["postgres"].cells == ("scn::first::postgres",) and rows["mongo"].cells == ("scn::first::mongo",), rows
+        every = parse_manifest(seed(cells=[{**sel, "engines": "all"}], engines={e: {} for e in ("postgres", "mongo")}), root=root)
+        assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::postgres",), "mongo": ("scn::first::mongo",)}
+        own = parse_manifest(seed(engines={"postgres": {"cells": ["t1", sel, {**sel, "boundary": "second"}]}}), root=root)
+        assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
+        for label, doc, want in (
+                ("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine"),
+                ("a boundary nobody invokes", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `boundary_cells!(third"),
+                ("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
+                ("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs"),
+                ("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`"),
+                ("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")):
+            try:
+                parse_manifest(doc, root=root)
+            except ValueError as e:
+                assert want in str(e), (label, str(e))
+            else:
+                raise AssertionError(f"{label} was accepted")
+        row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
+        assert unknown_cells([row], root) == []
+        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("boundary_cells!(first,", "other_cells!(first,"))
+        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed invocation leaves its cell unknown"
+    log = "        PASS [   1.0s] (1/2) rivet::live_suite m::first::postgres\n        FAIL [   1.0s] (2/2) rivet::live_suite m::second::postgres\n"
+    assert cell_outcomes(log, {}, ("m::first::postgres", "m::second::postgres", "m::third::postgres")) == \
+        {"m::first::postgres": "PASS", "m::second::postgres": "FAIL", "m::third::postgres": "ABSENT"}, "the same engine under two boundaries is two cells"
+    skips = {"m::first::postgres": "no stand"}
+    assert skip_keys(skips, "m::first::postgres") == ["m::first::postgres"] and skip_keys(skips, "m::second::postgres") == []
+    assert skip_keys({"live_a::t1": "x"}, "t1") == ["live_a::t1"] and skip_keys({"live_a::t1": "x"}, "1") == [], "a whole path segment, never a suffix"
+    assert cell_outcomes(log, {"m::first::postgres": "no stand"}, ("m::first::postgres",)) == {"m::first::postgres": "SKIP"}
+    gone = dict(skips)
+    drop_skips(gone, "m::first::postgres")
+    assert gone == {}
+    real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    assert any(c == "resilience_batch_crash::after_file_write::postgres" for r in real for c in r.cells), "the standing batch-crash seeds name their generated cells"
 
 
 def patch_form_self_test() -> None:
@@ -1273,6 +1391,7 @@ def self_test() -> int:
     pool_self_test()
     patch_form_self_test()
     switch_self_test()
+    selector_self_test()
     print(f"self-test ok: seeded recall — manifest ({len(real)} rows), grading, build pool, stale and build checks, run record")
     return 0
 

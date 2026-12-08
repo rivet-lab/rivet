@@ -50,11 +50,12 @@ impl StateStore {
                 ],
             ),
         };
+        let begun = seeded!("run-recorded-success-at-its-start", "success", "running");
         self.execute(
             &format!(
                 "INSERT INTO run_status
                    (run_id, export_name, prefix, status, started_at, finished_at)
-                 VALUES (?1, ?2, ?3, 'running', {stamp}, NULL)
+                 VALUES (?1, ?2, ?3, '{begun}', {stamp}, NULL)
                  ON CONFLICT(run_id) DO UPDATE SET
                      export_name = excluded.export_name,
                      prefix      = excluded.prefix,
