@@ -43,6 +43,12 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
+    from . import migrate_check
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import migrate_check  # type: ignore[no-redef]
+
+if __package__:
     from . import rust_rules
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -452,6 +458,7 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     base_log = git("show", f"{mb}:CHANGELOG.md")
     rows.append(("CHANGELOG", *changelog_verdict(changed, base_log, head_log, body)))
     rows.append(("invariants declared", *invariants_verdict(changed, body)))
+    rows.append(("deleted tests migrated", *migrate_check.row(mb)))
     return rows
 
 
@@ -844,6 +851,7 @@ def self_test() -> int:
         assert mutant_verdict(m, 3, ok)[0] == "FAIL", "rc 3 with nothing timed out anywhere is a contradiction"
         one = "1 mutant tested in 11m: 1 unviable"
         assert mutant_verdict(m, 0, one) == ("PASS", one), "one mutant is still a verdict"
+    assert branch_rows.__code__.co_names.count("migrate_check") == 1, "the branch rules grade the tests a branch deletes"
     print("pr_ready self-test: ok")
     return 0
 

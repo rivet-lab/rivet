@@ -1,0 +1,124 @@
+{
+  "maps": [
+    {
+      "deleted": "tests/live/live_crash_recovery.rs::crash_after_cursor_commit_is_recoverable_via_a_manifest_driven_read",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_cursor_commit"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_crash_recovery.rs::crash_after_cursor_commit_is_recoverable_with_full_state",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_cursor_commit"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_crash_recovery.rs::crash_after_file_write_leaves_file_but_no_manifest_or_cursor",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_file_write"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_crash_recovery.rs::crash_after_manifest_update_leaves_file_and_manifest_but_no_cursor",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_manifest_update"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_crash_recovery.rs::crash_after_source_read_leaves_state_completely_clean",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_source_read"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mongo_crash_recovery.rs::mongo_crash_after_file_write_recovers_without_loss",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_file_write"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mongo_crash_recovery.rs::mongo_crash_after_manifest_update_recovers_without_loss",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_manifest_update"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mssql_crash_recovery.rs::mssql_crash_after_cursor_commit_is_recoverable_with_full_state",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_cursor_commit"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mssql_crash_recovery.rs::mssql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_file_write"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mssql_crash_recovery.rs::mssql_crash_after_manifest_update_leaves_file_and_manifest_but_no_cursor",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_manifest_update"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mssql_crash_recovery.rs::mssql_crash_after_source_read_leaves_state_completely_clean",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_source_read"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mysql_crash_recovery.rs::mysql_crash_after_cursor_commit_is_recoverable_with_full_state",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_cursor_commit"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mysql_crash_recovery.rs::mysql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_file_write"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mysql_crash_recovery.rs::mysql_crash_after_manifest_update_leaves_file_and_manifest_but_no_cursor",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_manifest_update"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_mysql_crash_recovery.rs::mysql_crash_after_source_read_leaves_state_completely_clean",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_source_read"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_oracle.rs::crash_after_file_write_leaves_file_but_no_manifest_or_cursor_oracle",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_file_write"
+      ],
+      "date": "2026-12-08"
+    },
+    {
+      "deleted": "tests/live/live_oracle.rs::crash_after_source_read_leaves_state_completely_clean_oracle",
+      "to": [
+        "tests/live/resilience_batch_crash.rs::check_after_source_read"
+      ],
+      "date": "2026-12-08"
+    }
+  ],
+  "waivers": []
+}

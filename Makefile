@@ -18,6 +18,11 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
+.PHONY: migrate-check
+migrate-check:  ## Every #[test] fn deleted between BASE and HEAD is MAPPED to a successor no weaker than it, or carries a dated waiver (dev/pytools/migrate_map.json). BASE=<sha> is required.
+	@test -n "$(BASE)" || { echo "usage: make migrate-check BASE=<sha>"; exit 2; }
+	python3 dev/pytools/migrate_check.py check $(BASE)
+
 .PHONY: rust-rules
 rust-rules:  ## The Rust rules census (dev/pytools/rust_rules.py): clippy violations per lint and file against the shrink-only ledger. ARGS=bless lowers pins, ARGS=report prints the counts.
 	python3 dev/pytools/rust_rules.py $(or $(ARGS),check)

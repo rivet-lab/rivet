@@ -175,6 +175,8 @@ mod live_shared_tmp_resolution;
 mod live_skip_policy_guard;
 #[path = "offline/load_allow_source_drift.rs"]
 mod load_allow_source_drift;
+#[path = "offline/migrate_check_guard.rs"]
+mod migrate_check_guard;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
 #[path = "offline/nextest_groups_guard.rs"]
