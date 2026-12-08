@@ -1181,26 +1181,23 @@ fn source_trait_defaults_are_each_listed() {
 #[test]
 fn the_engine_enums_are_the_listed_ones_and_their_names_are_unique() {
     let drift = &analysis().drift;
-    assert!(drift.is_empty(), "{}", drift.join("\n"));
+    assert_eq!(drift, &Vec::<String>::new(), "engine enums drift");
 }
 
 #[test]
 fn every_per_engine_directory_exists_and_holds_product_files() {
     let missing = &analysis().missing_dirs;
-    assert!(
-        missing.is_empty(),
-        "{missing:?} hold no product file: the shared-code filter reads the wrong path"
+    assert_eq!(
+        missing,
+        &Vec::<String>::new(),
+        "these hold no product file: the shared-code filter reads the wrong path"
     );
 }
 
 #[test]
 fn no_engine_enum_is_named_through_an_alias_rename_re_export_const_or_qualified_path() {
     let found = &analysis().evasions;
-    assert!(
-        found.is_empty(),
-        "{REMEDY_EVASION}:\n  {}",
-        found.join("\n  ")
-    );
+    assert_eq!(found, &Vec::<String>::new(), "{REMEDY_EVASION}");
 }
 
 /// A source with every shape the reader must count and every near miss it must not.
