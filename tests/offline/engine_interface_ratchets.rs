@@ -836,10 +836,18 @@ struct Extension {
     macros: bool,
 }
 
+/// The traits of the ledgered family, every trait `src/` defines, and the first path segments that lead into `src/`.
+struct TraitSets {
+    family: BTreeSet<String>,
+    all: BTreeSet<String>,
+    roots: BTreeSet<String>,
+}
+
 /// Every trait definition and extension impl of `src/`, at any depth.
 struct Shapes {
     traits: Vec<TraitDef>,
     extensions: Vec<Extension>,
+    modules: Vec<String>,
 }
 
 /// Collects the trait definitions and extension impls of one file.
@@ -935,6 +943,11 @@ fn self_bounds(g: &syn::Generics) -> Vec<String> {
 }
 
 impl<'ast> Visit<'ast> for ShapeReader<'_> {
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        self.into.modules.push(i.ident.to_string());
+        visit::visit_item_mod(self, i);
+    }
+
     fn visit_item_trait(&mut self, i: &'ast ItemTrait) {
         self.into.traits.push(TraitDef {
             file: self.file.to_string(),
@@ -998,6 +1011,7 @@ impl Shapes {
         let mut s = Shapes {
             traits: Vec::new(),
             extensions: Vec::new(),
+            modules: Vec::new(),
         };
         for (f, ast) in files {
             ShapeReader {
@@ -1007,6 +1021,19 @@ impl Shapes {
             .visit_file(ast);
         }
         s
+    }
+
+    /// The trait sets the evasion reader checks names against.
+    fn sets(&self) -> TraitSets {
+        TraitSets {
+            family: self.family(),
+            all: self.traits.iter().map(|t| t.name.clone()).collect(),
+            roots: ["crate", "self", "super"]
+                .map(String::from)
+                .into_iter()
+                .chain(self.modules.iter().cloned())
+                .collect(),
+        }
     }
 
     /// The ledgered traits and every product trait that is a supertrait or a subtrait of one, transitively.
@@ -1128,7 +1155,7 @@ impl Shapes {
 struct Evasions<'s> {
     file: &'s str,
     enums: &'s [EngineEnum],
-    family: &'s BTreeSet<String>,
+    traits: &'s TraitSets,
     in_fn: usize,
     found: Vec<String>,
 }
@@ -1184,7 +1211,7 @@ impl Evasions<'_> {
     /// Whether `t` holds a trait object of the ledgered family.
     fn names_family(&self, t: &Type) -> bool {
         let mut n = NamesFamily {
-            family: self.family,
+            family: &self.traits.family,
             found: false,
         };
         n.visit_type(t);
@@ -1225,8 +1252,9 @@ impl Evasions<'_> {
                     "self" => prefix.last().cloned().unwrap_or_default(),
                     other => other.to_string(),
                 };
-                if self.family.contains(&name) {
-                    self.refuse("renames a trait of the ledgered family:", &name);
+                let local = prefix.first().is_none_or(|p| self.traits.roots.contains(p));
+                if local && self.traits.all.contains(&name) {
+                    self.refuse("renames a trait defined in src/:", &name);
                 } else if module_level && (owner || self.enums.iter().any(|e| e.name == name)) {
                     self.refuse("renames an engine enum or variant at module level:", &name);
                 }
@@ -1345,12 +1373,12 @@ fn read_evasions(
     file: &str,
     ast: &syn::File,
     enums: &[EngineEnum],
-    family: &BTreeSet<String>,
+    traits: &TraitSets,
 ) -> Vec<String> {
     let mut e = Evasions {
         file,
         enums,
-        family,
+        traits,
         in_fn: 0,
         found: Vec::new(),
     };
@@ -1423,7 +1451,7 @@ fn analysis() -> &'static Analysis {
         let files = product_asts();
         let enums = engine_enums(&files);
         let shapes = Shapes::read(&files);
-        let family = shapes.family();
+        let traits = shapes.sets();
         let engines: Vec<String> = enums
             .iter()
             .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
@@ -1455,7 +1483,7 @@ fn analysis() -> &'static Analysis {
             default_sites: shapes.default_sites(),
             evasions: files
                 .iter()
-                .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &family))
+                .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &traits))
                 .collect(),
             drift,
             missing_dirs: engine_dirs(&enums)
@@ -1709,9 +1737,13 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         name: "SourceType".to_string(),
         variants: ["Mysql", "Postgres"].map(String::from).to_vec(),
     }];
-    let family = Shapes::read(&[]).family();
+    let defined = parse_product(
+        "t.rs",
+        "pub trait Source {} pub trait BatchSink {} pub trait Helper {}",
+    );
+    let traits = Shapes::read(&[("t.rs".to_string(), defined)]).sets();
     let refused =
-        |code: &str| read_evasions("x.rs", &parse_product("x.rs", code), &enums, &family).len();
+        |code: &str| read_evasions("x.rs", &parse_product("x.rs", code), &enums, &traits).len();
     for bad in [
         "type St = SourceType;",
         "type L = Vec<SourceType>;",
@@ -1731,6 +1763,7 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "use crate::config::SourceType::*;",
         "use crate::config::SourceType::Mysql;",
         "use crate::source::Source as Src;",
+        "use self::zzh::Helper as H;",
         "fn f() { use crate::source::BatchSink as B; }",
         "type D = Box<dyn Source>;",
         "type D = std::sync::Arc<dyn Source + Send>;",
@@ -1749,6 +1782,8 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "fn f() { use crate::config::SourceType::*; }",
         "pub use base64::Engine as _;",
         "use crate::source::Source as _;",
+        "use crate::other::Foreign as F;",
+        "use mongodb::change_stream::Helper as H;",
         "use crate::source::Source;",
         "use crate::config::Other::Mysql;",
         "type D = Box<dyn Other>;",
