@@ -8,7 +8,6 @@
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
-use std::collections::BTreeSet;
 use std::path::Path;
 
 const PANIC_ENV: &str = "RIVET_TEST_PANIC_AT";
@@ -435,43 +434,9 @@ fn rows_i64(n: usize) -> i64 {
     i64::try_from(n).expect("a small count")
 }
 
-/// Rows, distinct ids, smallest and largest id among the parts the success manifests declare, read by DuckDB.
-fn declared<E: BatchEngine>(rig: &Rig) -> [i64; 4] {
-    let dir = rig.out_dir();
-    let id = E::ID_COLUMN;
-    let q = |expr: &str| duckdb_declared_dir_scalar(&dir, expr);
-    [
-        q("count(*)"),
-        q(&format!("count(DISTINCT {id})")),
-        q(&format!("CAST(min({id}) AS BIGINT)")),
-        q(&format!("CAST(max({id}) AS BIGINT)")),
-    ]
-}
-
-/// The declared parts hold `rows` rows of exactly the ids 1..=`ids`.
-fn assert_declared<E: BatchEngine>(rig: &Rig, rows: i64, ids: i64, what: &str) {
-    assert_eq!(
-        declared::<E>(rig),
-        [rows, ids, 1, ids],
-        "{what}: [rows, distinct ids, min id, max id] over the manifest-declared parts"
-    );
-}
-
-/// Ids and physical rows of every part in the out dir, orphans included, read by DuckDB.
-fn physical<E: BatchEngine>(rig: &Rig) -> (BTreeSet<i64>, usize) {
-    let v = duckdb_dir_parquet_i64(&rig.out_dir(), E::ID_COLUMN);
-    (v.iter().copied().collect(), v.len())
-}
-
-/// Every part on disk holds exactly the ids 1..=`ids` and `rows` rows in all.
-fn assert_physical<E: BatchEngine>(rig: &Rig, ids: i64, rows: i64, what: &str) {
-    let (got, n) = physical::<E>(rig);
-    assert_eq!(
-        got,
-        (1..=ids).collect::<BTreeSet<i64>>(),
-        "{what}: ids on disk"
-    );
-    assert_eq!(rows_i64(n), rows, "{what}: physical rows on disk");
+/// What DuckDB reads at the cell's destination.
+fn delivered<E: BatchEngine>(rig: &Rig) -> Delivered {
+    Destination::of(rig.out_dir()).delivered(E::ID_COLUMN)
 }
 
 /// Source drained, writer not finalised: no part, no manifest row, no cursor, no success; recovery exports every row.
@@ -502,8 +467,9 @@ pub fn check_after_source_read<E: BatchEngine>() {
     assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), parts);
     assert_eq!(manifest_rows(&cfg, &export), rows_i64(parts));
     assert_cursor_set::<E>(&cfg, &export);
-    assert_declared::<E>(&rig, 10, 10, "recovery after a pre-write crash");
-    assert_physical::<E>(&rig, 10, 10, "recovery after a pre-write crash");
+    let got = delivered::<E>(&rig);
+    got.assert_declared(10, 10, "recovery after a pre-write crash");
+    got.assert_physical(10, 10, "recovery after a pre-write crash");
 }
 
 /// Part on disk, manifest and cursor absent, no success run; recovery re-exports at least once with no row lost and the manifest declares every id.
@@ -539,14 +505,13 @@ pub fn check_after_file_write<E: BatchEngine>() {
         1 + parts,
         "the orphan part stays beside the recovery's parts"
     );
-    assert_declared::<E>(
-        &rig,
+    let got = delivered::<E>(&rig);
+    got.assert_declared(
         8,
         8,
         "recovery must leave every source id (1..=8) at the destination",
     );
-    assert_physical::<E>(
-        &rig,
+    got.assert_physical(
         8,
         8 + E::first_part_rows(8),
         "at-least-once: the orphan duplicates exactly the first part",
@@ -580,9 +545,9 @@ pub fn check_after_manifest_update<E: BatchEngine>() {
         files_with_extension(&rig.out_dir(), "parquet").len(),
         1 + parts
     );
-    assert_declared::<E>(&rig, 7, 7, "recovery re-exports the full source");
-    assert_physical::<E>(
-        &rig,
+    let got = delivered::<E>(&rig);
+    got.assert_declared(7, 7, "recovery re-exports the full source");
+    got.assert_physical(
         7,
         7 + E::first_part_rows(7),
         "at-least-once: the crashed part is delivered again",
@@ -616,12 +581,11 @@ pub fn check_after_cursor_commit<E: BatchEngine>() {
         "a cursor past the write: recovery exports nothing new; no cursor kept: it re-exports the full source"
     );
     assert_eq!(assert_cursor_set::<E>(&cfg, &export), after_crash);
-    assert_physical::<E>(&rig, 6, expected_rows, "recovery after the cursor commit");
-    let before_late = declared::<E>(&rig)[0];
+    delivered::<E>(&rig).assert_physical(6, expected_rows, "recovery after the cursor commit");
+    let before_late = delivered::<E>(&rig).declared_rows();
     E::insert_late(&table.name);
     recover(&rig, &export);
-    assert_declared::<E>(
-        &rig,
+    delivered::<E>(&rig).assert_declared(
         before_late + 3,
         9,
         "every row must be reachable via a Success manifest",
