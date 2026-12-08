@@ -9001,8 +9001,7 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        cells:
-          - a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
       oracle:
         na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
       mongo:
