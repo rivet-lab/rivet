@@ -59,16 +59,7 @@ fn collection_read(
     ) {
         return Ok(Some(table.to_string()));
     }
-    let readable =
-        crate::source::mongo::column_grants::readable_columns_for_batch(&session, collection)?;
-    crate::sql::strip_select_star_from(&readable.select)
-        .map(|view| Some(view.to_string()))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "the view of `{collection}` is not a `SELECT * FROM <view>`: {}",
-                readable.select
-            )
-        })
+    crate::source::mongo::column_grants::view_for_batch(&session, collection).map(Some)
 }
 
 fn diagnose_mongo(

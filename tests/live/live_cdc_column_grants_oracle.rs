@@ -221,7 +221,13 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
             .source_line("columns_from: grants")
             .into_full_batch()
             .restage(mode, lines);
-        rig.strict_check_then_run_pass();
+        let check = rig.cli(&["check", "--strict"]);
+        assert!(
+            check.status.success(),
+            "{mode}: check --strict under the policy:\n{}",
+            said_by(&check)
+        );
+        rig.run_ok();
         let cells = assert_no_hidden(&parts_under(&rig.out_dir()), mode);
         for name in ["ann", "bob", "cid"] {
             assert!(
