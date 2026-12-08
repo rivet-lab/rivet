@@ -57,6 +57,13 @@ pub(crate) fn through_shared_probe<T>(
     out
 }
 
+/// `seeded_resolver_text_arm!(text)` is true only in a seeded build whose active defect reads a failed host out of `text`.
+macro_rules! seeded_resolver_text_arm {
+    ($text:expr) => {
+        $crate::seeded::resolver_text_arm($text)
+    };
+}
+
 /// The seeded defects that read a failed host name out of any error's text: the bare token `dns`, or a resolver's phrase.
 #[cfg(feature = "seeded")]
 pub(crate) fn resolver_text_arm(text: &str) -> bool {

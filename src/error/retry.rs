@@ -287,7 +287,7 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         || msg.contains("connection refused")
         || msg.contains("no route to host")
         || msg.contains("network is unreachable")
-        || crate::seeded::resolver_text_arm(&msg)
+        || seeded_resolver_text_arm!(&msg)
         || msg.contains("ssl handshake")
         || msg.contains("i/o timeout")
         || msg.contains("unexpected eof")
