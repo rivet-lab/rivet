@@ -137,6 +137,26 @@ fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClas
         })
 }
 
+/// The fixed phrases a resolver or its driver prints when a host name does not resolve, lowercase.
+const NAME_RESOLUTION_PHRASES: &[&str] = &[
+    "failed to lookup address",
+    "nodename nor servname",
+    "name or service not known",
+    "no such host",
+    "name resolution",
+    "dns resolution",
+    "dns error",
+];
+
+/// Whether lowercase `text` holds a phrase a resolver prints for a host name that does not resolve.
+pub(crate) fn is_name_resolution_failure(text: &str) -> bool {
+    seeded!(
+        "retry-dns-bare-substring",
+        text.contains("dns") || text.contains("name resolution"),
+        NAME_RESOLUTION_PHRASES.iter().any(|p| text.contains(p))
+    )
+}
+
 pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if seeded!("stop-class", false, true)
         && let Some(kept) = crate::error::kept_verdict(err)
@@ -273,8 +293,7 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         || msg.contains("connection refused")
         || msg.contains("no route to host")
         || msg.contains("network is unreachable")
-        || msg.contains("name resolution")
-        || msg.contains("dns")
+        || is_name_resolution_failure(&msg)
         || msg.contains("ssl handshake")
         || msg.contains("i/o timeout")
         || msg.contains("unexpected eof")
@@ -703,6 +722,46 @@ mod tests {
         }
         assert!(class(ErrorKind::Other, "connection reset by peer").is_transient());
         assert!(!class(ErrorKind::Other, "x").is_transient());
+    }
+
+    /// A permanent error whose text holds an operator-chosen name containing `dns` is not a resolver failure.
+    #[test]
+    fn a_name_holding_dns_in_a_permanent_error_is_never_retried() {
+        for msg in [
+            "relation \"dns_log\" does not exist",
+            "Unknown column 'addns' in 'field list'",
+            "FUNCTION rivet.dnsrecords does not exist",
+            "Cannot open database \"dns_db\" requested by the login. The login failed.",
+            "export 'dns_log': the destination bucket dnsrecords refused the write",
+            "schema \"dns_zones\" is not usable for this export",
+            "dataset addns.events is read-only",
+        ] {
+            let c = classify_error(&anyhow::anyhow!("{msg}"));
+            assert_eq!(c, PERMANENT, "{msg}");
+            let wrapped =
+                anyhow::anyhow!("{msg}").context("export 'dns_records': the read stopped");
+            assert_eq!(classify_error(&wrapped), PERMANENT, "{wrapped:#}");
+        }
+    }
+
+    /// The phrases a resolver or its driver prints for a name that does not resolve stay transient and reconnect.
+    #[test]
+    fn a_name_that_does_not_resolve_is_still_a_reconnect_retry() {
+        for msg in [
+            "error connecting to server: failed to lookup address information: Name or service not known",
+            "error sending request for url (https://s3.example.invalid/b): client error (Connect): dns error: failed to lookup address information: Name or service not known",
+            "failed to lookup address information: nodename nor servname provided, or not known",
+            "Could not connect to address `db.invalid:3306': Temporary failure in name resolution",
+            "Io { kind: Uncategorized, message: \"No such host is known.\" }",
+            "dial tcp: lookup db.invalid: no such host",
+            "Kind: An error occurred during DNS resolution: no record found",
+        ] {
+            assert_eq!(
+                classify_error(&anyhow::anyhow!("{msg}")),
+                TRANSIENT_RECONNECT,
+                "{msg}"
+            );
+        }
     }
 
     #[test]
@@ -1316,7 +1375,7 @@ mod tests {
     fn a_mysql_number_that_is_not_typed_is_decided_as_before() {
         for (code, message, exit) in [
             (1062, "Duplicate entry 'a' for key 'k'", 1),
-            (1062, "Duplicate entry 'dns_cache' for key 'k'", 2),
+            (1062, "Duplicate entry 'dns_cache' for key 'k'", 1),
             (1213, "Deadlock found when trying to get lock", 2),
             (1053, "Server shutdown in progress", 2),
         ] {
@@ -1349,8 +1408,6 @@ mod tests {
                     "connection refused",
                     "no route to host",
                     "network is unreachable",
-                    "name resolution",
-                    "dns",
                     "ssl handshake",
                     "i/o timeout",
                     "unexpected eof",
@@ -1389,6 +1446,13 @@ mod tests {
                     "{needle}"
                 );
             }
+        }
+        for phrase in NAME_RESOLUTION_PHRASES {
+            assert_eq!(
+                classify_error(&anyhow::anyhow!("{phrase}")),
+                TRANSIENT_RECONNECT,
+                "{phrase}"
+            );
         }
         // A duration needle wins over the lock-wait needle that follows it in the text.
         for needle in [

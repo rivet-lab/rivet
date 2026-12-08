@@ -44,17 +44,7 @@ fn describe_unreachable(url: &str, err: anyhow::Error) -> anyhow::Error {
     if is_tls_handshake_failure(&text) {
         return TlsHandshakeFailed::wrap(err, Some(&at));
     }
-    let hint = if [
-        "failed to lookup address",
-        "nodename nor servname",
-        "name or service not known",
-        "no such host",
-        "temporary failure in name resolution",
-        "dns error",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
-    {
+    let hint = if crate::error::retry::is_name_resolution_failure(&text) {
         format!("cannot resolve host `{host}` — check the host name in `url:`")
     } else if text.contains("connection refused") {
         format!("nothing is listening on {at} — check the port in `url:` and that the server is up")

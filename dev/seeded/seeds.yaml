@@ -8919,3 +8919,33 @@ seeds:
         na: "the Oracle export reads no catalog hints per call"
       mongo:
         na: "a MongoDB export has no SQL catalog to read"
+
+  - name: retry-dns-bare-substring
+    class: "an error whose text holds the letters `dns` or `name resolution` anywhere (an operator's function, table, column, schema or export name, or a server message quoting one) and carries no typed verdict is classified a reconnect retry, so a permanent failure is retried to exhaustion and exits 2 instead of 1"
+    history: "2026-12-08 - found reading src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2, and the bare text `failed to lookup address information` was classified permanent"
+    scope: source
+    switch: retry-dns-bare-substring
+    engines:
+      postgres:
+        cells:
+          - an_unknown_function_named_for_a_resolver_is_not_retried_postgres
+          - an_unresolvable_source_host_is_still_retried_postgres
+      mysql:
+        cells:
+          - an_unknown_function_named_for_a_resolver_is_not_retried_mysql
+          - an_unresolvable_source_host_is_still_retried_mysql
+      mssql:
+        cells:
+          - an_unknown_function_named_for_a_resolver_is_not_retried_mssql
+          - an_unresolvable_source_host_is_still_retried_mssql
+      oracle:
+        cells:
+          - an_unknown_function_named_for_a_resolver_is_not_retried_oracle
+          - an_unresolvable_source_host_is_still_retried_oracle
+      mongo:
+        cells:
+          - an_unresolvable_source_host_is_still_retried_mongo
+      lib:
+        cells:
+          - "lib:a_name_holding_dns_in_a_permanent_error_is_never_retried"
+          - "lib:a_name_that_does_not_resolve_is_still_a_reconnect_retry"
