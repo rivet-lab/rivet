@@ -517,6 +517,7 @@ db.createRole({ role: "rivet_view", privileges: [
 | Mode | What is read |
 |---|---|
 | Batch (`table:` of the collection) | `SELECT * FROM <view>`; the view's fields only |
+| `rivet check` of a batch export | The type report and the row estimate read the view, as the run does; an account that may only read the view passes `check --strict` as it passes `run --strict` |
 | Batch `query:` | Not applicable: a MongoDB source reads a collection |
 | CDC snapshot and stream | The collection through the stream pipeline: insert, replace, update (`updatedFields`, `removedFields`, `truncatedArrays`), the post-image and the delete pre-image keep only the view's fields |
 | Update of hidden fields only | Not delivered as a row; the checkpoint advances over it |

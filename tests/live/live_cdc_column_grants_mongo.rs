@@ -248,7 +248,12 @@ fn check_strict_and_run_strict_agree_under_a_view_grant_mongo() {
     account.view_only("people_public");
 
     let rig = batch_rig(&account);
-    rig.strict_check_then_run_pass();
+    let pair = rig.strict_check_then_run_pass();
+    let checked = said_by(&pair.preflight);
+    assert!(
+        checked.contains("Row estimate: ~2"),
+        "check counts the rows of the view the run reads:\n{checked}"
+    );
     assert_view_delivered(&rig, &account);
 }
 

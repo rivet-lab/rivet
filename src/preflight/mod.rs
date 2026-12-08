@@ -178,9 +178,13 @@ pub(crate) fn get_export_diagnostic(
         }
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::diagnose_export_mongo(url, tls, export, config.source.mongo.as_ref())
-        }
+        SourceType::Mongo => mongo::diagnose_export_mongo(
+            url,
+            tls,
+            export,
+            config.source.mongo.as_ref(),
+            config.source.columns_from_grants(),
+        ),
     }
 }
 
@@ -419,7 +423,7 @@ pub fn check(
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => return Err(crate::source::oracle_feature_missing()),
         SourceType::Mongo => {
-            mongo::check_mongo(url, tls, &described, config.source.mongo.as_ref())?
+            mongo::check_mongo(url, tls, &described, config.source.mongo.as_ref(), grants)?
         }
     };
     let mut diagnostics = diagnostics;

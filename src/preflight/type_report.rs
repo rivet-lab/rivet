@@ -317,7 +317,11 @@ fn readable_by_table(
             let mut client = crate::source::postgres::connect_client(url, tls)?;
             crate::source::postgres::column_grants::readable_columns_of(&mut client, tables)
         }
-        _ => Ok(std::collections::HashMap::new()),
+        SourceType::Mongo => {
+            crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
+        }
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
     }
 }
 
@@ -412,7 +416,11 @@ fn resolved_units(
     }
     if config.source.columns_from_grants() {
         let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
-        let readable = readable_by_table(config.source.source_type, url, tls, &tables)?;
+        let readable = seeded!(
+            "check-type-report-probes-the-base-under-grants",
+            Ok(std::collections::HashMap::new()),
+            readable_by_table(config.source.source_type, url, tls, &tables)
+        )?;
         for unit in &mut units {
             if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
                 unit.query = r.select.clone();
@@ -1977,7 +1985,7 @@ exports:
         }
     }
 
-    /// Each engine that enforces grants reads them from its own server; any other engine reads none.
+    /// Each engine that enforces grants reads them from its own server, MongoDB included.
     #[test]
     fn the_grants_of_a_report_are_read_by_the_engine_that_enforces_them() {
         let tables = vec!["orders".to_string()];
@@ -1989,8 +1997,11 @@ exports:
             .expect_err("postgres reads its server");
         read(SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/app")
             .expect_err("mssql reads its server");
-        let none = read(SourceType::Mongo, "postgresql://u:p@127.0.0.1:1/app").unwrap();
-        assert!(none.is_empty(), "mongo reads no grants");
+        read(
+            SourceType::Mongo,
+            "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+        )
+        .expect_err("mongo reads its server");
     }
 
     /// A source whose result columns are the given `(name, native type, default type)` and whose describe names the ones typed finer than a microsecond.

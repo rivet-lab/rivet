@@ -323,13 +323,7 @@ fn a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql() {
             .source_line("columns_from: grants")
             .into_full_batch()
             .restage(mode, lines);
-        let check = rig.cli(&["check"]);
-        assert!(
-            check.status.success(),
-            "{mode}: check under a column grant:\n{}",
-            String::from_utf8_lossy(&check.stderr)
-        );
-        rig.run_ok();
+        rig.strict_check_then_run_pass();
         let parts: Vec<_> = parquet_dirs(&rig.out_dir())
             .iter()
             .flat_map(|d| read_all_parts(d))

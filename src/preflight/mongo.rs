@@ -11,8 +11,11 @@ pub(super) fn check_mongo(
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
     mongo: Option<&crate::config::MongoConfig>,
+    grants: bool,
 ) -> Result<Vec<ExportDiagnostic>> {
-    super::collect_diagnostics(exports, |export| diagnose_mongo(url, tls, export, mongo))
+    super::collect_diagnostics(exports, |export| {
+        diagnose_mongo(url, tls, export, mongo, grants)
+    })
 }
 
 /// Diagnose a single export without printing — used by `rivet plan`.
@@ -21,8 +24,9 @@ pub(super) fn diagnose_export_mongo(
     tls: Option<&TlsConfig>,
     export: &ExportConfig,
     mongo: Option<&crate::config::MongoConfig>,
+    grants: bool,
 ) -> Result<ExportDiagnostic> {
-    diagnose_mongo(url, tls, export, mongo)
+    diagnose_mongo(url, tls, export, mongo, grants)
 }
 
 /// The collection a batch export reads; `None` for a CDC stream, which may capture a collection before its first write.
@@ -33,19 +37,49 @@ fn batch_collection(export: &ExportConfig) -> Option<&str> {
     })
 }
 
+/// The collection a run of `export` reads: a batch `table:` under `columns_from: grants` is read through its view.
+fn collection_read(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    export: &ExportConfig,
+    grants: bool,
+) -> Result<Option<String>> {
+    let Some(table) = export.table.as_deref() else {
+        return Ok(None);
+    };
+    let Some(collection) = batch_collection(export) else {
+        return Ok(Some(table.to_string()));
+    };
+    let session = crate::source::mongo::MongoSession::connect(url, tls)?;
+    session.require_collection(collection)?;
+    if !seeded!(
+        "mongo-check-estimate-reads-the-base-under-grants",
+        false,
+        grants
+    ) {
+        return Ok(Some(table.to_string()));
+    }
+    let readable =
+        crate::source::mongo::column_grants::readable_columns_for_batch(&session, collection)?;
+    crate::sql::strip_select_star_from(&readable.select)
+        .map(|view| Some(view.to_string()))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "the view of `{collection}` is not a `SELECT * FROM <view>`: {}",
+                readable.select
+            )
+        })
+}
+
 fn diagnose_mongo(
     url: &str,
     tls: Option<&TlsConfig>,
     export: &ExportConfig,
     mongo: Option<&crate::config::MongoConfig>,
+    grants: bool,
 ) -> Result<ExportDiagnostic> {
-    if let Some(collection) = batch_collection(export) {
-        crate::source::mongo::MongoSession::connect(url, tls)?.require_collection(collection)?;
-    }
-    let row_estimate = export
-        .table
-        .as_deref()
-        .and_then(|coll| crate::source::mongo::estimated_count(url, tls, coll));
+    let row_estimate = collection_read(url, tls, export, grants)?
+        .and_then(|coll| crate::source::mongo::estimated_count(url, tls, &coll));
 
     let keyset = mongo.is_some_and(|m| m.page_size.is_some());
     let uses_index = keyset;

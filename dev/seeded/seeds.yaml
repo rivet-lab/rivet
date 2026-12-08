@@ -8919,3 +8919,37 @@ seeds:
         na: "the Oracle export reads no catalog hints per call"
       mongo:
         na: "a MongoDB export has no SQL catalog to read"
+
+  - name: check-type-report-probes-the-base-under-grants
+    class: "the type report of `rivet check` probes the whole table under `columns_from: grants` where the run reads the projection (a MongoDB view): `check --strict` refuses a config `run --strict` delivers"
+    history: "2026-12-08; RED on main: `check --strict` exits 1 RIVET_CLI_PREFLIGHT_FAILED on a MongoDB view-only account while `run --strict` exits 0 (readable_by_table had a `_` arm that read no grants for MongoDB); this seed leaves every engine's report units on the base query"
+    scope: source
+    switch: check-type-report-probes-the-base-under-grants
+    engines:
+      postgres:
+        cells: [check_strict_and_run_strict_agree_under_a_column_grant_postgres]
+      mysql:
+        cells: [a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql]
+      mssql:
+        cells: [a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
+      oracle:
+        cells: [an_invisible_column_is_never_read_in_every_batch_mode_oracle]
+      mongo:
+        cells: [check_strict_and_run_strict_agree_under_a_view_grant_mongo]
+
+  - name: mongo-check-estimate-reads-the-base-under-grants
+    class: "`rivet check` estimates the rows of a MongoDB batch collection from the base collection under `columns_from: grants`, which a view-only account may not count: the estimate is dropped and the verdict is computed without it"
+    history: "2026-12-08; found with check-type-report-probes-the-base-under-grants (`Row estimate` missing from `rivet check` output on a view-only account)"
+    scope: source
+    switch: mongo-check-estimate-reads-the-base-under-grants
+    engines:
+      postgres:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      mysql:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      mssql:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      oracle:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      mongo:
+        cells: [check_strict_and_run_strict_agree_under_a_view_grant_mongo]
