@@ -164,6 +164,20 @@ impl BatchEngine for Mssql {
     }
 }
 
+pub struct Probe;
+
+impl BatchEngine for Probe {
+    const SERVICE: LiveService = LiveService::Postgres;
+
+    fn seed(rows: i64) -> SeededTable {
+        <Postgres as BatchEngine>::seed(rows)
+    }
+
+    fn rig(table: &str, export: &str) -> Rig {
+        <Postgres as BatchEngine>::rig(table, export)
+    }
+}
+
 /// Open the SQLite state DB rivet wrote next to the config file.
 fn open_state_db(cfg: &Path) -> rusqlite::Connection {
     assert!(
@@ -331,6 +345,12 @@ macro_rules! engine_cells {
             fn mssql() {
                 $body::<Mssql>()
             }
+
+            #[test]
+            #[ignore = "live: requires docker compose stand"]
+            fn probe() {
+                $body::<Probe>()
+            }
         }
     };
 }
@@ -339,3 +359,4 @@ engine_cells!(after_source_read, check_after_source_read);
 engine_cells!(after_file_write, check_after_file_write);
 engine_cells!(after_manifest_update, check_after_manifest_update);
 engine_cells!(after_cursor_commit, check_after_cursor_commit);
+engine_cells!(after_probe, check_after_source_read);
