@@ -649,6 +649,15 @@ scenarios:
     mongo_parallel: { na: "a Mongo export's schema is the fixed {_id, document, meta} shape: it has no `columns:` override to admit" }
     cdc:            { test: an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan }
 
+  - id: check_types_what_the_run_reads_under_grants
+    what: "under `columns_from: grants`, `check` types and counts exactly what `run` reads (the narrowed projection, a single-`$project` view on MongoDB) through the one `readable_by_table` of the type report and the one `collection_read` of the MongoDB diagnostics, so `check --strict` and `run --strict` give the same verdict on a restricted account"
+    single:         { test: check_strict_and_run_strict_agree_under_a_view_grant_mongo }
+    chunked:        { na: "shared seam: the type report resolves the export's table before the strategy dispatch" }
+    chunked_checkpoint: { na: "shared seam (the type report, before the dispatch)" }
+    keyset:         { na: "shared seam (the type report, before the dispatch)" }
+    mongo_parallel: { na: "shared seam (the type report, before the dispatch)" }
+    cdc:            { test: a_view_account_delivers_no_hidden_field_in_cdc_mongo }
+
   - id: mongo_flat_id_label
     what: "the flat Mongo `_id` column's `rivet.native_type` / `rivet.fidelity` names the BSON type the collection holds (one seam: MongoSource::flat_mappings, read by export() and type_mappings)"
     single:         { test: mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds }

@@ -417,6 +417,13 @@ fn a_batch_without_the_policy_reads_every_field_as_before_mongo() {
     let account = ViewAccount::new(&unique_name("cgp"), "people");
     seed_people(&account);
     let rig = Rig::mongo_batch(&account.base).source_url(&ViewAccount::admin_url(&account.db));
+    let checked = rig.cli(&["check", "--strict"]);
+    assert!(checked.status.success(), "{}", said_by(&checked));
+    assert!(
+        said_by(&checked).contains("Row estimate: ~2"),
+        "check counts the base collection without the policy:\n{}",
+        said_by(&checked)
+    );
     rig.run_ok();
     let (_, cells) = names_and_cells(
         &parquet_dirs(&rig.out_dir())
