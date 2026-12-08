@@ -43,18 +43,14 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
-    from . import migrate_check
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import migrate_check  # type: ignore[no-redef]
-
-if __package__:
     from . import rust_rules
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rust_rules  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dev.seeded import run_record  # noqa: E402
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
@@ -458,8 +454,75 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     base_log = git("show", f"{mb}:CHANGELOG.md")
     rows.append(("CHANGELOG", *changelog_verdict(changed, base_log, head_log, body)))
     rows.append(("invariants declared", *invariants_verdict(changed, body)))
-    rows.append(("deleted tests migrated", *migrate_check.row(mb)))
+    rows.append(("deleted tests re-seeded", *recall_owed_row(mb, expiry)))
     return rows
+
+
+TEST_FN = re.compile(r"#\[(?:\w+::)*test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
+
+
+def deleted_tests(mb: str) -> dict[str, set[str]]:
+    """path -> the `#[test]` fn names the branch removes from that .rs file since `mb`."""
+    out = {}
+    for path in git("diff", "--name-only", "--diff-filter=DM", f"{mb}...HEAD", "--", "*.rs").split():
+        gone = set(TEST_FN.findall(git("show", f"{mb}:{path}", check=False))) - set(TEST_FN.findall(git("show", f"HEAD:{path}", check=False)))
+        if gone:
+            out[path] = gone
+    return out
+
+
+def owed_seeds(seeds: list[dict], deleted: dict[str, set[str]]) -> list[str]:
+    """The seeds with a cell in a scenario a deleted test lived in, or naming a deleted test fn."""
+    scenarios = {Path(p).stem for p in deleted}
+    names = set().union(*deleted.values()) if deleted else set()
+    owed = []
+    for seed in seeds:
+        cells = list(seed.get("cells") or [])
+        for e in (seed.get("engines") or {}).values():
+            cells += (e or {}).get("cells") or []
+        if any((c.get("scenario") in scenarios) if isinstance(c, dict) else (c.split("::")[0] in scenarios or c.removeprefix("lib:").split("::")[-1] in names) for c in cells):
+            owed.append(seed["name"])
+    return owed
+
+
+def recall_owed_row(mb: str, expiry: bool, record: Path | None = None) -> tuple[str, str]:
+    """(verdict, line): the seeds a deleted #[test] fn's scenario carries need a green seeded-recall record at HEAD; graded where the record lives (`make pr-ready`), N/A in CI."""
+    deleted = deleted_tests(mb)
+    if not deleted:
+        return "PASS", "no #[test] fn deleted"
+    import yaml
+    scenarios = sorted(Path(p).stem for p in deleted)
+    count = sum(len(v) for v in deleted.values())
+    owed = owed_seeds(yaml.safe_load((ROOT / "dev/seeded/seeds.yaml").read_text())["seeds"], deleted)
+    where = f"{count} #[test] fn(s) deleted from {', '.join(scenarios)}"
+    if not owed:
+        return "N/A", f"{where}; no seed row selects those scenarios or names those fns, so no recall verdict is owed"
+    if not expiry:
+        return "N/A", f"{where}; seeds owed ({len(owed)}): graded against the seeded-recall record by `make pr-ready`"
+    why = run_record.refusal(git("rev-parse", "HEAD").strip(), record or run_record.seeded_dir() / run_record.RUNS_FILE, owed)
+    return ("FAIL", f"{where}; seeds owed ({len(owed)}: {', '.join(owed[:4])}): {why}") if why else ("PASS", f"{where}; {len(owed)} owed seed(s) recorded green at HEAD")
+
+
+def recall_owed_self_test() -> None:
+    """A deleted fn owes the seeds of its scenario or name; the record at HEAD lifts the refusal, a red or other-sha record does not."""
+    gone = TEST_FN.findall("#[test]\n#[ignore = \"x\"]\nfn a_cell() {}\n#[tokio::test]\nasync fn b_cell() {}\nfn helper() {}\n")
+    assert gone == ["a_cell", "b_cell"], gone
+    seeds = [{"name": "by-selector", "cells": [{"scenario": "scn", "boundary": "x", "engines": "all"}]},
+             {"name": "by-name", "engines": {"postgres": {"cells": ["lib:a_cell", "other"]}}},
+             {"name": "unrelated", "engines": {"mysql": {"cells": ["live_z::keep"]}}}]
+    assert owed_seeds(seeds, {"tests/live/scn.rs": {"q"}}) == ["by-selector"]
+    assert owed_seeds(seeds, {"tests/live/elsewhere.rs": {"a_cell"}}) == ["by-name"]
+    assert owed_seeds(seeds, {}) == []
+    with tempfile.TemporaryDirectory() as d:
+        rec = Path(d) / run_record.RUNS_FILE
+        sha = "a" * 40
+        assert "no seeded-recall record" in (run_record.refusal(sha, rec, ["by-name"]) or "")
+        run_record.append_run(rec, sha=sha, complete=False, green=False, dirty=False, seeds=["by-name"])
+        assert run_record.refusal(sha, rec, ["by-name"]), "a red run does not lift the refusal"
+        run_record.append_run(rec, sha="b" * 40, complete=False, green=True, dirty=False, seeds=["by-name"])
+        assert run_record.refusal(sha, rec, ["by-name"]), "a green run of another sha does not lift it"
+        run_record.append_run(rec, sha=sha, complete=False, green=True, dirty=False, seeds=["by-name"])
+        assert run_record.refusal(sha, rec, ["by-name"]) is None
 
 
 def print_rows(title: str, rows: list[tuple[str, str, str]]) -> None:
@@ -851,7 +914,8 @@ def self_test() -> int:
         assert mutant_verdict(m, 3, ok)[0] == "FAIL", "rc 3 with nothing timed out anywhere is a contradiction"
         one = "1 mutant tested in 11m: 1 unviable"
         assert mutant_verdict(m, 0, one) == ("PASS", one), "one mutant is still a verdict"
-    assert branch_rows.__code__.co_names.count("migrate_check") == 1, "the branch rules grade the tests a branch deletes"
+    assert branch_rows.__code__.co_names.count("recall_owed_row") == 1, "the branch rules grade the tests a branch deletes"
+    recall_owed_self_test()
     print("pr_ready self-test: ok")
     return 0
 
