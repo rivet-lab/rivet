@@ -45,22 +45,13 @@ pub struct Exception {
 }
 
 /// Every non-applicable cell of the boundary matrix; the cell asserts the hook stays silent.
-pub const EXCEPTIONS: &[Exception] = &[
-    Exception {
-        engine: SourceType::Mongo,
-        boundary: Boundary::SourceRead,
-        reason: "keyset full export has no source-read hook point",
-        date: "2026-12-08",
-        closing_issue: "none filed (owner to file)",
-    },
-    Exception {
-        engine: SourceType::Mongo,
-        boundary: Boundary::CursorCommit,
-        reason: "keyset full export keeps no cursor, so no cursor commit boundary",
-        date: "2026-12-08",
-        closing_issue: "none filed (owner to file)",
-    },
-];
+pub const EXCEPTIONS: &[Exception] = &[Exception {
+    engine: SourceType::Mongo,
+    boundary: Boundary::SourceRead,
+    reason: "keyset full export has no source-read hook point",
+    date: "2026-12-08",
+    closing_issue: "none filed (owner to file)",
+}];
 
 /// Engine adapter: how to seed a fixture, build its batch rig, read the destination and grow the source.
 pub trait BatchEngine {
@@ -390,6 +381,18 @@ fn hook_stays_silent<E: BatchEngine>(b: Boundary) {
     );
 }
 
+/// Manifest rows the state db holds for the export.
+fn manifest_rows(cfg: &Path, export: &str) -> i64 {
+    rusqlite::Connection::open(cfg.parent().expect("config dir").join(".rivet_state.db"))
+        .expect("open state db")
+        .query_row(
+            "SELECT COUNT(*) FROM file_log WHERE export_name = ?1",
+            [export],
+            |r| r.get(0),
+        )
+        .expect("count file_log rows")
+}
+
 /// Cursor value recorded for the export, asserted only where the engine tracks one.
 fn assert_cursor_set<E: BatchEngine>(cfg: &Path, export: &str) -> Option<String> {
     let (_, cursor) = run_statuses_and_cursor(cfg, export);
@@ -453,7 +456,7 @@ pub fn check_after_file_write<E: BatchEngine>() {
         "no run may be recorded successful: {runs:?}"
     );
     recover(&rig, &export);
-    assert_eq!(files_with_extension(&rig.out_dir(), "json").len(), 1);
+    assert_eq!(manifest_rows(&cfg, &export), 1);
     assert_cursor_set::<E>(&cfg, &export);
     assert!(files_with_extension(&rig.out_dir(), "parquet").len() >= 2);
     let (ids, physical) = E::read_back(&rig);
@@ -477,14 +480,14 @@ pub fn check_after_manifest_update<E: BatchEngine>() {
     let cfg = rig.config_path();
     crash_at(&rig, &export, Boundary::ManifestUpdate);
     assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), 1);
-    assert_eq!(files_with_extension(&rig.out_dir(), "json").len(), 1);
+    assert_eq!(manifest_rows(&cfg, &export), 1);
     assert_eq!(
         run_statuses_and_cursor(&cfg, &export).1,
         None,
         "the cursor must not advance"
     );
     recover(&rig, &export);
-    assert_eq!(files_with_extension(&rig.out_dir(), "json").len(), 2);
+    assert_eq!(manifest_rows(&cfg, &export), 2);
     assert_cursor_set::<E>(&cfg, &export);
     let (ids, physical) = E::read_back(&rig);
     assert_eq!(ids, (1..=7).collect::<BTreeSet<i64>>());
@@ -503,10 +506,21 @@ pub fn check_after_cursor_commit<E: BatchEngine>() {
     let cfg = rig.config_path();
     crash_at(&rig, &export, Boundary::CursorCommit);
     assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), 1);
-    assert_eq!(files_with_extension(&rig.out_dir(), "json").len(), 1);
+    assert_eq!(manifest_rows(&cfg, &export), 1);
     let after_crash = assert_cursor_set::<E>(&cfg, &export);
     recover(&rig, &export);
-    assert_eq!(files_with_extension(&rig.out_dir(), "parquet").len(), 1);
+    let parts = files_with_extension(&rig.out_dir(), "parquet").len();
+    if E::TRACKS_CURSOR {
+        assert_eq!(
+            parts, 1,
+            "a cursor past the write: recovery exports nothing new"
+        );
+    } else {
+        assert!(
+            parts >= 2,
+            "no cursor kept: recovery re-exports the full source ({parts} parts)"
+        );
+    }
     assert_eq!(assert_cursor_set::<E>(&cfg, &export), after_crash);
     E::insert_late(&table.name);
     recover(&rig, &export);
