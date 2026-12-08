@@ -1,9 +1,6 @@
 //! Batch crash-point cells: one shared body per boundary (crate `rivet-scenarios`), one `#[test]` per SourceType.
 //!
-//! Each body declares the guarantees it holds on its own `Scenario` impl; the ledgers cite those ids.
-//!
-//! Module path `resilience_batch_crash::<boundary>::<engine>`. The engine axis is `SourceType`, matched
-//! exhaustively in `boundary_cells!`; a new engine is one adapter plus one row in its engine list.
+//! Module path `resilience_batch_crash::<boundary>::<engine>`; the engine axis is `SourceType`, matched exhaustively in `boundary_cells!`.
 
 use crate::common::*;
 use mysql::prelude::Queryable;
@@ -16,28 +13,10 @@ use std::marker::PhantomData;
 
 const PANIC_ENV: &str = "RIVET_TEST_PANIC_AT";
 const INJECTED: &str = "rivet test-hook: injected";
-
-/// A (engine, boundary) cell that cannot fire its hook, with the reason it is accepted.
-pub struct Exception {
-    pub engine: SourceType,
-    pub boundary: Boundary,
-    pub reason: &'static str,
-    pub date: &'static str,
-    pub closing_issue: &'static str,
-}
-
-/// Every non-applicable cell of the boundary matrix; the cell asserts the hook stays silent.
-pub const EXCEPTIONS: &[Exception] = &[Exception {
-    engine: SourceType::Mongo,
-    boundary: Boundary::SourceRead,
-    reason: "keyset full export has no source-read hook point",
-    date: "2026-12-08",
-    closing_issue: "none filed (owner to file)",
-}];
+const LEDGER: &str = include_str!("../../docs/resilience-matrix.yaml");
 
 /// Engine adapter: how to seed a fixture, build its batch rig, read the destination and grow the source.
 pub trait BatchEngine {
-    const KIND: SourceType;
     const SERVICE: LiveService;
     /// Whether an incremental run stores a cursor the cells can assert on.
     const TRACKS_CURSOR: bool;
@@ -87,7 +66,6 @@ pub struct Oracle;
 pub struct Mongo;
 
 impl BatchEngine for Postgres {
-    const KIND: SourceType = SourceType::Postgres;
     const SERVICE: LiveService = LiveService::Postgres;
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
@@ -144,7 +122,6 @@ impl BatchEngine for Postgres {
 }
 
 impl BatchEngine for Mysql {
-    const KIND: SourceType = SourceType::Mysql;
     const SERVICE: LiveService = LiveService::Mysql;
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
@@ -213,7 +190,6 @@ impl BatchEngine for Mysql {
 }
 
 impl BatchEngine for Mssql {
-    const KIND: SourceType = SourceType::Mssql;
     const SERVICE: LiveService = LiveService::Mssql;
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
@@ -269,7 +245,6 @@ impl BatchEngine for Mssql {
 
 #[cfg(feature = "oracle")]
 impl BatchEngine for Oracle {
-    const KIND: SourceType = SourceType::Oracle;
     const SERVICE: LiveService = LiveService::Oracle;
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
@@ -318,7 +293,6 @@ impl BatchEngine for Oracle {
 }
 
 impl BatchEngine for Mongo {
-    const KIND: SourceType = SourceType::Mongo;
     const SERVICE: LiveService = LiveService::Mongo;
     const TRACKS_CURSOR: bool = false;
     const ID_COLUMN: &'static str = "_id";
@@ -371,11 +345,32 @@ impl BatchEngine for Mongo {
 const MONGO_PORT: u16 = 27017;
 const MONGO_PAGE: i64 = 3;
 
-/// The exception naming this cell, if the cell is non-applicable.
-fn exception_for<E: BatchEngine>(b: Boundary) -> Option<&'static Exception> {
-    EXCEPTIONS
-        .iter()
-        .find(|x| x.engine == E::KIND && x.boundary == b)
+/// The ledger's `na:` reason for an engine's cell at a boundary: the hook cannot fire there.
+fn ledger_na(kind: SourceType, b: Boundary) -> Option<String> {
+    let doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(LEDGER).expect("docs/resilience-matrix.yaml parses");
+    let id = format!("batch_crash_{}", b.hook());
+    let row = doc["scenarios"]
+        .as_sequence()
+        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(&id)))
+        .unwrap_or_else(|| panic!("docs/resilience-matrix.yaml has no row `{id}`"));
+    row[kind.label()]["na"].as_str().map(str::to_string)
+}
+
+/// Whether two strings are byte-equal, usable in a const assertion.
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// One engine's live cell: its seeded table, the rig that exports it and the export's name.
@@ -502,8 +497,7 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
 }
 
 /// A non-applicable cell: the hook must not fire, and the run succeeds.
-fn hook_stays_silent<E: BatchEngine>(b: Boundary) {
-    let ex = exception_for::<E>(b).expect("a silent cell has an exception");
+fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str) {
     let mut stand = LiveStand::<E>::new();
     stand.seed(3);
     let out = stand
@@ -512,21 +506,17 @@ fn hook_stays_silent<E: BatchEngine>(b: Boundary) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success() && !stderr.contains(INJECTED),
-        "{:?} is excepted from {} ({}, {}, {}): the run must succeed without the injection; stderr:\n{stderr}",
-        ex.engine,
-        b.hook(),
-        ex.reason,
-        ex.date,
-        ex.closing_issue
+        "the ledger's na for {} says the hook cannot fire ({why}): the run must succeed without the injection; stderr:\n{stderr}",
+        b.hook()
     );
 }
 
-/// One live cell: the exception's silent check where the cell is excepted, else the scenario's body.
-fn run_cell<E: BatchEngine, S: Scenario>() {
-    if exception_for::<E>(S::BOUNDARY).is_some() {
-        return hook_stays_silent::<E>(S::BOUNDARY);
+/// One live cell: the silent check where the ledger marks it `na:`, else the scenario's body.
+fn run_cell<E: BatchEngine, S: Scenario>(kind: SourceType) {
+    match ledger_na(kind, S::BOUNDARY) {
+        Some(why) => hook_stays_silent::<E>(S::BOUNDARY, &why),
+        None => S::check(&mut LiveStand::<E>::new()),
     }
-    S::check(&mut LiveStand::<E>::new());
 }
 
 /// One `#[test]` per SourceType for a boundary body, which declares the guarantees it holds; the engine list below feeds both the exhaustive match and the tests.
@@ -549,23 +539,29 @@ macro_rules! boundary_cells {
         }
     };
     (@engines $body:ident; $($(#[cfg($($gate:tt)*)])? $test:ident: $kind:ident, $why:literal;)+) => {
-        fn cell(kind: SourceType) -> fn() {
+        fn cell(kind: SourceType) {
             println!("guarantees at stake in this cell: {HOLDS:?}");
             match kind {
                 $(
                     $(#[cfg($($gate)*)])?
-                    SourceType::$kind => run_cell::<$kind, $body>,
-                    $(#[cfg(not($($gate)*))] SourceType::$kind => engine_not_built,)?
+                    SourceType::$kind => run_cell::<$kind, $body>(kind),
+                    $(#[cfg(not($($gate)*))] SourceType::$kind => engine_not_built(),)?
                 )+
             }
         }
 
         $(
             $(#[cfg($($gate)*)])?
+            const _: () = assert!(
+                same(stringify!($test), SourceType::$kind.label()),
+                "a cell's test name is its engine's label"
+            );
+
+            $(#[cfg($($gate)*)])?
             #[test]
             #[ignore = $why]
             fn $test() {
-                cell(SourceType::$kind)()
+                cell(SourceType::$kind)
             }
         )+
     };

@@ -1,8 +1,9 @@
 # Resilience / crash-recovery coverage matrix — BATCH + cross-cutting fault surface
 # (CDC-side resilience lives in docs/cdc-matrix.yaml + tests/cdc_conformance_gate.rs;
 # this matrix complements them for the batch/chunked/clobber/destination paths, which
-# have no gate). Cell = { test } | { guarantee } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
+# have no gate). Cell = { test } | { guarantee } | { guarantee, test } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
 # guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
+# A batch_crash_* `na:` is also what tests/live/resilience_batch_crash.rs reads: that cell asserts the hook stays silent.
 #
 # The fault-injection engine is src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
@@ -55,7 +56,7 @@ scenarios:
     postgres: { guarantee: ManifestDrivenRecovery }
     mysql:    { guarantee: ManifestDrivenRecovery }
     mssql:    { guarantee: ManifestDrivenRecovery }
-    mongo:    { guarantee: ManifestDrivenRecovery }
+    mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
     oracle:   { guarantee: ManifestDrivenRecovery }
 
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────

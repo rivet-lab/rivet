@@ -473,11 +473,10 @@ struct Cell {
 }
 
 impl Cell {
-    /// Exactly one of test/guarantee/gap/na must be set.
+    /// Exactly one of test/guarantee/gap/na must be set; a `guarantee` cell may also name the test that pins its extra path.
     fn kind_count(&self) -> usize {
         [
-            self.test.is_some(),
-            self.guarantee.is_some(),
+            self.test.is_some() || self.guarantee.is_some(),
             self.gap.is_some(),
             self.na.is_some(),
         ]
