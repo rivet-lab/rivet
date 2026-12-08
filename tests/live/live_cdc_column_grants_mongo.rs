@@ -203,7 +203,11 @@ fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
         "check says what the policy guarantees on MongoDB:\n{said}"
     );
     rig.run_ok();
+    assert_view_delivered(&rig, &account);
+}
 
+/// The parts the rig delivered hold the view's fields and every source `_id`, and no hidden field by name or value.
+fn assert_view_delivered(rig: &Rig, account: &ViewAccount) {
     let (names, cells) = names_and_cells(
         &parquet_dirs(&rig.out_dir())
             .iter()
@@ -233,6 +237,19 @@ fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
         cells.iter().any(|c| c.contains("ann")) && cells.iter().any(|c| c.contains("bob")),
         "the view's field is delivered: {cells:?}"
     );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_strict_and_run_strict_agree_under_a_view_grant_mongo() {
+    let account = ViewAccount::new(&unique_name("cgs"), "people");
+    seed_people(&account);
+    account.create_view("people_public", vec![project(&["name"])]);
+    account.view_only("people_public");
+
+    let rig = batch_rig(&account);
+    rig.strict_check_then_run_pass();
+    assert_view_delivered(&rig, &account);
 }
 
 /// One refusal of a batch run under `columns_from: grants`: its code, its words, and that nothing was written.
