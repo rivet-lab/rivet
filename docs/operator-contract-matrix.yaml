@@ -705,7 +705,7 @@ scenarios:
     oracle:   { test: an_unresolvable_source_host_exits_retryable_oracle }
 
   - id: a_destination_host_that_cannot_resolve_is_retryable
-    what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells), and a refused port, a failed TLS handshake and a good load keep their exits"
+    what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits"
     postgres: { test: a_clickhouse_load_to_an_unresolvable_host_exits_retryable }
     mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
     mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
@@ -713,7 +713,7 @@ scenarios:
     oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
 
   - id: a_destination_connect_that_reaches_no_server_keeps_its_exit
-    what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main"
+    what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key"
     postgres: { test: a_clickhouse_load_that_reaches_no_server_keeps_its_exit }
     mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
     mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }

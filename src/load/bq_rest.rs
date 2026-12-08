@@ -252,7 +252,7 @@ impl BigQueryApi {
             .map_err(|e| {
                 crate::unreachable::describe_http_error(
                     &self.endpoint,
-                    crate::unreachable::Address::Fixed,
+                    crate::unreachable::Surface::BigQueryApi,
                     e,
                 )
             })
@@ -2326,6 +2326,12 @@ mod tests {
             format!("{err:#}").contains("cannot resolve host `rivet-no-such-host.invalid`"),
             "{err:#}"
         );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+            "a warehouse API failure never carries the source's code: {err:#}"
+        );
+        assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
 }
 

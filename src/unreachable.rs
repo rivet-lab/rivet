@@ -1,6 +1,6 @@
 //! The host a failed connect never reached: the verdict seam every dial reads once, drivers and HTTP clients alike.
 
-use crate::error::{TlsHandshakeFailed, UnreachableKind, UnreachableTarget};
+use crate::error::{Code, TlsHandshakeFailed, UnreachableKind, UnreachableTarget, codes};
 use crate::url_text::host_port_span;
 
 /// True when a rendered driver error names a failed TLS handshake or an untrusted certificate.
@@ -19,29 +19,104 @@ pub(crate) fn is_tls_handshake_failure(text: &str) -> bool {
 
 /// Who can correct the address a failed connect never reached.
 #[derive(Clone, Copy)]
-pub(crate) enum Address {
+enum Address {
     /// The operator wrote it in a `url:` setting.
     UrlSetting,
     /// The product fixes it, so only the machine's network and DNS can be corrected.
     Fixed,
 }
 
+/// The client that dialled: it fixes who can correct the address, the code the failure carries and the TLS remedy.
+#[derive(Clone, Copy)]
+pub(crate) enum Surface {
+    /// A source, or the state store, connected through its `url:` setting.
+    Source,
+    /// The ClickHouse loader, connected through `load.url`.
+    ClickhouseLoad,
+    /// The BigQuery REST endpoint the product fixes.
+    BigQueryApi,
+    /// The Secret Manager endpoint the product fixes.
+    SecretManager,
+}
+
+impl Surface {
+    /// Who can correct the address this surface dials.
+    fn address(self) -> Address {
+        match self {
+            Surface::Source | Surface::ClickhouseLoad => Address::UrlSetting,
+            Surface::BigQueryApi | Surface::SecretManager => Address::Fixed,
+        }
+    }
+
+    /// The code of a connect that never reached the server.
+    fn unreachable_code(self) -> Code {
+        match self {
+            Surface::Source => codes::SOURCE_CONNECT_FAILED,
+            Surface::ClickhouseLoad | Surface::BigQueryApi => codes::LOAD_WAREHOUSE_UNAVAILABLE,
+            Surface::SecretManager => codes::CONFIG_GCP_SECRET_UNREADABLE,
+        }
+    }
+
+    /// The code of a failed TLS handshake, which no retry fixes, so a warehouse surface takes the code that follows the cause.
+    fn tls_code(self) -> Code {
+        match self {
+            Surface::Source => codes::SOURCE_CONNECT_FAILED,
+            Surface::ClickhouseLoad | Surface::BigQueryApi => codes::LOAD_WAREHOUSE_REJECTED,
+            Surface::SecretManager => codes::CONFIG_GCP_SECRET_UNREADABLE,
+        }
+    }
+
+    /// The setting this surface's operator changes to fix a failed handshake.
+    fn tls_remedy(self) -> &'static str {
+        match self {
+            Surface::Source => {
+                "set `tls.ca_file` for a private CA, or `tls.mode: disable` if the server has no TLS (trusted networks only); retrying will not help"
+            }
+            Surface::ClickhouseLoad => {
+                "set `load.ca_file` for a private CA, or point `load.url` at an `http://` address (a remote host also needs `load.allow_plaintext: true`) if the server has no TLS (trusted networks only)"
+            }
+            Surface::BigQueryApi | Surface::SecretManager => {
+                "the endpoint is fixed by rivet: check this machine's CA certificates and clock, and any proxy that intercepts TLS"
+            }
+        }
+    }
+}
+
+/// The error under the TLS-handshake marker of `surface`, naming the endpoint `at` when known.
+pub(crate) fn tls_handshake_failed(
+    err: anyhow::Error,
+    at: Option<&str>,
+    surface: Surface,
+) -> anyhow::Error {
+    let with = at.map(|a| format!(" with {a}")).unwrap_or_default();
+    let text = format!(
+        "TLS handshake{with} failed — the server does not speak TLS or its certificate is not trusted: {}",
+        surface.tls_remedy()
+    );
+    let code = seeded!(
+        "surface-code-read-from-marker-type",
+        codes::SOURCE_CONNECT_FAILED,
+        surface.tls_code()
+    );
+    err.context(TlsHandshakeFailed::new(text, code))
+}
+
 /// A failed HTTP send to `url`: a connect that never reached the server reads through the connect seam, any other failure passes through as the client gave it.
 pub(crate) fn describe_http_error(
     url: &str,
-    address: Address,
+    surface: Surface,
     err: reqwest::Error,
 ) -> anyhow::Error {
     if seeded!("http-connect-verdict-dropped", false, true) && err.is_connect() {
-        return describe_unreachable(url, address, anyhow::Error::new(err.without_url()));
+        return describe_unreachable(url, surface, anyhow::Error::new(err.without_url()));
     }
     anyhow::Error::new(err)
 }
 
-/// The error with its unreachable-host hint, before the connect code is put on it.
+/// The error with its unreachable-host hint and the code of the surface that dialled, before any connect code of a caller is put on it.
 pub(crate) fn describe_unreachable(
     url: &str,
-    address: Address,
+    surface: Surface,
     err: anyhow::Error,
 ) -> anyhow::Error {
     let text = format!("{err:#}").to_ascii_lowercase();
@@ -52,7 +127,7 @@ pub(crate) fn describe_unreachable(
         format!("{host}:{port}")
     };
     if is_tls_handshake_failure(&text) {
-        return TlsHandshakeFailed::wrap(err, Some(&at));
+        return tls_handshake_failed(err, Some(&at), surface);
     }
     if seeded!("connect-server-reply-marked-unreachable", false, true)
         && crate::error::retry::is_server_reply(&err)
@@ -62,7 +137,7 @@ pub(crate) fn describe_unreachable(
     let Some(kind) = crate::error::unreachable_kind(&text) else {
         return err;
     };
-    let hint = match (kind, address) {
+    let hint = match (kind, surface.address()) {
         (UnreachableKind::Unresolvable, Address::UrlSetting) => {
             format!("cannot resolve host `{host}` — check the host name in `url:`")
         }
@@ -82,9 +157,15 @@ pub(crate) fn describe_unreachable(
             format!("no answer from {at} — check the network path and the firewall")
         }
     };
+    let code = seeded!(
+        "surface-code-read-from-marker-type",
+        codes::SOURCE_CONNECT_FAILED,
+        surface.unreachable_code()
+    );
     anyhow::Error::msg(UnreachableTarget::new(
         format!("{hint} (driver: {err:#})"),
         kind,
+        code,
     ))
 }
 

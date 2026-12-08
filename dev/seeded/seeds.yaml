@@ -9027,6 +9027,25 @@ seeds:
           - "lib:an_http_host_that_cannot_resolve_is_a_reconnect_retry"
           - "lib:a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry"
 
+  - name: surface-code-read-from-marker-type
+    class: "the code of a failed connect is read from the marker type the connect seam puts on it, not from the surface that dialled, so a ClickHouse load, a BigQuery tables.patch or a Secret Manager read that never reached its host carries the source's RIVET_SOURCE_CONNECT_FAILED"
+    history: "2026-12-08 - review of #1436: describe_http_error put the connect markers on non-source clients and error_code mapped any marker to the source code; on main those failures carried no code"
+    scope: target
+    switch: surface-code-read-from-marker-type
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_table_patch_to_an_unresolvable_host_is_a_reconnect_retry"
+      snowflake:
+        na: "the seed edits describe_http_error and the connect seam's markers, which a Snowflake load never calls: its SQL API failures are typed LOAD_WAREHOUSE_UNAVAILABLE at src/load/snowflake_rest.rs"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_to_an_unresolvable_host_exits_retryable
+          - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
+          - a_clickhouse_load_to_an_untrusted_certificate_names_its_own_keys
+          - "lib:an_http_connect_failure_carries_the_code_of_the_surface_that_dialled"
+          - "lib:a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry"
+
   - name: state-connect-verdict-dropped
     class: "the PostgreSQL state backend's refusal of a failed connect is coded without the verdict of the connect seam, so a state host that does not resolve exits 1 where the same host as a source exits 2"
     history: "2026-12-08 - review of #1436: connect_pg formatted the seam's error into a plain coded refusal; on Linux the resolver's temporary failure went from exit 2 on main to 1"

@@ -118,7 +118,11 @@ fn fetch(
     let resp = req
         .send()
         .map_err(|e| {
-            crate::unreachable::describe_http_error(endpoint, crate::unreachable::Address::Fixed, e)
+            crate::unreachable::describe_http_error(
+                endpoint,
+                crate::unreachable::Surface::SecretManager,
+                e,
+            )
         })
         .with_context(|| format!("Secret Manager request for '{name}' failed"))?;
     let status = resp.status();
@@ -205,6 +209,12 @@ mod tests {
             format!("{err:#}").contains("cannot resolve host `rivet-no-such-host.invalid`"),
             "{err:#}"
         );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_GCP_SECRET_UNREADABLE"),
+            "a Secret Manager failure never carries the source's code: {err:#}"
+        );
+        assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
 
     #[test]

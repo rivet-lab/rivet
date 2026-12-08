@@ -543,6 +543,8 @@ fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
         said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
         "{said}"
     );
+    assert!(said.contains("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"), "{said}");
+    assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
 }
 
 #[test]
@@ -550,13 +552,35 @@ fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
 fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
     let (code, said) = clickhouse_load_after_swapping_url("chneigh", "http://127.0.0.1:1");
     assert_eq!(code, Some(CLICKHOUSE_REFUSED_EXIT), "refused\n{said}");
+    assert!(
+        said.contains("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        "refused\n{said}"
+    );
+    assert!(
+        !said.contains("RIVET_SOURCE_CONNECT_FAILED"),
+        "refused\n{said}"
+    );
     let (code, said) = clickhouse_load_after_swapping_url(
         "chtls",
         &CLICKHOUSE_HTTP_URL.get().replacen("http://", "https://", 1),
     );
     assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "tls\n{said}");
+    assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "tls\n{said}");
     let (code, said) = clickhouse_load_after_swapping_url("chgood", CLICKHOUSE_HTTP_URL.get());
     assert_eq!(code, Some(0), "good\n{said}");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and clickhouse"]
+fn a_clickhouse_load_to_an_untrusted_certificate_names_its_own_keys() {
+    let (code, said) = clickhouse_load_after_swapping_url("chcert", &self_signed_https_url());
+    assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "{said}");
+    assert!(said.contains("RIVET_LOAD_WAREHOUSE_REJECTED"), "{said}");
+    assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
+    assert!(said.contains("`load.ca_file`"), "{said}");
+    assert!(said.contains("`load.allow_plaintext: true`"), "{said}");
+    assert!(!said.contains("`tls."), "{said}");
+    assert!(!said.contains("retrying will not help"), "{said}");
 }
 
 #[test]

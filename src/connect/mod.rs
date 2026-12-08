@@ -6,7 +6,7 @@ pub(crate) mod tls;
 use crate::config::TlsConfig;
 use crate::config::url::host_is_loopback;
 use crate::error::Result;
-use crate::unreachable::{Address, describe_unreachable};
+use crate::unreachable::{Surface, describe_unreachable};
 use crate::url_text::host_port_span;
 
 /// Name the `url:` host and port when a connection failed before the server answered —
@@ -15,7 +15,7 @@ use crate::url_text::host_port_span;
 pub(crate) fn describe_connect_error(url: &str, err: anyhow::Error) -> anyhow::Error {
     crate::error::coded_flat(
         crate::error::codes::SOURCE_CONNECT_FAILED,
-        describe_unreachable(url, Address::UrlSetting, err),
+        describe_unreachable(url, Surface::Source, err),
     )
 }
 
@@ -103,7 +103,7 @@ pub(crate) fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Res
 mod connect_error_tests {
     use super::describe_connect_error;
     use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
-    use crate::unreachable::{Address, describe_http_error, url_host_port};
+    use crate::unreachable::{Surface, describe_http_error, describe_unreachable, url_host_port};
 
     fn said(e: &anyhow::Error) -> String {
         format!("{e:#}")
@@ -156,8 +156,8 @@ mod connect_error_tests {
             PERMANENT,
             "the shared text arm reads no resolver word"
         );
-        for address in [Address::UrlSetting, Address::Fixed] {
-            let seen = describe_http_error(url, address, failed_get(url));
+        for surface in [Surface::ClickhouseLoad, Surface::BigQueryApi] {
+            let seen = describe_http_error(url, surface, failed_get(url));
             assert_eq!(classify_error(&seen), TRANSIENT_RECONNECT, "{seen:#}");
             assert!(
                 seen.downcast_ref::<crate::error::UnreachableTarget>()
@@ -172,14 +172,18 @@ mod connect_error_tests {
         assert!(
             said(&describe_http_error(
                 url,
-                Address::UrlSetting,
+                Surface::ClickhouseLoad,
                 failed_get(url)
             ))
             .contains("check the host name in `url:`")
         );
         assert!(
-            said(&describe_http_error(url, Address::Fixed, failed_get(url)))
-                .contains("check this machine's DNS and network")
+            said(&describe_http_error(
+                url,
+                Surface::BigQueryApi,
+                failed_get(url)
+            ))
+            .contains("check this machine's DNS and network")
         );
     }
 
@@ -201,12 +205,100 @@ mod connect_error_tests {
             let raw = classify_error(&anyhow::Error::new(failed_get(&url)));
             let seen = classify_error(&describe_http_error(
                 &url,
-                Address::UrlSetting,
+                Surface::ClickhouseLoad,
                 failed_get(&url),
             ));
             assert_eq!(raw, class, "{what}: the raw error");
             assert_eq!(seen, raw, "{what}: through the seam");
         }
+    }
+
+    const UNTRUSTED_CERT: &str =
+        "error sending request: client error (Connect): invalid peer certificate: UnknownIssuer";
+
+    /// The code of a failed connect follows the surface that dialled, never the marker's type, and the exit stays the one the classifier gave.
+    #[test]
+    fn an_http_connect_failure_carries_the_code_of_the_surface_that_dialled() {
+        let refused = format!("http://127.0.0.1:{}", closed_port());
+        let unresolved = "http://rivet-no-such-host.invalid:8123".to_string();
+        for (surface, url, code, exit) in [
+            (
+                Surface::ClickhouseLoad,
+                &unresolved,
+                "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
+                2,
+            ),
+            (
+                Surface::ClickhouseLoad,
+                &refused,
+                "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
+                2,
+            ),
+            (
+                Surface::BigQueryApi,
+                &unresolved,
+                "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
+                2,
+            ),
+            (
+                Surface::SecretManager,
+                &unresolved,
+                "RIVET_CONFIG_GCP_SECRET_UNREADABLE",
+                2,
+            ),
+        ] {
+            let seen = describe_http_error(url, surface, failed_get(url));
+            assert_eq!(crate::error::error_code(&seen), Some(code), "{seen:#}");
+            assert_eq!(crate::error::classify_exit(&seen), exit, "{seen:#}");
+        }
+        for (surface, code) in [
+            (Surface::Source, "RIVET_SOURCE_CONNECT_FAILED"),
+            (Surface::ClickhouseLoad, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+            (Surface::BigQueryApi, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+            (Surface::SecretManager, "RIVET_CONFIG_GCP_SECRET_UNREADABLE"),
+        ] {
+            let seen = describe_unreachable(
+                "https://127.0.0.1:8443",
+                surface,
+                anyhow::anyhow!(UNTRUSTED_CERT),
+            );
+            assert_eq!(crate::error::error_code(&seen), Some(code), "{seen:#}");
+            assert_eq!(crate::error::classify_exit(&seen), 1, "{seen:#}");
+        }
+    }
+
+    /// A TLS refusal names the settings of the surface that dialled, and a surface the operator cannot configure names no `tls.` key.
+    #[test]
+    fn a_tls_refusal_names_the_settings_of_the_surface_that_dialled() {
+        let url = "https://127.0.0.1:8443";
+        let said_by = |surface| {
+            said(&describe_unreachable(
+                url,
+                surface,
+                anyhow::anyhow!(UNTRUSTED_CERT),
+            ))
+        };
+        let clickhouse = said_by(Surface::ClickhouseLoad);
+        assert!(clickhouse.contains("`load.ca_file`"), "{clickhouse}");
+        assert!(
+            clickhouse.contains("`load.allow_plaintext: true`"),
+            "{clickhouse}"
+        );
+        assert!(!clickhouse.contains("`tls."), "{clickhouse}");
+        assert!(
+            !clickhouse.contains("retrying will not help"),
+            "{clickhouse}"
+        );
+        for surface in [Surface::BigQueryApi, Surface::SecretManager] {
+            let fixed = said_by(surface);
+            assert!(fixed.contains("endpoint is fixed by rivet"), "{fixed}");
+            assert!(!fixed.contains("`tls."), "{fixed}");
+            assert!(!fixed.contains("`load."), "{fixed}");
+        }
+        let source = said_by(Surface::Source);
+        assert!(source.contains("`tls.ca_file`"), "{source}");
+        assert!(source.contains("`tls.mode: disable`"), "{source}");
+        assert!(source.contains("retrying will not help"), "{source}");
     }
 
     /// A failure that is not a connect passes through the seam as the client gave it.
@@ -217,7 +309,7 @@ mod connect_error_tests {
         let within = std::time::Duration::from_millis(300);
         let raw = classify_error(&anyhow::Error::new(failed_get_within(&url, within)));
         let slow = failed_get_within(&url, within);
-        let seen = describe_http_error(&url, Address::UrlSetting, slow);
+        let seen = describe_http_error(&url, Surface::ClickhouseLoad, slow);
         assert!(
             seen.downcast_ref::<crate::error::UnreachableTarget>()
                 .is_none(),

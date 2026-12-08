@@ -1418,15 +1418,20 @@ mod tests {
 
     #[test]
     fn source_dns_translate_host_is_connectivity() {
-        assert_eq!(
-            src_err("could not translate host name \"db.bad\" to address"),
-            "connectivity error"
+        let seen = crate::connect::describe_connect_error(
+            "postgresql://u:p@db.bad:5432/db",
+            anyhow::anyhow!("could not translate host name \"db.bad\" to address"),
         );
+        assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
 
     #[test]
     fn source_name_not_known_is_connectivity() {
-        assert_eq!(src_err("Name or service not known"), "connectivity error");
+        let seen = crate::connect::describe_connect_error(
+            "postgresql://u:p@db.bad:5432/db",
+            anyhow::anyhow!("Name or service not known"),
+        );
+        assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
 
     #[test]
@@ -1578,7 +1583,10 @@ mod tests {
     #[test]
     fn dest_dns_error_is_connectivity() {
         assert_eq!(
-            dest_err("dns error: failed to lookup address", DestinationType::S3),
+            dest_err(
+                "error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
+                DestinationType::S3
+            ),
             "connectivity error"
         );
     }
@@ -2057,7 +2065,11 @@ mod tests {
 
     #[test]
     fn dest_s3_connectivity_error_warns_about_region_mismatch() {
-        let h = dest_hint("dns error", DestinationType::S3).expect("hint");
+        let h = dest_hint(
+            "send http request, source: error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information",
+            DestinationType::S3,
+        )
+        .expect("hint");
         assert!(h.contains("region") || h.contains("endpoint"), "got: {h}");
     }
 

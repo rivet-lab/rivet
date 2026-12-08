@@ -618,7 +618,10 @@ pub(crate) fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || crate::error::names_unresolved_host(&msg)
+        || matches!(
+            crate::error::unreachable_marker_kind(err),
+            Some(crate::error::UnreachableKind::Unresolvable)
+        )
     {
         "connectivity error"
     } else {
@@ -665,7 +668,6 @@ pub(super) fn categorize_dest_error(
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || crate::error::names_unresolved_host(&msg)
         || msg.contains("endpoint")
         || msg.contains("error sending request")
         || msg.contains("send http request")
@@ -1249,6 +1251,21 @@ exports:
     fn source_connection_refused_stays_connectivity_not_auth() {
         let err = anyhow::anyhow!("error connecting to server: Connection refused (os error 61)");
         assert_eq!(categorize_source_error(&err), "connectivity error");
+    }
+
+    #[test]
+    fn source_host_that_cannot_resolve_stays_connectivity_by_the_seams_marker() {
+        let err = crate::connect::describe_connect_error(
+            "postgresql://u:p@rivet-no-such-host.invalid:5432/db",
+            anyhow::anyhow!(
+                "error connecting to server: failed to lookup address information: Name or service not known"
+            ),
+        );
+        assert_eq!(
+            categorize_source_error(&err),
+            "connectivity error",
+            "{err:#}"
+        );
     }
 
     #[test]
