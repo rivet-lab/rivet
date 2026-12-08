@@ -16,15 +16,18 @@ impl BaselineLeft {
     /// Read once from the summaries of the legs that ran.
     pub(super) fn of<'a>(legs: impl IntoIterator<Item = &'a RunSummary>) -> Self {
         Self(legs.into_iter().any(|leg| {
-            seeded!(
+            let released_by_verdict = seeded!(
                 "validate-failed-baseline-releases-its-anchor",
-                false,
-                leg.verdict_failed
-            ) || seeded!(
-                "committed-baseline-parts-release-the-anchor",
-                false,
-                leg.left_parts()
-            )
+                leg.verdict_failed,
+                false
+            );
+            !released_by_verdict
+                && (leg.verdict_failed
+                    || seeded!(
+                        "committed-baseline-parts-release-the-anchor",
+                        false,
+                        leg.left_parts()
+                    ))
         }))
     }
 }
