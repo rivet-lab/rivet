@@ -6,6 +6,29 @@ use crate::source::Source;
 use crate::source::cdc::{CdcEngine, Position};
 use crate::state::{ProgressKey, StateStore};
 
+use super::summary::RunSummary;
+
+/// What a first run's baseline legs left that its anchor must outlive: a committed part or a failed verdict.
+#[derive(Clone, Copy)]
+pub(super) struct BaselineLeft(bool);
+
+impl BaselineLeft {
+    /// Read once from the summaries of the legs that ran.
+    pub(super) fn of<'a>(legs: impl IntoIterator<Item = &'a RunSummary>) -> Self {
+        Self(legs.into_iter().any(|leg| {
+            seeded!(
+                "validate-failed-baseline-releases-its-anchor",
+                false,
+                leg.verdict_failed
+            ) || seeded!(
+                "committed-baseline-parts-release-the-anchor",
+                false,
+                leg.left_parts()
+            )
+        }))
+    }
+}
+
 /// How to ask a server whether a slot exists.
 pub(super) trait SlotProbe {
     /// Whether the slot exists on the server.
@@ -137,8 +160,14 @@ impl FirstRun {
         })
     }
 
-    /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
-    pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
+    /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created; a stop that leaves a delivery keeps them and says so.
+    pub(super) fn release_after(
+        self,
+        config: &Config,
+        state: &StateStore,
+        outcome: &Result<()>,
+        baseline: BaselineLeft,
+    ) {
         let server = match (&self.slot, CdcEngine::from(config.source.source_type)) {
             (Some(_), CdcEngine::Postgres) => config.source.resolve_url().ok().map(|url| PgSlots {
                 url,
@@ -149,12 +178,19 @@ impl FirstRun {
         self.release(
             state,
             outcome,
+            baseline,
             server.as_ref().map(|s| s as &dyn SlotServer),
         );
     }
 
     /// [`FirstRun::release_after`] against `server` for the slot.
-    fn release(self, state: &StateStore, outcome: &Result<()>, server: Option<&dyn SlotServer>) {
+    fn release(
+        self,
+        state: &StateStore,
+        outcome: &Result<()>,
+        baseline: BaselineLeft,
+        server: Option<&dyn SlotServer>,
+    ) {
         if seeded!(
             "cdc-first-run-refusal-keeps-anchor",
             true,
@@ -166,9 +202,16 @@ impl FirstRun {
         ) {
             return;
         }
+        if baseline.0 {
+            self.say_kept();
+            return;
+        }
         match state.cdc_delivery_recorded(&self.export) {
             Ok(false) => {}
-            Ok(true) => return,
+            Ok(true) => {
+                self.say_kept();
+                return;
+            }
             Err(e) => {
                 not_released(
                     &self.export,
@@ -212,6 +255,50 @@ impl FirstRun {
             not_released(&self.export, "capture record", &e, &remedy);
         }
     }
+}
+
+impl FirstRun {
+    /// Tell the operator the stopped first run keeps its anchor, and the command that releases it.
+    fn say_kept(&self) {
+        if let Some(message) = kept_message(
+            &self.export,
+            self.slot.as_deref(),
+            self.checkpoint.as_deref(),
+        ) && seeded!("kept-first-run-anchor-says-nothing", false, true)
+        {
+            log::warn!("{message}");
+        }
+    }
+}
+
+/// The text of the warning for a stopped first run that keeps its anchor; `None` when no slot or checkpoint holds it.
+fn kept_message(
+    export: &str,
+    slot: Option<&str>,
+    checkpoint: Option<&std::path::Path>,
+) -> Option<String> {
+    let mut held = Vec::new();
+    let mut release = Vec::new();
+    if let Some(slot) = slot {
+        held.push(format!(
+            "replication slot '{slot}' (it holds WAL on the source until a run succeeds)"
+        ));
+        release.push(format!(
+            "run `SELECT pg_drop_replication_slot('{slot}')` on the source"
+        ));
+    }
+    if let Some(path) = checkpoint {
+        held.push(format!("checkpoint '{}'", path.display()));
+        release.push(format!("delete the file '{}'", path.display()));
+    }
+    (!held.is_empty()).then(|| {
+        format!(
+            "[{}] cdc: export '{export}' stopped on its first run after its baseline delivered part(s); its anchor stays ({}), so the next run takes the table again and delivers every change made since. To abandon the export instead, {} (the parts already written stay at the destination)",
+            crate::error::codes::SOURCE_CDC_ANCHOR_KEPT.id,
+            held.join(" and "),
+            release.join(" and "),
+        )
+    })
 }
 
 /// Remove `path`; an absent file is released already.
@@ -324,6 +411,83 @@ mod tests {
         Err(anyhow::anyhow!("refused"))
     }
 
+    const NO_BASELINE: BaselineLeft = BaselineLeft(false);
+
+    /// A leg summary that committed `parts` parts and whose verdict `failed` or not.
+    fn leg(parts: usize, failed: bool) -> RunSummary {
+        let mut s = crate::pipeline::job::synthetic_failed_summary(
+            "o__snapshot_orders",
+            &anyhow::anyhow!("stop"),
+        );
+        s.files_committed = parts;
+        s.verdict_failed = failed;
+        s
+    }
+
+    /// A baseline holds the anchor by one leg's committed part or failed verdict, never by having run.
+    #[test]
+    fn a_baseline_holds_the_anchor_by_its_parts_or_its_verdict() {
+        let held = |legs: &[RunSummary]| BaselineLeft::of(legs).0;
+        assert_eq!(
+            [
+                held(&[]),
+                held(&[leg(0, false)]),
+                held(&[leg(0, false), leg(2, false)]),
+                held(&[leg(0, true)]),
+            ],
+            [false, false, true, true]
+        );
+    }
+
+    /// A stop after the baseline left parts keeps the slot, the checkpoint and the capture, and warns once with the code and the release commands.
+    #[test]
+    fn a_stop_after_baseline_parts_keeps_the_anchor_and_says_how_to_release_it() {
+        use crate::pipeline::run::run_tail_tests::{
+            captured_warnings_mentioning, install_warn_capture,
+        };
+        install_warn_capture();
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, export) = config_with(dir.path(), "anchor_kept_warn", PG_SOURCE);
+        let state = StateStore::open_in_memory().unwrap();
+        let slots = FakeSlots::holding(&[]);
+        let first = FirstRun::proven(&config, &export, &state, &path, Some(&slots)).unwrap();
+        slots.held.borrow_mut().push("s_o".into());
+        write_checkpoint(dir.path());
+        first.release(&state, &stopped(), BaselineLeft(true), Some(&slots));
+        assert!(slots.exists("s_o").unwrap());
+        assert!(dir.path().join("cdc/o.ckpt").exists());
+        let said = captured_warnings_mentioning("export 'anchor_kept_warn'");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("[RIVET_SOURCE_CDC_ANCHOR_KEPT] "),
+            "{said:?}"
+        );
+        assert!(
+            said[0].contains("run `SELECT pg_drop_replication_slot('s_o')` on the source"),
+            "{said:?}"
+        );
+    }
+
+    /// The text of the kept-anchor warning for a slot, a checkpoint, both and neither.
+    #[test]
+    fn the_kept_warning_names_what_holds_the_anchor_and_the_command_for_each() {
+        let ckpt = std::path::Path::new("/c/o.ckpt");
+        let say = |slot, checkpoint| kept_message("o", slot, checkpoint);
+        assert_eq!(say(None, None), None);
+        assert_eq!(
+            say(Some("s_o"), None).as_deref(),
+            Some(
+                "[RIVET_SOURCE_CDC_ANCHOR_KEPT] cdc: export 'o' stopped on its first run after its baseline delivered part(s); its anchor stays (replication slot 's_o' (it holds WAL on the source until a run succeeds)), so the next run takes the table again and delivers every change made since. To abandon the export instead, run `SELECT pg_drop_replication_slot('s_o')` on the source (the parts already written stay at the destination)"
+            )
+        );
+        assert_eq!(
+            say(None, Some(ckpt)).as_deref(),
+            Some(
+                "[RIVET_SOURCE_CDC_ANCHOR_KEPT] cdc: export 'o' stopped on its first run after its baseline delivered part(s); its anchor stays (checkpoint '/c/o.ckpt'), so the next run takes the table again and delivers every change made since. To abandon the export instead, delete the file '/c/o.ckpt' (the parts already written stay at the destination)"
+            )
+        );
+    }
+
     /// An export nothing has touched is proven a first run, with its slot and checkpoint path.
     #[test]
     fn an_untouched_export_is_proven_a_first_run() {
@@ -407,7 +571,7 @@ mod tests {
             let dest = export.destination.state_key();
             state.record_captured_tables(&key, &dest).unwrap();
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
-            first.release(&state, &outcome, Some(&slots));
+            first.release(&state, &outcome, NO_BASELINE, Some(&slots));
             let kept = !outcome_is_stop;
             assert_eq!(slots.exists("s_o").unwrap(), kept);
             assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
@@ -428,7 +592,7 @@ mod tests {
         state
             .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
             .unwrap();
-        first.release(&state, &stopped(), Some(&slots));
+        first.release(&state, &stopped(), NO_BASELINE, Some(&slots));
         assert!(slots.exists("s_o").unwrap());
         assert!(dir.path().join("cdc/o.ckpt").exists());
         assert!(slots.drops.borrow().is_empty());
@@ -456,7 +620,7 @@ mod tests {
             broken: true,
             ..FakeSlots::holding(&["s_o"])
         };
-        first.release(&state, &stopped(), Some(&broken));
+        first.release(&state, &stopped(), NO_BASELINE, Some(&broken));
         assert!(!dir.path().join("cdc/o.ckpt").exists());
         assert!(state.captured_tables(&key, &dest).unwrap().is_none());
     }
@@ -622,7 +786,7 @@ mod tests {
             let dest = export.destination.state_key();
             state.record_captured_tables(&key, &dest).unwrap();
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
-            first.release_after(&config, &state, &outcome);
+            first.release_after(&config, &state, &outcome, NO_BASELINE);
             let kept = !outcome_is_stop;
             assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
             assert_eq!(state.captured_tables(&key, &dest).unwrap().is_some(), kept);
@@ -650,7 +814,7 @@ mod tests {
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
         state.record_captured_tables(&key, &dest).unwrap();
-        first.release_after(&config, &state, &stopped());
+        first.release_after(&config, &state, &stopped(), NO_BASELINE);
         let said = captured_warnings_mentioning("export 'anchor_release_warn'");
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(

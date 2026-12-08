@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::path::Path;
 
+use anyhow::Context as _;
+
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::PlanSnapshot;
@@ -286,6 +288,27 @@ pub fn record_committed_part_with_fingerprint(
     }
 }
 
+/// The object of a manifest write that did not land, carried as context on the failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManifestObject {
+    /// The canonical `manifest.json` (or the retirement of the `_SUCCESS` before it).
+    ManifestJson,
+    /// The run-unique copy of the manifest, written after `manifest.json`.
+    RunCopy,
+    /// The prefix-level `_SUCCESS`, written after both manifests.
+    SuccessMarker,
+}
+
+impl std::fmt::Display for ManifestObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ManifestJson => "manifest.json could not be written",
+            Self::RunCopy => "the run-unique manifest copy could not be written",
+            Self::SuccessMarker => "_SUCCESS could not be written",
+        })
+    }
+}
+
 /// Outcome of a manifest-write attempt.
 #[derive(Debug)]
 pub enum WriteOutcome {
@@ -348,21 +371,25 @@ fn write_manifest_inner(
     let manifest_tmp = tempfile::NamedTempFile::new()?;
     std::fs::write(manifest_tmp.path(), &bytes)?;
     if write_canonical && (retire_marker || !matches!(manifest.status, ManifestStatus::Success)) {
-        dest.remove(SUCCESS_FILENAME)?;
+        dest.remove(SUCCESS_FILENAME)
+            .context(ManifestObject::ManifestJson)?;
     }
     if write_canonical {
-        dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
+        dest.write(manifest_tmp.path(), MANIFEST_FILENAME)
+            .context(ManifestObject::ManifestJson)?;
     }
     dest.write(
         manifest_tmp.path(),
         &run_unique_manifest_name(&manifest.run_id),
-    )?;
+    )
+    .context(ManifestObject::RunCopy)?;
 
     if emit_success_marker {
         let marker_body = success_marker_body(&bytes);
         let success_tmp = tempfile::NamedTempFile::new()?;
         std::fs::write(success_tmp.path(), marker_body.as_bytes())?;
-        dest.write(success_tmp.path(), SUCCESS_FILENAME)?;
+        dest.write(success_tmp.path(), SUCCESS_FILENAME)
+            .context(ManifestObject::SuccessMarker)?;
     }
 
     Ok(WriteOutcome::Written {

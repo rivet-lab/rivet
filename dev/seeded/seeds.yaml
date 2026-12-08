@@ -1609,19 +1609,49 @@ seeds:
     engines:
       lib:
         cells:
-          - "lib:a_baseline_leg_holds_the_anchor_by_its_parts_or_its_verdict"
+          - "lib:a_baseline_holds_the_anchor_by_its_parts_or_its_verdict"
       postgres:
         cells:
           - pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor
           - pg_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor
       mysql:
-        cells: [mysql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor]
+        cells:
+          - mysql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor
+          - mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor
       mssql:
-        cells: [mssql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor]
+        cells:
+          - mssql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor
+          - mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor
       mongo:
-        cells: [mongo_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor]
+        cells:
+          - mongo_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor
+          - mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor
       oracle:
-        cells: [oracle_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor]
+        cells:
+          - oracle_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor
+          - oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor
+
+  - name: kept-first-run-anchor-says-nothing
+    class: "a first CDC run that stops after its baseline committed parts keeps its replication slot or checkpoint without a word, so the slot holds WAL on the source indefinitely and nothing names the command that releases it"
+    history: "see #1353 - the kept anchor is the fix for a lost delete; the rework found it silent: PostgreSQL slot_exists stays 1 after every failed run and the operator had nothing to read"
+    scope: source
+    switch: kept-first-run-anchor-says-nothing
+    engines:
+      lib:
+        cells:
+          - "lib:a_stop_after_baseline_parts_keeps_the_anchor_and_says_how_to_release_it"
+      postgres:
+        cells:
+          - pg_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers
+          - pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_release_recovers
+      mysql:
+        cells: [mysql_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers]
+      mssql:
+        cells: [mssql_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers]
+      mongo:
+        cells: [mongo_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers]
+      oracle:
+        cells: [oracle_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers]
 
   - name: failed-reconcile-still-publishes-success
     class: "`run --reconcile` fails and still writes `_SUCCESS`, so a CDC snapshot that failed it counts as done and a first run releases its anchor"

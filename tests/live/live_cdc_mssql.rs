@@ -3175,6 +3175,65 @@ fn mssql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_ms_kept");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let mut changes = 0;
+    crate::live_operator_contract::kept_anchor_warns_and_its_printed_release_recovers(
+        Rig::mssql_cdc(&table, &ci),
+        "id",
+        &mut |op| {
+            mssql_cdc_exec(&op.sql(&format!("dbo.{table}")));
+            changes += 1;
+            wait_for_capture(&ci, changes);
+        },
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+fn mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+    let _serial = cross_process_serial("mssql_cdc");
+    let table = unique_name("rivet_cdc_ms_nomark");
+    let ci = format!("dbo_{table}");
+    mssql_cdc_drop_table(&format!("dbo.{table}"));
+    mssql_cdc_exec(&format!(
+        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
+    ));
+    enable_cdc(&table, &ci);
+    let _guard = MssqlCdcTable {
+        table: table.clone(),
+        ci: ci.clone(),
+    };
+    let mut changes = 0;
+    crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
+        Rig::mssql_cdc(&table, &ci).oracle_known_defect(
+            "a failed run left: success-manifest",
+            "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success beside the missing marker",
+        ),
+        "_SUCCESS",
+        "id",
+        &mut |op| {
+            mssql_cdc_exec(&op.sql(&format!("dbo.{table}")));
+            changes += 1;
+            wait_for_capture(&ci, changes);
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
 fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_cdc_ms_vfirst");

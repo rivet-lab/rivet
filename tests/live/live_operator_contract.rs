@@ -68,7 +68,7 @@ fn insert_ids(engine: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>
 }
 
 /// Everything an invocation printed, whitespace collapsed.
-fn text(out: &std::process::Output) -> String {
+pub(crate) fn text(out: &std::process::Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -353,15 +353,7 @@ pub(crate) fn unrecorded_first_snapshot_keeps_its_anchor(
 ) {
     exec(Churn::Insert(1));
     exec(Churn::Insert(3));
-    let rig = anchored_snapshot_rig(
-        rig,
-        &[
-            Leftover::OrphanPart,
-            Leftover::ObservedSchema,
-            Leftover::FileLog,
-            Leftover::CdcFlush,
-        ],
-    );
+    let rig = stopped_baseline_rig(rig);
     let snap = rig.out_dir().join("snapshot");
     let blocker = snap.join(blocked);
     std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
@@ -393,6 +385,136 @@ pub(crate) fn unrecorded_first_snapshot_keeps_its_anchor(
         text(&failed),
         text(&next)
     );
+}
+
+/// How the operator sees and releases the anchor a stopped first run kept.
+pub(crate) enum KeptAnchor<'a> {
+    /// A replication slot: `held` reads the source, `sql` runs the printed statement there.
+    Slot {
+        held: &'a dyn Fn() -> bool,
+        sql: &'a mut dyn FnMut(&str),
+    },
+    /// The checkpoint file the rig's config names.
+    Checkpoint,
+}
+
+/// A command the kept-anchor warning prints.
+pub(crate) enum Printed {
+    Sql(String),
+    File(std::path::PathBuf),
+}
+
+/// The release commands in the kept-anchor warning `said`, in the order it prints them.
+pub(crate) fn printed_release(said: &str) -> Vec<Printed> {
+    let Some((_, tail)) = said.split_once("To abandon the export instead, ") else {
+        return Vec::new();
+    };
+    let tail = tail
+        .split_once(" (the parts already written")
+        .map_or(tail, |(c, _)| c);
+    tail.split(" and ")
+        .filter_map(|piece| {
+            if let Some((sql, _)) = piece
+                .strip_prefix("run `")
+                .and_then(|p| p.split_once("` on the source"))
+            {
+                return Some(Printed::Sql(sql.to_string()));
+            }
+            piece
+                .strip_prefix("delete the file '")
+                .and_then(|p| p.strip_suffix('\''))
+                .map(|p| Printed::File(p.into()))
+        })
+        .collect()
+}
+
+/// A first snapshot that stops after its parts keeps its anchor and says so; the command it prints releases it, and a run after that delivers the source.
+pub(crate) fn kept_anchor_warns_and_its_printed_release_recovers(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+    mut anchor: KeptAnchor<'_>,
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig);
+    let snap = rig.out_dir().join("snapshot");
+    let blocker = snap.join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let failed = rig.run();
+    let said = text(&failed);
+    let checkpoint = rig.checkpoint();
+    let held = |anchor: &KeptAnchor<'_>| match anchor {
+        KeptAnchor::Slot { held, .. } => held(),
+        KeptAnchor::Checkpoint => checkpoint.is_file(),
+    };
+    let held_after_the_stop = held(&anchor);
+    let printed = printed_release(&said);
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    for command in &printed {
+        match (command, &mut anchor) {
+            (Printed::Sql(sql), KeptAnchor::Slot { sql: run, .. }) => run(sql),
+            (Printed::File(path), KeptAnchor::Checkpoint) => {
+                std::fs::remove_file(path).expect("the checkpoint file the warning names")
+            }
+            _ => panic!("the warning prints a command this anchor has no use for: {said}"),
+        }
+    }
+    let held_after_the_command = held(&anchor);
+    let next = rig.run();
+    exec(Churn::Insert(7));
+    let last = rig.run();
+    let snapshot_keys = duckdb_declared_distinct_set(&snap.display().to_string(), key);
+    let changed: std::collections::BTreeSet<i64> = parts_below(&rig.out_dir())
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .filter(|(_, op)| op.as_deref() != Some("delete"))
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(
+        (
+            failed.status.success(),
+            said.matches("RIVET_SOURCE_CDC_ANCHOR_KEPT").count(),
+            printed.len(),
+            held_after_the_stop,
+            held_after_the_command,
+            next.status.code(),
+            last.status.code(),
+            snapshot_keys.into_iter().collect::<Vec<_>>(),
+            changed.into_iter().collect::<Vec<_>>(),
+            snap.join("_SUCCESS").is_file(),
+        ),
+        (
+            false,
+            1,
+            1,
+            true,
+            false,
+            Some(0),
+            Some(0),
+            vec!["3".to_string(), "5".to_string()],
+            vec![7],
+            true
+        ),
+        "(failed run passed, kept-anchor warnings, printed commands, anchor held after the stop, held after the printed command, next exit, last exit, declared snapshot keys, non-delete change keys, _SUCCESS)\n{said}\n{}",
+        text(&next)
+    );
+}
+
+/// A first-run `initial: snapshot` rig for a stop after the baseline's parts: the anchor, the stream's state row and the baseline it committed stay.
+pub(crate) fn stopped_baseline_rig(rig: Rig) -> Rig {
+    anchored_snapshot_rig(
+        rig,
+        &[
+            Leftover::OrphanPart,
+            Leftover::ObservedSchema,
+            Leftover::FileLog,
+            Leftover::CdcFlush,
+        ],
+    )
 }
 
 /// A first-run `initial: snapshot` rig whose failed run may leave the anchor it created, the stream's own state row and the `also` it had written.
@@ -610,7 +732,7 @@ fn keys_and_ops(part: &std::path::Path, key: &str) -> Vec<(i64, Option<String>)>
 }
 
 /// Every parquet part under `out`.
-fn parts_below(out: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn parts_below(out: &std::path::Path) -> Vec<std::path::PathBuf> {
     files_below(out)
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "parquet"))

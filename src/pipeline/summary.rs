@@ -180,6 +180,11 @@ pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
 }
 
 impl RunSummary {
+    /// Whether the run left committed parts on the destination prefix.
+    pub(super) fn left_parts(&self) -> bool {
+        self.files_committed > 0
+    }
+
     /// Parts this run committed itself — not the ones a resume adopted.
     pub(super) fn files_committed_here(&self) -> usize {
         self.files_committed.saturating_sub(self.files_adopted)

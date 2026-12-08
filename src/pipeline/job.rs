@@ -1563,16 +1563,6 @@ fn snapshot_legs_fan_out(allowed: bool, legs: usize) -> bool {
     allowed && legs > 1
 }
 
-/// Whether a baseline leg left what its first run's anchor must outlive: a failed verdict or a committed part.
-fn leg_holds_the_anchor(leg: &RunSummary) -> bool {
-    leg.verdict_failed
-        || seeded!(
-            "committed-baseline-parts-release-the-anchor",
-            false,
-            leg.files_committed > 0
-        )
-}
-
 /// A CDC export's outcome under its own name: a failed leg stops it, else the stream runs.
 fn cdc_outcome_with_legs(
     export_name: &str,
@@ -1677,7 +1667,12 @@ fn stop_around_baseline(
     let summary = synthetic_failed_summary(&export.name, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
-        first.release_after(config, state, &stopped);
+        first.release_after(
+            config,
+            state,
+            &stopped,
+            super::cdc_release::BaselineLeft::of([]),
+        );
     }
     crate::notify::maybe_send(config.notifications.as_ref(), &summary);
     (stopped, summary)
@@ -1767,13 +1762,7 @@ fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let first_run = first_run.filter(|_| {
-            seeded!(
-                "validate-failed-baseline-releases-its-anchor",
-                true,
-                !outcomes.iter().any(|(_, leg)| leg_holds_the_anchor(leg))
-            )
-        });
+        let baseline = super::cdc_release::BaselineLeft::of(outcomes.iter().map(|(_, leg)| leg));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
@@ -1788,7 +1777,7 @@ fn run_export_job_inner(
             outcome
         });
         if let Some(first) = first_run {
-            first.release_after(config, state, &outcome.0);
+            first.release_after(config, state, &outcome.0, baseline);
         }
         outcome.1.emit_finished();
         return outcome;
@@ -2278,21 +2267,6 @@ mod tests {
             &opts,
         )
         .0
-    }
-
-    /// A leg holds the first run's anchor by a committed part or a failed verdict, never by having run.
-    #[test]
-    fn a_baseline_leg_holds_the_anchor_by_its_parts_or_its_verdict() {
-        let leg = |files_committed, verdict_failed| {
-            let mut s = super::synthetic_failed_summary("e__snapshot_t", &anyhow::anyhow!("stop"));
-            s.files_committed = files_committed;
-            s.verdict_failed = verdict_failed;
-            super::leg_holds_the_anchor(&s)
-        };
-        assert_eq!(
-            [leg(0, false), leg(1, false), leg(0, true)],
-            [false, true, true]
-        );
     }
 
     /// `--validate` alone and `--reconcile` alone each refuse a pending baseline `verify: content` cannot pass.

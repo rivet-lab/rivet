@@ -52,7 +52,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 626 -> 621 (2026-11-11): the mssql varchar keyset cell grades through the rig oracle; five helper calls left.
 // 621 -> 626 (2026-11-20): the PG json/interval/oid/enum array cell and the Oracle number/interval cells read the delivered list back through DuckDB; closed when they move to the rig oracle.
 // 626 -> 625 (2026-11-22): the Oracle TIMESTAMP(9) declared-override cell reads the delivered value back through Arrow, not DuckDB; one helper call left.
-const DUCKDB_HELPER_CEILING: usize = 625; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 625 -> 627 (2026-12-08, #1435): the kept-anchor cell and the PG infinity cell read the delivered key sets back through DuckDB as the second client; closed when they move to the rig oracle.
+const DUCKDB_HELPER_CEILING: usize = 627; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];
@@ -285,6 +286,32 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
         "pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
         "a failed run left: success-manifest",
         "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    // 2026-12-08 (#1435, entries 4 -> 9): the `_SUCCESS`-blocked cells of MySQL, MongoDB, SQL Server, Oracle and the batch cell leave manifest.json with status success; closes when a failed marker write withdraws it.
+    (
+        "mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
+    ),
+    (
+        "a_failed_success_write_says_what_the_prefix_holds",
+        "a failed run left: success-manifest",
+        "known defect: a batch run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
     ),
     (
         "pg_duplicate_run",

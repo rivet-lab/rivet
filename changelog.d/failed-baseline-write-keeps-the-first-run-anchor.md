@@ -4,6 +4,9 @@
   checkpoint file). The next run anchored anew and exited 0, and a row deleted at the source in between stayed in the
   destination with no delete (see #1353). **Now** a baseline that committed a part keeps the anchor, whatever failed
   after it, so the next run takes the table again and delivers the delete. A first run that failed before it committed
-  any part releases the anchor as before. **What to do:** a kept PostgreSQL slot holds WAL until a run succeeds; drop
-  it if you abandon the export. A stream an earlier version released this way and then ran again has lost those
+  any part releases the anchor as before. The stop now prints `RIVET_SOURCE_CDC_ANCHOR_KEPT` (a warning, the exit code is
+  unchanged) naming the slot or the checkpoint and the command that releases it. **What to do:** a kept PostgreSQL slot
+  holds WAL on the source until a run succeeds; if you abandon the export, run `SELECT pg_drop_replication_slot('<slot>')`
+  on the source (the slot is the `cdc.slot` of the export). On MySQL, SQL Server, MongoDB and Oracle the anchor is the
+  `cdc.checkpoint` file: delete it. The next run then takes the table again from a new anchor. A stream an earlier version released this way and then ran again has lost those
   deletes: re-baseline it by the steps in the `--validate` entry below.
