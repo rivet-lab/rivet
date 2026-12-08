@@ -380,6 +380,8 @@ mod property_no_debris_after_stop;
 #[allow(dead_code)]
 #[path = "live/property_no_debris_after_stop_axes.rs"]
 mod property_no_debris_after_stop_axes;
+#[path = "live/property_no_debris_after_stop_stops.rs"]
+mod property_no_debris_after_stop_stops;
 
 #[path = "live/quality_live.rs"]
 mod quality_live;
