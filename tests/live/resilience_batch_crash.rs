@@ -301,7 +301,7 @@ impl BatchEngine for Oracle {
 
     /// Count the table's rows.
     fn source_rows(table: &str) -> i64 {
-        ora_text_rows(&format!("SELECT COUNT(*) FROM {table}"))
+        ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {table}"))
             .first()
             .and_then(|r| r.first().cloned().flatten())
             .and_then(|n| n.parse().ok())
@@ -354,7 +354,7 @@ impl BatchEngine for Mongo {
 
     /// Append the next three ids into `t`.
     fn insert_late(table: &str, after: i64) {
-        MongoTest::connect(MONGO_PORT, table).seed_int_id_from("t", after + 1, 3);
+        MongoTest::connect(MONGO_PORT, table).append_int_id("t", after + 1, 3);
     }
 
     /// One part per page.

@@ -342,8 +342,9 @@ impl Scenario for AfterCursorCommit {
             "the late rows reach the source"
         );
         stand.recover();
+        let delivered_again = if stand.tracks_cursor() { 3 } else { rows + 3 };
         stand.destination().delivered().assert_declared(
-            before_late + 3,
+            before_late + delivered_again,
             rows + 3,
             "every row must be reachable via a Success manifest",
         );
