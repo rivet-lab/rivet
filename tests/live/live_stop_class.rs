@@ -125,12 +125,30 @@ fn an_unknown_function_is_not_retried(engine: SqlEngine, names: &[&str]) {
     no_gaps(gaps, names.len(), "unknown function names");
 }
 
-/// A source host that does not resolve is retried, then exits 2.
-fn an_unresolvable_host_is_still_retried(rig: Rig) {
+/// A SQL source whose host does not resolve ends the run retryable.
+fn an_unresolvable_sql_host_exits_retryable(engine: SqlEngine) {
+    engine.alive();
+    let rig = engine
+        .rig("sc_dns")
+        .source_url(&engine.url().replace("127.0.0.1", UNRESOLVABLE_HOST));
+    let rig = if matches!(engine, SqlEngine::Mssql) {
+        rig
+    } else {
+        rig.source_line("tls: { mode: disable }")
+    };
+    an_unresolvable_host_exits_retryable(rig);
+}
+
+/// A source host that does not resolve ends the run retryable, by its code, naming the host.
+fn an_unresolvable_host_exits_retryable(rig: Rig) {
     let out = rig.run();
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("retry 1/"), "no retry\n{said}");
     assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
+    );
 }
 
 #[test]
@@ -304,13 +322,8 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn an_unresolvable_source_host_is_still_retried_postgres() {
-    SqlEngine::Pg.alive();
-    an_unresolvable_host_is_still_retried(
-        SqlEngine::Pg
-            .rig("sc_dns")
-            .source_url(&SqlEngine::Pg.url().replace("127.0.0.1", UNRESOLVABLE_HOST)),
-    );
+fn an_unresolvable_source_host_exits_retryable_postgres() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Pg);
 }
 
 #[test]
@@ -321,15 +334,8 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn an_unresolvable_source_host_is_still_retried_mysql() {
-    SqlEngine::Mysql.alive();
-    an_unresolvable_host_is_still_retried(
-        SqlEngine::Mysql.rig("sc_dns").source_url(
-            &SqlEngine::Mysql
-                .url()
-                .replace("127.0.0.1", UNRESOLVABLE_HOST),
-        ),
-    );
+fn an_unresolvable_source_host_exits_retryable_mysql() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mysql);
 }
 
 #[test]
@@ -340,15 +346,8 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn an_unresolvable_source_host_is_still_retried_mssql() {
-    SqlEngine::Mssql.alive();
-    an_unresolvable_host_is_still_retried(
-        SqlEngine::Mssql.rig("sc_dns").source_url(
-            &SqlEngine::Mssql
-                .url()
-                .replace("127.0.0.1", UNRESOLVABLE_HOST),
-        ),
-    );
+fn an_unresolvable_source_host_exits_retryable_mssql() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
@@ -361,22 +360,19 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn an_unresolvable_source_host_is_still_retried_oracle() {
-    SqlEngine::Oracle.alive();
-    an_unresolvable_host_is_still_retried(
-        SqlEngine::Oracle.rig("sc_dns").source_url(
-            &SqlEngine::Oracle
-                .url()
-                .replace("127.0.0.1", UNRESOLVABLE_HOST),
-        ),
-    );
+fn an_unresolvable_source_host_exits_retryable_oracle() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Oracle);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mongo"]
-fn an_unresolvable_source_host_is_still_retried_mongo() {
+fn an_unresolvable_source_host_exits_retryable_mongo() {
     require_alive(LiveService::Mongo);
-    an_unresolvable_host_is_still_retried(Rig::mongo_batch("sc_dns").source_url(&format!(
-        "mongodb://{UNRESOLVABLE_HOST}:27017/rivet?serverSelectionTimeoutMS=2000"
-    )));
+    an_unresolvable_host_exits_retryable(
+        Rig::mongo_batch("sc_dns")
+            .source_url(&format!(
+                "mongodb://{UNRESOLVABLE_HOST}:27017/rivet?serverSelectionTimeoutMS=2000"
+            ))
+            .source_line("tls: { mode: disable }"),
+    );
 }
