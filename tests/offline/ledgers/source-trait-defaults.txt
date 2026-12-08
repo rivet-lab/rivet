@@ -1,0 +1,17 @@
+src/source/mod.rs::BatchSink::note_nulled: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::BatchSink::set_source_cursor: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::column_nullable: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::finer_than_microsecond_columns: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::finer_than_microsecond_in_query: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::harm_counters: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::introspect_for_chunking: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::native_column_types: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::pin_incarnation: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::primary_key: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::query_scalar_within: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::readable_columns: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::refuse_unstreamable: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::replication_slot_exists: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::sample_governor_pressure: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::server_context: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::Source::source_type: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer

@@ -1,0 +1,422 @@
+src/cli/dispatch.rs::dispatch_cdc: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/cli/dispatch.rs::dispatch_cdc: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::baseline_checkpoint_refusal: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_cdc_publication: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_cdc_resource_conflicts: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_cdc_resource_conflicts: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_cdc_resource_conflicts: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_cdc_resource_conflicts: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_export_cdc: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_export_cdc: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_export_cdc_mode: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/cdc.rs::validate_export_cdc_mode: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/load.rs::cdc_refusal_into: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/load.rs::cdc_refusal_into: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::build_url_from_fields: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::build_url_from_fields: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::build_url_from_fields: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::build_url_from_fields: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::build_url_from_fields: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::canonical_source_key: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::canonical_source_key: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::canonical_source_key: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::canonical_source_key: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::canonical_source_key: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::default_port: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::default_port: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::default_port: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::default_port: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::default_port: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::from_url_scheme: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::from_url_scheme: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::from_url_scheme: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::from_url_scheme: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::from_url_scheme: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::is_sql: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::label: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::label: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::label: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::label: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::label: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::search_path: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/config/source.rs::search_path: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/fuzz.rs::sql_query_text: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/fuzz.rs::sql_query_text: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/fuzz.rs::sql_query_text: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/fuzz.rs::sql_query_text: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mod.rs::relation_for_key: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mod.rs::relation_for_key: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mod.rs::relation_for_key: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mssql.rs::introspect: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mssql.rs::introspect: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mysql.rs::introspect: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/mysql.rs::introspect: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/oracle.rs::introspect: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/oracle.rs::introspect: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/postgres.rs::introspect: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/init/postgres.rs::introspect: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::order_row: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::order_row: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::order_row: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::order_row: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::source_type: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::trusts_buffer_days: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/orchestrate.rs::refuse_mixed_mongo_ids: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_rename_action: arm #7	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/apply_cmd.rs::reject_unrecoverable_inline_url: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/apply_cmd.rs::reject_unrecoverable_inline_url: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/apply_cmd.rs::reject_unrecoverable_inline_url: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/apply_cmd.rs::reject_unrecoverable_inline_url: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/apply_cmd.rs::reject_unrecoverable_inline_url: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::cdc_engine_opts: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::continuous_shape: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::continuous_shape: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::continuous_shape: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::file_anchor_of: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::mongo_engine_opts: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::refuse_mixed_id_types: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::snapshot_targets: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::snapshot_targets: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::snapshot_targets: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::snapshot_targets: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_job.rs::snapshot_targets: wildcard #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_release.rs::of: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_release.rs::of: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_release.rs::release_after: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/cdc_release.rs::release_after: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/finalize.rs::write_run_manifest: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/incarnation.rs::collection_to_bind: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/key_space.rs::of: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::catalog_rows: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::catalog_rows: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::first_row_clause: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::first_row_clause: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::first_row_clause: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::first_rows_clause: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::first_rows_clause: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::first_rows_clause: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::nth_row_clause: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::nth_row_clause: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/keyset.rs::nth_row_clause: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/load_spec.rs::refuse_unchecked_microseconds: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/load_spec.rs::warehouse_keeps_column_type: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/planning.rs::mssql_cdc_baseline_parent: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/planning.rs::refuse_mssql_datetime_text_declared: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/planning.rs::refuse_text_the_stream_renders_otherwise: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/planning.rs::refuse_text_the_stream_renders_otherwise: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/single.rs::run_export: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/sink/cursor.rs::bc_year_text: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/sink/cursor.rs::bc_year_text: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/sink/cursor.rs::bc_year_text: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/split.rs::source_type_supports_split: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/validate_source.rs::count_sql: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/validate_source.rs::count_sql: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/validate_source.rs::count_sql: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/validate_source.rs::count_sql: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/validate_source.rs::count_sql: wildcard #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/pipeline/validate_source.rs::not_applicable: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::continued_key: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::full_strategy: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::full_strategy: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::implicit_key: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::introspect_table: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::keyset_key_remedy: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::keyset_key_remedy: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::keyset_key_remedy: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::keyset_key_types: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::keyset_key_types: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::refuse_mysql_uuid_keyset_key: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/build.rs::resolve_chunked_strategy: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/contract.rs::build_time_window_query: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/contract.rs::build_time_window_query: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/contract.rs::build_time_window_query: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/cursor_admission.rs::admission: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/cursor_admission.rs::refuse_text_declared_temporal: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/cursor_admission.rs::refuse_text_declared_temporal: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/partition.rs::date_literal: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/partition.rs::date_literal: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/partition.rs::date_literal_format: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/plan/partition.rs::date_literal_format: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/cdc_health.rs::collect: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/cdc_health.rs::collect: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/cdc_health.rs::collect: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/cdc_health.rs::collect: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/cdc_health.rs::collect: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/cdc_health.rs::collect: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::check_source_auth: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::check_source_auth: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::check_source_auth: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::check_source_auth: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::check_source_auth: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::note_mssql_harm_permission: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::note_oracle_harm_permission: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #7	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #8	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/doctor.rs::source_error_hint: arm #9	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::check: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::check: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::check: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::check: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::check: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::check: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::get_export_diagnostic: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::get_export_diagnostic: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::get_export_diagnostic: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::get_export_diagnostic: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::get_export_diagnostic: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mod.rs::get_export_diagnostic: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mssql.rs::diagnose_mssql: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mssql.rs::diagnose_mssql: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mysql.rs::diagnose_mysql: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mysql.rs::diagnose_mysql: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/mysql.rs::diagnose_mysql: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/oracle.rs::diagnose_oracle: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/oracle.rs::diagnose_oracle: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/oracle.rs::key_column_fail_oracle: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/postgres.rs::diagnose_pg: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/postgres.rs::diagnose_pg: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/postgres.rs::get_cursor_range_pg: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/type_report.rs::readable_by_table: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/type_report.rs::readable_by_table: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/type_report.rs::readable_by_table: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/type_report.rs::readable_by_table: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/type_report.rs::readable_by_table: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/preflight/type_report.rs::resolved_units: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/identity.rs::table_matches: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::create_change_stream: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::create_change_stream: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::create_change_stream: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::create_change_stream: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::create_change_stream: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::create_change_stream: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::engine: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::ensure_anchor: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::from: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::override_engine: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::pins_log_for_reader: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::pins_log_for_reader: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_stream_text_declaration: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_stream_text_declaration: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_stream_text_declaration: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_stream_text_declaration: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_stream_text_declaration: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::refuse_unmet_prerequisites: arm #7	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arg #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arg #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arg #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arg #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/mod.rs::source_type: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/partition_guard.rs::partition_moves: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/partition_guard.rs::split_move: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/partition_guard.rs::split_move: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/partition_guard.rs::split_move: compare #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/tx_buffer.rs::terms: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::mysql_cell_fix: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::prints_stamp_text: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::prints_stamp_text: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::prints_stamp_text: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::stamp_text: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::stamp_text: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/cdc/value.rs::stamp_text: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/keyset_key.rs::keyset_key_refusal: compare #7	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::columns_from_grants_boundary: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::columns_from_grants_boundary: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::columns_from_grants_boundary: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::columns_from_grants_boundary: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::columns_from_grants_boundary: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::connect: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::connect: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::connect: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::connect: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::connect: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::connect: arm #6	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::refuse_override_wire_mismatch: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::resolve_column_grants: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::resolve_column_grants: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::resolve_column_grants: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::resolve_column_grants: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/mod.rs::resolve_column_grants: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::cursor_rhs: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::cursor_rhs: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::cursor_rhs: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::cursor_rhs: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::cursor_rhs: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::first_row_probe_sql: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::first_row_probe_sql: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::inline_literal: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::inline_literal: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::inline_literal: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::inline_literal: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::inline_literal: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::mssql_text_literal: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::page_limit_clause: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::page_limit_clause: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::page_limit_clause: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::page_limit_clause: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::settle_threshold: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::settle_threshold: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::settle_threshold: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::settle_threshold: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/source/query.rs::settle_threshold: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::alias: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::alias: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::bounded_count_sql: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::bounded_count_sql: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::bounded_count_sql: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::bounded_count_sql: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::count_expr: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::count_expr: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::count_expr: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::count_expr: wildcard #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::derived: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::derived: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::null_key_probe_sql: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::null_key_probe_sql: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::null_key_probe_sql: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::null_key_probe_sql: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::quote_ident: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::quote_ident: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::quote_ident: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::quote_ident: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::quote_ident: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::row_estimate_sql: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::row_estimate_sql: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::row_estimate_sql: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::row_estimate_sql: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::row_estimate_sql: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/sql.rs::select_over: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::decimal_fits: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::decimal_fits: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_never_json_bytes: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_never_json_bytes: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_never_json_bytes: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_never_json_mapping: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_server_text_projection: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_xml_document: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_xml_document: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::is_xml_document: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::mssql_unread_text_declared: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: arm #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: arm #5	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: compare #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::override_is_read: compare #4	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refusal_message: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refusal_message: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refuse_cdc_text_declaration: arg	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refuse_cdc_text_declaration: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refuse_cdc_text_declaration: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refuse_cdc_text_declaration: arm #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refuse_cdc_text_declaration: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::refuse_cdc_text_declaration: wildcard #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::text_differs_between_the_cdc_legs: compare	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::text_differs_between_the_cdc_legs: compare #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::text_differs_between_the_cdc_legs: compare #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::two_spellings_message: arm	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::two_spellings_message: arm #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::two_spellings_message: wildcard	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/types/override_table.rs::two_spellings_message: wildcard #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
