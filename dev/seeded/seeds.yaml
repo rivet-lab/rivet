@@ -8933,7 +8933,7 @@ seeds:
       mssql:
         cells: [a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
       oracle:
-        cells: [an_invisible_column_is_never_read_in_every_batch_mode_oracle]
+        na: "an INVISIBLE column is absent from `SELECT *`, so the base probe and the narrowed read type the same columns: the seed changes nothing observable"
       mongo:
         cells: [check_strict_and_run_strict_agree_under_a_view_grant_mongo]
 
