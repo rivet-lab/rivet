@@ -71,10 +71,6 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "a94c9b19",
         "2026-11-25: control: every id once under the budget, green before and after the fix by design; the cancel cells of #1073 are red on 0.33.0; closes when the baseline moves past 0.33.0",
     ),
-    "a_clean_temporal_column_is_delivered_and_validated_without_a_count_mysql": (
-        "229cfbad",
-        "2026-11-25: control: a column with no zero date writes no count row, green before and after the fix by design; the zero-date cells of #1084 are red on 0.33.0; closes when the baseline moves past 0.33.0",
-    ),
     "an_oracle_sub_microsecond_key_is_refused_into_clickhouse": (
         "f6c8d093",
         "2026-11-25: the fix edits only the helper's argument; the table export already refused on 0.33.0 and the query export cell of #1081 is red there; closes when the baseline moves past 0.33.0",
@@ -93,11 +89,31 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
     ),
     "zero_and_one_under_a_bool_override_are_delivered_as_flags_mysql": (
         "64312e43",
-        "2026-11-25: control: the batch read of 0 and 1 as flags is the behaviour the stream fix (#995) matches; the cdc cells are red on 0.33.0; closes when the baseline moves past 0.33.0",
+        "2026-11-25: control: the batch read of 0 and 1 as flags is the behaviour the stream fix (#995) matches; the non-flag refusal cells are red on 0.33.0; closes when the baseline moves past 0.33.0",
     ),
     "parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres": (
         "b9a515e6",
         "2026-11-25: the fix adds ANALYZE to the fixture only; the sampler cells of #1062 are red on 0.33.0; closes when the baseline moves past 0.33.0",
+    ),
+    "a_datetime2_7_key_under_the_timestamp_ns_override_delivers_the_seeded_ids_once_mssql": (
+        "7bdbad7d",
+        "2026-12-04: control: 0.33.0 already delivered this key at nanoseconds under the timestamp_ns override; the default-precision cells of #1083 are red there; closes when the baseline moves past 0.33.0",
+    ),
+    "an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse": (
+        "7bdbad7d",
+        "2026-12-04: control: the declared microsecond landing keeps the refusal 0.33.0 gave by default; the undeclared cells of #1083 are red there; closes when the baseline moves past 0.33.0",
+    ),
+    "keyset_over_an_mssql_datetime2_7_key_declared_timestamp_is_refused_before_any_read": (
+        "7bdbad7d",
+        "2026-12-04: control: the declared microsecond landing keeps the refusal 0.33.0 gave by default; the delivery cells of #1083 are red there; closes when the baseline moves past 0.33.0",
+    ),
+    "parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is_refused": (
+        "7bdbad7d",
+        "2026-12-04: control: the declared microsecond landing keeps the refusal 0.33.0 gave without the override; the delivery cells of #1083 are red there; closes when the baseline moves past 0.33.0",
+    ),
+    "zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_mysql": (
+        "64312e43",
+        "2026-12-04: control: 0.33.0 already streamed 0 and 1 as flags; the non-flag refusal cells of #995 are red there; closes when the baseline moves past 0.33.0",
     ),
 }  # ratchet-pin: end
 #: Fix commit (short sha) → pattern of the only cells it is the fix for, with its reason. Shrink-only.

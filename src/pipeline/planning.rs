@@ -12,7 +12,7 @@ use crate::state::StateStore;
 
 use super::job::{
     log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
-    unexpanded_partition_error,
+    unexpanded_partition_error, unsettled_timestamp_cursor_warning,
 };
 use super::run_set::RunSet;
 
@@ -54,14 +54,7 @@ pub(crate) fn plan_batch_export(
         flags.resume,
         params,
     )
-    .map_err(|e| {
-        crate::source::code_a_missing_relation(
-            e,
-            &export.name,
-            export.table.as_deref(),
-            export.query.as_deref(),
-        )
-    })?;
+    .map_err(missing_relation_of(export))?;
     refuse_mssql_datetime_text_in_a_cdc_baseline(
         probe.as_mut().map(|p| &mut **p as &mut dyn Source),
         config,
@@ -267,6 +260,9 @@ pub(crate) fn admit_columns(
         }
     };
     settle_columns_are_temporal(plan, Some(&mappings))?;
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
+        log::warn!("{w}");
+    }
     plan_open_columns(plan, &mut Some(mappings), strict)
 }
 
@@ -299,6 +295,7 @@ fn plan_and_admit(
         params,
     )
     .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
@@ -328,6 +325,23 @@ fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) ->
         return Ok(());
     }
     state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+}
+
+/// The recorded-unit refusal `run` meets, read from the state beside the config.
+fn refuse_recorded_unit(
+    state: Option<&StateStore>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+) -> Result<()> {
+    let Some(state) = state else {
+        return Ok(());
+    };
+    let overrides = super::load_spec::declared_overrides(config, export)?;
+    super::load_spec::refuse_recorded_microseconds(
+        config, export, state, config_dir, params, &overrides,
+    )
 }
 
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
@@ -378,6 +392,10 @@ pub(crate) fn plan_run(
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
+        if let Err(e) = refuse_recorded_unit(state.as_ref(), config, export, config_dir, params) {
+            planned.push((export.name.clone(), Err(e)));
+            continue;
+        }
         match super::cdc_job::pending_snapshot_legs(config, export) {
             Ok(legs) => {
                 for leg in legs {
@@ -421,8 +439,52 @@ pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
     unexpanded_partition_error(plan).map_or(Ok(()), Err)
 }
 
+/// `build_plan` without the run's validate, reconcile or resume, its error coded as every caller codes it.
+pub(crate) fn build_plan_coded(
+    config: &crate::config::Config,
+    export: &crate::config::ExportConfig,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
+    crate::plan::build_plan(config, export, config_dir, false, false, false, params)
+        .map_err(missing_relation_of(export))
+}
+
+/// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
+pub(crate) fn missing_relation_of(
+    export: &crate::config::ExportConfig,
+) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    move |e| {
+        crate::source::code_a_missing_relation(
+            e,
+            &export.name,
+            export.table.as_deref(),
+            export.query.as_deref(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// The coder every `build_plan` caller maps through names a relation the server says is missing, and passes any other error as it is.
+    #[test]
+    fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let missing = || {
+            let (url, _queries) = answering_server(Answer::Error("42P01"));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            anyhow::Error::new(client.query("SELECT 1", &[]).unwrap_err())
+        };
+        let export = crate::config::sample_export("orders");
+        let coded = missing_relation_of(&export)(missing());
+        assert_eq!(
+            crate::error::code_of(&coded).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
+        );
+        let other = missing_relation_of(&export)(anyhow::anyhow!("connection reset by peer"));
+        assert_eq!(crate::error::code_of(&other), None);
+    }
+
     use super::*;
 
     /// A source that answers the column probe with one Lossy column.
@@ -485,6 +547,35 @@ mod tests {
              \x20   destination: {{ type: local, path: ./out }}\n"
         ))
         .expect("the fixture config loads")
+    }
+
+    /// A recorded microsecond column makes the planning guard read the source; without a state there is nothing to read.
+    #[test]
+    fn planning_meets_the_recorded_unit_guard_through_the_state() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let guard =
+            |state| refuse_recorded_unit(state, &config, &config.exports[0], Path::new("."), None);
+        guard(Some(&state)).expect_err("the source is read");
+        guard(None).unwrap();
+    }
+
+    /// The batch plan refuses an unmeetable `verify: content` under `--validate` alone and `--reconcile` alone.
+    #[test]
+    fn either_validation_flag_makes_the_batch_plan_refuse_an_unmeetable_content_verify() {
+        let mut config = one_export_config("postgres", "");
+        config.exports[0].verify = crate::config::VerifyMode::Content;
+        for (validate, reconcile) in [(true, false), (false, true)] {
+            let flags = PlanFlags {
+                validate,
+                reconcile,
+                ..PlanFlags::default()
+            };
+            let export = &config.exports[0];
+            let err = plan_batch_export(None, &config, export, Path::new("."), flags, None)
+                .err()
+                .expect("a validated export `content` cannot pass");
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
     }
 
     /// The catalog admission refuses a Lossy column under `--strict` and admits it otherwise.

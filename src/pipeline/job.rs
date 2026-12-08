@@ -238,6 +238,55 @@ pub(super) fn settle_columns_are_temporal(
     Ok(())
 }
 
+/// Print the unsettled-cursor warning once, then apply the settle-column gate.
+fn warn_then_check_settle(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+        log::warn!("{w}");
+    }
+    settle_columns_are_temporal(plan, mappings)
+}
+
+/// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
+pub(super) fn unsettled_timestamp_cursor_warning(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Option<String> {
+    let inc = plan
+        .strategy
+        .incremental_plan()
+        .filter(|p| p.settle.is_none())?;
+    let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
+    let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
+    let mappings = mappings?;
+    let native = std::iter::once(inc.primary_column.as_str())
+        .chain(fallback)
+        .map(|c| {
+            mappings
+                .iter()
+                .find(|m| m.column_name.eq_ignore_ascii_case(c))
+                .filter(|m| {
+                    matches!(
+                        m.rivet_type,
+                        crate::types::RivetType::Date | crate::types::RivetType::Timestamp { .. }
+                    )
+                })
+                .map(|m| m.source_native_type.as_str())
+        })
+        .collect::<Option<Vec<_>>>()?[0];
+    Some(format!(
+        "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
+         row committed late, or re-stamped with a value equal to or older than the stored cursor, \
+         is never exported (the filter is `cursor > last`). Add `settle: {{ after: <longer than \
+         your longest write transaction> }}` to this export to hold rows back until they are \
+         older than that by the source clock",
+        plan.export_name,
+        inc.cursor_identity(),
+    ))
+}
+
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
 pub(super) fn build_metric_row(
     summary: &RunSummary,
@@ -585,7 +634,7 @@ pub(super) fn run_diagnosis(
     ))
 }
 
-/// Run `SELECT COUNT(*) FROM ({query})` against the source and compare with exported rows.
+/// Count the export query's rows on the source and compare with exported rows.
 fn resolve_final_result(
     failed: bool,
     run_result: crate::error::Result<()>,
@@ -714,10 +763,11 @@ fn reconcile_source_count(
         return None;
     }
 
-    let count_sql = format!(
-        "SELECT COUNT(*) FROM ({}) {}",
-        plan.base_query,
-        crate::sql::derived(plan.source.source_type, "_rivet_reconcile")
+    let count_sql = crate::sql::select_over(
+        plan.source.source_type,
+        &crate::sql::count_expr(plan.source.source_type, None),
+        &plan.base_query,
+        "_rivet_reconcile",
     );
     log::info!(
         "reconcile: running source count query for '{}'",
@@ -1148,12 +1198,7 @@ fn plan_rejection_error(export_name: &str, rejected: &[String]) -> Option<anyhow
     ))
 }
 
-/// The two `--resume` / `--force` gates, pure.
-fn resume_success_gate_applies(resume: bool, force: bool) -> bool {
-    resume && !force
-}
-
-/// Sibling of [`resume_success_gate_applies`].
+/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`.
 fn rerun_warning_applies(resume: bool, force: bool) -> bool {
     !resume && !force
 }
@@ -1290,7 +1335,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = settle_columns_are_temporal(plan, summary.open_mappings.as_deref())
+    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
@@ -1484,6 +1529,20 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
+    if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
+        super::load_spec::refuse_recorded_microseconds(
+            config,
+            export,
+            state,
+            config_dir,
+            opts.params,
+            &overrides,
+        )
+    }) {
+        let summary = synthetic_failed_summary(&export.name, &e);
+        crate::notify::maybe_send(config.notifications.as_ref(), &summary);
+        return (Err(e), summary);
+    }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
     if result.is_ok() {
@@ -1782,8 +1841,8 @@ fn run_export_job_inner(
     };
     let (plan, diags) = (planned.plan, planned.diags);
 
-    if resume_success_gate_applies(opts.resume, opts.force)
-        && let Err(e) = check_success_gate_for_resume(&plan, state)
+    if opts.resume
+        && let Err(e) = check_success_gate_for_resume(config, &plan, export, state, opts.force)
     {
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
@@ -2145,12 +2204,50 @@ mod snapshot_leg_tests {
 mod tests {
     use crate::plan::test_support::test_plan;
 
+    /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
+    #[test]
+    fn a_passing_validate_publishes_the_held_success_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.validate = true;
+        plan.destination.path = Some(dir.path().display().to_string());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let mut summary = super::RunSummary::new(&plan);
+        summary.status = "success".into();
+        let done =
+            crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
+        let marker = dir.path().join("_SUCCESS");
+        assert!(!marker.exists(), "no _SUCCESS before the verdict");
+        let gap =
+            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
+        assert_eq!(gap, None);
+        assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
+        assert!(
+            summary
+                .manifest_verification
+                .expect("the manifest pass left its verdict")
+                .success_marker_consistent
+        );
+    }
+
     /// A `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block and a checkpoint of two `_id` types.
     fn mixed_mongo_run(dir: &std::path::Path, cdc_block: &str) -> Result<()> {
+        mongo_cdc_run(dir, "app", "", cdc_block, false, false)
+    }
+
+    /// One run of that config with extra export lines, under the given validation flags.
+    fn mongo_cdc_run(
+        dir: &std::path::Path,
+        database: &str,
+        export_lines: &str,
+        cdc_block: &str,
+        validate: bool,
+        reconcile: bool,
+    ) -> Result<()> {
         let yaml = format!(
-            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n  tls: {{ mode: disable }}\n\
+            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/{database}?serverSelectionTimeoutMS=300\"\n  tls: {{ mode: disable }}\n\
              load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [_id] }}\n\
-             exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n{cdc_block}      checkpoint: ./o.ckpt\n    \
+             exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n{export_lines}    cdc:\n{cdc_block}      checkpoint: ./o.ckpt\n    \
              destination: {{ type: local, path: ./out }}\n"
         );
         let path = dir.join("a.yaml");
@@ -2164,8 +2261,8 @@ mod tests {
         let config = crate::config::Config::load(&config_path).unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let opts = RunOptions {
-            validate: false,
-            reconcile: false,
+            validate,
+            reconcile,
             resume: false,
             force: false,
             params: None,
@@ -2198,6 +2295,24 @@ mod tests {
         );
     }
 
+    /// `--validate` alone and `--reconcile` alone each refuse a pending baseline `verify: content` cannot pass.
+    #[test]
+    fn either_validation_flag_refuses_an_unmeetable_pending_baseline() {
+        for (validate, reconcile) in [(true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let err = mongo_cdc_run(
+                dir.path(),
+                "unmet",
+                "    verify: content\n",
+                "      initial: snapshot\n",
+                validate,
+                reconcile,
+            )
+            .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
+    }
+
     /// A pending baseline snapshot over a mixed `_id` checkpoint is refused by code before any write.
     #[test]
     fn a_pending_snapshot_over_mixed_id_types_is_refused_and_a_changes_only_run_is_not() {
@@ -2213,6 +2328,32 @@ mod tests {
             Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
             "{err}"
         );
+    }
+
+    /// The recorded-unit guard fails the run before it opens a ledger or a metrics row.
+    #[test]
+    fn a_recorded_unit_stops_the_run_before_anything_is_recorded() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job(&config_path, &config, export, &state, dir.path(), &opts);
+        result.expect_err("the source is read and the run stops");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("orders", "failed")
+        );
+        assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.
@@ -2937,24 +3078,14 @@ mod tests {
         assert_eq!(awaited_column(&ExtractionStrategy::Snapshot), None);
     }
 
-    /// The resume/force policy as ONE truth table.
+    /// The rerun warning applies only to a plain run.
     #[test]
-    fn resume_and_rerun_gates_are_opposite_halves_disabled_by_force() {
-        use super::{rerun_warning_applies, resume_success_gate_applies};
-        assert!(resume_success_gate_applies(true, false));
-        assert!(!rerun_warning_applies(true, false));
-        assert!(!resume_success_gate_applies(false, false));
+    fn rerun_warning_applies_only_without_resume_and_force() {
+        use super::rerun_warning_applies;
         assert!(rerun_warning_applies(false, false));
-        for resume in [true, false] {
-            assert!(
-                !resume_success_gate_applies(resume, true),
-                "--force must disable the resume refusal (resume={resume})"
-            );
-            assert!(
-                !rerun_warning_applies(resume, true),
-                "--force must disable the rerun warning (resume={resume})"
-            );
-        }
+        assert!(!rerun_warning_applies(true, false));
+        assert!(!rerun_warning_applies(false, true));
+        assert!(!rerun_warning_applies(true, true));
     }
 
     /// The CDC dispatch fork.
@@ -3528,6 +3659,55 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
+    /// The no-settle warning names a date/time cursor in its pinned text and stays silent for an integer cursor or a set `settle`.
+    #[test]
+    fn a_date_time_cursor_without_settle_warns_in_pinned_text() {
+        use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
+        use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        let col = |name: &str, native: &str, t: RivetType| {
+            TypeMapping::from_source(&SourceColumn::simple(name, native, true), t)
+        };
+        let ts = RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        };
+        let mappings = [
+            col("id", "bigint", RivetType::Int64),
+            col("updated_at", "timestamp without time zone", ts.clone()),
+            col("created_at", "date", RivetType::Date),
+        ];
+        let with = |primary: &str, fallback: Option<&str>, mode, settle| {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: primary.into(),
+                fallback_column: fallback.map(Into::into),
+                mode,
+                settle,
+            });
+            unsettled_timestamp_cursor_warning(&plan, Some(&mappings))
+        };
+        let expected = "export 'orders': incremental cursor `updated_at` is a timestamp without time zone column and `settle` is not set — a row committed late, or re-stamped with a value equal to or older than the stored cursor, is never exported (the filter is `cursor > last`). Add `settle: { after: <longer than your longest write transaction> }` to this export to hold rows back until they are older than that by the source clock";
+        assert_eq!(
+            with("updated_at", None, SingleColumn, None).as_deref(),
+            Some(expected)
+        );
+        assert!(with("id", None, SingleColumn, None).is_none(), "integer");
+        let settle = Some(SettlePlan {
+            column: None,
+            after_secs: 2,
+        });
+        assert!(with("updated_at", None, SingleColumn, settle).is_none());
+        let coalesce = with("updated_at", Some("created_at"), Coalesce, None).unwrap();
+        assert!(coalesce.contains("cursor `coalesce(updated_at,created_at)` is a timestamp"));
+        assert!(with("id", Some("created_at"), Coalesce, None).is_none());
+        assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
+        assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
+        assert!(
+            unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
+        );
+    }
+
     #[test]
     fn a_settle_column_that_is_not_temporal_fails_before_the_query_runs() {
         use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
@@ -3588,6 +3768,16 @@ mod tests {
         );
         plan.strategy = settled(Some("absent"));
         assert!(settle_columns_are_temporal(&plan, Some(&mappings)).is_ok());
+
+        plan.strategy = settled(Some("ts"));
+        assert!(warn_then_check_settle(&plan, Some(&mappings)).is_ok());
+        plan.strategy = settled(Some("v"));
+        let err = warn_then_check_settle(&plan, Some(&mappings)).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL", 1);
+        assert!(
+            err.to_string().contains("settle column `v` is text"),
+            "{err}"
+        );
     }
 
     fn chunked_plan_with_quality(quality: Option<QualityConfig>) -> ResolvedRunPlan {

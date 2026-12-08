@@ -329,12 +329,12 @@ scenarios:
     oracle:   { test: a_first_cdc_run_refused_after_its_anchor_releases_it_oracle }
 
   - id: first_cdc_run_with_unrecorded_baseline
-    what: "a first CDC run (initial: snapshot) whose baseline committed parts and then could not write `_SUCCESS` (RIVET_DEST_MANIFEST_NOT_WRITTEN) keeps its anchor: a row deleted before the retry is delivered as a delete"
-    postgres: { test: pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor }
-    mysql:    { test: mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor }
-    mssql:    { test: mssql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor }
-    mongo:    { test: mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor }
-    oracle:   { test: oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor }
+    what: "a first CDC run (initial: snapshot) whose baseline committed parts and then could not write `manifest.json` (RIVET_DEST_MANIFEST_NOT_WRITTEN; PostgreSQL also for `_SUCCESS`) keeps its anchor: a row deleted before the retry is delivered as a delete"
+    postgres: { test: pg_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor }
+    mysql:    { test: mysql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor }
+    mssql:    { test: mssql_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor }
+    mongo:    { test: mongo_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor }
+    oracle:   { test: oracle_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor }
 
   - id: doctor_cdc_prerequisite
     what: "`doctor` is not green for a CDC export whose prerequisite the run refuses (wal_level, a replica that does not relog, no capture instance, a standalone, no all-column logging)"

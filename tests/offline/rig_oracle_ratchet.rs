@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 // 61 -> 62 (2026-11-22, #1148): the Oracle chunked cell refused on its fifth chunk (a_chunked_run_refused_on_a_later_chunk_*): the four finished chunks keep their parts, file_log rows and observed schema by design, and the cell asserts them.
 // 62 -> 63 (2026-11-23): the refused-run baseline cells of live_schema_drift.rs (a_refused_*_run_leaves_the_stored_baseline_as_it_found_it_*): the quality gate judges the parts after they are written, one shared declaration in the helper; closed when the gate refuses before the write.
 // 63 -> 65 (2026-12-03, #1337 issue, declarations added by #1341): the CDC failed-validate cells name the kept anchor and the stream's state row, which the harness had graded away; closes when the oracle grades a failed CDC baseline leg itself.
+// 65 -> 66 (2026-12-04, PR #1372): resume_after_a_run_that_wrote_and_failed declares what its quality-gate failure leaves (the failure is the cell's fixture: a later run that wrote parts and a failed manifest); closes when the quality gate refuses before the write.
 // ratchet-pin: failed-run-leftover-declarations (review 2027-02-01) count tests/live/ \.a_failed_run_may_leave\(|FAILED_RUN_LEAVES_ENV
 
 /// Entries of `KNOWN_PRODUCT_DEFECTS` (tests/common/refusal.rs).
@@ -278,6 +279,12 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
         "pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_gone",
         "undelivered rows",
         "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline",
+    ),
+    // 2026-12-08 (#1353): the _SUCCESS-blocked cell leaves manifest.json with status success; closes when a failed marker write withdraws it.
+    (
+        "pg_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor",
+        "a failed run left: success-manifest",
+        "known defect: a first run whose `_SUCCESS` write fails leaves `manifest.json` with status success",
     ),
     (
         "pg_duplicate_run",

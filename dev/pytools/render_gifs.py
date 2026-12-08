@@ -990,16 +990,14 @@ def fixture_cdc(work: Path) -> None:
     exactly three rows and exits inside the recording window. Without the
     anchor, rivet would tail from "now" and the GIF would record nothing.
     """
-    # The compose `mysql` service creates `rivet` with ALL PRIVILEGES on the
-    # `rivet` schema and nothing global, so both `SHOW MASTER STATUS` and the
-    # binlog dump `rivet cdc` opens fail with `ERROR 1227` (SUPER / REPLICATION
-    # CLIENT). Grant it here, as root and idempotently — otherwise this scenario
-    # is only renderable on a machine where someone granted it by hand.
-    # REPLICATION CLIENT reads the position, REPLICATION SLAVE opens the stream.
+    was = mysql("-N", "-B", root=True, sql="SELECT @@GLOBAL.binlog_row_metadata;")
+    was.check("read binlog_row_metadata")
+    shell.atomic_write(work / "binlog_row_metadata.was", was.stdout.strip())
     mysql(root=True, sql="""
         GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'rivet'@'%';
+        SET GLOBAL binlog_row_metadata = 'FULL';
         FLUSH PRIVILEGES;
-    """).check("grant the binlog privileges to the `rivet` MySQL user")
+    """).check("grant the binlog privileges and name the columns in row events")
 
     # Read the position AS THE TAPE'S USER, so a grant that did not take effect
     # surfaces here rather than as ERROR 1227 halfway through the recording.
@@ -1025,6 +1023,14 @@ def fixture_cdc(work: Path) -> None:
         UPDATE content_items SET status = 'published'        WHERE id = 2;
         UPDATE content_items SET view_count = view_count + 1 WHERE id = 3;
     """).check("seed the CDC backlog (3 UPDATEs)")
+
+
+def fixture_cdc_teardown(work: Path) -> None:
+    """Put the server's binlog_row_metadata back to what the CDC fixture found."""
+    saved = work / "binlog_row_metadata.was"
+    if saved.is_file():
+        was = saved.read_text().strip()
+        mysql(root=True, sql=f"SET GLOBAL binlog_row_metadata = '{was}';").check("restore binlog_row_metadata")
 
 
 def fixture_error_cdc_access(work: Path) -> None:
@@ -1098,9 +1104,9 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("error-missing-table", fixture_error_missing_table, _noop),
     Scenario("error-config-typo", fixture_error_config_typo, _noop),
     Scenario("error-connection", fixture_error_connection, _noop),
-    Scenario("cdc", fixture_cdc, _noop),
+    Scenario("cdc", fixture_cdc, fixture_cdc_teardown),
     Scenario("error-cdc-access", fixture_error_cdc_access, fixture_error_cdc_access_teardown),
-    Scenario("cdc-parallel", fixture_cdc_parallel, _noop),
+    Scenario("cdc-parallel", fixture_cdc_parallel, fixture_cdc_teardown),
     # Opt-in: extra infrastructure the default run must not require.
     Scenario("pool-detect", fixture_pool_detect, _noop, opt_in=True,
              note="needs `docker compose --profile pool up -d pgbouncer proxysql`"),

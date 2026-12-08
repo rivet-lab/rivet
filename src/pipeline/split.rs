@@ -109,7 +109,7 @@ pub(crate) fn probe_and_synthesize(
     if n < 2 {
         return Ok(None);
     }
-    let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
+    let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
     if giant.chunk_by_key.is_none() && giant.chunk_column.is_some() {
         let probe =
@@ -504,6 +504,7 @@ pub(crate) fn realize(
 
 /// Drop the split units whose Success manifest copy is already in the shared prefix.
 pub(crate) fn skip_completed(
+    config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
@@ -523,7 +524,7 @@ pub(crate) fn skip_completed(
             }
             !done
         }
-        None => crate::pipeline::finalize::needs_run(e, true, "apply --pool", state),
+        None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
     });
 }
 
@@ -623,6 +624,26 @@ mod tests {
             row_hash: None,
             split_window: None,
         }
+    }
+
+    /// A split over a relation the source does not hold is refused as SOURCE_TABLE_NOT_FOUND rather than realizing no split.
+    #[test]
+    fn a_split_over_a_missing_relation_is_not_found() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, _queries) = answering_server(Answer::Error("42P01"));
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: {url}\nexports:\n\
+             \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+             \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
+        ))
+        .unwrap();
+        let err = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
+            "{err:#}"
+        );
     }
 
     #[test]
@@ -774,6 +795,7 @@ mod tests {
             seeds: HashMap::new(),
         };
         skip_completed(
+            &crate::pipeline::finalize::tests::pg_config(),
             Some(&realized),
             &mut effective,
             &crate::state::StateStore::open_in_memory().unwrap(),
@@ -881,7 +903,7 @@ mod tests {
         );
     }
 
-    /// The newer copy of every ordinal wins whatever order the destination lists them in.
+    /// The newer copy of every ordinal wins whatever order the destination lists them in, sorted, created or hashed.
     #[test]
     fn the_newer_copy_wins_for_every_ordinal_under_any_listing_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -911,13 +933,16 @@ mod tests {
         };
         for ord in 0..n {
             let right = (ord + 1 < n).then(|| format!("k{:02}", ord + 1));
-            write(format!("n{ord}"), ord, right, "2026-08-21T00:05:00Z");
-            write(
-                format!("o{ord}"),
-                ord,
-                Some(format!("z{ord:02}")),
-                "2026-08-21T00:00:00Z",
-            );
+            let newer = (right, "2026-08-21T00:05:00Z");
+            let older = (Some(format!("z{ord:02}")), "2026-08-21T00:00:00Z");
+            let order = if ord % 2 == 0 {
+                [newer, older]
+            } else {
+                [older, newer]
+            };
+            for (slot, (hi, fin)) in order.into_iter().enumerate() {
+                write(format!("{}{ord:02}", ["a", "b"][slot]), ord, hi, fin);
+            }
         }
         assert!(completed_units_tile(&dest, "orders"));
     }

@@ -369,6 +369,9 @@ fn oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row() {
     );
 }
 
+/// The change events the wide-row cell captures: two inserts, and a delete and an insert for each of the two key moves.
+const WIDE_ROW_EVENTS: usize = 6;
+
 /// A heap row of more than 255 columns (stored as chained pieces) whose key moves.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
@@ -401,7 +404,14 @@ fn oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused
             .unwrap()
             .parse()
             .unwrap();
-        let keyed: Vec<CdcChange> = read_cdc_changes(&out)
+        let captured = read_cdc_changes(&out);
+        let shape: Vec<(i64, String)> = captured.iter().map(|c| (c.id, c.op.clone())).collect();
+        assert_eq!(
+            captured.len(),
+            WIDE_ROW_EVENTS,
+            "{prefix}: two inserts and two key moves are six events, none read twice: {shape:?}"
+        );
+        let keyed: Vec<CdcChange> = captured
             .into_iter()
             .map(|c| CdcChange {
                 v: c.v * 1000 + c.id,
@@ -1887,12 +1897,12 @@ fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+fn oracle_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor() {
     let _serial = cross_process_serial("oracle_cdc");
     let (tables, t) = ora_trio("ora_nomark");
     crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
         Rig::oracle_cdc(tables[0].name()),
-        "_SUCCESS",
+        "manifest.json",
         "ID",
         &mut |op| ora_exec(&op.sql(&t[0])),
     );

@@ -300,6 +300,15 @@ scenarios:
     mongo_parallel: { test: mongo_parallel_export_records_form_b_checksum }
     cdc:            { test: cdc_manifest_records_form_b_checksums_and_validate_verifies_them }
 
+  - id: validate_source_readback
+    what: "`rivet validate --depth source` reads the delivered Parquet back against the source server's own COUNT(*) and COUNT(col) over the export's query (RIVET_VERIFY_SOURCE_READBACK, exit 3). It is graded at the destination, so only an export that delivers its whole query in one run is covered: `mode: full`; every other mode gets RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE naming why."
+    single:         { test: validate_source_finds_a_value_the_files_lack_postgres }
+    chunked:        { na: "`mode: chunked` delivers one slice per run, so `--depth source` answers RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)" }
+    chunked_checkpoint: { na: "`mode: chunked` delivers one slice per run, so `--depth source` answers RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)" }
+    keyset:         { na: "a keyset export is `mode: incremental` or `chunked`, neither of which delivers the whole query in one run (the_readback_covers_only_a_whole_query_parquet_export)" }
+    mongo_parallel: { na: "a MongoDB source has no SQL to count with (the_readback_covers_only_a_whole_query_parquet_export)" }
+    cdc:            { na: "a CDC export delivers changes, not the query result (the_readback_covers_only_a_whole_query_parquet_export)" }
+
   - id: files_committed_on_abort
     what: "the retry duplicate guard's ONLY input. `decide_export_retry` bails with BailDuplicateGuard when summary.files_committed > 0 (pipeline/single.rs), and commit::record_part is the sole production site that raises it — so a runner that aborts BEFORE its record_part drain reports ZERO while its successful workers' parts are already durable, and a TRANSIENT failure retries the whole export over them. Found by the third hunt: keyset_parallel bailed above the drain since 0.23.0. Measured pre-fix — 4 parts on disk, `retry 1/2` + `retry 2/2`; with a range whose output SHRANK between attempts (mid-backoff DELETE) the earlier attempt's extra part survived unoverwritten: 751 rows / 750 distinct, id 501 duplicated. NOTE the reason the existing tests missed it, because it generalises: decide_export_retry's unit matrix FEEDS files_committed as a parameter (0/2/5) and is correct on every input, while the keyset worker-error live test DELETES the orphan parts before its clean re-run (a vacuous-oracle guard its own comment explains). Neither observes the VALUE one layer hands the other — this row exists to make that boundary a per-runner obligation."
     # Was a reasoned `na` ("= N by construction — not a cell to prove") until the

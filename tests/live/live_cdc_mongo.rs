@@ -775,6 +775,23 @@ fn mongo_cdc_delete_carries_the_pre_image_when_the_collection_has_one() {
          Got: {}",
         del.document
     );
+
+    let upd = changes
+        .iter()
+        .find(|c| c.op == "update" && c.id == "9")
+        .expect("the update of the doomed document is captured");
+    assert!(
+        upd.document.is_empty(),
+        "the update lookup of a document deleted before the read finds nothing, so the update \
+         row carries NULL. Got: {}",
+        upd.document
+    );
+    assert!(
+        upd.pos < del.pos,
+        "the delete that supersedes the NULL update row is ordered after it: update {} delete {}",
+        upd.pos,
+        del.pos
+    );
 }
 
 /// The OTHER side of the same window: a crash after the checkpoint is persisted.
@@ -1324,7 +1341,7 @@ fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_swi
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
+fn mongo_cdc_first_snapshot_whose_manifest_write_failed_keeps_the_anchor() {
     let db = unique_name("cdc_nomark");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
@@ -1333,7 +1350,7 @@ fn mongo_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor()
     };
     crate::live_operator_contract::unrecorded_first_snapshot_keeps_its_anchor(
         Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
-        "_SUCCESS",
+        "manifest.json",
         "_id",
         &mut |op| mongo_churn(&m, "a", op),
     );
