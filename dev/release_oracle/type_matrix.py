@@ -292,11 +292,6 @@ def cell_name(engine: str, col: Column, lit: str, target: str) -> str:
     return f"{engine}/{col.label}[{shown}]->{target}"
 
 
-def verdict_json(v: te.Verdict) -> str:
-    """The verdict as JSON for `--observe`."""
-    return json.dumps({"kind": v.kind, "text": v.text, "code": v.code, "stage": v.stage})
-
-
 def self_test() -> None:
     """Grade the grader: units split what refuses, and every failure class fires on its exact harm."""
     from .property_no_silent_null import NULLED, WRONG

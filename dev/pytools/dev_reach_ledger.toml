@@ -66,7 +66,7 @@ review = "2027-03-07"
 [[row]]
 path = "dev/pytools/extraction_sweep.py"
 kind = "manual"
-reason = "2026-12-07: only state_concurrency.py (dead, deleted in #1432) names it, so no entry point runs it; owner decision: keep or delete"
+reason = "2026-12-07: no entry point and no file names it, its only namer state_concurrency.py having been deleted in #1432; owner decision: keep or delete"
 runner = "owner, by hand: python3 -m dev.pytools.extraction_sweep"
 review = "2027-03-07"
 
@@ -99,13 +99,6 @@ runner = "owner, by hand: python3 dev/pytools/hooks_venv.py --self-test"
 review = "2027-03-07"
 
 [[row]]
-path = "dev/pytools/keyset_ab.py"
-kind = "dead"
-reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
 path = "dev/pytools/legacy_stand.py"
 kind = "manual"
 reason = "2026-12-07: legacy stand and cross-version matrix, dev/stand/README.md"
@@ -127,38 +120,10 @@ runner = "launchd nightly job on the Mac: dev/launchd/ai.rivet.nightly.plist.exa
 review = "2027-03-07"
 
 [[row]]
-path = "dev/pytools/paired_report.py"
-kind = "dead"
-reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
 path = "dev/pytools/parallel_keyset.py"
 kind = "manual"
 reason = "2026-12-07: only a YAML comment and docs name it, no entry point runs it; owner decision: keep or delete"
 runner = "owner, by hand: python3 -m dev.pytools.parallel_keyset verify ENGINE URL"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/pytools/state_concurrency.py"
-kind = "dead"
-reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/pytools/strip_prose.py"
-kind = "dead"
-reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/pytools/validate.py"
-kind = "dead"
-reason = "2026-12-07: no caller anywhere (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
 review = "2027-03-07"
 
 [[row]]
@@ -183,34 +148,3 @@ reason = "2026-12-07: shell.http_up is named only in the docstrings of three mod
 runner = "nobody"
 review = "2027-03-07"
 
-[[row]]
-path = "dev/release_oracle/cdc.py"
-name = "_s3_dest"
-kind = "dead"
-reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/release_oracle/cloud_replay.py"
-name = "unfilled"
-kind = "dead"
-reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/release_oracle/scenarios.py"
-name = "docker_names"
-kind = "dead"
-reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"
-
-[[row]]
-path = "dev/release_oracle/type_matrix.py"
-name = "verdict_json"
-kind = "dead"
-reason = "2026-12-07: a def nothing names (harness map H0, #1422); deleted by the dead-code PR"
-runner = "nobody"
-review = "2027-03-07"

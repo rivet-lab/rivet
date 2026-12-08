@@ -481,14 +481,6 @@ _S3_PREAMBLE = (
 )
 
 
-def _s3_dest(bkt: str, pfx: str) -> str:
-    """The MinIO `destination:` block. Total (never None), so the legs that only
-    ever target s3 need no Optional dance and can never write a headless config."""
-    dest = _store_dest("s3", bkt, pfx)
-    if dest is None:  # a raise, not an assert: `python -O` must not turn this into "None" in a config
-        raise RuntimeError("release-oracle: scenarios.store_dest has no s3 branch")
-    return dest
-
 def _cdc_store_ids(store: str, bkt: str, pfx: str, idc: str, work) -> str:
     """The INDEPENDENT distinct id-set the store DELIVERS per its MANIFESTS (never rivet,
     never RAW parquet) — the crash-recovery completeness oracle. Raw `**/*.parquet` would
