@@ -275,6 +275,7 @@ pub fn family_of(rel: &str) -> Option<Family> {
     const TABLE: &[(&str, Family)] = &[
         ("src/pipeline/commit.rs", Family::Commit),
         ("src/pipeline/run_store.rs", Family::Commit),
+        ("src/pipeline/unit_driver.rs", Family::Commit),
         ("src/destination/local.rs", Family::Commit),
         ("src/pipeline/single.rs", Family::Single),
         ("src/pipeline/chunked/", Family::Chunked),
@@ -289,6 +290,14 @@ pub fn family_of(rel: &str) -> Option<Family> {
         .iter()
         .find(|(prefix, _)| rel.starts_with(prefix))
         .map(|(_, f)| *f)
+}
+
+/// The family of the hook `name` in `rel`: the read-unit driver's source-read phase is reached by `single` alone, its commit phases by every runner.
+pub fn family_at(rel: &str, name: &str) -> Option<Family> {
+    match (rel, name) {
+        ("src/pipeline/unit_driver.rs", "after_source_read") => Some(Family::Single),
+        _ => family_of(rel),
+    }
 }
 
 /// A `load: target` of `LoadTarget`.
@@ -430,11 +439,12 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
                     continue;
                 }
                 if let Some((name, hole)) = first_literal(&text, i + needle.len()) {
+                    let family = family_at(&rel, &name);
                     found.insert(Hook {
                         name,
                         kind,
                         file: rel.clone(),
-                        family: family_of(&rel),
+                        family,
                         indexed: kind.indexed() || hole,
                     });
                 }
@@ -455,11 +465,12 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
             } else {
                 Kind::PanicAt
             };
+            let family = family_at(rel, &name);
             found.insert(Hook {
                 name,
                 kind,
                 file: rel.clone(),
-                family: family_of(rel),
+                family,
                 indexed: false,
             });
         }

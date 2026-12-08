@@ -78,6 +78,37 @@ fn every_hook_is_found_in_the_code_and_belongs_to_a_family() {
 }
 
 #[test]
+fn the_crash_phase_axis_is_the_unit_phase_enum() {
+    let phases: BTreeSet<String> =
+        enum_variants(&root(), "src/pipeline/unit_driver.rs", "UnitPhase")
+            .iter()
+            .map(|v| format!("after_{}", snake(v)))
+            .collect();
+    let driven: Vec<Hook> = hooks(&root())
+        .into_iter()
+        .filter(|h| h.file == "src/pipeline/unit_driver.rs")
+        .collect();
+    let names: BTreeSet<String> = driven.iter().map(|h| h.name.clone()).collect();
+    assert_eq!(
+        phases, names,
+        "every UnitPhase is one crash hook of the unit driver, and every hook there is a phase"
+    );
+    let families: BTreeSet<(String, Option<Family>)> =
+        driven.iter().map(|h| (h.name.clone(), h.family)).collect();
+    assert!(families.contains(&("after_source_read".to_string(), Some(Family::Single))));
+    for commit_phase in [
+        "after_file_write",
+        "after_manifest_update",
+        "after_cursor_commit",
+    ] {
+        assert!(
+            families.contains(&(commit_phase.to_string(), Some(Family::Commit))),
+            "{commit_phase} is reached by every runner that commits"
+        );
+    }
+}
+
+#[test]
 fn the_engine_axis_is_the_source_type_enum() {
     let scanned: BTreeSet<String> = enum_variants(&root(), "src/config/source.rs", "SourceType")
         .iter()

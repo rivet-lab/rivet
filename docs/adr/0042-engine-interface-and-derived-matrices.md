@@ -104,6 +104,8 @@ Generation catches a forgotten engine, a forgotten boundary or a forgotten type 
 
 ## Migration order
 
+Steps are numbered as first written and **delivered in the order 0, 1, 4, 2, 3, 5, 6, 7** (amended 2026-12-08, owner). Step 4 comes before steps 2 and 3 because D8's crash-point axis is the phase type that step 4 introduces: a refactor step lands with the axis that reads it, and the crash-point axis has no code type to read until the driver exists. The first step-4 PR migrates `single` and keeps today's four point names (`after_source_read`, `after_file_write`, `after_manifest_update`, `after_cursor_commit`) as the hooks of the four `UnitPhase` variants (`SourceRead`, `FileWrite`, `ManifestUpdate`, `CursorCommit`; hook `after_<variant>`) in `src/pipeline/unit_driver.rs`; the later runners join the same enum.
+
 Each step is one PR. A step is behaviour-preserving and proven by a byte-identical old-versus-new oracle unless it is marked as a behaviour PR. The oracle compares what the product writes: the manifest, the parts and the state, for every engine the step touches.
 
 | Step | Scope | Proof | Review |
