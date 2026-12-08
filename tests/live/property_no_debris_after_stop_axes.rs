@@ -1000,12 +1000,12 @@ pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
         keys: "pg/incremental/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "pg/keyset/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "pg/*",
@@ -1015,12 +1015,12 @@ pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
         keys: "mysql/incremental/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "mysql/keyset/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "mysql/*",
@@ -1030,12 +1030,12 @@ pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
         keys: "mssql/incremental/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "mssql/keyset/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "mssql/*",
@@ -1045,12 +1045,12 @@ pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
         keys: "oracle/incremental/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "oracle/keyset/*",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed.",
+        reason: "2026-12-08: a re-run after a fault once a part was published but its cursor or checkpoint was not committed delivers the part's rows again; closes when the re-run skips or replaces a part the state never recorded as committed (#1447).",
     },
     KnownRed {
         keys: "oracle/*",
@@ -1060,47 +1060,47 @@ pub const KNOWN_RED: &[KnownRed] = &[
     KnownRed {
         keys: "pg/*@state=second_state_db",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
     },
     KnownRed {
-        keys: "pg/*@run_end=failure_webhook",
+        keys: "pg/*/after_file_write/fault@run_end=failure_webhook",
         finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
     },
     KnownRed {
         keys: "mysql/*@state=second_state_db",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
     },
     KnownRed {
-        keys: "mysql/*@run_end=failure_webhook",
+        keys: "mysql/*/after_file_write/fault@run_end=failure_webhook",
         finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
     },
     KnownRed {
         keys: "mssql/*@state=second_state_db",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
     },
     KnownRed {
-        keys: "mssql/*@run_end=failure_webhook",
+        keys: "mssql/*/after_file_write/fault@run_end=failure_webhook",
         finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
     },
     KnownRed {
         keys: "oracle/*@state=second_state_db",
         finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run.",
+        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
     },
     KnownRed {
-        keys: "oracle/*@run_end=failure_webhook",
+        keys: "oracle/*/after_file_write/fault@run_end=failure_webhook",
         finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
     },
     KnownRed {
-        keys: "mongo/*@run_end=failure_webhook",
+        keys: "mongo/*/after_file_write/fault@run_end=failure_webhook",
         finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure.",
+        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
     },
 ];
 

@@ -991,14 +991,14 @@ pub(super) fn ledger_begin_run(
     Ok(started_at)
 }
 
-/// Mark a batch run `running` at its START: its ledger row, then its running marker.
+/// Mark a batch run `running` at its START: its ledger row, then its running marker; returns the parts of the runs it closes.
 fn begin_batch_run(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     export_family: &str,
     run_id: &str,
-) -> Result<()> {
-    super::dead_parts::remove_dead_snapshot_parts(state, plan)?;
+) -> Result<super::dead_parts::Debris> {
+    let debris = super::dead_parts::plan_dead_snapshot_removal(state, plan)?;
     let started_at = ledger_begin_run(
         state,
         &plan.export_name,
@@ -1007,7 +1007,7 @@ fn begin_batch_run(
         run_id,
     )?;
     super::finalize::write_running_manifest(plan, export_family, run_id, &started_at);
-    Ok(())
+    Ok(debris)
 }
 
 /// The run lease of a `mode: cdc` export, refused by code while a live process holds it.
@@ -1212,6 +1212,31 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
     }
 }
 
+/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one.
+fn claim_export_run<'s>(
+    state: &'s StateStore,
+    plan: &ResolvedRunPlan,
+    force: bool,
+) -> Result<(
+    ProgressClaim<'s>,
+    crate::state::LoadLease<'s>,
+    Option<ResolvedRunPlan>,
+)> {
+    let lease =
+        chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
+            Some(_) => e,
+            None => state_not_writable(&plan.export_name, &e),
+        })?;
+    let progress = state.claim(plan.progress_key())?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
+    seeded!(
+        "cursor-past-manifest-continued",
+        (),
+        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
+    );
+    Ok((progress, lease, recovered))
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1233,21 +1258,7 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
-    let lease = chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
-        Some(_) => e,
-        None => state_not_writable(&plan.export_name, &e),
-    });
-    let claim = lease.and_then(|lease| {
-        let progress = state.claim(plan.progress_key())?;
-        let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
-        seeded!(
-            "cursor-past-manifest-continued",
-            (),
-            refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
-        );
-        Ok((progress, lease, recovered))
-    });
-    let (progress, _run_lease, recovered) = match claim {
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
         Ok(claim) => claim,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1260,11 +1271,14 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
-    if let Err(e) = begin_batch_run(state, plan, tail.family, &summary.run_id) {
-        rss_sampler.stop();
-        let summary = synthetic_failed_summary(&plan.export_name, &e);
-        return (Err(e), summary);
-    }
+    let debris = match begin_batch_run(state, plan, tail.family, &summary.run_id) {
+        Ok(debris) => debris,
+        Err(e) => {
+            rss_sampler.stop();
+            let summary = synthetic_failed_summary(&plan.export_name, &e);
+            return (Err(e), summary);
+        }
+    };
     let ledger_run_id = summary.run_id.clone();
     capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
@@ -1279,7 +1293,8 @@ fn execute_resolved_plan(
 
     let gate = settle_columns_are_temporal(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
-        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and_then(|()| debris.apply(state, plan));
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) if plan.strategy.requires_parallel_execution() => {
@@ -1312,6 +1327,14 @@ fn execute_resolved_plan(
             tail.chunk_source,
         ),
     };
+    let lease = super::dead_parts::refuse_a_lost_run_lease(
+        run_lease.is_held(),
+        state,
+        plan,
+        &summary.run_id,
+    );
+    let lease_lost = lease.is_err();
+    let result = result.and(lease);
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
@@ -1391,7 +1414,11 @@ fn execute_resolved_plan(
         reconcile_gate = reconcile_run_gate(&summary, could_not_verify.as_deref());
     }
 
-    let finalized = finalize_manifest(plan, tail.family, state, &summary, tail.kind);
+    let finalized = if lease_lost {
+        super::finalize::Finalized::nothing_written()
+    } else {
+        finalize_manifest(plan, tail.family, state, &summary, tail.kind)
+    };
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         super::finalize::retire_running_marker(plan, &ledger_run_id);
     }

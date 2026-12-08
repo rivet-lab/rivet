@@ -246,6 +246,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_CHUNK_WINDOWS_BROKEN", Inj::Stand),
     ("RIVET_STATE_LEASE_KEEPER_UNAVAILABLE", Inj::Stand),
     ("RIVET_STATE_LEASE_LOST", Inj::Stand),
+    ("RIVET_STATE_RUN_LEASE_LOST", Inj::Stand),
     ("RIVET_PLAN_SOURCE_UNREADABLE", Inj::Stand),
     ("RIVET_SOURCE_COLLECTION_NOT_FOUND", Inj::Stand),
     ("RIVET_SOURCE_TABLE_NOT_FOUND", Inj::Stand),

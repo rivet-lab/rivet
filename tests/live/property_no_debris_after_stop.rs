@@ -61,7 +61,7 @@ pub(crate) enum Src {
 
 impl Src {
     /// Fail fast when the source's service is down.
-    fn alive(self) {
+    pub(crate) fn alive(self) {
         match self {
             Src::Sql(engine) => engine.alive(),
             Src::Mongo => require_alive(LiveService::Mongo),
@@ -69,7 +69,7 @@ impl Src {
     }
 
     /// The column that carries the source's ids.
-    fn id_column(self) -> &'static str {
+    pub(crate) fn id_column(self) -> &'static str {
         match self {
             Src::Sql(_) => "id",
             Src::Mongo => "_id",
@@ -77,7 +77,7 @@ impl Src {
     }
 
     /// A freshly seeded table, its base rig, its ids and its drop guard.
-    fn seed(self) -> (Rig, String, Vec<i64>, Box<dyn std::any::Any>) {
+    pub(crate) fn seed(self) -> (Rig, String, Vec<i64>, Box<dyn std::any::Any>) {
         match self {
             Src::Sql(engine) => {
                 let (table, guard) = seeded(engine, "pm_nodebris");
@@ -92,7 +92,7 @@ impl Src {
     }
 
     /// `rig` restaged to `shape`, plus `extra` export lines.
-    fn staged(self, rig: Rig, shape: axes::Shape, extra: &[&str]) -> Rig {
+    pub(crate) fn staged(self, rig: Rig, shape: axes::Shape, extra: &[&str]) -> Rig {
         let (mode, lines) = shape.export().expect("a runnable shape");
         let lines: Vec<&str> = lines.iter().chain(extra).copied().collect();
         match self {
@@ -171,12 +171,9 @@ fn left_of(snap: &Value) -> axes::Left {
     }
 }
 
-/// The ids an uninterrupted run of `shape` delivers, read from its whole output directory.
-fn clean_ids(src: Src, shape: axes::Shape) -> Vec<i64> {
-    let (base, _table, source, _guard) = src.seed();
-    let rig = src.staged(base, shape, &[]);
-    rig.run_ok();
-    let said = oracle("rows", &spec(&rig, src, &source)).unwrap_or_else(|e| panic!("rows: {e}"));
+/// The ids the rig's whole output directory holds, read by the oracle's one DuckDB glob.
+pub(crate) fn delivered_ids(rig: &Rig, src: Src, source: &[i64]) -> Vec<i64> {
+    let said = oracle("rows", &spec(rig, src, source)).unwrap_or_else(|e| panic!("rows: {e}"));
     let v: Value =
         serde_json::from_str(said.trim().lines().last().unwrap_or("")).expect("rows JSON");
     v["ids"]
@@ -185,6 +182,14 @@ fn clean_ids(src: Src, shape: axes::Shape) -> Vec<i64> {
         .iter()
         .map(|i| i.as_i64().expect("an id"))
         .collect()
+}
+
+/// The ids an uninterrupted run of `shape` delivers, read from its whole output directory.
+fn clean_ids(src: Src, shape: axes::Shape) -> Vec<i64> {
+    let (base, _table, source, _guard) = src.seed();
+    let rig = src.staged(base, shape, &[]);
+    rig.run_ok();
+    delivered_ids(&rig, src, &source)
 }
 
 /// The `running` run_status rows of the rig's export; zero while the state is not created yet.

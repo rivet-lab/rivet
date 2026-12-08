@@ -222,10 +222,10 @@ impl StateStore {
         Ok(())
     }
 
-    /// The run ids [`Self::interrupt_dead_runs`] stamps for `export_name` reading `source`.
-    pub fn dead_run_ids(&self, export_name: &str, source: &str) -> Result<Vec<String>> {
+    /// The `running` runs of `export_name` recorded as reading `source`; a row recorded before sources were is not among them.
+    pub(crate) fn dead_run_ids(&self, export_name: &str, source: &str) -> Result<Vec<String>> {
         self.query(
-            &format!("SELECT run_id FROM run_status WHERE {DEAD_RUN_ROWS}"),
+            "SELECT run_id FROM run_status WHERE export_name = ?1 AND status = 'running' AND source = ?2",
             &[export_name.into(), source.into()],
             |r| r.text(0),
         )

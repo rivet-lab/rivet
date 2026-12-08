@@ -3585,6 +3585,38 @@ seeds:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
       oracle:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+  - name: dead-run-evidence-ignored
+    class: "a part named by a published manifest is removed because the run that wrote it is still recorded as running (its status row could not be closed after it finished), so a complete snapshot loses data to the next run"
+    history: "2026-12-08 - found by review of #1441 (a state database dropped at finalize left the row running while the manifest and _SUCCESS were published, and the next run removed the committed part); fixed by removing a part only when no manifest the destination holds names it or its run"
+    scope: source
+    switch: dead-run-evidence-ignored
+    engines:
+      postgres:
+        cells: ["a_finished_run_recorded_running_keeps_its_parts_postgres", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+      mysql:
+        cells: ["a_finished_run_recorded_running_keeps_its_parts_mysql", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+      mssql:
+        cells: ["a_finished_run_recorded_running_keeps_its_parts_mssql", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+      mongo:
+        cells: ["a_finished_run_recorded_running_keeps_its_parts_mongo", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+      oracle:
+        cells: ["a_finished_run_recorded_running_keeps_its_parts_oracle", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+  - name: lost-run-lease-publishes
+    class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
+    history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"
+    scope: source
+    switch: lost-run-lease-publishes
+    engines:
+      postgres:
+        cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_postgres", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
+      mysql:
+        cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_mysql", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
+      mssql:
+        cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_mssql", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
+      mongo:
+        cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_mongo", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
+      oracle:
+        cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_oracle", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
   - name: partition-child-loses-catalog-hints
     class: a `partition_by` child resolves catalog type hints from the bucket wrapper, which hides the source table, so a PostgreSQL NUMERIC(p,s) column refuses the export
     history: 2026-10-14 - open defect (partition_by over a NUMERIC column refused with `precision/scale unavailable`) through 0.31.0; fixed by the plan's catalog_query
