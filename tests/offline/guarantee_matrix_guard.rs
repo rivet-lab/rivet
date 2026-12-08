@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::{all_test_fn_names, test_closure};
+use super::chunking_matrix_guard::{all_test_fn_names, macro_cell_body, test_closure};
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const MATRIX: &str = "docs/guarantee-matrix.yaml";
@@ -262,12 +262,15 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
         for (col, cell) in cells(&row).unwrap_or_default() {
             let problem = match cell {
                 Cell::Test { name, asserts } => {
-                    if !tests.contains(&name) {
+                    let macro_body = macro_cell_body(&name);
+                    if macro_body.is_none() && !tests.contains(&name) {
                         Some(format!(
                             "`{name}` is not a test function under src/ or tests/"
                         ))
                     } else {
-                        let body = test_closure(&name).unwrap_or_default();
+                        let body = macro_body
+                            .or_else(|| test_closure(&name))
+                            .unwrap_or_default();
                         (!squash(&body).contains(&squash(&asserts))).then(|| {
                             format!("`{name}` and what it reaches in its file do not contain {asserts:?}")
                         })

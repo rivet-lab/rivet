@@ -152,6 +152,7 @@ mod live_content_load;
 mod live_continued_key_load;
 #[path = "live/live_crash_recovery.rs"]
 mod live_crash_recovery;
+
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
 #[path = "live/live_cross_db_parity.rs"]
@@ -232,8 +233,6 @@ mod live_mssql_catalog_hints_once;
 mod live_mssql_chunked;
 #[path = "live/live_mssql_chunked_recovery.rs"]
 mod live_mssql_chunked_recovery;
-#[path = "live/live_mssql_crash_recovery.rs"]
-mod live_mssql_crash_recovery;
 #[path = "live/live_mssql_harm_permission.rs"]
 mod live_mssql_harm_permission;
 #[path = "live/live_mssql_incremental_isolation.rs"]
@@ -254,8 +253,6 @@ mod live_mssql_xml;
 mod live_mysql_chunked;
 #[path = "live/live_mysql_chunked_recovery.rs"]
 mod live_mysql_chunked_recovery;
-#[path = "live/live_mysql_crash_recovery.rs"]
-mod live_mysql_crash_recovery;
 #[path = "live/live_mysql_reconcile_repair.rs"]
 mod live_mysql_reconcile_repair;
 #[path = "live/live_mysql_resume.rs"]
@@ -380,6 +377,8 @@ mod property_no_debris_after_stop;
 #[allow(dead_code)]
 #[path = "live/property_no_debris_after_stop_axes.rs"]
 mod property_no_debris_after_stop_axes;
+#[path = "live/resilience_batch_crash.rs"]
+mod resilience;
 
 #[path = "live/quality_live.rs"]
 mod quality_live;

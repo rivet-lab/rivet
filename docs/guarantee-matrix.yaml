@@ -35,9 +35,9 @@ guarantees:
       - file: docs/semantics.md
         sentence: "**No row is silently skipped.** The cursor only advances after the corresponding write succeeds (I3)."
     held_by:
-      postgres: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "recovery must leave every source id (1..=8) at the destination" }
-      mysql: { test: mysql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "recovery must leave every source id (1..=8) — a missing id is row LOSS" }
-      mssql: { test: mssql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "recovery must leave every source id (1..=8) — a missing id is row LOSS" }
+      postgres: { test: resilience::after_file_write::postgres, asserts: "recovery must leave every source id (1..=8) at the destination" }
+      mysql: { test: resilience::after_file_write::mysql, asserts: "recovery must leave every source id (1..=8) at the destination — a missing id is row LOSS" }
+      mssql: { test: resilience::after_file_write::mssql, asserts: "recovery must leave every source id (1..=8) at the destination — a missing id is row LOSS" }
       mongo: { test: mongo_crash_after_file_write_recovers_without_loss, asserts: "recovery after a mid-export crash" }
       oracle: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor_oracle, asserts: "recovery must leave every source id (1..=10) at the destination" }
 
@@ -46,7 +46,7 @@ guarantees:
       - file: docs/semantics.md
         sentence: "**No file at the destination is incomplete.** Writers are finalized before destination upload (I1)."
     held_by:
-      local: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "recovery must leave every source id (1..=8) at the destination" }
+      local: { test: resilience::after_file_write::postgres, asserts: "recovery must leave every source id (1..=8) at the destination" }
       s3: { gap: "no cell cuts an S3 upload mid-part and lists the prefix" }
       gcs: { test: gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber, asserts: "after healing, the union of GCS parts must hold every row (no gap, no clobber)" }
       azure: { gap: "no cell cuts an Azure upload mid-part and lists the container" }
@@ -56,9 +56,9 @@ guarantees:
       - file: docs/semantics.md
         sentence: "The trade-off is **at-least-once at the destination**: a crash between write and cursor advancement produces a duplicate file."
     held_by:
-      postgres: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "at-least-once: physical destination rows ({physical}) must be >= source (8)" }
-      mysql: { test: mysql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "at-least-once: physical destination rows must be >= source (8)" }
-      mssql: { test: mssql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "at-least-once: physical destination rows must be >= source (8)" }
+      postgres: { test: resilience::after_file_write::postgres, asserts: "at-least-once: physical destination rows ({physical}) must be >= source (8)" }
+      mysql: { test: resilience::after_file_write::mysql, asserts: "at-least-once: physical destination rows ({physical}) must be >= source (8)" }
+      mssql: { test: resilience::after_file_write::mssql, asserts: "at-least-once: physical destination rows ({physical}) must be >= source (8)" }
       mongo: { test: mongo_crash_after_file_write_recovers_without_loss, asserts: "duckdb_assert_at_least_once(" }
       oracle: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor_oracle, asserts: "at-least-once: physical destination rows ({physical}) must be >= source (10)" }
 
@@ -74,9 +74,9 @@ guarantees:
       - file: docs/semantics.md
         sentence: "| After `dest.write`, before manifest | file present | no entry | not advanced | re-extract → duplicate file at destination |"
     held_by:
-      postgres: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "after_file_write must leave manifest empty" }
-      mysql: { test: mysql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "after_file_write must leave manifest empty" }
-      mssql: { test: mssql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor, asserts: "after_file_write must leave manifest empty" }
+      postgres: { test: resilience::after_file_write::postgres, asserts: "after_file_write must leave manifest empty" }
+      mysql: { test: resilience::after_file_write::mysql, asserts: "after_file_write must leave manifest empty" }
+      mssql: { test: resilience::after_file_write::mssql, asserts: "after_file_write must leave manifest empty" }
       mongo: { gap: "the Mongo crash cell reads the destination after recovery, not the manifest and cursor between the crash and the recovery" }
       oracle: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor_oracle, asserts: "after_file_write must leave manifest empty" }
 
