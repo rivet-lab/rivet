@@ -914,20 +914,61 @@ fn panic_text(p: &Box<dyn std::any::Any + Send>) -> String {
         .join(" ")
 }
 
+/// The stops that leave a staged file (every shape) or a published part of a `mode: full` run behind: shape label, hook, stop.
+const DEBRIS_STOPS: [(&str, &str, &str); 7] = [
+    ("full", "before_commit_rename", "sigkill"),
+    ("full", "before_commit_rename", "sigterm"),
+    ("full", "after_file_write", "fault"),
+    ("full", "after_manifest_update", "fault"),
+    ("incremental", "before_commit_rename", "sigkill"),
+    ("range", "before_commit_rename", "sigkill"),
+    ("keyset", "before_commit_rename", "sigkill"),
+];
+
+/// The [`DEBRIS_STOPS`] keys of `engine`: a MongoDB export has the one `mongo_full` shape.
+fn debris_stop_keys(name: &str) -> Vec<String> {
+    DEBRIS_STOPS
+        .iter()
+        .filter(|(shape, ..)| name != "mongo" || *shape == "full")
+        .map(|(shape, hook, stop)| {
+            let shape = if name == "mongo" { "mongo_full" } else { shape };
+            format!("{name}/{shape}/{hook}/{stop}")
+        })
+        .collect()
+}
+
 /// Every cell of `engine`: one line each, the SIGTERM-versus-SIGKILL comparison, a summary; any RED fails the test.
 fn matrix(src: Src, name: &str) {
-    src.alive();
     let only = std::env::var("RIVET_NO_DEBRIS_AFTER_STOP_CELLS").ok();
+    run_cells(src, name, only.is_none(), &|key| {
+        only.as_deref().is_none_or(|o| key.contains(o))
+    });
+}
+
+/// The [`DEBRIS_STOPS`] cells of `engine`, each of which must exist, be graded, and be free of debris.
+fn debris_stops(src: Src, name: &str) {
+    let keys = debris_stop_keys(name);
+    let all = axes::cells(Path::new(env!("CARGO_MANIFEST_DIR")), &[name.to_string()]);
+    for key in &keys {
+        let cell = all.iter().find(|c| &c.key() == key);
+        assert!(
+            cell.is_some_and(|c| c.not_graded().is_none()),
+            "the debris stop {key} is not a graded cell of this matrix"
+        );
+    }
+    run_cells(src, name, false, &|key| keys.iter().any(|k| k == key));
+}
+
+/// The cells of `engine` that `selected` names; `whole` when the run covers the engine's whole matrix, so no known-red entry may go unmet.
+fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&str) -> bool) {
+    src.alive();
     let all = axes::cells(Path::new(env!("CARGO_MANIFEST_DIR")), &[name.to_string()]);
     let mut verdicts = vec![];
     let mut reds: Vec<(String, String)> = vec![];
     let mut clean = BTreeMap::new();
     let mut pairs: BTreeMap<String, (Option<axes::Left>, Option<axes::Left>)> = BTreeMap::new();
     let mut exit_classes: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
-    for cell in all
-        .iter()
-        .filter(|c| only.as_deref().is_none_or(|o| c.key().contains(o)))
-    {
+    for cell in all.iter().filter(|c| selected(&c.key())) {
         let (verdict, evidence, left) = match cell.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why, None),
             None => catch_unwind(AssertUnwindSafe(|| grade_cell(src, cell, &mut clean)))
@@ -1008,7 +1049,7 @@ fn matrix(src: Src, name: &str) {
     }
     for v in axes::variants(Path::new(env!("CARGO_MANIFEST_DIR")), &all)
         .iter()
-        .filter(|v| only.as_deref().is_none_or(|o| v.key().contains(o)))
+        .filter(|v| selected(&v.key()))
     {
         let (verdict, evidence) = match v.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why),
@@ -1033,7 +1074,7 @@ fn matrix(src: Src, name: &str) {
         .filter(|(key, evidence)| axes::known_red(key, evidence).is_none())
         .map(|(key, evidence)| format!("{key} {evidence}"))
         .collect();
-    let stale: Vec<&str> = if only.is_none() {
+    let stale: Vec<&str> = if whole {
         axes::KNOWN_RED
             .iter()
             .filter(|k| k.keys.starts_with(&format!("{name}/")))
@@ -1059,6 +1100,37 @@ fn matrix(src: Src, name: &str) {
 #[ignore = "live: requires docker compose postgres"]
 fn no_debris_and_an_equal_rerun_after_every_stop_postgres() {
     matrix(Src::Sql(SqlEngine::Pg), "pg");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_stopped_export_leaves_no_debris_and_an_equal_rerun_postgres() {
+    debris_stops(Src::Sql(SqlEngine::Pg), "pg");
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_stopped_export_leaves_no_debris_and_an_equal_rerun_mysql() {
+    debris_stops(Src::Sql(SqlEngine::Mysql), "mysql");
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_stopped_export_leaves_no_debris_and_an_equal_rerun_mssql() {
+    debris_stops(Src::Sql(SqlEngine::Mssql), "mssql");
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle() {
+    debris_stops(Src::Sql(SqlEngine::Oracle), "oracle");
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo() {
+    debris_stops(Src::Mongo, "mongo");
 }
 
 #[test]

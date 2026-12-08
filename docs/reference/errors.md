@@ -182,6 +182,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_OBJECT_NOT_FOUND` | environment | 2 | run again: the object vanished between rivet's two reads of it; if it repeats, check what else writes to the prefix |
 | `RIVET_DEST_UPLOAD_CORRUPTED` | environment | 2 | run again: the part is uploaded afresh; if it repeats, check the network path and any proxy in front of the destination |
 | `RIVET_DEST_PREFIX_UNLISTABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination prefix and retry the resume |
+| `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE` | environment | 2 if its cause is transient, else 1 | restore list and delete access to the destination, or delete the files the message names, then run again: the dead run stays recorded as running until its parts are gone, so the next run removes them itself |
 | `RIVET_DEST_COMMITTED_PART_GONE` | refusal | 5 | `rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix |
 | `RIVET_DEST_CONTROL_ARTIFACT_INVALID` | refusal | 5 | inspect the manifest at the prefix: one rivet wrote parses and is small; restore or remove it, then run again |
 | `RIVET_DEST_PART_ROWS_MISMATCH` | integrity | 3 | stop and report it: a writer bug or a damaged disk; the part was not committed |
