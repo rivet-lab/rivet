@@ -8,14 +8,17 @@ use syn::visit::{self, Visit};
 use syn::visit_mut::{self, VisitMut};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprBinary, ExprLet, ExprMatch, ExprPath, ExprStruct,
-    GenericParam, ImplItem, Item, ItemEnum, ItemImpl, ItemTrait, Local, Macro, Meta, Pat, PatIdent,
-    PatStruct, PatTuple, PatTupleStruct, Stmt, Token, TraitItem, Type, TypeParamBound, UnOp,
-    UseTree, Visibility, WherePredicate,
+    GenericArgument, GenericParam, ImplItem, Item, ItemEnum, ItemImpl, ItemMacro, ItemTrait, Local,
+    Macro, Meta, Pat, PatIdent, PatStruct, PatTuple, PatTupleStruct, PathArguments, Stmt, Token,
+    TraitItem, Type, TypeParamBound, UnOp, UseTree, WherePredicate,
 };
 
-use crate::error_code_ratchet::product_sources;
+use crate::error_code_ratchet::product_texts;
 use crate::invariant_ratchets::rel;
 use crate::site_ledger::{hold, number};
+
+// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^src/
+// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^src/
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
@@ -169,13 +172,12 @@ fn parse_product(file: &str, text: &str) -> syn::File {
     ast
 }
 
-/// Every product file of `src/` parsed, test-only code removed, with its crate-relative path.
+/// Every product file of `src/` parsed from the one read `product_texts` made, test-only code removed, with its crate-relative path.
 fn product_asts() -> Vec<(String, syn::File)> {
-    product_sources("src")
+    product_texts("src")
         .into_iter()
-        .map(|(path, _)| {
+        .map(|(path, text)| {
             let r = rel(&path);
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{r}: {e}"));
             let ast = parse_product(&r, &text);
             (r, ast)
         })
@@ -236,7 +238,13 @@ impl<'a> Scope<'a> {
 
     /// Records one `use` leaf: `owner` is the engine enum the path before it names, `name` the imported item, `alias` the name it is bound to.
     fn leaf(&mut self, owner: Option<usize>, name: &str, alias: &str) {
-        if let Some(i) = self.enum_named(name) {
+        if name == "self" {
+            if let Some(i) = owner
+                && alias != "self"
+            {
+                self.aliases.insert(alias.to_string(), i);
+            }
+        } else if let Some(i) = self.enum_named(name) {
             self.aliases.insert(alias.to_string(), i);
         } else if let Some(i) = owner
             && self.enums[i].variants.iter().any(|v| v == name)
@@ -339,6 +347,30 @@ fn type_name(t: &Type) -> String {
             bound_names(&o.bounds).first().map_or("-", String::as_str)
         ),
         _ => "-".to_string(),
+    }
+}
+
+/// The trait of an impl as an id names it: its last segment with the types it is generic over.
+fn trait_label(p: &syn::Path) -> String {
+    let Some(last) = p.segments.last() else {
+        return "-".to_string();
+    };
+    let args = match &last.arguments {
+        PathArguments::AngleBracketed(a) => a
+            .args
+            .iter()
+            .filter_map(|g| match g {
+                GenericArgument::Type(t) => Some(type_name(t)),
+                GenericArgument::Lifetime(_) => None,
+                _ => Some("-".to_string()),
+            })
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    if args.is_empty() {
+        last.ident.to_string()
+    } else {
+        format!("{}<{}>", last.ident, args.join(","))
     }
 }
 
@@ -513,6 +545,12 @@ impl<'s, 'a> Reader<'s, 'a> {
             .windows(4)
             .filter(|w| w[1] == ":" && w[2] == ":")
             .filter_map(|w| {
+                if w[3] == "$" {
+                    return self
+                        .scope
+                        .enum_of(&w[0])
+                        .map(|i| format!("{}::$", self.scope.enums[i].name));
+                }
                 self.scope
                     .names_variant(&[w[0].clone(), w[3].clone()], self.self_enum())
             });
@@ -521,7 +559,13 @@ impl<'s, 'a> Reader<'s, 'a> {
             let (i, v) = self.scope.bare.get(tok)?;
             (!after_path).then(|| self.scope.label(*i, v))
         });
-        paths.chain(bare).collect()
+        let whole = flat.iter().enumerate().filter_map(|(k, tok)| {
+            let i = self.scope.enum_of(tok)?;
+            let on_path = flat.get(k + 1).is_some_and(|n| n == ":")
+                || (k > 0 && matches!(flat[k - 1].as_str(), ":" | "."));
+            (!on_path).then(|| self.scope.enums[i].name.clone())
+        });
+        paths.chain(bare).chain(whole).collect()
     }
 
     /// The tuple positions at which any arm names an engine variant.
@@ -588,6 +632,13 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
         self.within(i.ident.to_string(), |r| visit::visit_item_const(r, i));
     }
 
+    fn visit_item_macro(&mut self, i: &'ast ItemMacro) {
+        match &i.ident {
+            Some(name) => self.within(name.to_string(), |r| visit::visit_item_macro(r, i)),
+            None => visit::visit_item_macro(self, i),
+        }
+    }
+
     fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
         self.within(i.ident.to_string(), |r| visit::visit_item_static(r, i));
     }
@@ -607,8 +658,13 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
                 .and_then(|s| self.scope.enum_of(&s.ident.to_string())),
             _ => None,
         };
+        let ty = type_name(&i.self_ty);
+        let label = match &i.trait_ {
+            Some((_, path, _)) => format!("{ty} as {}", trait_label(path)),
+            None => ty,
+        };
         self.self_enums.push(owner);
-        self.within(type_name(&i.self_ty), |r| visit::visit_item_impl(r, i));
+        self.within(label, |r| visit::visit_item_impl(r, i));
         self.self_enums.pop();
     }
 
@@ -677,10 +733,15 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
     }
 
     fn visit_expr_path(&mut self, i: &'ast ExprPath) {
-        if i.qself.is_none()
-            && let Some(l) = self.engine_path(&i.path)
-        {
-            self.push("arg", &l);
+        if i.qself.is_none() {
+            let segs = segments(&i.path);
+            if let Some(l) = self.engine_path(&i.path) {
+                self.push("arg", &l);
+            } else if let [one] = segs.as_slice()
+                && let Some(k) = self.scope.enum_of(one)
+            {
+                self.push("arg", &self.scope.enums[k].name.clone());
+            }
         }
         visit::visit_expr_path(self, i);
     }
@@ -756,27 +817,35 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
     )
 }
 
-/// A trait definition: its supertraits and its default-bodied methods.
+/// A trait definition: its supertraits (also those a `where Self: X` clause names), its default-bodied methods and whether it holds a macro item.
 struct TraitDef {
     file: String,
     name: String,
     supers: Vec<String>,
     defaults: Vec<String>,
+    macros: bool,
 }
 
-/// An impl that adds methods to every implementor of a trait: `impl dyn Trait` or `impl<T: Trait> X for T`.
+/// An impl that adds methods to every implementor of a trait: `impl dyn Trait`, `impl<T: Trait> X for T`, or either one behind `Box`, `Arc`, `Rc`, `Pin` or a reference.
 struct Extension {
     file: String,
     label: String,
     bounds: Vec<String>,
+    implements: Option<String>,
     methods: Vec<String>,
+    macros: bool,
 }
 
-/// Collects every trait definition and every extension impl of a file, at any depth.
-struct Shapes<'s> {
+/// Every trait definition and extension impl of `src/`, at any depth.
+struct Shapes {
+    traits: Vec<TraitDef>,
+    extensions: Vec<Extension>,
+}
+
+/// Collects the trait definitions and extension impls of one file.
+struct ShapeReader<'s> {
     file: &'s str,
-    traits: &'s mut Vec<TraitDef>,
-    extensions: &'s mut Vec<Extension>,
+    into: &'s mut Shapes,
 }
 
 /// The trait bounds a generic parameter carries, in its list and in the where clause.
@@ -801,12 +870,79 @@ fn param_bounds(i: &ItemImpl, param: &str) -> Vec<String> {
     out
 }
 
-impl<'ast> Visit<'ast> for Shapes<'_> {
+/// The types a pointer path (`Box`, `Arc`, `Rc`, `Pin`) points at.
+fn pointee(p: &syn::Path) -> Option<Vec<&Type>> {
+    let last = p.segments.last()?;
+    if !matches!(
+        last.ident.to_string().as_str(),
+        "Box" | "Arc" | "Rc" | "Pin"
+    ) {
+        return None;
+    }
+    match &last.arguments {
+        PathArguments::AngleBracketed(a) => Some(
+            a.args
+                .iter()
+                .filter_map(|g| match g {
+                    GenericArgument::Type(t) => Some(t),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// The bounds of the trait object a self type is, itself or behind `Box`, `Arc`, `Rc`, `Pin` or a reference.
+fn dyn_bounds(t: &Type) -> Option<Vec<String>> {
+    match t {
+        Type::TraitObject(o) => Some(bound_names(&o.bounds)),
+        Type::Reference(r) => dyn_bounds(&r.elem),
+        Type::Paren(p) => dyn_bounds(&p.elem),
+        Type::Group(g) => dyn_bounds(&g.elem),
+        Type::Path(p) if p.qself.is_none() => pointee(&p.path)?.iter().find_map(|t| dyn_bounds(t)),
+        _ => None,
+    }
+}
+
+/// The names of the type parameters a self type is made of: `T`, `&T`, `Box<T>`.
+fn self_params(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Reference(r) => self_params(&r.elem, out),
+        Type::Paren(p) => self_params(&p.elem, out),
+        Type::Group(g) => self_params(&g.elem, out),
+        Type::Path(p) if p.qself.is_none() => match pointee(&p.path) {
+            Some(inner) => inner.into_iter().for_each(|t| self_params(t, out)),
+            None => out.push(type_name(t)),
+        },
+        _ => {}
+    }
+}
+
+/// The traits a `where Self: X` clause of a trait names.
+fn self_bounds(g: &syn::Generics) -> Vec<String> {
+    g.where_clause
+        .iter()
+        .flat_map(|w| w.predicates.iter())
+        .filter_map(|p| match p {
+            WherePredicate::Type(t) if type_name(&t.bounded_ty) == "Self" => {
+                Some(bound_names(&t.bounds))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+impl<'ast> Visit<'ast> for ShapeReader<'_> {
     fn visit_item_trait(&mut self, i: &'ast ItemTrait) {
-        self.traits.push(TraitDef {
+        self.into.traits.push(TraitDef {
             file: self.file.to_string(),
             name: i.ident.to_string(),
-            supers: bound_names(&i.supertraits),
+            supers: bound_names(&i.supertraits)
+                .into_iter()
+                .chain(self_bounds(&i.generics))
+                .collect(),
             defaults: i
                 .items
                 .iter()
@@ -815,24 +951,32 @@ impl<'ast> Visit<'ast> for Shapes<'_> {
                     _ => None,
                 })
                 .collect(),
+            macros: i.items.iter().any(|it| matches!(it, TraitItem::Macro(_))),
         });
         visit::visit_item_trait(self, i);
     }
 
     fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
-        let (label, bounds) = match &*i.self_ty {
-            Type::TraitObject(o) => ("dyn".to_string(), bound_names(&o.bounds)),
-            Type::Path(p) if p.qself.is_none() && p.path.segments.len() == 1 => (
-                "blanket".to_string(),
-                param_bounds(i, &type_name(&i.self_ty)),
-            ),
-            _ => (String::new(), Vec::new()),
+        let (label, bounds) = match dyn_bounds(&i.self_ty) {
+            Some(b) => ("dyn", b),
+            None => {
+                let mut params = Vec::new();
+                self_params(&i.self_ty, &mut params);
+                (
+                    "blanket",
+                    params.iter().flat_map(|p| param_bounds(i, p)).collect(),
+                )
+            }
         };
         if !bounds.is_empty() {
-            self.extensions.push(Extension {
+            self.into.extensions.push(Extension {
                 file: self.file.to_string(),
-                label,
+                label: label.to_string(),
                 bounds,
+                implements: i
+                    .trait_
+                    .as_ref()
+                    .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string())),
                 methods: i
                     .items
                     .iter()
@@ -841,82 +985,174 @@ impl<'ast> Visit<'ast> for Shapes<'_> {
                         _ => None,
                     })
                     .collect(),
+                macros: i.items.iter().any(|it| matches!(it, ImplItem::Macro(_))),
             });
         }
         visit::visit_item_impl(self, i);
     }
 }
 
-/// The ledgered traits and every product trait that is a supertrait or a subtrait of one, transitively.
-fn trait_family(traits: &[TraitDef]) -> BTreeSet<String> {
-    let mut family: BTreeSet<String> = LEDGERED_TRAITS.iter().map(|s| (*s).to_string()).collect();
-    loop {
-        let before = family.len();
-        for t in traits {
-            if t.supers.iter().any(|s| family.contains(s)) {
-                family.insert(t.name.clone());
+impl Shapes {
+    /// The trait definitions and extension impls of every file.
+    fn read(files: &[(String, syn::File)]) -> Self {
+        let mut s = Shapes {
+            traits: Vec::new(),
+            extensions: Vec::new(),
+        };
+        for (f, ast) in files {
+            ShapeReader {
+                file: f,
+                into: &mut s,
             }
-            if family.contains(&t.name) {
-                family.extend(
-                    t.supers
-                        .iter()
-                        .filter(|s| traits.iter().any(|o| &o.name == *s))
-                        .cloned(),
-                );
-            }
+            .visit_file(ast);
         }
-        if family.len() == before {
-            return family;
-        }
+        s
     }
-}
 
-/// The default-bodied methods of the ledgered traits and their supertraits and subtraits, and every method an extension impl adds to them.
-fn default_method_sites_in(files: &[(String, syn::File)]) -> Result<Vec<String>, String> {
-    let (mut traits, mut extensions) = (Vec::new(), Vec::new());
-    for (f, ast) in files {
-        Shapes {
-            file: f,
-            traits: &mut traits,
-            extensions: &mut extensions,
+    /// The ledgered traits and every product trait that is a supertrait or a subtrait of one, transitively.
+    fn family(&self) -> BTreeSet<String> {
+        let mut family: BTreeSet<String> =
+            LEDGERED_TRAITS.iter().map(|s| (*s).to_string()).collect();
+        loop {
+            let before = family.len();
+            for t in &self.traits {
+                if t.supers.iter().any(|s| family.contains(s)) {
+                    family.insert(t.name.clone());
+                }
+                if family.contains(&t.name) {
+                    family.extend(
+                        t.supers
+                            .iter()
+                            .filter(|s| self.traits.iter().any(|o| &o.name == *s))
+                            .cloned(),
+                    );
+                }
+            }
+            if family.len() == before {
+                return family;
+            }
         }
-        .visit_file(ast);
     }
-    for name in LEDGERED_TRAITS {
-        let n = traits.iter().filter(|t| t.name == *name).count();
-        if n != 1 {
+
+    /// The default-bodied methods of trait `name` and of its supertraits, as (trait, method).
+    fn inherited_defaults(&self, name: &str) -> Vec<(String, String)> {
+        let mut seen = vec![name.to_string()];
+        let mut at = 0;
+        while at < seen.len() {
+            let current = seen[at].clone();
+            for t in self.traits.iter().filter(|t| t.name == current) {
+                for s in &t.supers {
+                    if !seen.contains(s) {
+                        seen.push(s.clone());
+                    }
+                }
+            }
+            at += 1;
+        }
+        self.traits
+            .iter()
+            .filter(|t| seen.contains(&t.name))
+            .flat_map(|t| t.defaults.iter().map(|m| (t.name.clone(), m.clone())))
+            .collect()
+    }
+
+    /// The default-bodied methods of the ledgered traits and their supertraits and subtraits, every method an extension impl adds to them, and every default an extension takes from the trait it implements.
+    fn default_sites(&self) -> Result<Vec<String>, String> {
+        for name in LEDGERED_TRAITS {
+            let n = self.traits.iter().filter(|t| t.name == *name).count();
+            if n != 1 {
+                return Err(format!(
+                    "trait {name} is defined {n} times in src/ at any depth: the ledger reads one"
+                ));
+            }
+        }
+        let family = self.family();
+        if let Some(t) = self
+            .traits
+            .iter()
+            .find(|t| t.macros && family.contains(&t.name))
+        {
             return Err(format!(
-                "trait {name} is defined {n} times in src/ at any depth: the ledger reads one"
+                "trait {} in {} holds a macro item: the ledger cannot read the methods it adds",
+                t.name, t.file
             ));
         }
-    }
-    let family = trait_family(&traits);
-    let mut sites: Vec<String> = traits
-        .iter()
-        .filter(|t| family.contains(&t.name))
-        .flat_map(|t| {
-            t.defaults
-                .iter()
-                .map(|m| format!("{}::{}::{m}: default", t.file, t.name))
-        })
-        .collect();
-    for e in &extensions {
-        if let Some(b) = e.bounds.iter().find(|b| family.contains(*b)) {
+        let mut sites: Vec<String> = self
+            .traits
+            .iter()
+            .filter(|t| family.contains(&t.name))
+            .flat_map(|t| {
+                t.defaults
+                    .iter()
+                    .map(|m| format!("{}::{}::{m}: default", t.file, t.name))
+            })
+            .collect();
+        for e in &self.extensions {
+            let Some(b) = e.bounds.iter().find(|b| family.contains(*b)) else {
+                continue;
+            };
+            if e.macros {
+                return Err(format!(
+                    "an extension of {b} in {} holds a macro item: the ledger cannot read the methods it adds",
+                    e.file
+                ));
+            }
+            let via = e
+                .implements
+                .as_ref()
+                .map_or(String::new(), |t| format!(" as {t}"));
             sites.extend(
                 e.methods
                     .iter()
-                    .map(|m| format!("{}::{} {b}::{m}: extension", e.file, e.label)),
+                    .map(|m| format!("{}::{} {b}{via}::{m}: extension", e.file, e.label)),
             );
+            if let Some(t) = e.implements.as_ref().filter(|t| !family.contains(*t)) {
+                sites.extend(
+                    self.inherited_defaults(t)
+                        .into_iter()
+                        .filter(|(_, m)| !e.methods.contains(m))
+                        .map(|(s, m)| {
+                            format!(
+                                "{}::{} {b}::{t}: extension default {s}::{m}",
+                                e.file, e.label
+                            )
+                        }),
+                );
+            }
         }
+        Ok(number(sites))
     }
-    Ok(number(sites))
 }
 
 /// Finds the shapes that name an engine enum without its own name, which the reader cannot resolve.
 struct Evasions<'s> {
     file: &'s str,
     enums: &'s [EngineEnum],
+    family: &'s BTreeSet<String>,
+    in_fn: usize,
     found: Vec<String>,
+}
+
+/// Whether a type holds a trait object or `impl` of a trait of the ledgered family.
+struct NamesFamily<'f> {
+    family: &'f BTreeSet<String>,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for NamesFamily<'_> {
+    fn visit_type_trait_object(&mut self, i: &'ast syn::TypeTraitObject) {
+        self.found |= bound_names(&i.bounds)
+            .iter()
+            .any(|b| self.family.contains(b));
+        visit::visit_type_trait_object(self, i);
+    }
+
+    fn visit_type_impl_trait(&mut self, i: &'ast syn::TypeImplTrait) {
+        self.found |= bound_names(&i.bounds)
+            .iter()
+            .any(|b| self.family.contains(b));
+        visit::visit_type_impl_trait(self, i);
+    }
 }
 
 /// Whether a type mentions an engine enum by name.
@@ -945,44 +1181,57 @@ impl Evasions<'_> {
         n.found
     }
 
+    /// Whether `t` holds a trait object of the ledgered family.
+    fn names_family(&self, t: &Type) -> bool {
+        let mut n = NamesFamily {
+            family: self.family,
+            found: false,
+        };
+        n.visit_type(t);
+        n.found
+    }
+
     /// Records one refusal.
     fn refuse(&mut self, what: &str, name: &str) {
         self.found.push(format!("{}: {what} `{name}`", self.file));
     }
 
-    /// Walks one `use` tree; `public` is whether the item is visible beyond its module.
-    fn use_tree(&mut self, t: &UseTree, prefix: &mut Vec<String>, public: bool) {
+    /// Walks one `use` tree; a variant, glob or rename of an engine enum is refused at module level, where a child module in another file sees it, and read within the file inside a function.
+    fn use_tree(&mut self, t: &UseTree, prefix: &mut Vec<String>) {
+        let module_level = self.in_fn == 0;
         let owner = prefix
             .last()
             .is_some_and(|p| self.enums.iter().any(|e| &e.name == p));
         match t {
             UseTree::Path(p) => {
                 prefix.push(p.ident.to_string());
-                self.use_tree(&p.tree, prefix, public);
+                self.use_tree(&p.tree, prefix);
                 prefix.pop();
             }
-            UseTree::Name(n) if owner && public => {
+            UseTree::Name(n) if owner && module_level => {
                 self.refuse(
-                    "re-exports a variant of an engine enum:",
+                    "imports a variant of an engine enum at module level:",
                     &n.ident.to_string(),
                 );
             }
-            UseTree::Glob(_) if owner && public => {
-                self.refuse("re-exports the variants of an engine enum:", "*");
+            UseTree::Glob(_) if owner && module_level => {
+                self.refuse(
+                    "imports the variants of an engine enum at module level:",
+                    "*",
+                );
             }
-            UseTree::Rename(r) if public && r.rename != "_" => {
-                let name = r.ident.to_string();
-                if owner || self.enums.iter().any(|e| e.name == name) {
-                    self.refuse(
-                        "re-exports an engine enum or variant under another name:",
-                        &name,
-                    );
+            UseTree::Rename(r) if r.rename != "_" => {
+                let name = match r.ident.to_string().as_str() {
+                    "self" => prefix.last().cloned().unwrap_or_default(),
+                    other => other.to_string(),
+                };
+                if self.family.contains(&name) {
+                    self.refuse("renames a trait of the ledgered family:", &name);
+                } else if module_level && (owner || self.enums.iter().any(|e| e.name == name)) {
+                    self.refuse("renames an engine enum or variant at module level:", &name);
                 }
             }
-            UseTree::Group(g) => g
-                .items
-                .iter()
-                .for_each(|t| self.use_tree(t, prefix, public)),
+            UseTree::Group(g) => g.items.iter().for_each(|t| self.use_tree(t, prefix)),
             UseTree::Name(_) | UseTree::Glob(_) | UseTree::Rename(_) => {}
         }
     }
@@ -990,19 +1239,62 @@ impl Evasions<'_> {
 
 impl<'ast> Visit<'ast> for Evasions<'_> {
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
-        let public = !matches!(i.vis, Visibility::Inherited);
-        self.use_tree(&i.tree, &mut Vec::new(), public);
+        self.use_tree(&i.tree, &mut Vec::new());
+    }
+
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.in_fn += 1;
+        visit::visit_item_fn(self, i);
+        self.in_fn -= 1;
+    }
+
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.in_fn += 1;
+        visit::visit_impl_item_fn(self, i);
+        self.in_fn -= 1;
+    }
+
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        self.in_fn += 1;
+        visit::visit_trait_item_fn(self, i);
+        self.in_fn -= 1;
+    }
+
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        if i.attrs.iter().any(|a| a.path().is_ident("path")) {
+            self.refuse("module with a #[path] attribute:", &i.ident.to_string());
+        }
+        visit::visit_item_mod(self, i);
+    }
+
+    fn visit_macro(&mut self, m: &'ast Macro) {
+        if m.path.segments.last().is_some_and(|s| s.ident == "include") {
+            self.refuse("include! of a source file:", "include!");
+        }
+        visit::visit_macro(self, m);
     }
 
     fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
         if self.names_enum(&i.ty) {
             self.refuse("type alias of an engine enum:", &i.ident.to_string());
         }
+        if self.names_family(&i.ty) {
+            self.refuse(
+                "type alias of a ledgered-family trait object:",
+                &i.ident.to_string(),
+            );
+        }
     }
 
     fn visit_impl_item_type(&mut self, i: &'ast syn::ImplItemType) {
         if self.names_enum(&i.ty) {
             self.refuse("associated type of an engine enum:", &i.ident.to_string());
+        }
+        if self.names_family(&i.ty) {
+            self.refuse(
+                "associated type of a ledgered-family trait object:",
+                &i.ident.to_string(),
+            );
         }
     }
 
@@ -1049,10 +1341,17 @@ impl<'ast> Visit<'ast> for Evasions<'_> {
 }
 
 /// The refusals of one parsed file.
-fn read_evasions(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<String> {
+fn read_evasions(
+    file: &str,
+    ast: &syn::File,
+    enums: &[EngineEnum],
+    family: &BTreeSet<String>,
+) -> Vec<String> {
     let mut e = Evasions {
         file,
         enums,
+        family,
+        in_fn: 0,
         found: Vec::new(),
     };
     e.visit_file(ast);
@@ -1123,6 +1422,8 @@ fn analysis() -> &'static Analysis {
     A.get_or_init(|| {
         let files = product_asts();
         let enums = engine_enums(&files);
+        let shapes = Shapes::read(&files);
+        let family = shapes.family();
         let engines: Vec<String> = enums
             .iter()
             .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
@@ -1151,10 +1452,10 @@ fn analysis() -> &'static Analysis {
         }
         Analysis {
             engine_sites: engine_branch_sites(&files, &enums),
-            default_sites: default_method_sites_in(&files),
+            default_sites: shapes.default_sites(),
             evasions: files
                 .iter()
-                .flat_map(|(f, ast)| read_evasions(f, ast, &enums))
+                .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &family))
                 .collect(),
             drift,
             missing_dirs: engine_dirs(&enums)
@@ -1235,6 +1536,11 @@ fn le(o: SourceType) -> u8 { let SourceType::Postgres = o else { return 0; }; 1 
 mod inner { fn deep(t: SourceType) -> bool { t == SourceType::Mysql } }
 fn mac(t: u8) -> Vec<u8> { vec![match t { Mysql => 1, _ => 2 }; 2] }
 const K: u8 = match D { SourceType::Mysql => 1, _ => 2 };
+macro_rules! spl { ($v:ident) => { SourceType::$v }; }
+fn whole() { pick!(SourceType); }
+fn alias_self(x: SourceType) -> bool { use crate::config::SourceType::{self as S}; S::Mysql == x }
+impl Display for SourceType { fn fmt(&self) -> bool { matches!(self, Self::Mysql) } }
+impl From<SourceType> for Other { fn from(t: SourceType) -> bool { t == SourceType::Mysql } }
 "##;
 
 #[test]
@@ -1273,6 +1579,11 @@ fn the_reader_counts_engine_branches_and_not_comments_strings_or_test_code() {
         "mac: arg SourceType::Mysql",
         "K: arm SourceType::Mysql",
         "K: wildcard SourceType",
+        "spl: arg SourceType::$",
+        "whole: arg SourceType",
+        "alias_self: compare SourceType::Mysql",
+        "SourceType as Display::fmt: compare SourceType::Mysql",
+        "Other as From<SourceType>::from: compare SourceType::Mysql",
     ]
     .map(|s| format!("x.rs::{s}"))
     .to_vec();
@@ -1299,8 +1610,9 @@ fn a_site_is_named_by_its_impl_type_and_its_variants_so_a_swap_or_a_move_changes
 #[test]
 fn the_default_reader_sees_default_bodies_through_supertraits_dyn_blanket_impls_and_nested_modules()
 {
-    let sites =
-        |code: &str| default_method_sites_in(&[("x.rs".to_string(), parse_product("x.rs", code))]);
+    let sites = |code: &str| {
+        Shapes::read(&[("x.rs".to_string(), parse_product("x.rs", code))]).default_sites()
+    };
     let trait_source = |header: &str| {
         format!(
             "pub trait Source{header} {{ fn need(&self) -> u8; fn dflt(&self) -> u8 {{ 1 }} #[cfg(test)] fn t(&self) {{}} }}\n\
@@ -1346,6 +1658,49 @@ fn the_default_reader_sees_default_bodies_through_supertraits_dyn_blanket_impls_
         "a wrapper type is no extension"
     );
     assert!(with("mod m { pub trait Source { fn z(&self) {} } }").is_err());
+    assert_eq!(
+        with("pub trait Zz { fn zn(&self) -> u8 { 0 } }\nimpl<T: Source + ?Sized> Zz for T {}"),
+        Ok(3),
+        "a blanket impl that takes a default"
+    );
+    assert_eq!(
+        with(
+            "pub trait Zz { fn zn(&self) -> u8 { 0 } }\nimpl<T: Source + ?Sized> Zz for T { fn zn(&self) -> u8 { 1 } }"
+        ),
+        Ok(3),
+        "a blanket impl that overrides it is one extension method"
+    );
+    assert_eq!(
+        with(
+            "pub trait Y { fn y(&self) {} }\npub trait Zz: Y { fn zn(&self) {} }\nimpl<T: Source> Zz for T {}"
+        ),
+        Ok(4),
+        "the defaults of the implemented trait and its supertrait"
+    );
+    assert_eq!(
+        with("pub trait Zz where Self: Source { fn zn(&self) {} }"),
+        Ok(3),
+        "where Self: Source is a supertrait"
+    );
+    for dyn_self in [
+        "Box<dyn Source>",
+        "std::sync::Arc<dyn Source>",
+        "&dyn Source",
+        "Box<T>",
+    ] {
+        let generics = if dyn_self == "Box<T>" {
+            "<T: Source>"
+        } else {
+            ""
+        };
+        assert_eq!(
+            with(&format!("impl{generics} {dyn_self} {{ fn z(&self) {{}} }}")),
+            Ok(3),
+            "{dyn_self}"
+        );
+    }
+    assert!(with("pub trait Zz: Source { m!(); }").is_err());
+    assert!(with("pub trait Zz { fn z(&self); }\nimpl<T: Source> Zz for T { m!(); }").is_err());
 }
 
 #[test]
@@ -1354,7 +1709,9 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         name: "SourceType".to_string(),
         variants: ["Mysql", "Postgres"].map(String::from).to_vec(),
     }];
-    let refused = |code: &str| read_evasions("x.rs", &parse_product("x.rs", code), &enums).len();
+    let family = Shapes::read(&[]).family();
+    let refused =
+        |code: &str| read_evasions("x.rs", &parse_product("x.rs", code), &enums, &family).len();
     for bad in [
         "type St = SourceType;",
         "type L = Vec<SourceType>;",
@@ -1368,16 +1725,35 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "trait T { const E: SourceType; }",
         "impl T for A { type Kind = SourceType; }",
         "fn f(t: SourceType) -> bool { t == <SourceType>::Mysql }",
+        "use crate::config::SourceType as S;",
+        "use crate::config::SourceType::Mysql as My;",
+        "use crate::config::SourceType::{self as S};",
+        "use crate::config::SourceType::*;",
+        "use crate::config::SourceType::Mysql;",
+        "use crate::source::Source as Src;",
+        "fn f() { use crate::source::BatchSink as B; }",
+        "type D = Box<dyn Source>;",
+        "type D = std::sync::Arc<dyn Source + Send>;",
+        "type D = Box<dyn BatchSink>;",
+        "impl T for A { type D = Box<dyn Source>; }",
+        "#[path = \"other.rs\"] mod m;",
+        "fn f() -> &'static str { include!(\"x.rs\") }",
     ] {
         assert_eq!(refused(bad), 1, "{bad}");
     }
     for ok in [
         "use crate::config::SourceType;",
-        "use crate::config::SourceType as S;",
-        "use crate::config::SourceType::Mysql as My;",
+        "fn f() { use crate::config::SourceType as S; }",
+        "fn f() { use crate::config::SourceType::Mysql as My; }",
+        "fn f() { use crate::config::SourceType::{self as S}; }",
+        "fn f() { use crate::config::SourceType::*; }",
         "pub use base64::Engine as _;",
-        "use crate::config::SourceType::*;",
-        "use crate::config::SourceType::{Mysql, Postgres};",
+        "use crate::source::Source as _;",
+        "use crate::source::Source;",
+        "use crate::config::Other::Mysql;",
+        "type D = Box<dyn Other>;",
+        "mod m;",
+        "const S: &str = include_str!(\"x.txt\");",
         "pub use crate::config::SourceType;",
         "use crate::config::Other as O;",
         "type Q = Other;",

@@ -15,3 +15,4 @@ src/source/mod.rs::Source::replication_slot_exists: default	2026-12-08 default b
 src/source/mod.rs::Source::sample_governor_pressure: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
 src/source/mod.rs::Source::server_context: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
 src/source/mod.rs::Source::source_type: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
+src/source/mod.rs::dyn Source as PressureSource::sample: extension	2026-12-08 forwards the governor pressure sample of a boxed Source to the trait default; leaves when that method is required or becomes a capability answer
