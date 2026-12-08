@@ -9333,7 +9333,7 @@ fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
 fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_release_recovers() {
     use crate::live_operator_contract::{
-        Printed, parts_below, printed_release, stopped_baseline_rig, text,
+        Printed, declared_keys_below, parts_below, printed_release, stopped_after_parts, text,
     };
     let t = unique_name("cdc_inf");
     let slot = unique_name("rivet_inf_slot");
@@ -9347,7 +9347,7 @@ fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_rel
     ))
     .unwrap();
     let _table = PgTable::adopt_on(POSTGRES_CDC_URL, t.clone());
-    let rig = stopped_baseline_rig(
+    let rig = stopped_after_parts(
         Rig::pg_cdc(&t, &slot)
             .cdc("backfill: auto")
             .also_batch_export("baseline", &t, "chunked")
@@ -9378,7 +9378,7 @@ fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_rel
     c.batch_execute(&format!("UPDATE {t} SET ts = '2024-02-14' WHERE id = 45"))
         .unwrap();
     let next = rig.run();
-    let delivered: std::collections::BTreeSet<i64> = duckdb_declared_dir_id_set(&snap);
+    let delivered = declared_keys_below(&snap, "id");
     let source: std::collections::BTreeSet<i64> = c
         .query(&format!("SELECT id FROM {t}"), &[])
         .unwrap()

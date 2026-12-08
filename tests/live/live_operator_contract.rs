@@ -466,7 +466,7 @@ pub(crate) fn kept_anchor_warns_and_its_printed_release_recovers(
     let next = rig.run();
     exec(Churn::Insert(7));
     let last = rig.run();
-    let snapshot_keys = duckdb_declared_distinct_set(&snap.display().to_string(), key);
+    let snapshot_keys = declared_keys_below(&snap, key);
     let changed: std::collections::BTreeSet<i64> = parts_below(&rig.out_dir())
         .iter()
         .filter(|p| !p.starts_with(&snap))
@@ -495,7 +495,7 @@ pub(crate) fn kept_anchor_warns_and_its_printed_release_recovers(
             false,
             Some(0),
             Some(0),
-            vec!["3".to_string(), "5".to_string()],
+            vec![3, 5],
             vec![7],
             true
         ),
@@ -506,7 +506,12 @@ pub(crate) fn kept_anchor_warns_and_its_printed_release_recovers(
 
 /// A first-run `initial: snapshot` rig for a stop after the baseline's parts: the anchor, the stream's state row and the baseline it committed stay.
 pub(crate) fn stopped_baseline_rig(rig: Rig) -> Rig {
-    anchored_snapshot_rig(
+    stopped_after_parts(rig.cdc_line("initial: snapshot"))
+}
+
+/// The rig of a stop after the baseline's parts, whichever way the config describes the baseline.
+pub(crate) fn stopped_after_parts(rig: Rig) -> Rig {
+    anchored_rig(
         rig,
         &[
             Leftover::OrphanPart,
@@ -519,9 +524,14 @@ pub(crate) fn stopped_baseline_rig(rig: Rig) -> Rig {
 
 /// A first-run `initial: snapshot` rig whose failed run may leave the anchor it created, the stream's own state row and the `also` it had written.
 fn anchored_snapshot_rig(rig: Rig, also: &[Leftover]) -> Rig {
+    anchored_rig(rig.cdc_line("initial: snapshot"), also)
+}
+
+/// A first-run rig whose failed run may leave the anchor it created, the stream's own state row and the `also` it had written.
+fn anchored_rig(rig: Rig, also: &[Leftover]) -> Rig {
     let mut left = vec![Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint];
     left.extend_from_slice(also);
-    rig.cdc_line("initial: snapshot").a_failed_run_may_leave(
+    rig.a_failed_run_may_leave(
         &left,
         "a first run keeps the anchor it created, the stream's own state row and the baseline parts it committed before the write that failed",
     )
@@ -728,6 +738,23 @@ fn keys_and_ops(part: &std::path::Path, key: &str) -> Vec<(i64, Option<String>)>
                 })
                 .collect::<Vec<_>>()
         })
+        .collect()
+}
+
+/// The keys of every part a success manifest under `dir` declares, whichever sub-prefix holds the manifest.
+pub(crate) fn declared_keys_below(
+    dir: &std::path::Path,
+    key: &str,
+) -> std::collections::BTreeSet<i64> {
+    let prefixes: std::collections::BTreeSet<_> = parts_below(dir)
+        .iter()
+        .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    prefixes
+        .iter()
+        .flat_map(|d| declared_parquet_parts(d))
+        .flat_map(|p| keys_and_ops(&p, key))
+        .map(|(k, _)| k)
         .collect()
 }
 
