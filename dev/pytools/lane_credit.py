@@ -150,10 +150,8 @@ def gate_credit(argv: Sequence[str], universe: frozenset[Case]) -> Credit:
         if gate.ALONE in st.needs:
             continue
         half = halves.stage_half(st.name)
-        if st.name == halves.LIVE_HOSTED_STAGE:
+        if st.name in (halves.LIVE_HOSTED_STAGE, halves.LIVE_DEVBOX_STAGE):
             got = plan_pairs(half, shard)
-        elif st.name == halves.LIVE_DEVBOX_STAGE:
-            got = plan_pairs(half, None)
         else:
             got = dedicated_stage_pairs().get(st.name, frozenset())
         pairs.setdefault(f"gate:{half}", set()).update(got)

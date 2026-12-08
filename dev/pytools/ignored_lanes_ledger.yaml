@@ -106,6 +106,6 @@
   review: 2027-01-15
 
 - step: nightly-gate.yml:part:Grade the part
-  condition: "its exit status is captured in a variable that no later `exit` re-raises"
-  reason: "2026-12-07: the step writes the make exit status to out/exit-code.txt and ends green, and the Gate parts verdict job reads that file through nightly_delta.py; the lane is real, its standing is decided by that verdict job"
+  condition: "a later command of the script is not a plain top-level command"
+  reason: "2026-12-08: the step writes the make exit status to out/exit-code.txt and ends green after a summary group, and the Gate parts verdict job reads that file through nightly_delta.py; the lane is real, its standing is decided by that verdict job"
   review: 2027-01-15

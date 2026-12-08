@@ -26,6 +26,7 @@ Lookup = Callable[[str], Value]
 TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|!|\(|\)|,)|(?P<num>\d+(?:\.\d+)?)|(?P<name>[A-Za-z_][\w.\-*]*))")
 HEALTHY = re.compile(r"^(steps\.[\w\-]+\.(outcome|conclusion)|needs\.[\w\-]+\.result|job\.status)$")
 FUNCTIONS = {"always": True, "success": True, "failure": False, "cancelled": False}
+AFTER_SKIPPED = {"always": True, "success": False, "failure": False, "cancelled": False}
 
 
 def unwrap(cond: object) -> str:
@@ -71,8 +72,9 @@ def norm(v: Value) -> str:
 class Parser:
     """Recursive descent over the tokens: `||` over `&&` over `==`/`!=` over `!` over a primary."""
 
-    def __init__(self, tokens: list[tuple[str, str]], event: Value, lookup: Lookup, source: str) -> None:
+    def __init__(self, tokens: list[tuple[str, str]], event: Value, lookup: Lookup, source: str, functions: dict[str, bool] = FUNCTIONS) -> None:
         self.t, self.i, self.event, self.lookup, self.source = tokens, 0, event, lookup, source
+        self.functions, self.status = functions, False
 
     def peek(self) -> tuple[str, str]:
         """The next token, or ('', '') at the end."""
@@ -170,8 +172,9 @@ class Parser:
             if self.peek()[1] == ",":
                 self.take()
         self.take(")")
-        if name in FUNCTIONS and not args:
-            return FUNCTIONS[name]
+        if name in self.functions and not args:
+            self.status = True
+            return self.functions[name]
         if name == "fromJSON" and len(args) == 1:
             return UNKNOWN if args[0] is UNKNOWN else json.loads(str(args[0]))
         if name == "contains" and len(args) == 2:
@@ -186,6 +189,14 @@ def evaluate(cond: object, event: Value, lookup: Lookup) -> bool | Unknown:
     """Whether `cond` (an `if:` value) holds for `event` and the matrix `lookup`: True, False or UNKNOWN."""
     text = unwrap(cond)
     return truthy(Parser(tokenize(text), event, lookup, text).parse())
+
+
+def runs_after_skipped(cond: object, event: Value, lookup: Lookup) -> bool | Unknown:
+    """Whether a job with this `if:` still runs when a job it needs was skipped: only a condition that names a status function can say so."""
+    text = unwrap(cond)
+    parser = Parser(tokenize(text), event, lookup, text, AFTER_SKIPPED)
+    value = truthy(parser.parse())
+    return value if parser.status else False
 
 
 def self_test() -> int:
@@ -222,6 +233,11 @@ def self_test() -> int:
         except ConditionError:
             continue
         raise AssertionError(f"`{bad}` must raise, not read as a verdict")
+    skipped = {"always()": True, "failure()": False, "cancelled()": False, "success()": False, "github.event_name == 'push'": False, "always() && needs.p.outputs.x == 'y'": UNKNOWN,
+               "!cancelled()": True, "always() && github.event_name == 'schedule'": False}
+    for expr, want in skipped.items():
+        got = runs_after_skipped(expr, "push", lambda path: UNKNOWN)
+        assert got is want or got == want and not isinstance(want, Unknown), (expr, got, want)
     print("gha_if self-test: ok")
     return 0
 

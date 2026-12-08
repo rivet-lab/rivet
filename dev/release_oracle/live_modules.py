@@ -186,15 +186,25 @@ def _registrations(trees: dict[str, ast.Module], consts: dict[str, set[str]]) ->
     return out
 
 
+def _stage_constructors(fn: ast.FunctionDef) -> set[str]:
+    """`Stage` and every function nested in `fn` that returns a call to a constructor: `serial`, `measured`, `warehouse` and any a stage row adds."""
+    nested = [n for n in ast.walk(fn) if isinstance(n, ast.FunctionDef) and n is not fn]
+    known = {"Stage"}
+    while grown := {n.name for n in nested if n.name not in known and any(isinstance(r, ast.Return) and isinstance(r.value, ast.Call) and _call_name(r.value.func) in known for r in ast.walk(n))}:
+        known |= grown
+    return known
+
+
 def _stage_functions(trees: dict[str, ast.Module], consts: dict[str, set[str]]) -> dict[str, set[str]]:
-    """Function name -> the gate stages that enter it, read from the `Stage`/`serial`/`measured`/`warehouse` rows of `gate_stages`."""
+    """Function name -> the gate stages that enter it, read from the stage rows of `gate_stages` (a call to a constructor it defines or to `Stage`)."""
     out: dict[str, set[str]] = {}
     for tree in trees.values():
         for fn in ast.walk(tree):
             if not (isinstance(fn, ast.FunctionDef) and fn.name == "gate_stages"):
                 continue
+            built = _stage_constructors(fn)
             for n in ast.walk(fn):
-                if not (isinstance(n, ast.Call) and _call_name(n.func) in ("Stage", "serial", "measured", "warehouse") and len(n.args) >= 2):
+                if not (isinstance(n, ast.Call) and _call_name(n.func) in built and len(n.args) >= 2):
                     continue
                 head = n.args[0]
                 names = {head.value} if isinstance(head, ast.Constant) and isinstance(head.value, str) else consts.get(head.id, set()) if isinstance(head, ast.Name) else set()
@@ -549,10 +559,13 @@ def self_test() -> None:
         assert not bad, f"{len(bad)} live test(s) run in no part or in two with {n} slice(s): {bad[:5]}"
     assert "live_audit_suspects" not in run_plan(HOSTED) and "live_audit_suspects" in run_plan(DEVBOX), "a module a dedicated stage runs whole leaves the hosted plan and keeps its devbox tests"
     dev_mod, dev_test = next((m, n) for m, n, devbox in real if devbox)
-    stages = 'def gate_stages(ns):\n    return [serial("tls required", lambda led: a.verify_x(led)), serial("cdc standby", lambda led: a.verify_y(led))]\n'
+    stages = 'def gate_stages(ns):\n    def serial(name, run):\n        return Stage(name, run, S)\n    return [serial("tls required", lambda led: a.verify_x(led)), serial("cdc standby", lambda led: a.verify_y(led))]\n'
     fake = {"__main__.py": stages, "a.py": f'def verify_x(led):\n    run_rig_tests(led, "s", ("{dev_test}",))\ndef verify_y(led):\n    other(1)\n'}
     placed = dedicated_runs(real, fake)
     assert placed == {"tls required": frozenset({(dev_mod, dev_test)})}, f"a devbox-flagged test a hosted stage registers belongs to that stage's half: {placed}"
+    assert dedicated_runs([*real, ("common", dev_test, False)], fake) == placed, "a pair of an excluded module is not a dedicated stage's run"
+    fresh = {**fake, "__main__.py": 'def gate_stages(ns):\n    def fresh(name, run):\n        return Stage(name, run, X)\n    def later(name, run):\n        return fresh(name, run)\n    return [later("tls required", lambda led: a.verify_x(led))]\n'}
+    assert dedicated_runs(real, fresh) == placed, "a stage constructor `gate_stages` adds (here one that calls another) is not read as a stage row"
     try:
         dedicated_runs(real, {"a.py": fake["a.py"]})
     except SystemExit:
