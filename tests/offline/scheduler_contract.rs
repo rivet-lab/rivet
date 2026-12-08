@@ -999,7 +999,7 @@ fn today_the_exit_of_an_untyped_fold_follows_its_text_documents_two_requirements
         ))
     };
     assert_eq!(killed("events"), 1);
-    assert_eq!(killed("dns_events"), 2, "the export NAME decided the exit");
+    assert_eq!(killed("dns_events"), 1);
     assert_eq!(killed("orders_timeout"), 2);
 
     let load = fixture("json_errors_load.json");

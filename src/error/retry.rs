@@ -137,6 +137,15 @@ fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClas
         })
 }
 
+/// Whether lowercase `text` holds a phrase a resolver prints for a host name that does not resolve.
+pub(crate) fn is_name_resolution_failure(text: &str) -> bool {
+    seeded!(
+        "retry-dns-bare-substring",
+        text.contains("dns") || text.contains("name resolution"),
+        NAME_RESOLUTION_PHRASES.iter().any(|p| text.contains(p))
+    )
+}
+
 /// The fixed phrases a resolver or its driver prints when a host name does not resolve, lowercase.
 const NAME_RESOLUTION_PHRASES: &[&str] = &[
     "failed to lookup address",
@@ -147,15 +156,6 @@ const NAME_RESOLUTION_PHRASES: &[&str] = &[
     "dns resolution",
     "dns error",
 ];
-
-/// Whether lowercase `text` holds a phrase a resolver prints for a host name that does not resolve.
-pub(crate) fn is_name_resolution_failure(text: &str) -> bool {
-    seeded!(
-        "retry-dns-bare-substring",
-        text.contains("dns") || text.contains("name resolution"),
-        NAME_RESOLUTION_PHRASES.iter().any(|p| text.contains(p))
-    )
-}
 
 pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if seeded!("stop-class", false, true)
