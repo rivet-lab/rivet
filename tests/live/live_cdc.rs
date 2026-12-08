@@ -9356,6 +9356,10 @@ fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_rel
     );
     let snap = rig.out_dir().join("snapshot");
     let failed = rig.run();
+    assert_refused(
+        &failed,
+        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+    );
     let said = text(&failed);
     let parts_left = parts_below(&snap).len();
     let held = |q: &mut postgres::Client| -> i64 {
@@ -9387,8 +9391,6 @@ fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_rel
         .collect();
     assert_eq!(
         (
-            failed.status.code(),
-            said.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE"),
             said.matches("RIVET_SOURCE_CDC_ANCHOR_KEPT").count(),
             parts_left,
             held_after_the_stop,
@@ -9398,8 +9400,8 @@ fn pg_cdc_chunked_baseline_stopped_by_a_value_keeps_its_slot_and_the_printed_rel
             delivered == source,
             source.len(),
         ),
-        (Some(5), true, 1, 4, 1, 1, 0, Some(0), true, 100),
-        "(failed exit, refused by value, kept-anchor warnings, parts left, slots after the stop, printed commands, slots after the command, next exit, snapshot == source, source rows)\n{said}\n{}",
+        (1, 4, 1, 1, 0, Some(0), true, 100),
+        "(kept-anchor warnings, parts left, slots after the stop, printed commands, slots after the command, next exit, snapshot == source, source rows)\n{said}\n{}",
         text(&next)
     );
 }
