@@ -529,6 +529,7 @@ macro_rules! boundary_cells {
                     SourceType::Postgres => $body::<Postgres>,
                     SourceType::Mysql => $body::<Mysql>,
                     SourceType::Mssql => $body::<Mssql>,
+                    SourceType::Oracle => $body::<Oracle>,
                     SourceType::Mongo => $body::<Mongo>,
                 }
             }
