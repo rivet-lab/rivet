@@ -1653,6 +1653,36 @@ seeds:
       oracle:
         cells: [oracle_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers]
 
+  - name: kept-anchor-message-claims-a-retake-it-does-not-make
+    class: "the warning of a kept first-run anchor says the next run takes the table again although the baseline was recorded done, so the operator is told a re-read that never happens and is not told that releasing the anchor leaves the next run refused"
+    history: "see #1353 rework - a first run whose snapshot leg was recorded and whose stream manifest.json could not be written printed 'the next run takes the table again'; the next run took no table (snapshot parts 1 before and after) and exited 0 with the delete delivered; PostgreSQL, MySQL, SQL Server, MongoDB, Oracle"
+    scope: source
+    switch: kept-anchor-message-claims-a-retake-it-does-not-make
+    engines:
+      lib:
+        cells:
+          - "lib:the_kept_warning_says_the_next_run_takes_a_table_only_when_its_baseline_is_not_recorded"
+      postgres:
+        cells:
+          - pg_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table
+          - pg_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused
+      mysql:
+        cells:
+          - mysql_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table
+          - mysql_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused
+      mssql:
+        cells:
+          - mssql_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table
+          - mssql_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused
+      mongo:
+        cells:
+          - mongo_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table
+          - mongo_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused
+      oracle:
+        cells:
+          - oracle_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table
+          - oracle_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused
+
   - name: failed-reconcile-still-publishes-success
     class: "`run --reconcile` fails and still writes `_SUCCESS`, so a CDC snapshot that failed it counts as done and a first run releases its anchor"
     history: "see #1346 - a row deleted between the snapshot read and the count fails the first snapshot's `--reconcile`: _SUCCESS stays, the slot or checkpoint is released and the next run is refused exit 5; PG, MySQL, MSSQL, MongoDB, Oracle"

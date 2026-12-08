@@ -504,6 +504,95 @@ pub(crate) fn kept_anchor_warns_and_its_printed_release_recovers(
     );
 }
 
+/// A first run whose snapshot is recorded and whose stream manifest cannot be written keeps its anchor and says the next run takes no table again; the next run does exactly that.
+pub(crate) fn kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig).a_failed_run_may_leave(
+        &[Leftover::DeliveredRun, Leftover::ResumePoint],
+        "the snapshot leg completed and was recorded before the stream's own manifest could not be written",
+    );
+    let out = rig.out_dir();
+    let snap = out.join("snapshot");
+    let blocker = out.join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let failed = rig.run();
+    let said = text(&failed);
+    let parts_before = parts_below(&snap).len();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    let next = rig.run();
+    let parts_after = parts_below(&snap).len();
+    let delete_delivered = parts_below(&out)
+        .iter()
+        .filter(|p| !p.starts_with(&snap))
+        .flat_map(|p| keys_and_ops(p, key))
+        .any(|row| row == (1, Some("delete".to_string())));
+    assert_eq!(
+        (
+            failed.status.success(),
+            said.matches("RIVET_SOURCE_CDC_ANCHOR_KEPT").count(),
+            parts_before > 0,
+            parts_after > parts_before,
+            said.contains("takes `"),
+            said.contains("takes no table again"),
+            next.status.code(),
+            delete_delivered,
+        ),
+        (false, 1, true, false, false, true, Some(0), true),
+        "(failed run passed, kept-anchor warnings, snapshot parts before, the next run took the table again, the warning says it will, the warning says it will not, next exit, delete of key 1 delivered)\n{said}\n{}",
+        text(&next)
+    );
+}
+
+/// A first run whose snapshot is recorded and whose stream manifest cannot be written: the printed release alone leaves the next run refused, and the warning says so.
+pub(crate) fn printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+    rig: Rig,
+    exec: &mut dyn FnMut(Churn),
+    mut anchor: KeptAnchor<'_>,
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = stopped_baseline_rig(rig);
+    let failing = rig.twin().a_failed_run_may_leave(
+        &[Leftover::DeliveredRun, Leftover::ResumePoint],
+        "the snapshot leg completed and was recorded before the stream's own manifest could not be written",
+    );
+    let blocker = rig.out_dir().join("manifest.json");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes an object");
+    let said = text(&failing.run());
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    let printed = printed_release(&said);
+    for command in &printed {
+        match (command, &mut anchor) {
+            (Printed::Sql(sql), KeptAnchor::Slot { sql: run, .. }) => run(sql),
+            (Printed::File(path), KeptAnchor::Checkpoint) => {
+                std::fs::remove_file(path).expect("the checkpoint file the warning names")
+            }
+            _ => panic!("the warning prints a command this anchor has no use for: {said}"),
+        }
+    }
+    let next = rig.run();
+    let refused = text(&next);
+    assert_eq!(
+        (
+            printed.len(),
+            said.contains(
+                "so a run after the release is refused (exit 5) until the stream is re-baselined. Re-baseline the stream in one run:"
+            ),
+            next.status.code(),
+            refused.contains("cdc_snapshot"),
+        ),
+        (1, true, Some(5), true),
+        "(printed commands, the warning says the run after the release is refused, next exit, the refusal names the cdc_snapshot rows)\n{said}\n{refused}"
+    );
+}
+
 /// A first-run `initial: snapshot` rig for a stop after the baseline's parts: the anchor, the stream's state row and the baseline it committed stay.
 pub(crate) fn stopped_baseline_rig(rig: Rig) -> Rig {
     stopped_after_parts(rig.cdc_line("initial: snapshot"))

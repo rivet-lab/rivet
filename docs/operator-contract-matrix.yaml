@@ -376,6 +376,22 @@ scenarios:
     mongo:    { test: mongo_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers }
     oracle:   { test: oracle_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers }
 
+  - id: first_cdc_run_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table
+    what: "a first CDC run whose snapshot leg finished and was recorded, and whose stream manifest.json then could not be written, keeps its anchor and prints RIVET_SOURCE_CDC_ANCHOR_KEPT saying the next run takes no table again; the next run takes none (snapshot parts unchanged, read back from the destination) and delivers the delete"
+    postgres: { test: pg_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table }
+    mysql:    { test: mysql_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table }
+    mssql:    { test: mssql_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table }
+    mongo:    { test: mongo_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table }
+    oracle:   { test: oracle_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table }
+
+  - id: first_cdc_run_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused
+    what: "the same stop prints that a run after the printed release is refused until the stream is re-baselined; running the printed command and the next run exits 5 naming the cdc_snapshot rows"
+    postgres: { test: pg_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused }
+    mysql:    { test: mysql_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused }
+    mssql:    { test: mssql_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused }
+    mongo:    { test: mongo_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused }
+    oracle:   { test: oracle_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused }
+
   - id: batch_run_success_marker_write_failed
     what: "a batch run whose `_SUCCESS` write failed exits non-zero with RIVET_DEST_MANIFEST_NOT_WRITTEN, says manifest.json names its durable parts (not that no manifest names them), is journaled failed, and the next run marks the prefix"
     postgres: { test: a_failed_success_write_says_what_the_prefix_holds_postgres }

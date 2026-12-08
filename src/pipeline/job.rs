@@ -1599,18 +1599,13 @@ fn record_snapshot_done(
     synth: &ExportConfig,
     summary: &RunSummary,
 ) {
-    if let Some(table) = synth.snapshot_label.as_deref().or(synth.table.as_deref())
-        && let Err(e) = state.mark_snapshot_done(
-            export_name,
-            table,
-            &synth.destination.state_key(),
-            &summary.journal.run_id,
-        )
+    if let Some(key) = super::cdc_release::SnapshotKey::of(synth)
+        && let Err(e) = key.record(state, export_name, &summary.journal.run_id)
     {
         log::warn!(
             "cdc: snapshot-completion persist failed for '{}' table '{}': {:#}",
             export_name,
-            table,
+            key.table(),
             e
         );
     }
@@ -1671,7 +1666,7 @@ fn stop_around_baseline(
             config,
             state,
             &stopped,
-            super::cdc_release::BaselineLeft::of([]),
+            super::cdc_release::BaselineLeft::none(),
         );
     }
     crate::notify::maybe_send(config.notifications.as_ref(), &summary);
@@ -1762,7 +1757,8 @@ fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let baseline = super::cdc_release::BaselineLeft::of(outcomes.iter().map(|(_, leg)| leg));
+        let baseline =
+            super::cdc_release::BaselineLeft::of(&pending, outcomes.iter().map(|(_, leg)| leg));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,

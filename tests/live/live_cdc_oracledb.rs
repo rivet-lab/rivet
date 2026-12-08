@@ -1923,6 +1923,30 @@ fn oracle_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers() {
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let (tables, t) = ora_trio("ora_keptr");
+    crate::live_operator_contract::kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+        Rig::oracle_cdc(tables[0].name()),
+        "ID",
+        &mut |op| ora_exec(&op.sql(&t[0])),
+    );
+}
+
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn oracle_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused() {
+    let _serial = cross_process_serial("oracle_cdc");
+    let (tables, t) = ora_trio("ora_keptx");
+    crate::live_operator_contract::printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+        Rig::oracle_cdc(tables[0].name()),
+        &mut |op| ora_exec(&op.sql(&t[0])),
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
 fn oracle_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
     let _serial = cross_process_serial("oracle_cdc");
     let (tables, t) = ora_trio("ora_nomark");

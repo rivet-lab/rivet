@@ -9431,6 +9431,70 @@ fn mysql_cdc_kept_first_run_anchor_warns_and_its_printed_release_recovers() {
 }
 
 #[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table() {
+    let (t, _guards, mut c) = pg_trio("cdc_keptr");
+    let slot = unique_name("rivet_keptr_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+        Rig::pg_cdc(&t[0], &slot),
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table() {
+    let (t, _guards, mut c) = mysql_trio("cdc_keptr");
+    crate::live_operator_contract::kept_anchor_after_a_recorded_snapshot_says_the_next_run_takes_no_table(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused() {
+    use crate::live_operator_contract::KeptAnchor;
+    let (t, _guards, mut c) = pg_trio("cdc_keptx");
+    let slot = unique_name("rivet_keptx_slot");
+    let _slot = Slot::new(slot.clone());
+    let source = || postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+    let held = || {
+        let n: i64 = source()
+            .query_one(
+                "SELECT count(*)::bigint FROM pg_replication_slots WHERE slot_name = $1",
+                &[&slot],
+            )
+            .unwrap()
+            .get(0);
+        n == 1
+    };
+    let mut run_printed = |sql: &str| source().batch_execute(sql).unwrap();
+    crate::live_operator_contract::printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+        Rig::pg_cdc(&t[0], &slot),
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+        KeptAnchor::Slot {
+            held: &held,
+            sql: &mut run_printed,
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused() {
+    let (t, _guards, mut c) = mysql_trio("cdc_keptx");
+    crate::live_operator_contract::printed_release_after_a_recorded_snapshot_says_the_next_run_is_refused(
+        Rig::mysql_cdc(&t[0]),
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
+        crate::live_operator_contract::KeptAnchor::Checkpoint,
+    );
+}
+
+#[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn mysql_cdc_first_snapshot_whose_success_marker_write_failed_keeps_the_anchor() {
     let (t, _guards, mut c) = mysql_trio("cdc_nomark");

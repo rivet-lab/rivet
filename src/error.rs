@@ -1132,11 +1132,11 @@ pub mod codes {
         Retry::ByCause,
         "remove the slot, checkpoint file or `export_state` row the warning names, or leave it for the next run of the export to reuse",
     );
-    /// A CDC export stopped on its first run after its baseline delivered parts, and the anchor that run created stays.
+    /// A CDC export stopped on its first run after its baseline delivered parts or a stream part, and the anchor that run created stays.
     pub const SOURCE_CDC_ANCHOR_KEPT: Code = environment(
         "RIVET_SOURCE_CDC_ANCHOR_KEPT",
         Retry::Never,
-        "release the slot or checkpoint the warning names with the command it prints, or leave it and run the export again",
+        "release the slot or checkpoint the warning names with the command it prints (and re-baseline the stream by the steps it prints when it says the baseline is recorded), or leave it and run the export again",
     );
     /// A source value the column's Arrow type has no faithful reading for (PG `infinity`, `24:00:00`).
     pub const SOURCE_VALUE_UNREPRESENTABLE: Code = refusal(

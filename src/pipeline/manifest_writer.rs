@@ -321,7 +321,15 @@ pub enum WriteOutcome {
 /// Write `manifest.json`, then (for `Success` runs only) `_SUCCESS`.
 pub fn write_manifest(dest: &dyn Destination, manifest: &RunManifest) -> Result<WriteOutcome> {
     let emit_success_marker = matches!(manifest.status, ManifestStatus::Success);
-    write_manifest_inner(dest, manifest, emit_success_marker, true, false)
+    write_manifest_inner(
+        dest,
+        manifest,
+        emit_success_marker,
+        true,
+        false,
+        &tempfile::NamedTempFile::new,
+    )
+    .map(|w| w.0)
 }
 
 /// Like [`write_manifest`] but never writes the prefix-level `_SUCCESS` marker, even for a `Success` manifest.
@@ -329,7 +337,15 @@ pub fn write_manifest_without_success_marker(
     dest: &dyn Destination,
     manifest: &RunManifest,
 ) -> Result<WriteOutcome> {
-    write_manifest_inner(dest, manifest, false, false, false)
+    write_manifest_inner(
+        dest,
+        manifest,
+        false,
+        false,
+        false,
+        &tempfile::NamedTempFile::new,
+    )
+    .map(|w| w.0)
 }
 
 /// Like [`write_manifest`] but WITHOUT the prefix-level `_SUCCESS`.
@@ -337,7 +353,15 @@ pub fn write_manifest_keep_canonical_no_success(
     dest: &dyn Destination,
     manifest: &RunManifest,
 ) -> Result<WriteOutcome> {
-    write_manifest_inner(dest, manifest, false, true, false)
+    write_manifest_inner(
+        dest,
+        manifest,
+        false,
+        true,
+        false,
+        &tempfile::NamedTempFile::new,
+    )
+    .map(|w| w.0)
 }
 
 /// [`write_manifest`] with any `_SUCCESS` removed and none written, returning the body to publish once the run is verified.
@@ -345,31 +369,48 @@ pub fn write_manifest_marker_held(
     dest: &dyn Destination,
     manifest: &RunManifest,
 ) -> Result<(WriteOutcome, String)> {
-    let outcome = write_manifest_inner(dest, manifest, false, true, true)?;
-    let body = success_marker_body(&serde_json::to_vec_pretty(manifest)?);
-    Ok((outcome, body))
+    let (outcome, bytes) = write_manifest_inner(
+        dest,
+        manifest,
+        false,
+        true,
+        true,
+        &tempfile::NamedTempFile::new,
+    )?;
+    Ok((outcome, success_marker_body(&bytes)))
 }
 
+/// Opens the temp file a body is staged in before it is written.
+type NewStagingFile<'a> = &'a dyn Fn() -> std::io::Result<tempfile::NamedTempFile>;
+
+/// Stage `bytes` in a temp file from `new_file`, so a failure to stage can name the object it was staged for.
+fn stage(new_file: NewStagingFile, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    let tmp = new_file()?;
+    std::fs::write(tmp.path(), bytes)?;
+    Ok(tmp)
+}
+
+/// The manifest write staged through `staging`; the bytes of `manifest.json` come back with the outcome.
 fn write_manifest_inner(
     dest: &dyn Destination,
     manifest: &RunManifest,
     emit_success_marker: bool,
     write_canonical: bool,
     retire_marker: bool,
-) -> Result<WriteOutcome> {
+    staging: NewStagingFile,
+) -> Result<(WriteOutcome, Vec<u8>)> {
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         log::info!(
             "destination is streaming; manifest.json / _SUCCESS not written (ADR-0012 §Artifacts)"
         );
-        return Ok(WriteOutcome::SkippedStreaming);
+        return Ok((WriteOutcome::SkippedStreaming, Vec::new()));
     }
 
     crate::manifest::guard_manifest_mode(dest, &manifest.mode)?;
 
     let bytes = serde_json::to_vec_pretty(manifest)?;
 
-    let manifest_tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(manifest_tmp.path(), &bytes)?;
+    let manifest_tmp = stage(staging, &bytes)?;
     if write_canonical && (retire_marker || !matches!(manifest.status, ManifestStatus::Success)) {
         dest.remove(SUCCESS_FILENAME)
             .context(ManifestObject::ManifestJson)?;
@@ -385,16 +426,18 @@ fn write_manifest_inner(
     .context(ManifestObject::RunCopy)?;
 
     if emit_success_marker {
-        let marker_body = success_marker_body(&bytes);
-        let success_tmp = tempfile::NamedTempFile::new()?;
-        std::fs::write(success_tmp.path(), marker_body.as_bytes())?;
+        let success_tmp = stage(staging, success_marker_body(&bytes).as_bytes())
+            .context(ManifestObject::SuccessMarker)?;
         dest.write(success_tmp.path(), SUCCESS_FILENAME)
             .context(ManifestObject::SuccessMarker)?;
     }
 
-    Ok(WriteOutcome::Written {
-        success_marker: emit_success_marker,
-    })
+    Ok((
+        WriteOutcome::Written {
+            success_marker: emit_success_marker,
+        },
+        bytes,
+    ))
 }
 
 #[cfg(test)]
@@ -632,6 +675,67 @@ mod tests {
             String::new(),
         );
         b.finalize(status)
+    }
+
+    /// A `_SUCCESS` that cannot be staged after `manifest.json` and the run copy are written is a `_SUCCESS` failure, never a failure before any object.
+    #[test]
+    fn a_success_marker_that_cannot_be_staged_names_the_success_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        let opened = std::cell::Cell::new(0);
+        let staging = || {
+            opened.set(opened.get() + 1);
+            match opened.get() {
+                1 => tempfile::NamedTempFile::new(),
+                _ => Err(std::io::Error::other("no space left on the temp dir")),
+            }
+        };
+        let err = write_manifest_inner(&dest, &m, true, true, false, &staging).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<ManifestObject>(),
+                Some(ManifestObject::SuccessMarker)
+            ),
+            "{err:#}"
+        );
+        assert!(dir.path().join(MANIFEST_FILENAME).exists());
+        assert!(
+            dir.path()
+                .join(run_unique_manifest_name(&m.run_id))
+                .exists()
+        );
+        assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A manifest body that cannot be staged fails before any object is written, and carries no object's context.
+    #[test]
+    fn a_manifest_that_cannot_be_staged_fails_before_any_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        let staging = || Err(std::io::Error::other("no space left on the temp dir"));
+        let err = write_manifest_inner(&dest, &m, true, true, false, &staging).unwrap_err();
+        assert!(err.downcast_ref::<ManifestObject>().is_none(), "{err:#}");
+        assert!(!dir.path().join(MANIFEST_FILENAME).exists());
+    }
+
+    /// The body a held `_SUCCESS` is published with is the one the written `manifest.json` earns.
+    #[test]
+    fn a_held_success_marker_body_is_the_one_manifest_json_earns() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        let (outcome, body) = write_manifest_marker_held(&dest, &m).unwrap();
+        assert!(matches!(
+            outcome,
+            WriteOutcome::Written {
+                success_marker: false
+            }
+        ));
+        let written = std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(body, success_marker_body(&written));
+        assert!(!dir.path().join(SUCCESS_FILENAME).exists());
     }
 
     /// Nulled cells reach the manifest only when there are some, and a manifest written without them still parses.

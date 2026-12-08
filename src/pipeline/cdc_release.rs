@@ -8,14 +8,61 @@ use crate::state::{ProgressKey, StateStore};
 
 use super::summary::RunSummary;
 
-/// What a first run's baseline legs left that its anchor must outlive: a committed part or a failed verdict.
-#[derive(Clone, Copy)]
-pub(super) struct BaselineLeft(bool);
+/// The state DB's `cdc_snapshot` key of one baseline leg: the identity the leg is recorded and looked up under.
+#[derive(Clone)]
+pub(super) struct SnapshotKey {
+    table: String,
+    prefix: String,
+}
+
+impl SnapshotKey {
+    /// The key `leg`'s baseline is recorded under; none for a leg that names no table.
+    pub(super) fn of(leg: &ExportConfig) -> Option<Self> {
+        let table = leg.snapshot_label.as_deref().or(leg.table.as_deref())?;
+        Some(Self {
+            table: table.to_string(),
+            prefix: leg.destination.state_key(),
+        })
+    }
+
+    /// The table the baseline is of.
+    pub(super) fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// Record this baseline as done on run `run_id`.
+    pub(super) fn record(&self, state: &StateStore, export_name: &str, run_id: &str) -> Result<()> {
+        state.mark_snapshot_done(export_name, &self.table, &self.prefix, run_id)
+    }
+
+    /// Whether the state DB holds this baseline as done.
+    fn recorded(&self, state: &StateStore, export_name: &str) -> Result<bool> {
+        state.snapshot_done(export_name, &self.table, &self.prefix)
+    }
+}
+
+/// What a first run's baseline legs left that its anchor must outlive (a committed part or a failed verdict), and the legs that ran.
+#[derive(Clone)]
+pub(super) struct BaselineLeft {
+    left: bool,
+    legs: Vec<SnapshotKey>,
+}
 
 impl BaselineLeft {
-    /// Read once from the summaries of the legs that ran.
-    pub(super) fn of<'a>(legs: impl IntoIterator<Item = &'a RunSummary>) -> Self {
-        Self(legs.into_iter().any(|leg| {
+    /// A first run with no baseline leg.
+    pub(super) const fn none() -> Self {
+        Self {
+            left: false,
+            legs: Vec::new(),
+        }
+    }
+
+    /// Read once from the legs `pending` planned and the summaries of the legs that ran.
+    pub(super) fn of<'a>(
+        pending: &[ExportConfig],
+        legs: impl IntoIterator<Item = &'a RunSummary>,
+    ) -> Self {
+        let left = legs.into_iter().any(|leg| {
             let released_by_verdict = seeded!(
                 "validate-failed-baseline-releases-its-anchor",
                 leg.verdict_failed,
@@ -28,7 +75,79 @@ impl BaselineLeft {
                         false,
                         leg.left_parts()
                     ))
-        }))
+        });
+        Self {
+            left,
+            legs: pending.iter().filter_map(SnapshotKey::of).collect(),
+        }
+    }
+
+    /// What the next run does with the baseline, read from the `cdc_snapshot` rows the legs left.
+    fn next_run(&self, state: &StateStore, export_name: &str) -> NextRun {
+        if seeded!(
+            "kept-anchor-message-claims-a-retake-it-does-not-make",
+            true,
+            false
+        ) {
+            return NextRun::TakesAgain(self.legs.iter().map(|k| k.table.clone()).collect());
+        }
+        let mut again = Vec::new();
+        for key in &self.legs {
+            match key.recorded(state, export_name) {
+                Ok(true) => {}
+                Ok(false) => again.push(key.table.clone()),
+                Err(e) => return NextRun::Unread(format!("{e:#}")),
+            }
+        }
+        match (again.is_empty(), self.legs.is_empty()) {
+            (true, true) => NextRun::NoBaseline,
+            (true, false) => NextRun::ContinuesFromAnchor,
+            (false, _) => NextRun::TakesAgain(again),
+        }
+    }
+}
+
+/// What the next run of a stopped first run does with the tables of its baseline.
+#[derive(Debug, PartialEq, Eq)]
+enum NextRun {
+    /// These tables have no `cdc_snapshot` row: the next run reads each in full again.
+    TakesAgain(Vec<String>),
+    /// Every baseline is recorded: the next run reads no table in full and drains the stream from the anchor.
+    ContinuesFromAnchor,
+    /// The run had no baseline leg: the next run drains the stream from the anchor.
+    NoBaseline,
+    /// The state DB could not be read; the cause.
+    Unread(String),
+}
+
+impl NextRun {
+    /// The consequence sentence of the kept-anchor warning.
+    fn says(&self) -> String {
+        match self {
+            Self::TakesAgain(tables) => format!(
+                "so the next run takes {} again and delivers every change made since",
+                tables
+                    .iter()
+                    .map(|t| format!("`{t}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::ContinuesFromAnchor | Self::NoBaseline => "so the next run takes no table again: it continues from the anchor and delivers every change made since".to_string(),
+            Self::Unread(why) => format!(
+                "so the next run delivers every change made since (the state DB's `cdc_snapshot` rows could not be read to say whether it also takes a table again: {why})"
+            ),
+        }
+    }
+
+    /// What follows the release commands: a recorded baseline outlives the anchor, so a run after the release is refused until the stream is re-baselined.
+    fn after_release(&self) -> String {
+        match self {
+            Self::ContinuesFromAnchor => format!(
+                ". The baseline stays recorded in the state DB, so a run after the release is refused (exit 5) until the stream is re-baselined. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ),
+            Self::TakesAgain(_) | Self::NoBaseline | Self::Unread(_) => String::new(),
+        }
     }
 }
 
@@ -205,14 +324,14 @@ impl FirstRun {
         ) {
             return;
         }
-        if baseline.0 {
-            self.say_kept();
+        if baseline.left {
+            self.say_kept(Kept::Baseline, state, &baseline);
             return;
         }
         match state.cdc_delivery_recorded(&self.export) {
             Ok(false) => {}
             Ok(true) => {
-                self.say_kept();
+                self.say_kept(Kept::Delivery, state, &baseline);
                 return;
             }
             Err(e) => {
@@ -231,23 +350,21 @@ impl FirstRun {
                 false => Ok(()),
             })
         {
-            let remedy = format!("run `SELECT pg_drop_replication_slot('{slot}')` on the source");
             not_released(
                 &self.export,
                 &format!("replication slot '{slot}'"),
                 &e,
-                &remedy,
+                &drop_slot_remedy(slot),
             );
         }
         if let Some(path) = &self.checkpoint
             && let Err(e) = remove_file(path)
         {
-            let remedy = format!("delete the file '{}'", path.display());
             not_released(
                 &self.export,
                 &format!("checkpoint '{}'", path.display()),
                 &e,
-                &remedy,
+                &delete_checkpoint_remedy(path),
             );
         }
         if let Err(e) = state.forget_captured_tables(&self.key, &self.destination) {
@@ -261,10 +378,13 @@ impl FirstRun {
 }
 
 impl FirstRun {
-    /// Tell the operator the stopped first run keeps its anchor, and the command that releases it.
-    fn say_kept(&self) {
+    /// Tell the operator the stopped first run keeps its anchor, what the next run does, and the command that releases it.
+    fn say_kept(&self, why: Kept, state: &StateStore, baseline: &BaselineLeft) {
+        let next = baseline.next_run(state, &self.export);
         if let Some(message) = kept_message(
             &self.export,
+            why,
+            &next,
             self.slot.as_deref(),
             self.checkpoint.as_deref(),
         ) && seeded!("kept-first-run-anchor-says-nothing", false, true)
@@ -274,9 +394,30 @@ impl FirstRun {
     }
 }
 
+/// Why a stopped first run keeps its anchor.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// A baseline leg committed a part or failed its verdict.
+    Baseline,
+    /// The state DB holds a delivery of the run.
+    Delivery,
+}
+
+/// The step that drops `slot` on the source.
+fn drop_slot_remedy(slot: &str) -> String {
+    format!("run `SELECT pg_drop_replication_slot('{slot}')` on the source")
+}
+
+/// The step that deletes the checkpoint file at `path`.
+fn delete_checkpoint_remedy(path: &std::path::Path) -> String {
+    format!("delete the file '{}'", path.display())
+}
+
 /// The text of the warning for a stopped first run that keeps its anchor; `None` when no slot or checkpoint holds it.
 fn kept_message(
     export: &str,
+    why: Kept,
+    next: &NextRun,
     slot: Option<&str>,
     checkpoint: Option<&std::path::Path>,
 ) -> Option<String> {
@@ -286,20 +427,24 @@ fn kept_message(
         held.push(format!(
             "replication slot '{slot}' (it holds WAL on the source until a run succeeds)"
         ));
-        release.push(format!(
-            "run `SELECT pg_drop_replication_slot('{slot}')` on the source"
-        ));
+        release.push(drop_slot_remedy(slot));
     }
     if let Some(path) = checkpoint {
         held.push(format!("checkpoint '{}'", path.display()));
-        release.push(format!("delete the file '{}'", path.display()));
+        release.push(delete_checkpoint_remedy(path));
     }
+    let after = match why {
+        Kept::Baseline => "its baseline delivered part(s)",
+        Kept::Delivery => "the state DB recorded a delivery",
+    };
     (!held.is_empty()).then(|| {
         format!(
-            "[{}] cdc: export '{export}' stopped on its first run after its baseline delivered part(s); its anchor stays ({}), so the next run takes the table again and delivers every change made since. To abandon the export instead, {} (the parts already written stay at the destination)",
+            "[{}] cdc: export '{export}' stopped on its first run after {after}; its anchor stays ({}), {}. To abandon the export instead, {} (the parts already written stay at the destination){}",
             crate::error::codes::SOURCE_CDC_ANCHOR_KEPT.id,
             held.join(" and "),
+            next.says(),
             release.join(" and "),
+            next.after_release(),
         )
     })
 }
@@ -414,7 +559,18 @@ mod tests {
         Err(anyhow::anyhow!("refused"))
     }
 
-    const NO_BASELINE: BaselineLeft = BaselineLeft(false);
+    const NO_BASELINE: BaselineLeft = BaselineLeft::none();
+
+    /// A baseline of the one leg `orders` that left a part.
+    fn orders_left_a_part() -> BaselineLeft {
+        BaselineLeft {
+            left: true,
+            legs: vec![SnapshotKey {
+                table: "orders".into(),
+                prefix: "out/snapshot".into(),
+            }],
+        }
+    }
 
     /// A leg summary that committed `parts` parts and whose verdict `failed` or not.
     fn leg(parts: usize, failed: bool) -> RunSummary {
@@ -430,7 +586,7 @@ mod tests {
     /// A baseline holds the anchor by one leg's committed part or failed verdict, never by having run.
     #[test]
     fn a_baseline_holds_the_anchor_by_its_parts_or_its_verdict() {
-        let held = |legs: &[RunSummary]| BaselineLeft::of(legs).0;
+        let held = |legs: &[RunSummary]| BaselineLeft::of(&[], legs).left;
         assert_eq!(
             [
                 held(&[]),
@@ -456,7 +612,7 @@ mod tests {
         let first = FirstRun::proven(&config, &export, &state, &path, Some(&slots)).unwrap();
         slots.held.borrow_mut().push("s_o".into());
         write_checkpoint(dir.path());
-        first.release(&state, &stopped(), BaselineLeft(true), Some(&slots));
+        first.release(&state, &stopped(), orders_left_a_part(), Some(&slots));
         assert!(slots.exists("s_o").unwrap());
         assert!(dir.path().join("cdc/o.ckpt").exists());
         let said = captured_warnings_mentioning("export 'anchor_kept_warn'");
@@ -475,20 +631,96 @@ mod tests {
     #[test]
     fn the_kept_warning_names_what_holds_the_anchor_and_the_command_for_each() {
         let ckpt = std::path::Path::new("/c/o.ckpt");
-        let say = |slot, checkpoint| kept_message("o", slot, checkpoint);
+        let again = NextRun::TakesAgain(vec!["orders".into()]);
+        let say = |slot, checkpoint| kept_message("o", Kept::Baseline, &again, slot, checkpoint);
         assert_eq!(say(None, None), None);
         assert_eq!(
             say(Some("s_o"), None).as_deref(),
             Some(
-                "[RIVET_SOURCE_CDC_ANCHOR_KEPT] cdc: export 'o' stopped on its first run after its baseline delivered part(s); its anchor stays (replication slot 's_o' (it holds WAL on the source until a run succeeds)), so the next run takes the table again and delivers every change made since. To abandon the export instead, run `SELECT pg_drop_replication_slot('s_o')` on the source (the parts already written stay at the destination)"
+                "[RIVET_SOURCE_CDC_ANCHOR_KEPT] cdc: export 'o' stopped on its first run after its baseline delivered part(s); its anchor stays (replication slot 's_o' (it holds WAL on the source until a run succeeds)), so the next run takes `orders` again and delivers every change made since. To abandon the export instead, run `SELECT pg_drop_replication_slot('s_o')` on the source (the parts already written stay at the destination)"
             )
         );
         assert_eq!(
             say(None, Some(ckpt)).as_deref(),
             Some(
-                "[RIVET_SOURCE_CDC_ANCHOR_KEPT] cdc: export 'o' stopped on its first run after its baseline delivered part(s); its anchor stays (checkpoint '/c/o.ckpt'), so the next run takes the table again and delivers every change made since. To abandon the export instead, delete the file '/c/o.ckpt' (the parts already written stay at the destination)"
+                "[RIVET_SOURCE_CDC_ANCHOR_KEPT] cdc: export 'o' stopped on its first run after its baseline delivered part(s); its anchor stays (checkpoint '/c/o.ckpt'), so the next run takes `orders` again and delivers every change made since. To abandon the export instead, delete the file '/c/o.ckpt' (the parts already written stay at the destination)"
             )
         );
+    }
+
+    /// The consequence the warning states is the one the recorded `cdc_snapshot` rows give: a recorded baseline is not taken again.
+    #[test]
+    fn the_kept_warning_says_the_next_run_takes_a_table_only_when_its_baseline_is_not_recorded() {
+        let state = StateStore::open_in_memory().unwrap();
+        let baseline = orders_left_a_part();
+        assert_eq!(
+            baseline.next_run(&state, "o"),
+            NextRun::TakesAgain(vec!["orders".into()])
+        );
+        state
+            .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
+            .unwrap();
+        assert_eq!(baseline.next_run(&state, "o"), NextRun::ContinuesFromAnchor);
+        assert_eq!(
+            BaselineLeft::none().next_run(&state, "o"),
+            NextRun::NoBaseline
+        );
+        let said = kept_message(
+            "o",
+            Kept::Baseline,
+            &NextRun::ContinuesFromAnchor,
+            Some("s_o"),
+            None,
+        )
+        .unwrap();
+        assert!(
+            said.contains(
+                "its anchor stays (replication slot 's_o' (it holds WAL on the source until a run succeeds)), so the next run takes no table again: it continues from the anchor and delivers every change made since. To abandon"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "run `SELECT pg_drop_replication_slot('s_o')` on the source (the parts already written stay at the destination). The baseline stays recorded in the state DB, so a run after the release is refused (exit 5) until the stream is re-baselined. Re-baseline the stream in one run: delete the checkpoint file"
+            ) && said.contains("delete the export's `cdc_snapshot` rows"),
+            "{said}"
+        );
+    }
+
+    /// A stop that kept the anchor because the state holds only a delivery says so, and names no baseline part.
+    #[test]
+    fn a_stop_after_a_stream_part_says_a_delivery_was_recorded_not_a_baseline_part() {
+        use crate::pipeline::run::run_tail_tests::{
+            captured_warnings_mentioning, install_warn_capture,
+        };
+        install_warn_capture();
+        let dir = tempfile::tempdir().unwrap();
+        let (path, config, export) = config_with(dir.path(), "anchor_kept_stream", PG_SOURCE);
+        let state = StateStore::open_in_memory().unwrap();
+        let slots = FakeSlots::holding(&[]);
+        let first = FirstRun::proven(&config, &export, &state, &path, Some(&slots)).unwrap();
+        slots.held.borrow_mut().push("s_o".into());
+        state
+            .record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name: "anchor_kept_stream",
+                file_name: "cdc-0",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+            })
+            .unwrap();
+        first.release(&state, &stopped(), NO_BASELINE, Some(&slots));
+        let said = captured_warnings_mentioning("export 'anchor_kept_stream'");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("stopped on its first run after the state DB recorded a delivery; its anchor stays (replication slot 's_o'")
+                && said[0].contains("so the next run takes no table again: it continues from the anchor"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("baseline"), "{said:?}");
     }
 
     /// An export nothing has touched is proven a first run, with its slot and checkpoint path.
