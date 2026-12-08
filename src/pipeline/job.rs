@@ -6,6 +6,7 @@ use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate
 use crate::state::{ProgressClaim, StateStore};
 
 use super::RunOptions;
+use super::cdc_release::BaselineLeft;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
@@ -1662,12 +1663,7 @@ fn stop_around_baseline(
     let summary = synthetic_failed_summary(&export.name, &e);
     let stopped = Err(e);
     if let Some(first) = first_run {
-        first.release_after(
-            config,
-            state,
-            &stopped,
-            super::cdc_release::BaselineLeft::none(),
-        );
+        first.release_after(config, state, &stopped, BaselineLeft::none());
     }
     crate::notify::maybe_send(config.notifications.as_ref(), &summary);
     (stopped, summary)
@@ -1757,8 +1753,7 @@ fn run_export_job_inner(
             config_dir,
             opts,
         );
-        let baseline =
-            super::cdc_release::BaselineLeft::of(&pending, outcomes.iter().map(|(_, leg)| leg));
+        let baseline = BaselineLeft::of(&pending, outcomes.iter().map(|(_, leg)| leg));
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
             let outcome = super::cdc_job::run_cdc_export(
                 config_path,
