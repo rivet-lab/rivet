@@ -39,8 +39,8 @@ impl Destination for DiskDestination {
         let declared = [
             q("count(*)"),
             q(&format!("count(DISTINCT {id})")),
-            q(&format!("CAST(min({id}) AS BIGINT)")),
-            q(&format!("CAST(max({id}) AS BIGINT)")),
+            q(&format!("min(CAST({id} AS BIGINT))")),
+            q(&format!("max(CAST({id} AS BIGINT))")),
         ];
         let claimed: i64 = declared_part_claims(&self.dir)
             .iter()
