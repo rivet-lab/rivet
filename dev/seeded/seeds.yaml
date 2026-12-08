@@ -8922,7 +8922,7 @@ seeds:
 
   - name: check-type-report-probes-the-base-under-grants
     class: "the type report of `rivet check` probes the whole table under `columns_from: grants` where the run reads the projection (a MongoDB view): `check --strict` refuses a config `run --strict` delivers"
-    history: "2026-12-08; RED on main: `check --strict` exits 1 RIVET_CLI_PREFLIGHT_FAILED on a MongoDB view-only account while `run --strict` exits 0 (readable_by_table had a `_` arm that read no grants for MongoDB); this seed leaves every engine's report units on the base query"
+    history: "2026-12-08; RED on main: `check --strict` exits 1 RIVET_CLI_PREFLIGHT_FAILED on a MongoDB view-only account while `run --strict` exits 0 (the type report's per-engine grants read had a `_` arm that read no grants for MongoDB); this seed returns an empty grants read, so every engine's report units stay on the base query"
     scope: source
     switch: check-type-report-probes-the-base-under-grants
     engines:

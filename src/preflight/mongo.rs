@@ -37,18 +37,30 @@ fn batch_collection(export: &ExportConfig) -> Option<&str> {
     })
 }
 
-/// The collection a run of `export` reads: a batch `table:` under `columns_from: grants` is read through its view.
-fn collection_read(
+/// The label of a row figure counted through the view, when the account cannot read the base's metadata.
+const VIEW_COUNT_BASIS: &str = "count through the view";
+
+/// The warning naming the scan a count through `view` costs and the grant that avoids it.
+fn view_scan_warning(db: &str, base: &str, view: &str) -> String {
+    format!(
+        "`{db}.{base}` holds no `collStats` for this account, so its row count is a scan of view \
+         `{view}`; grant the `collStats` action on `{db}.{base}` (count and size, not data) to \
+         read it from the collection's metadata"
+    )
+}
+
+/// How many documents a run of `export` reads, and the basis when it is not the catalog's.
+fn rows_read(
     url: &str,
     tls: Option<&TlsConfig>,
     export: &ExportConfig,
     grants: bool,
-) -> Result<Option<String>> {
+) -> Result<(Option<i64>, Option<String>)> {
     let Some(table) = export.table.as_deref() else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let Some(collection) = batch_collection(export) else {
-        return Ok(Some(table.to_string()));
+        return Ok((crate::source::mongo::estimated_count(url, tls, table), None));
     };
     let session = crate::source::mongo::MongoSession::connect(url, tls)?;
     session.require_collection(collection)?;
@@ -57,9 +69,21 @@ fn collection_read(
         false,
         grants
     ) {
-        return Ok(Some(table.to_string()));
+        return Ok((
+            crate::source::mongo::estimated_count(url, tls, collection),
+            None,
+        ));
     }
-    crate::source::mongo::column_grants::view_for_batch(&session, collection).map(Some)
+    let (view, _) =
+        crate::source::mongo::column_grants::readable_columns_for_batch(&session, collection)?;
+    if let Some(rows) = session.metadata_count(collection)? {
+        return Ok((Some(rows), None));
+    }
+    log::warn!("{}", view_scan_warning(session.db(), collection, &view));
+    Ok((
+        crate::source::mongo::estimated_count(url, tls, &view),
+        Some(VIEW_COUNT_BASIS.to_string()),
+    ))
 }
 
 fn diagnose_mongo(
@@ -69,8 +93,7 @@ fn diagnose_mongo(
     mongo: Option<&crate::config::MongoConfig>,
     grants: bool,
 ) -> Result<ExportDiagnostic> {
-    let row_estimate = collection_read(url, tls, export, grants)?
-        .and_then(|coll| crate::source::mongo::estimated_count(url, tls, &coll));
+    let (row_estimate, row_source) = rows_read(url, tls, export, grants)?;
 
     let keyset = mongo.is_some_and(|m| m.page_size.is_some());
     let uses_index = keyset;
@@ -89,7 +112,7 @@ fn diagnose_mongo(
     let warnings = collect_warnings(export, row_estimate, None, None, None, db_max_connections);
 
     Ok(ExportDiagnostic {
-        row_source: None,
+        row_source,
         export_name: export.name.clone(),
         strategy,
         mode: "full".to_string(),
@@ -113,7 +136,7 @@ fn diagnose_mongo(
 
 #[cfg(test)]
 mod tests {
-    use super::batch_collection;
+    use super::{VIEW_COUNT_BASIS, batch_collection, view_scan_warning};
     use crate::config::ExportMode;
 
     /// A batch export's collection must exist before it is diagnosed; a CDC stream's may not exist yet.
@@ -128,5 +151,17 @@ mod tests {
         e.mode = ExportMode::Full;
         e.table = None;
         assert_eq!(batch_collection(&e), None);
+    }
+
+    /// The label and the warning of a count through the view are pinned word for word.
+    #[test]
+    fn a_count_through_the_view_says_so_and_names_the_grant() {
+        assert_eq!(VIEW_COUNT_BASIS, "count through the view");
+        assert_eq!(
+            view_scan_warning("app", "users", "users_v"),
+            "`app.users` holds no `collStats` for this account, so its row count is a scan of \
+             view `users_v`; grant the `collStats` action on `app.users` (count and size, not \
+             data) to read it from the collection's metadata"
+        );
     }
 }

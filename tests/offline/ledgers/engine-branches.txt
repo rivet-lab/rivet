@@ -220,11 +220,6 @@ src/preflight/oracle.rs::key_column_fail_oracle: arg SourceType::Oracle	2026-12-
 src/preflight/postgres.rs::diagnose_pg: arg SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/preflight/postgres.rs::diagnose_pg: arg SourceType::Postgres #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/preflight/postgres.rs::get_cursor_range_pg: arg SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/type_report.rs::readable_by_table: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/type_report.rs::readable_by_table: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/type_report.rs::readable_by_table: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/type_report.rs::readable_by_table: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/type_report.rs::readable_by_table: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/preflight/type_report.rs::resolved_units: compare SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/source/cdc/identity.rs::table_matches: compare CdcEngine::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/source/cdc/mod.rs::CdcEngine as From<SourceType>::from: arg CdcEngine::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

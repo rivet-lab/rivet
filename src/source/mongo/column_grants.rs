@@ -141,8 +141,11 @@ fn exposed_by(db: &str, base: &str, listed: &[Document]) -> Result<(String, Vec<
     Ok((view, fields))
 }
 
-/// The view that exposes `base` and the fields it keeps.
-fn exposed_view(session: &MongoSession, base: &str) -> Result<(String, Vec<String>)> {
+/// The view that exposes `base`, and the columns an account may read of `base` with the `SELECT` of that view.
+pub(crate) fn readable_columns_of_view(
+    session: &MongoSession,
+    base: &str,
+) -> Result<(String, ReadableColumns)> {
     let db = session.db();
     let listed = session.block_on(async {
         let mut cursor = session
@@ -171,26 +174,12 @@ fn exposed_view(session: &MongoSession, base: &str) -> Result<(String, Vec<Strin
             ))
         }
     })?;
-    exposed_by(db, base, &listed)
-}
-
-/// The columns an account may read of `base` and the `SELECT` of the view that exposes them.
-pub(crate) fn readable_columns_of_view(
-    session: &MongoSession,
-    base: &str,
-) -> Result<ReadableColumns> {
-    let (view, columns) = exposed_view(session, base)?;
-    Ok(ReadableColumns {
+    let (view, columns) = exposed_by(db, base, &listed)?;
+    let readable = ReadableColumns {
         select: format!("SELECT * FROM {view}"),
         columns,
-    })
-}
-
-/// The view a batch read of `base` goes through, once the account is shown to reach only the view.
-pub(crate) fn view_for_batch(session: &MongoSession, base: &str) -> Result<String> {
-    let (view, _) = exposed_view(session, base)?;
-    refuse_unless_view_only(session.db(), base, &auth_info(session)?)?;
-    Ok(view)
+    };
+    Ok((view, readable))
 }
 
 /// Whether the privileges `auth` lists let the account read `db.collection`, and by which actions.
@@ -274,14 +263,14 @@ fn auth_info(session: &MongoSession) -> Result<Document> {
     Ok(reply.get_document("authInfo").cloned().unwrap_or_default())
 }
 
-/// What a batch read of `base` may read: the view's fields, once the account is shown to reach only the view.
+/// The view a batch read of `base` goes through and what it may read there, once the account is shown to reach only the view.
 pub(crate) fn readable_columns_for_batch(
     session: &MongoSession,
     base: &str,
-) -> Result<ReadableColumns> {
-    let readable = readable_columns_of_view(session, base)?;
+) -> Result<(String, ReadableColumns)> {
+    let read = readable_columns_of_view(session, base)?;
     refuse_unless_view_only(session.db(), base, &auth_info(session)?)?;
-    Ok(readable)
+    Ok(read)
 }
 
 /// The view of each of `tables` a change stream filters its events by, resolved once before the anchor.
@@ -293,7 +282,7 @@ pub(crate) fn resolve_for_tables(
     let session = MongoSession::connect(url, tls)?;
     tables
         .iter()
-        .map(|t| Ok((t.clone(), readable_columns_of_view(&session, t)?)))
+        .map(|t| Ok((t.clone(), readable_columns_of_view(&session, t)?.1)))
         .collect()
 }
 

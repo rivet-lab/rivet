@@ -204,6 +204,42 @@ impl MongoSession {
             .filter(|uuid| !uuid.is_empty())
             .map(|uuid| crate::types::hex_bytes(uuid)))
     }
+
+    /// The document count the server keeps for `collection` (`$collStats`), or `None` when the account lacks the `collStats` action on it.
+    pub(crate) fn metadata_count(&self, collection: &str) -> Result<Option<i64>> {
+        let coll = self
+            .client()
+            .database(self.db())
+            .collection::<Document>(collection);
+        let collection_name = collection.to_string();
+        let answered = self.block_on(async move {
+            let mut cursor = match coll
+                .aggregate(vec![doc! { "$collStats": { "count": {} } }])
+                .await
+            {
+                Ok(cursor) => cursor,
+                Err(e) if not_allowed(&e) => return Ok(None),
+                Err(e) => return Err(anyhow::Error::from(e)),
+            };
+            let mut total = 0i64;
+            while let Some(part) = cursor.try_next().await? {
+                let n = count_of(&part).ok_or_else(|| {
+                    anyhow::anyhow!("the $collStats reply for `{collection_name}` carries no count")
+                })?;
+                total = total.saturating_add(n);
+            }
+            Ok::<_, anyhow::Error>(Some(total))
+        })?;
+        Ok(answered)
+    }
+}
+
+/// The `count` a `$collStats` document carries, whichever integer width the server wrote.
+fn count_of(stats: &Document) -> Option<i64> {
+    stats
+        .get_i64("count")
+        .ok()
+        .or_else(|| stats.get_i32("count").ok().map(i64::from))
 }
 
 /// MongoDB source over a [`MongoSession`], carrying the resolved `source.mongo:` read options `export` applies.
@@ -623,7 +659,8 @@ impl Source for MongoSource {
         &mut self,
         table: &str,
     ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        column_grants::readable_columns_for_batch(&self.session, table).map(Some)
+        column_grants::readable_columns_for_batch(&self.session, table)
+            .map(|(_, readable)| Some(readable))
     }
 
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {

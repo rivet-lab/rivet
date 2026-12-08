@@ -293,36 +293,30 @@ fn readable_through_source(
     Ok(by_table)
 }
 
-/// The readable columns of each named table for a `columns_from: grants` source.
-fn readable_by_table(
-    source_type: SourceType,
+/// The readable columns of each named table, read by the call the run makes: the batch source's `readable_columns`, or the grants read of a change stream.
+fn readable_as_the_run_reads(
+    config: &Config,
+    export: &ExportConfig,
     url: &str,
     tls: Option<&crate::config::TlsConfig>,
     tables: &[String],
 ) -> Result<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>> {
-    match source_type {
-        SourceType::Mysql => {
-            crate::source::mysql::cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
-        }
-        SourceType::Mssql => {
-            let mut src = crate::source::mssql::MssqlSource::connect_with_tls(url, tls)?;
-            readable_through_source(&mut src, tables)
-        }
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => {
-            let mut src = crate::source::oracle::OracleSource::connect_with_tls(url, tls)?;
-            readable_through_source(&mut src, tables)
-        }
-        SourceType::Postgres => {
-            let mut client = crate::source::postgres::connect_client(url, tls)?;
-            crate::source::postgres::column_grants::readable_columns_of(&mut client, tables)
-        }
-        SourceType::Mongo => {
-            crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
-        }
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
+    if is_stream(export) {
+        return crate::source::resolve_column_grants(
+            config.source.source_type,
+            url,
+            tls,
+            tables,
+            &crate::plan::load_settings::declared_keys(config, export, tables),
+            export
+                .cdc
+                .as_ref()
+                .and_then(|c| c.capture_instance.as_deref()),
+        )
+        .map(std::sync::Arc::unwrap_or_clone);
     }
+    let mut src = connect_source(config, url, tls)?;
+    readable_through_source(src.as_mut(), tables)
 }
 
 /// The export's resolver units, a SQL Server capture instance resolved to the relation it captures.
@@ -419,7 +413,7 @@ fn resolved_units(
         let readable = seeded!(
             "check-type-report-probes-the-base-under-grants",
             Ok(std::collections::HashMap::new()),
-            readable_by_table(config.source.source_type, url, tls, &tables)
+            readable_as_the_run_reads(config, export, url, tls, &tables)
         )?;
         for unit in &mut units {
             if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
@@ -1985,23 +1979,51 @@ exports:
         }
     }
 
-    /// Each engine that enforces grants reads them from its own server, MongoDB included.
+    /// A `mode: full` export of `engine` under `columns_from: grants`.
+    fn single_stream_cfg(engine: &str, url: &str) -> Config {
+        cfg_from(&format!(
+            "source:\n  type: {engine}\n  url: \"{url}\"\n  columns_from: grants\nexports:\n  - name: s\n    \
+             table: orders\n    mode: cdc\n    format: parquet\n    \
+             cdc: {{ checkpoint: ./cdc.ckpt, capture_instance: dbo_orders }}\n    \
+             destination: {{ type: local, path: /tmp/x }}\n"
+        ))
+    }
+
+    fn batch_cfg(engine: &str, url: &str) -> Config {
+        cfg_from(&format!(
+            "source:\n  type: {engine}\n  url: \"{url}\"\n  columns_from: grants\nexports:\n  - name: b\n    \
+             table: orders\n    mode: full\n    format: parquet\n    \
+             destination: {{ type: local, path: /tmp/x }}\n"
+        ))
+    }
+
+    /// Each engine that enforces grants reads them from its own server, for a batch export and for a change stream alike.
     #[test]
     fn the_grants_of_a_report_are_read_by_the_engine_that_enforces_them() {
         let tables = vec!["orders".to_string()];
-        let read = |t: SourceType, url: &str| readable_by_table(t, url, None, &tables);
-        read(SourceType::Mysql, DEAD_MYSQL).expect_err("mysql reads its server");
+        let mut engines = vec![
+            ("mysql", DEAD_MYSQL),
+            ("postgres", "postgresql://u:p@127.0.0.1:1/app"),
+            ("mssql", "sqlserver://u:p@127.0.0.1:1/app"),
+            (
+                "mongo",
+                "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+            ),
+        ];
         #[cfg(feature = "oracle")]
-        read(SourceType::Oracle, DEAD_ORACLE).expect_err("oracle reads its server");
-        read(SourceType::Postgres, "postgresql://u:p@127.0.0.1:1/app")
-            .expect_err("postgres reads its server");
-        read(SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/app")
-            .expect_err("mssql reads its server");
-        read(
-            SourceType::Mongo,
-            "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
-        )
-        .expect_err("mongo reads its server");
+        engines.push(("oracle", DEAD_ORACLE));
+        for (engine, url) in engines {
+            let stream = if engine == "mssql" {
+                single_stream_cfg(engine, url)
+            } else {
+                multiplex_cfg(engine, url, true)
+            };
+            for config in [stream, batch_cfg(engine, url)] {
+                let export = &config.exports[0];
+                readable_as_the_run_reads(&config, export, url, None, &tables)
+                    .expect_err(&format!("{engine} {:?}: reads its server", export.mode));
+            }
+        }
     }
 
     /// A source whose result columns are the given `(name, native type, default type)` and whose describe names the ones typed finer than a microsecond.

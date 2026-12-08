@@ -76,6 +76,14 @@ impl ViewAccount {
         ]);
     }
 
+    fn view_with_stats(&self, view: &str) {
+        self.grant(vec![
+            self.privilege(view, &["find"]),
+            self.privilege("", &["listCollections"]),
+            self.privilege(&self.base, &["collStats"]),
+        ]);
+    }
+
     fn view_and_stream(&self, view: &str) {
         self.grant(vec![
             self.privilege(view, &["find"]),
@@ -249,15 +257,43 @@ fn check_strict_and_run_strict_agree_under_a_view_grant_mongo() {
     let rig = batch_rig(&account);
     let pair = rig.strict_check_then_run_pass();
     let checked = said_by(&pair.preflight);
+    let rows = account.admin.count(&account.base);
     assert!(
-        checked.contains("Row estimate: ~2"),
-        "check counts the rows of the view the run reads:\n{checked}"
+        checked.contains(&format!("Row estimate: ~{rows}  (count through the view)")),
+        "check counts the {rows} rows of the view the run reads and says so:\n{checked}"
+    );
+    assert_eq!(
+        checked.matches("grant the `collStats` action").count(),
+        1,
+        "one warning names the scan and the grant that avoids it:\n{checked}"
     );
     let parts: Vec<_> = parquet_dirs(&rig.out_dir())
         .iter()
         .flat_map(|d| read_all_parts(d))
         .collect();
     assert_view_delivered(&parts, &account);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_reads_the_count_from_the_base_metadata_when_collstats_is_granted_mongo() {
+    let account = ViewAccount::new(&unique_name("cgm"), "people");
+    seed_people(&account);
+    account.create_view("people_public", vec![project(&["name"])]);
+    account.view_with_stats("people_public");
+
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let checked = said_by(&pair.preflight);
+    let rows = account.admin.count(&account.base);
+    assert!(
+        checked.contains(&format!("Row estimate: ~{rows}  (catalog estimate)")),
+        "check reads the {rows} rows from the base's metadata:\n{checked}"
+    );
+    assert!(
+        !checked.contains("collStats") && !checked.contains("count through the view"),
+        "no scan, no warning when the account holds collStats:\n{checked}"
+    );
 }
 
 /// One refusal of a batch run under `columns_from: grants`: its code, its words, and that nothing was written.

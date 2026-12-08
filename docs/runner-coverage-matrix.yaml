@@ -650,7 +650,7 @@ scenarios:
     cdc:            { test: an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan }
 
   - id: check_types_what_the_run_reads_under_grants
-    what: "under `columns_from: grants`, `check` types and counts exactly what `run` reads (the narrowed projection, a single-`$project` view on MongoDB) through the one `readable_by_table` of the type report and the one `collection_read` of the MongoDB diagnostics, so `check --strict` and `run --strict` give the same verdict on a restricted account"
+    what: "under `columns_from: grants`, `check` types and counts exactly what `run` reads (the narrowed projection, a single-`$project` view on MongoDB) through the engine's own `Source::readable_columns` (batch) or `resolve_column_grants` (stream) that the run calls, and a MongoDB row count read from the base's `collStats` or counted through the view, so `check --strict` and `run --strict` give the same verdict on a restricted account"
     single:         { test: check_strict_and_run_strict_agree_under_a_view_grant_mongo }
     chunked:        { na: "shared seam: the type report resolves the export's table before the strategy dispatch" }
     chunked_checkpoint: { na: "shared seam (the type report, before the dispatch)" }
