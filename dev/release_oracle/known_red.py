@@ -138,6 +138,15 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed("byte-identical[mongo/full]: 1 of 1 parts differ in bytes",
              "2026-11-24: v0.33.0 against this binary, same documents, same init config: the part's bytes differ and nothing else does; the flat _id column of a collection holding int keys is labelled rivet.native_type number (int, long, double or decimal) with rivet.fidelity logical_string where v0.33.0 wrote objectid and exact (#1045, see #996, changelog.d/fix-996-mongo-flat-id-label.md, a declared Behaviour change); the value of every cell and the column's Arrow type are unchanged, which is why the stamped cell passes; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-document seed; open, closes when the release the gate grades against carries #1045: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed this exact key, still red; re-review 2026-12-15",
              _EXPIRES),
+    KnownRed("memory_within_budget[postgres]: peak RSS above the engine's batch ceiling",
+             "2026-12-08: first probe batch is 500 rows regardless of row width, so 200 rows of 1 MiB (wide_rows) are one batch under a 32 MB batch_size_memory_mb: peak 653 MiB against the 144 MiB ceiling, every row delivered and equal by length and md5 (release binary of d77868d4 on the devbox stand); Postgres floors the cap at 100 rows (work_mem_fetch_cap); closed by ADR-0042 step 5 (pacer), when the entry is removed; re-review 2026-12-15",
+             _EXPIRES),
+    KnownRed("memory_within_budget[mysql]: peak RSS above the engine's batch ceiling",
+             "2026-12-08: first probe batch is 500 rows regardless of row width, so 200 rows of 1 MiB (wide_rows) are one batch under a 32 MB batch_size_memory_mb: peak 490 MiB against the 192 MiB ceiling, every row delivered and equal by length and md5 (release binary of d77868d4 on the devbox stand); closed by ADR-0042 step 5 (pacer), when the entry is removed; re-review 2026-12-15",
+             _EXPIRES),
+    KnownRed("memory_within_budget[mssql]: peak RSS above the engine's batch ceiling",
+             "2026-12-08: first probe batch is 500 rows regardless of row width, so 200 rows of 1 MiB (wide_rows) are one batch under a 32 MB batch_size_memory_mb: peak 491 MiB against the 212 MiB ceiling, every row delivered and equal by length and md5 (release binary of d77868d4 on the devbox stand); closed by ADR-0042 step 5 (pacer), when the entry is removed; re-review 2026-12-15",
+             _EXPIRES),
     KnownRed("perf[oracle/cdc]: oracle_logical_reads >",
              "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; scoped to linux 2026-12-07: the devbox (macos) reads 454-531 against 453 and the cell passes there, so the entry excuses and is owed on linux only; closes with #1407",
              _EXPIRES,
@@ -308,6 +317,7 @@ def self_test() -> int:
     with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
         _perf_entries_hold_the_stage_messages()
     _platform_entries_are_owed_where_measured()
+    _memory_entries_hold_the_stage_messages()
     print("known_red self-test: ok")
     return 0
 
@@ -343,6 +353,20 @@ def _class_entries_hold_the_stage_messages() -> None:
             assert match(msg, day)[0] is k, f"the class entry {k.match} does not hold the stage message {msg}"
     assert all(k.by_class for k in KNOWN_RED if "flap" in k.reason and _GATE_CLASS.match(k.match)), \
         "a gate entry whose reason says the pair set flaps between runs is keyed by class"
+
+
+def _memory_entries_hold_the_stage_messages() -> None:
+    """Every `memory_within_budget[...]` key of the ledger is the line the stage prints for that engine's peak over its ceiling, and nothing else."""
+    from . import memory_within_budget as m
+
+    held = {k for e in KNOWN_RED for k in e.keys() if k.startswith(f"{m.SCEN}[")}
+    printed = {m.message(e, m.OVER) for e in m.ENGINES}
+    assert held <= printed, f"the ledger holds a line the stage does not print: {sorted(held - printed)}"
+    day = _dt.date(2026, 12, 8)
+    for e in m.ENGINES:
+        assert (match(m.message(e, m.OVER), day)[0] is None) == (m.message(e, m.OVER) not in held), f"{e}: the entry holds the stage line or none does"
+        assert match(m.message(e, "the run failed"), day)[0] is None and match(m.message(e, "the delivered rows differ from the source"), day)[0] is None, \
+            f"{e}: a failed run or a wrong delivery is never an accepted red"
 
 
 def _perf_entries_hold_the_stage_messages() -> None:

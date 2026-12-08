@@ -2275,7 +2275,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("scale memory", regression.verify_scale_memory),
         measured("flat rss", guarantees.verify_flat_rss),
         measured("no silent null full", property_no_silent_null.verify_no_silent_null_full),
-        serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
+        measured("memory within budget", memory_within_budget.verify_memory_within_budget),
         serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state)),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
