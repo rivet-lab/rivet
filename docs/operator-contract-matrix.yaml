@@ -680,8 +680,24 @@ scenarios:
     mongo:    { na: "a MongoDB export runs no function the catalog can refuse by name" }
     oracle:   { test: an_unknown_function_named_for_a_resolver_is_not_retried_oracle }
 
+  - id: an_error_quoting_a_resolver_phrase_is_not_retried
+    what: "2026-12-08 (seam stop-class): a read that fails on a function or a value whose name or text holds a resolver's phrase (no such host, failed to lookup address, name or service not known) exits 1 with no retry; the phrase is read only at the connect seam, never out of a query error's text; SQL Server 245 and MySQL 1305 quoted the phrase and were retried with reconnects when the shared text arm read it"
+    postgres: { test: an_error_quoting_a_resolver_phrase_is_not_retried_postgres }
+    mysql:    { test: an_error_quoting_a_resolver_phrase_is_not_retried_mysql }
+    mssql:    { test: an_error_quoting_a_resolver_phrase_is_not_retried_mssql }
+    mongo:    { na: "a MongoDB export runs no statement whose refusal can quote a phrase back" }
+    oracle:   { test: an_error_quoting_a_resolver_phrase_is_not_retried_oracle }
+
+  - id: a_server_refusal_quoting_a_resolver_phrase_exits_final
+    what: "2026-12-08 (seam stop-class): a server that answers the connect with a refusal whose text quotes a resolver's phrase (a database named no such host) exits 1, no cannot resolve host hint; only a connect that never reached a server is marked unreachable"
+    postgres: { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres }
+    mysql:    { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql }
+    mssql:    { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql }
+    mongo:    { na: "a MongoDB host that does not resolve is the driver's typed DnsResolve and no server reply names a phrase back" }
+    oracle:   { na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial; its text is read as before" }
+
   - id: unresolvable_host_is_retryable
-    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the text arm reads the resolver's own phrases (failed to lookup address, name or service not known, nodename nor servname, no such host, name resolution, dns resolution, dns error), never the bare token dns; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve (the text carried no dns token), MongoDB exited 2 by its typed DnsResolve"
+    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
     postgres: { test: an_unresolvable_source_host_exits_retryable_postgres }
     mysql:    { test: an_unresolvable_source_host_exits_retryable_mysql }
     mssql:    { test: an_unresolvable_source_host_exits_retryable_mssql }

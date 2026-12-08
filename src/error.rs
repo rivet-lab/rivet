@@ -276,21 +276,90 @@ impl TlsHandshakeFailed {
     }
 }
 
+/// Why a connect never reached the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnreachableKind {
+    /// The host name did not resolve.
+    Unresolvable,
+    /// Nothing listens on the port.
+    Refused,
+    /// The server did not answer in time.
+    NoAnswer,
+}
+
 /// A connect that never reached the server, named by host:port; rivet's own verdict, so no setup hint goes in front.
 #[derive(Debug)]
-pub struct UnreachableTarget(String);
+pub struct UnreachableTarget {
+    text: String,
+    kind: UnreachableKind,
+}
 
 impl UnreachableTarget {
-    /// The marker over the words that name the endpoint.
-    pub(crate) fn new(text: String) -> Self {
-        Self(text)
+    /// The marker over the words that name the endpoint, and why it was not reached.
+    pub(crate) fn new(text: String, kind: UnreachableKind) -> Self {
+        Self { text, kind }
+    }
+
+    /// Why the endpoint was not reached.
+    pub(crate) fn kind(&self) -> UnreachableKind {
+        self.kind
     }
 }
 
 impl std::fmt::Display for UnreachableTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
+}
+
+/// The phrases that say a resolver found no address for the host, lowercase.
+const HOST_NOT_FOUND_PHRASES: [&str; 4] = [
+    "failed to lookup address",
+    "nodename nor servname",
+    "name or service not known",
+    "could not translate host",
+];
+
+/// The phrases a resolver or its driver prints when the lookup itself failed, lowercase.
+const RESOLVER_FAILURE_PHRASES: [&str; 4] = [
+    "no such host",
+    "name resolution",
+    "dns resolution",
+    "dns error",
+];
+
+/// Whether lowercase driver text says the resolver found no address for the host.
+pub(crate) fn names_host_not_found(text: &str) -> bool {
+    HOST_NOT_FOUND_PHRASES.iter().any(|p| text.contains(p))
+}
+
+/// Whether lowercase driver text says the host name did not resolve, by any resolver's words.
+pub(crate) fn names_unresolved_host(text: &str) -> bool {
+    names_host_not_found(text) || RESOLVER_FAILURE_PHRASES.iter().any(|p| text.contains(p))
+}
+
+/// Why the lowercase driver text of a failed connect says the server was never reached, if it does.
+pub(crate) fn unreachable_kind(text: &str) -> Option<UnreachableKind> {
+    if names_unresolved_host(text) {
+        Some(UnreachableKind::Unresolvable)
+    } else if text.contains("connection refused") {
+        Some(UnreachableKind::Refused)
+    } else if text.contains("timed out") || text.contains("timeout") {
+        Some(UnreachableKind::NoAnswer)
+    } else {
+        None
+    }
+}
+
+/// The seeded defects that read a failed host name out of any error's text: the bare token `dns`, or a resolver's phrase.
+pub(crate) fn resolver_text_defect(text: &str) -> bool {
+    let _ = text;
+    seeded!("retry-dns-bare-substring", text.contains("dns"), false)
+        || seeded!(
+            "retry-resolver-phrase-in-text-arm",
+            names_unresolved_host(text),
+            false
+        )
 }
 
 /// A warehouse job rivet stopped WAITING for, having waited out its budget.

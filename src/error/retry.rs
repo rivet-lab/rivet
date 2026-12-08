@@ -137,25 +137,41 @@ fn classify_wire_io(err: &(dyn std::error::Error + 'static)) -> Option<RetryClas
         })
 }
 
-/// Whether lowercase `text` holds a phrase a resolver prints for a host name that does not resolve.
-pub(crate) fn is_name_resolution_failure(text: &str) -> bool {
-    seeded!(
-        "retry-dns-bare-substring",
-        text.contains("dns") || text.contains("name resolution"),
-        NAME_RESOLUTION_PHRASES.iter().any(|p| text.contains(p))
-    )
+/// The class a typed marker on the error fixes: a deterministic wait or TLS failure is permanent, a host that does not resolve reconnects.
+fn classify_marker(err: &anyhow::Error) -> Option<RetryClass> {
+    if err
+        .downcast_ref::<super::StatementDurationTimeout>()
+        .is_some()
+        || err.downcast_ref::<super::JobWaitTimeout>().is_some()
+        || err.downcast_ref::<super::TlsHandshakeFailed>().is_some()
+    {
+        return Some(PERMANENT);
+    }
+    let target = err.downcast_ref::<super::UnreachableTarget>()?;
+    match target.kind() {
+        super::UnreachableKind::Unresolvable
+            if seeded!("unresolvable-host-verdict-dropped", false, true) =>
+        {
+            Some(TRANSIENT_RECONNECT)
+        }
+        super::UnreachableKind::Unresolvable
+        | super::UnreachableKind::Refused
+        | super::UnreachableKind::NoAnswer => None,
+    }
 }
 
-/// The fixed phrases a resolver or its driver prints when a host name does not resolve, lowercase.
-const NAME_RESOLUTION_PHRASES: &[&str] = &[
-    "failed to lookup address",
-    "nodename nor servname",
-    "name or service not known",
-    "no such host",
-    "name resolution",
-    "dns resolution",
-    "dns error",
-];
+/// Whether the error is a server's own reply, which no phrase in its text can turn into a host that was never reached.
+pub(crate) fn is_server_reply(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<postgres::Error>()
+        .is_some_and(|pg| pg.as_db_error().is_some())
+        || err
+            .downcast_ref::<mysql::Error>()
+            .is_some_and(|my| matches!(my, mysql::Error::MySqlError(_)))
+        || err
+            .chain()
+            .find_map(|e| e.downcast_ref::<tiberius::error::Error>())
+            .is_some_and(|ms| matches!(ms, tiberius::error::Error::Server(_)))
+}
 
 pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if seeded!("stop-class", false, true)
@@ -167,26 +183,8 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if crate::error::stop_class(err).is_some() {
         return PERMANENT;
     }
-    // --- Typed marker: rivet-raised statement-duration timeout (deterministic) ---
-    // Downcast the TYPE so permanence does not depend on the Display wording.
-    if err
-        .downcast_ref::<super::StatementDurationTimeout>()
-        .is_some()
-    {
-        return PERMANENT;
-    }
-
-    // --- Typed marker: rivet stopped WAITING for a warehouse job it submitted ---
-    // Same reasoning, opposite end of the pipeline: the wait already expired, so
-    // repeating it only spends the budget again. Keyed on the TYPE for the same
-    // reason — a reworded message must not be able to make it retryable.
-    if err.downcast_ref::<super::JobWaitTimeout>().is_some() {
-        return PERMANENT;
-    }
-
-    // --- Typed marker: the connect failed in the TLS handshake (config, not network) ---
-    if err.downcast_ref::<super::TlsHandshakeFailed>().is_some() {
-        return PERMANENT;
+    if let Some(class) = classify_marker(err) {
+        return class;
     }
 
     // --- Postgres: check SQLSTATE via the `postgres::Error` downcasted type ---
@@ -293,7 +291,7 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         || msg.contains("connection refused")
         || msg.contains("no route to host")
         || msg.contains("network is unreachable")
-        || is_name_resolution_failure(&msg)
+        || super::resolver_text_defect(&msg)
         || msg.contains("ssl handshake")
         || msg.contains("i/o timeout")
         || msg.contains("unexpected eof")
@@ -744,22 +742,55 @@ mod tests {
         }
     }
 
-    /// The phrases a resolver or its driver prints for a name that does not resolve stay transient and reconnect.
+    /// A resolver's phrase quoted by a query error, as data or as an operator's name, is no failed host.
     #[test]
-    fn a_name_that_does_not_resolve_is_still_a_reconnect_retry() {
+    fn a_resolver_phrase_in_a_query_error_is_never_retried() {
         for msg in [
+            "Conversion failed when converting the varchar value 'dial tcp: lookup db.internal: no such host' to data type int.",
+            "Conversion failed when converting the varchar value 'failed to lookup address information' to data type int.",
+            "FUNCTION rivet.no such host does not exist",
+            "'no such host' is not a recognized built-in function name.",
+            "relation \"name or service not known\" does not exist",
+            "Unknown column 'dns error' in 'field list'",
+            "table \"name resolution\" is read-only",
+        ] {
+            assert_eq!(
+                classify_error(&anyhow::anyhow!("{msg}")),
+                PERMANENT,
+                "{msg}"
+            );
+            let wrapped = anyhow::anyhow!("{msg}").context("export 'orders': the read stopped");
+            assert_eq!(classify_error(&wrapped), PERMANENT, "{wrapped:#}");
+        }
+    }
+
+    /// A connect whose host does not resolve is a reconnect retry by its marker; a refused or silent port keeps the class its text gives.
+    #[test]
+    fn a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry() {
+        let url = "postgres://u:p@db.invalid:5432/d";
+        for driver in [
             "error connecting to server: failed to lookup address information: Name or service not known",
-            "error sending request for url (https://s3.example.invalid/b): client error (Connect): dns error: failed to lookup address information: Name or service not known",
             "failed to lookup address information: nodename nor servname provided, or not known",
             "Could not connect to address `db.invalid:3306': Temporary failure in name resolution",
             "Io { kind: Uncategorized, message: \"No such host is known.\" }",
             "dial tcp: lookup db.invalid: no such host",
             "Kind: An error occurred during DNS resolution: no record found",
+            "could not translate host name \"db.invalid\" to address",
         ] {
+            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
             assert_eq!(
-                classify_error(&anyhow::anyhow!("{msg}")),
-                TRANSIENT_RECONNECT,
-                "{msg}"
+                classify_error(&anyhow::anyhow!("{driver}")),
+                PERMANENT,
+                "{driver}"
+            );
+        }
+        for driver in ["connection refused (os error 111)", "connection timed out"] {
+            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            assert_eq!(
+                classify_error(&connect),
+                classify_error(&anyhow::anyhow!("{driver}")),
+                "{driver}"
             );
         }
     }
@@ -1447,13 +1478,6 @@ mod tests {
                 );
             }
         }
-        for phrase in NAME_RESOLUTION_PHRASES {
-            assert_eq!(
-                classify_error(&anyhow::anyhow!("{phrase}")),
-                TRANSIENT_RECONNECT,
-                "{phrase}"
-            );
-        }
         // A duration needle wins over the lock-wait needle that follows it in the text.
         for needle in [
             "statement timeout after",
@@ -1567,5 +1591,26 @@ mod tests {
                 TRANSIENT_RECONNECT
             );
         }
+    }
+
+    /// A server's refusal of the connect that quotes a resolver's phrase is not marked an unreachable host.
+    #[test]
+    fn a_server_reply_at_connect_quoting_a_resolver_phrase_is_not_an_unreachable_host() {
+        let url = "mysql://u:p@db.invalid:3306/d";
+        let reply = || {
+            anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+                state: "28000".to_string(),
+                message: "Access denied for user 'no such host'@'10.0.0.1'".to_string(),
+                code: 1045,
+            }))
+        };
+        let connect = crate::connect::describe_connect_error(url, reply());
+        assert!(
+            connect
+                .downcast_ref::<crate::error::UnreachableTarget>()
+                .is_none()
+        );
+        assert_eq!(classify_error(&connect), classify_error(&reply()));
+        assert_eq!(classify_error(&connect), PERMANENT);
     }
 }

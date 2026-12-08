@@ -487,10 +487,7 @@ fn is_port_closed(e: &anyhow::Error) -> bool {
     m.contains("connection refused")
         || m.contains("no route to host")
         || m.contains("network unreachable")
-        || m.contains("name or service not known")
-        || m.contains("nodename nor servname")
-        || m.contains("failed to lookup address")
-        || m.contains("could not translate host name")
+        || crate::error::names_host_not_found(&m)
 }
 
 #[cfg(test)]

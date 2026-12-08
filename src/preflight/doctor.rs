@@ -618,8 +618,7 @@ pub(crate) fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || msg.contains("could not translate host")
-        || msg.contains("name or service not known")
+        || crate::error::names_host_not_found(&msg)
     {
         "connectivity error"
     } else {
@@ -666,7 +665,7 @@ pub(super) fn categorize_dest_error(
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || crate::error::retry::is_name_resolution_failure(&msg)
+        || crate::error::names_unresolved_host(&msg)
         || msg.contains("endpoint")
         || msg.contains("error sending request")
         || msg.contains("send http request")

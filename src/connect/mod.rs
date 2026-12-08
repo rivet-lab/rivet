@@ -44,19 +44,32 @@ fn describe_unreachable(url: &str, err: anyhow::Error) -> anyhow::Error {
     if is_tls_handshake_failure(&text) {
         return TlsHandshakeFailed::wrap(err, Some(&at));
     }
-    let hint = if crate::error::retry::is_name_resolution_failure(&text) {
-        format!("cannot resolve host `{host}` — check the host name in `url:`")
-    } else if text.contains("connection refused") {
-        format!("nothing is listening on {at} — check the port in `url:` and that the server is up")
-    } else if text.contains("timed out") || text.contains("timeout") {
-        format!("no answer from {at} — check the host and port in `url:`, and the firewall")
-    } else {
+    if seeded!("connect-server-reply-marked-unreachable", false, true)
+        && crate::error::retry::is_server_reply(&err)
+    {
+        return err;
+    }
+    let Some(kind) = crate::error::unreachable_kind(&text) else {
         return err;
     };
-    anyhow::Error::msg(UnreachableTarget::new(format!("{hint} (driver: {err:#})")))
+    let hint = match kind {
+        UnreachableKind::Unresolvable => {
+            format!("cannot resolve host `{host}` — check the host name in `url:`")
+        }
+        UnreachableKind::Refused => format!(
+            "nothing is listening on {at} — check the port in `url:` and that the server is up"
+        ),
+        UnreachableKind::NoAnswer => {
+            format!("no answer from {at} — check the host and port in `url:`, and the firewall")
+        }
+    };
+    anyhow::Error::msg(UnreachableTarget::new(
+        format!("{hint} (driver: {err:#})"),
+        kind,
+    ))
 }
 
-pub(crate) use crate::error::UnreachableTarget;
+pub(crate) use crate::error::{UnreachableKind, UnreachableTarget};
 
 /// The `(host, port)` of a connection URL; the port is empty when the URL has none.
 fn url_host_port(url: &str) -> (String, String) {
