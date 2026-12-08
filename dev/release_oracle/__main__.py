@@ -65,6 +65,7 @@ from . import (
     init_delta,
     known_red,
     live_modules,
+    memory_within_budget,
     property_no_silent_null,
     property_no_silent_null_grants,
     property_no_silent_null_cdc,
@@ -1233,6 +1234,7 @@ def _self_test() -> int:
 
     seeded.self_test()
     guarantees.self_test()
+    memory_within_budget.self_test()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
@@ -2273,6 +2275,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("scale memory", regression.verify_scale_memory),
         measured("flat rss", guarantees.verify_flat_rss),
         measured("no silent null full", property_no_silent_null.verify_no_silent_null_full),
+        serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
         serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state)),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
