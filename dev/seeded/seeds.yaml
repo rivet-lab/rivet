@@ -9049,11 +9049,11 @@ seeds:
       mssql: {}
       oracle: {}
       mongo: {}
-  - name: keyset-export-stops-after-its-first-page
+  - name: keyset-export-stops-after-first-page
     class: a keyset export stops after its first page, so every row past the first page is silently never delivered
     history: 2026-12-08 - the mutant `M9` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
     scope: source
-    switch: keyset-export-stops-after-its-first-page
+    switch: keyset-export-stops-after-first-page
     cells:
     - scenario: resilience_batch_crash
       boundary: after_file_write
