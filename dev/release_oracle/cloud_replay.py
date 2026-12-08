@@ -165,11 +165,6 @@ def fill(text: str, values: dict[str, str]) -> str:
     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)
 
 
-def unfilled(text: str) -> list[str]:
-    """The placeholder names still open in `text`."""
-    return sorted(set(PLACEHOLDER.findall(text)))
-
-
 def normalize(text: str, values: dict[str, str]) -> str:
     """The text with this run's values turned into `{{NAME}}` placeholders, longest value first."""
     for name, v in sorted(values.items(), key=lambda kv: len(kv[1]), reverse=True):
