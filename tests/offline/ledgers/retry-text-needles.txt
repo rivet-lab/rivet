@@ -1,3 +1,15 @@
+src/error.rs::names_unresolved_host: needle	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #2	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #3	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #4	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #5	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #6	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #7	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::names_unresolved_host: needle #8	2026-12-08 the connect seam reads the driver words for an unresolved host once, to mark the failure UnreachableTarget; goes when each driver types its resolver failure
+src/error.rs::resolver_text_defect: needle	2026-12-08 the bare dns token is the seeded defect retry-dns-bare-substring, compiled out of every build but the seeded one
+src/error.rs::unreachable_kind: needle	2026-12-08 the connect seam reads the driver words for a refused or unanswered connect once, to mark the failure UnreachableTarget; goes when each driver types its connect failure
+src/error.rs::unreachable_kind: needle #2	2026-12-08 the connect seam reads the driver words for a refused or unanswered connect once, to mark the failure UnreachableTarget; goes when each driver types its connect failure
+src/error.rs::unreachable_kind: needle #3	2026-12-08 the connect seam reads the driver words for a refused or unanswered connect once, to mark the failure UnreachableTarget; goes when each driver types its connect failure
 src/error/retry.rs::classify_error: needle	2026-11-10 goes when I4 types the error (ADR 0040)
 src/error/retry.rs::classify_error: needle #10	2026-11-10 goes when I4 types the error (ADR 0040)
 src/error/retry.rs::classify_error: needle #11	2026-11-10 goes when I4 types the error (ADR 0040)

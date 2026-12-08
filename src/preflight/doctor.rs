@@ -618,7 +618,7 @@ pub(crate) fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || crate::error::names_host_not_found(&msg)
+        || crate::error::names_unresolved_host(&msg)
     {
         "connectivity error"
     } else {

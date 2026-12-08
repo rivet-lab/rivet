@@ -704,6 +704,30 @@ scenarios:
     mongo:    { test: an_unresolvable_source_host_exits_retryable_mongo }
     oracle:   { test: an_unresolvable_source_host_exits_retryable_oracle }
 
+  - id: a_destination_host_that_cannot_resolve_is_retryable
+    what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells), and a refused port, a failed TLS handshake and a good load keep their exits"
+    postgres: { test: a_clickhouse_load_to_an_unresolvable_host_exits_retryable }
+    mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mongo:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+
+  - id: a_destination_connect_that_reaches_no_server_keeps_its_exit
+    what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main"
+    postgres: { test: a_clickhouse_load_that_reaches_no_server_keeps_its_exit }
+    mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mongo:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+
+  - id: a_state_host_that_cannot_resolve_is_retryable
+    what: "2026-12-08 (seam stop-class): a PostgreSQL state backend whose host does not resolve exits 2 with RIVET_STATE_BACKEND_FAILED naming the host, as a source host that does not resolve does; the state refusal keeps the verdict of the connect seam instead of coding the text flat (on Linux the resolver's temporary failure exited 2 on main and 1 on the first branch)"
+    postgres: { test: an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does }
+    mysql:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    mssql:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    mongo:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    oracle:   { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+
   - id: mssql_lock_timeout_exits_retryable
     what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock"
     postgres: { na: "PostgreSQL has no lock_timeout_s tuning knob in rivet; its lock_not_available (55P03) is a typed verdict the retry classifier reads, covered offline" }

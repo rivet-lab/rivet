@@ -233,8 +233,13 @@ impl ClickhouseLoader {
                 } else {
                     Failure::Transport
                 };
-                let url = crate::redact::redact_secrets(self.url.expose());
-                let err = anyhow::Error::new(e);
+                let raw = self.url.expose();
+                let url = crate::redact::redact_secrets(raw);
+                let err = crate::unreachable::describe_http_error(
+                    raw,
+                    crate::unreachable::Address::UrlSetting,
+                    e,
+                );
                 (
                     failure,
                     err.context(format!("ClickHouse HTTP request to {url} failed")),

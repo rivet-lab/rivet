@@ -413,9 +413,11 @@ fn redaction_needles_are_each_listed() {
 
 #[test]
 fn retry_text_needles_are_each_listed() {
+    let mut needles = needles_in("src/error/retry.rs");
+    needles.extend(needles_in("src/error.rs"));
     hold(
         "retry-text-needles",
-        &needles_in("src/error/retry.rs"),
+        &needles,
         "a new retry or exit verdict is decided by the error's type or code before its text, not by one more `msg.contains` (ADR 0040 I4)",
     );
 }

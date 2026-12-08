@@ -9009,3 +9009,34 @@ seeds:
       lib:
         cells:
           - "lib:a_server_reply_at_connect_quoting_a_resolver_phrase_is_not_an_unreachable_host"
+
+  - name: http-connect-verdict-dropped
+    class: "an HTTP client's failed connect to a warehouse or secret host is not read at the connect seam, so a host that does not resolve ends the run with an uncoded error that exits 1 where the same host in a source `url:` exits 2"
+    history: "2026-12-08 - review of #1436: a ClickHouse load to an unresolvable host exited 2 on main by the word `dns` in the client's text and 1 once that word was no longer read; Secret Manager and BigQuery tables.patch share the shape"
+    scope: target
+    switch: http-connect-verdict-dropped
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_table_patch_to_an_unresolvable_host_is_a_reconnect_retry"
+      snowflake:
+        na: "the seed edits describe_http_error, which a Snowflake load never calls: its SQL API failures are typed LOAD_WAREHOUSE_UNAVAILABLE at src/load/snowflake_rest.rs"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_to_an_unresolvable_host_exits_retryable
+          - "lib:an_http_host_that_cannot_resolve_is_a_reconnect_retry"
+          - "lib:a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry"
+
+  - name: state-connect-verdict-dropped
+    class: "the PostgreSQL state backend's refusal of a failed connect is coded without the verdict of the connect seam, so a state host that does not resolve exits 1 where the same host as a source exits 2"
+    history: "2026-12-08 - review of #1436: connect_pg formatted the seam's error into a plain coded refusal; on Linux the resolver's temporary failure went from exit 2 on main to 1"
+    scope: state
+    switch: state-connect-verdict-dropped
+    engines:
+      postgres-state:
+        cells:
+          - an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does
+          - "lib:a_state_host_that_cannot_resolve_exits_as_a_source_host_does"
+          - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
+      sqlite-state:
+        na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"

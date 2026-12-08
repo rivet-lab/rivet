@@ -13,6 +13,8 @@ const NAMED_PLAINLY: [&str; 2] = ["users", "orders_archive"];
 const COLUMNS_NAMED_FOR_A_FAILURE: [&str; 3] = ["login_timeout", "dns_cache", "deadlock_flag"];
 const COLUMNS_NAMED_PLAINLY: [&str; 2] = ["amount", "region_code"];
 const FUNCTIONS_NAMED_FOR_A_RESOLVER: [&str; 3] = ["dns_log", "addns", "dnsrecords"];
+const CLICKHOUSE_REFUSED_EXIT: i32 = 2;
+const CLICKHOUSE_TLS_EXIT: i32 = 1;
 const UNRESOLVABLE_HOST: &str = "rivet-no-such-host.invalid";
 const RESOLVER_PHRASES_AS_NAMES: [&str; 3] = [
     "no such host",
@@ -507,4 +509,83 @@ fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql() {
 #[ignore = "live: requires docker compose mssql"]
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql() {
     a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Mssql);
+}
+
+/// A good ClickHouse load of one Postgres row, then the `load:` url swapped for `url`: the exit and text of the next `rivet load`.
+fn clickhouse_load_after_swapping_url(label: &str, url: &str) -> (Option<i32>, String) {
+    let e = SqlEngine::Pg;
+    e.alive();
+    let w = Warehouse::of(WarehouseKind::ClickHouse, label).expect("the stand's ClickHouse");
+    let (table, _guard) = e.create(label, "id INT PRIMARY KEY, v INT NOT NULL");
+    e.exec(&format!("INSERT INTO {table} VALUES (1, 1)"));
+    let mut rig = w.shape(e.rig(&table), "id");
+    rig.run_ok();
+    w.load(&rig);
+    w.repoint_clickhouse_url(&mut rig, "id", url);
+    let out = rig.load_args_env(&[], &w.load_envs());
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and clickhouse"]
+fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
+    let url = format!("https://{UNRESOLVABLE_HOST}:8443");
+    let (code, said) = clickhouse_load_after_swapping_url("chdns", &url);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and clickhouse"]
+fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
+    let (code, said) = clickhouse_load_after_swapping_url("chneigh", "http://127.0.0.1:1");
+    assert_eq!(code, Some(CLICKHOUSE_REFUSED_EXIT), "refused\n{said}");
+    let (code, said) = clickhouse_load_after_swapping_url(
+        "chtls",
+        &CLICKHOUSE_HTTP_URL.get().replacen("http://", "https://", 1),
+    );
+    assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "tls\n{said}");
+    let (code, said) = clickhouse_load_after_swapping_url("chgood", CLICKHOUSE_HTTP_URL.get());
+    assert_eq!(code, Some(0), "good\n{said}");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does() {
+    let e = SqlEngine::Pg;
+    e.alive();
+    let (table, _guard) = e.create("sc_state_dns", "id INT PRIMARY KEY");
+    e.exec(&format!("INSERT INTO {table} VALUES (1)"));
+    let source = e
+        .rig(&table)
+        .source_url(&e.url().replace("127.0.0.1", UNRESOLVABLE_HOST))
+        .source_line("tls: { mode: disable }")
+        .run();
+    let state_url =
+        format!("postgresql://rivet:rivet@{UNRESOLVABLE_HOST}:5432/rivet?sslmode=disable");
+    let state = e
+        .rig(&table)
+        .run_args_env(&[], &[("RIVET_STATE_URL", state_url.as_str())]);
+    let said = String::from_utf8_lossy(&state.stderr);
+    assert_eq!(
+        state.status.code(),
+        source.status.code(),
+        "state host vs source host\n{said}"
+    );
+    assert_eq!(state.status.code(), Some(2), "{said}");
+    assert!(said.contains("RIVET_STATE_BACKEND_FAILED"), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
+    );
 }

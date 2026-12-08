@@ -75,16 +75,21 @@ pub(super) fn pg_sql(sql: &str) -> String {
 /// Open a Postgres client for the state backend, honoring the URL's `sslmode`.
 pub(super) fn connect_pg(url: &str) -> Result<postgres::Client> {
     let tls = state_url_tls(url)?;
-    crate::connect::postgres::connect_client(url, tls.as_ref()).map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!(
-                "state(pg): connect to '{}': {:#}",
-                crate::redact::redact_secrets(url),
-                e
-            ),
-        )
-    })
+    crate::connect::postgres::connect_client(url, tls.as_ref())
+        .map_err(|e| state_connect_failed(url, &e))
+}
+
+/// The state backend's refusal of a failed connect, over the verdict the connect seam gave its cause.
+fn state_connect_failed(url: &str, cause: &anyhow::Error) -> anyhow::Error {
+    let message = format!(
+        "state(pg): connect to '{}': {:#}",
+        crate::redact::redact_secrets(url),
+        cause
+    );
+    if seeded!("state-connect-verdict-dropped", true, false) {
+        return crate::error::coded(crate::error::codes::STATE_BACKEND_FAILED, message);
+    }
+    crate::error::coded_over(crate::error::codes::STATE_BACKEND_FAILED, message, cause)
 }
 
 /// The last `sslmode` value of a state URL, if it names one.
@@ -777,6 +782,47 @@ mod tests {
     }
 
     use super::*;
+
+    /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave, on any resolver's words.
+    #[test]
+    fn a_state_host_that_cannot_resolve_exits_as_a_source_host_does() {
+        let url = "postgres://u:p@db.invalid:5432/d";
+        for driver in [
+            "error connecting to server: failed to lookup address information: nodename nor servname provided, or not known",
+            "error connecting to server: failed to lookup address information: Temporary failure in name resolution",
+            "error connecting to server: failed to lookup address information: Name or service not known",
+        ] {
+            let source = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let state = state_connect_failed(url, &source);
+            assert_eq!(crate::error::classify_exit(&source), 2, "{driver}");
+            assert_eq!(crate::error::classify_exit(&state), 2, "{driver}");
+            assert_eq!(
+                crate::error::error_code(&state),
+                Some("RIVET_STATE_BACKEND_FAILED"),
+                "{driver}"
+            );
+        }
+    }
+
+    /// A state connect that failed for any other reason exits as the same failure on the source side does.
+    #[test]
+    fn a_state_connect_that_failed_otherwise_exits_as_the_source_side_does() {
+        let url = "postgres://u:p@db.example:5432/d";
+        for driver in [
+            "error connecting to server: Connection refused (os error 111)",
+            "error connecting to server: connection timed out",
+            "db error: FATAL: password authentication failed for user \"u\"",
+            "db error: FATAL: database \"d\" does not exist",
+        ] {
+            let source = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let state = state_connect_failed(url, &source);
+            assert_eq!(
+                crate::error::classify_exit(&state),
+                crate::error::classify_exit(&source),
+                "{driver}"
+            );
+        }
+    }
 
     #[test]
     fn pg_sql_converts_placeholders() {

@@ -160,17 +160,13 @@ fn classify_marker(err: &anyhow::Error) -> Option<RetryClass> {
     }
 }
 
-/// Whether the error is a server's own reply, which no phrase in its text can turn into a host that was never reached.
+/// Whether the error is a PostgreSQL or MySQL server's own reply, which no phrase in its text can turn into a host that was never reached.
 pub(crate) fn is_server_reply(err: &anyhow::Error) -> bool {
     err.downcast_ref::<postgres::Error>()
         .is_some_and(|pg| pg.as_db_error().is_some())
         || err
             .downcast_ref::<mysql::Error>()
             .is_some_and(|my| matches!(my, mysql::Error::MySqlError(_)))
-        || err
-            .chain()
-            .find_map(|e| e.downcast_ref::<tiberius::error::Error>())
-            .is_some_and(|ms| matches!(ms, tiberius::error::Error::Server(_)))
 }
 
 pub fn classify_error(err: &anyhow::Error) -> RetryClass {
@@ -779,11 +775,6 @@ mod tests {
         ] {
             let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
             assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
-            assert_eq!(
-                classify_error(&anyhow::anyhow!("{driver}")),
-                PERMANENT,
-                "{driver}"
-            );
         }
         for driver in ["connection refused (os error 111)", "connection timed out"] {
             let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));

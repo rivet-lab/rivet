@@ -312,30 +312,20 @@ impl std::fmt::Display for UnreachableTarget {
     }
 }
 
-/// The phrases that say a resolver found no address for the host, lowercase.
-const HOST_NOT_FOUND_PHRASES: [&str; 4] = [
-    "failed to lookup address",
-    "nodename nor servname",
-    "name or service not known",
-    "could not translate host",
-];
-
-/// The phrases a resolver or its driver prints when the lookup itself failed, lowercase.
-const RESOLVER_FAILURE_PHRASES: [&str; 4] = [
-    "no such host",
-    "name resolution",
-    "dns resolution",
-    "dns error",
-];
-
-/// Whether lowercase driver text says the resolver found no address for the host.
-pub(crate) fn names_host_not_found(text: &str) -> bool {
-    HOST_NOT_FOUND_PHRASES.iter().any(|p| text.contains(p))
-}
-
 /// Whether lowercase driver text says the host name did not resolve, by any resolver's words.
 pub(crate) fn names_unresolved_host(text: &str) -> bool {
-    names_host_not_found(text) || RESOLVER_FAILURE_PHRASES.iter().any(|p| text.contains(p))
+    [
+        "failed to lookup address",
+        "nodename nor servname",
+        "name or service not known",
+        "could not translate host",
+        "no such host",
+        "name resolution",
+        "dns resolution",
+        "dns error",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
 }
 
 /// Why the lowercase driver text of a failed connect says the server was never reached, if it does.
