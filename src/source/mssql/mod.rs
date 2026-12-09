@@ -555,7 +555,7 @@ impl Source for MssqlSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let built = build_export_query(request, crate::config::SourceType::Mssql)?;
+        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Mssql)?;
         let sql = built.sql.clone();
         let overrides = request.column_overrides.clone();
         let mut ctl =

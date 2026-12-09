@@ -20,7 +20,7 @@ use arrow::datatypes::{Schema, SchemaRef};
 use postgres::Client;
 use postgres::types::Type;
 
-use crate::config::{SourceType, TlsConfig};
+use crate::config::TlsConfig;
 pub(crate) use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
 use crate::error::Result;
@@ -625,7 +625,7 @@ impl super::Source for PostgresSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, SourceType::Postgres)?;
+        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
         debug_assert!(
             built.cursor_param.is_none(),
             "Postgres path inlines cursor values as E'…' literals — binding is unused"

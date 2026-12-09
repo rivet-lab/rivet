@@ -112,8 +112,7 @@ pub(crate) fn probe_and_synthesize(
     let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
     if giant.chunk_by_key.is_none() && giant.chunk_column.is_some() {
-        let probe =
-            crate::sql::null_key_probe_sql(config.source.source_type, &key, &plan.base_query);
+        let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
             crate::rivet_bail!(
                 crate::error::codes::PLAN_CHUNK_KEY_NULL,

@@ -22,7 +22,7 @@ use arrow::datatypes::Schema;
 use mysql::prelude::*;
 use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
-use crate::config::{SourceType, TlsConfig, TlsMode};
+use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{
     AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE,
@@ -845,7 +845,7 @@ impl super::Source for MysqlSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, SourceType::Mysql)?;
+        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
         log::debug!(
             "executing query (connection={}): {}",
             self.proxy_kind.log_label(),

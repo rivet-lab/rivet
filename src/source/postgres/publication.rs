@@ -56,7 +56,7 @@ const COLUMN_LISTS_FROM: i32 = 150_000;
 
 /// The quoted `"schema"."table" ("a","b")` member list of a publication.
 fn table_clause(tables: &[PubTable]) -> String {
-    use crate::config::SourceType::Postgres;
+    use crate::sql::dialect::SqlEngine::Postgres;
     use crate::sql::quote_ident;
     tables
         .iter()
@@ -80,14 +80,14 @@ fn table_clause(tables: &[PubTable]) -> String {
 pub(crate) fn create_statement(name: &str, tables: &[PubTable]) -> String {
     format!(
         "CREATE PUBLICATION {} FOR TABLE {}",
-        crate::sql::quote_ident(crate::config::SourceType::Postgres, name),
+        crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name),
         table_clause(tables)
     )
 }
 
 /// The statements that bring a drifted publication to `tables`.
 pub(crate) fn repair_statements(name: &str, tables: &[PubTable]) -> Vec<String> {
-    let q = crate::sql::quote_ident(crate::config::SourceType::Postgres, name);
+    let q = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name);
     vec![
         format!("ALTER PUBLICATION {q} SET TABLE {}", table_clause(tables)),
         format!("ALTER PUBLICATION {q} SET (publish = 'insert, update, delete, truncate')"),
