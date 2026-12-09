@@ -1319,7 +1319,7 @@ const CDC_ROOT: &str = "src/pipeline/cdc";
 /// So the hand-written part is the COLLAPSE (which loop belongs to which
 /// family), never the SET — the set comes from the code every time.
 const COMMIT_LOOP_COLUMN: &[(&str, &str)] = &[
-    ("run_single_export", "single"),
+    ("drive_unit", "single"),
     ("run_chunked_sequential", "chunked"),
     ("run_chunked_parallel", "chunked"),
     ("run_chunked_sequential_checkpoint", "chunked_checkpoint"),
@@ -1495,8 +1495,8 @@ fn runner_matrix_columns_are_derived_from_the_commit_loops() {
     // a scan for it finds no runners, maps nothing, and passes — the direction
     // text guards always fail in.
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/single.rs"),
-        "src/pipeline/single.rs",
+        &super::nonvacuity::subject_text("src/pipeline/unit_driver.rs"),
+        "src/pipeline/unit_driver.rs",
         INLINE_DRAIN,
         1,
         "If the sequential commit moved off `fan_in::commit_unit`, re-point INLINE_DRAIN at \

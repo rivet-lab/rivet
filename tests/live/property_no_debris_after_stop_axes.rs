@@ -275,6 +275,7 @@ pub fn family_of(rel: &str) -> Option<Family> {
     const TABLE: &[(&str, Family)] = &[
         ("src/pipeline/commit.rs", Family::Commit),
         ("src/pipeline/run_store.rs", Family::Commit),
+        ("src/pipeline/unit_driver.rs", Family::Commit),
         ("src/destination/local.rs", Family::Commit),
         ("src/pipeline/single.rs", Family::Single),
         ("src/pipeline/chunked/", Family::Chunked),
@@ -289,6 +290,166 @@ pub fn family_of(rel: &str) -> Option<Family> {
         .iter()
         .find(|(prefix, _)| rel.starts_with(prefix))
         .map(|(_, f)| *f)
+}
+
+/// The product file that defines `UnitPhase` and its hook names.
+pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
+
+/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is `single`'s alone, a commit phase is every committing runner's).
+pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
+    ("SourceRead", UNIT_PHASE_FILE, "drive_unit", Family::Single),
+    (
+        "FileWrite",
+        "src/pipeline/commit.rs",
+        "record_part",
+        Family::Commit,
+    ),
+    (
+        "ManifestUpdate",
+        "src/pipeline/commit.rs",
+        "record_part",
+        Family::Commit,
+    ),
+    (
+        "CursorCommit",
+        "src/pipeline/run_store.rs",
+        "commit",
+        Family::Commit,
+    ),
+];
+
+/// The hook of `UnitPhase::<variant>`: `after_<snake_case variant>`.
+pub fn phase_hook(variant: &str) -> String {
+    format!("after_{}", snake(variant))
+}
+
+/// `text` with every string literal, char literal and comment blanked, newlines kept.
+fn blank_literals(text: &str) -> String {
+    let lit = regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\])'"#)
+        .expect("literal pattern");
+    lit.replace_all(text, |c: &regex::Captures| {
+        c[0].chars()
+            .map(|ch| if ch == '\n' { '\n' } else { ' ' })
+            .collect::<String>()
+    })
+    .into_owned()
+}
+
+/// Every use of `reach` under `src/` that is a method call or sits in a file naming `UnitPhase` (the definition aside), as (receiver variant, file, enclosing fn); a use that is not a `UnitPhase::<variant>.reach()` call keeps `<uncaptured>`.
+pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
+    let call = regex::Regex::new(r"([\w:]+)\s*\.\s*(reach)\s*\(\s*\)").expect("reach pattern");
+    let token = regex::Regex::new(r"\breach\b").expect("token pattern");
+    let fn_head = regex::Regex::new(
+        r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)",
+    )
+    .expect("fn pattern");
+    let mut files = vec![];
+    rs_files(&root.join("src"), &mut files);
+    let mut out = BTreeSet::new();
+    for f in files {
+        let rel = f
+            .strip_prefix(root)
+            .expect("a file under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = blank_literals(&std::fs::read_to_string(&f).expect("read a source file"));
+        let names_phase = text.contains("UnitPhase");
+        let captured: BTreeMap<usize, String> = call
+            .captures_iter(&text)
+            .filter_map(|c| c.get(2).map(|m| (m.start(), c[1].to_string())))
+            .collect();
+        for t in token.find_iter(&text) {
+            let at = t.start();
+            let enclosing = || {
+                fn_head
+                    .captures_iter(&text[..at])
+                    .last()
+                    .map_or_else(String::new, |h| h[1].to_string())
+            };
+            if text[..at].trim_end().ends_with("fn") {
+                continue;
+            }
+            match captured.get(&at) {
+                Some(receiver) => {
+                    let segments: Vec<&str> = receiver.split("::").collect();
+                    let variant = match segments.as_slice() {
+                        [.., "UnitPhase", v] => (*v).to_string(),
+                        _ => receiver.clone(),
+                    };
+                    out.insert((variant, rel.clone(), enclosing()));
+                }
+                None if names_phase => {
+                    out.insert(("<uncaptured>".to_string(), rel.clone(), enclosing()));
+                }
+                None => {}
+            }
+        }
+    }
+    out
+}
+
+/// The `UnitPhase::<variant> => <value>` arms of `const fn <name>` in the unit driver's `text`, string values unquoted.
+pub fn unit_phase_arms(text: &str, name: &str) -> BTreeMap<String, String> {
+    let head = text
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("no fn {name} in the unit driver"));
+    let body = &text[head..];
+    let body = &body[..body.find("\n    }\n").expect("end of the fn")];
+    let arm = regex::Regex::new(r#"UnitPhase::(\w+)\s*=>\s*(?:"([^"]+)"|(true|false))"#)
+        .expect("arm pattern");
+    arm.captures_iter(body)
+        .map(|c| {
+            let value = c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str());
+            (c[1].to_string(), value.to_string())
+        })
+        .collect()
+}
+
+/// The hooks of the unit driver's phases from its `text`: every phase's, or only the phases that park the run.
+pub fn phase_hooks_of(text: &str, parking_only: bool) -> Vec<String> {
+    let blocks = unit_phase_arms(text, "blocks");
+    unit_phase_arms(text, "hook")
+        .into_iter()
+        .filter(|(variant, _)| !parking_only || blocks.get(variant).is_some_and(|b| b == "true"))
+        .map(|(_, hook)| hook)
+        .collect()
+}
+
+/// The family of the hook `name` in `rel`: a unit phase's own, else its file's.
+pub fn family_at(rel: &str, name: &str) -> Option<Family> {
+    PHASE_SITES
+        .iter()
+        .find(|p| phase_hook(p.0) == name)
+        .map(|p| p.3)
+        .or_else(|| family_of(rel))
+}
+
+/// The families that can reach the phase `site`: its file's, or for a driver fn the files that call it.
+pub fn phase_families_from_code(
+    root: &Path,
+    site: &(&str, &str, &str, Family),
+) -> BTreeSet<Family> {
+    if site.1 != UNIT_PHASE_FILE {
+        return family_of(site.1).into_iter().collect();
+    }
+    let call = format!("{}(", site.2);
+    let mut files = vec![];
+    rs_files(&root.join("src"), &mut files);
+    files
+        .iter()
+        .filter_map(|f| {
+            let rel = f
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = blank_literals(&std::fs::read_to_string(f).ok()?);
+            let calls = text
+                .match_indices(&call)
+                .any(|(i, _)| !text[..i].trim_end().ends_with("fn"));
+            (rel != UNIT_PHASE_FILE && calls).then(|| family_of(&rel))?
+        })
+        .collect()
 }
 
 /// A `load: target` of `LoadTarget`.
@@ -429,12 +590,27 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
                 if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                     continue;
                 }
-                if let Some((name, hole)) = first_literal(&text, i + needle.len()) {
+                let named = match first_literal(&text, i + needle.len()) {
+                    Some((name, hole)) => vec![(name, hole)],
+                    None if rel == UNIT_PHASE_FILE
+                        && text[i + needle.len()..]
+                            .trim_start()
+                            .starts_with("self.hook()") =>
+                    {
+                        phase_hooks_of(&text, kind == Kind::BlockAt)
+                            .into_iter()
+                            .map(|n| (n, false))
+                            .collect()
+                    }
+                    None => vec![],
+                };
+                for (name, hole) in named {
+                    let family = family_at(&rel, &name);
                     found.insert(Hook {
                         name,
                         kind,
                         file: rel.clone(),
-                        family: family_of(&rel),
+                        family,
                         indexed: kind.indexed() || hole,
                     });
                 }
@@ -455,11 +631,12 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
             } else {
                 Kind::PanicAt
             };
+            let family = family_at(rel, &name);
             found.insert(Hook {
                 name,
                 kind,
                 file: rel.clone(),
-                family: family_of(rel),
+                family,
                 indexed: false,
             });
         }

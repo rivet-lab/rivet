@@ -12,6 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::property_no_debris_after_stop::property_no_debris_after_stop_axes::{
+    UNIT_PHASE_FILE, phase_hooks_of,
+};
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -315,8 +319,17 @@ fn product_env_surface() -> BTreeMap<String, String> {
         }
         if rel != "src/test_hook.rs" {
             for c in hook.captures_iter(&text) {
-                out.entry(format!("{rel} {} {}", &c[1], squash(&c[2])))
-                    .or_insert_with(|| format!("{rel}:{}", line(c.get(0).unwrap().start())));
+                let at = || format!("{rel}:{}", line(c.get(0).unwrap().start()));
+                let args = squash(&c[2]);
+                if rel == UNIT_PHASE_FILE && args == "self.hook(" {
+                    for name in phase_hooks_of(&text, &c[1] == "maybe_block_at") {
+                        out.entry(format!("{rel} {} \"{name}\"", &c[1]))
+                            .or_insert_with(at);
+                    }
+                } else {
+                    out.entry(format!("{rel} {} {args}", &c[1]))
+                        .or_insert_with(at);
+                }
             }
         }
     }
@@ -382,8 +395,6 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/chunked/sequential_checkpoint.rs maybe_panic_at_chunk \"after_chunk_file\"",
     "src/pipeline/chunked/sequential_checkpoint.rs maybe_transient_once \"after_resume_adopt\"",
     "src/pipeline/commit.rs maybe_error_at_index \"sink_part_write\"",
-    "src/pipeline/commit.rs maybe_panic_at \"after_file_write\"",
-    "src/pipeline/commit.rs maybe_panic_at \"after_manifest_update\"",
     "src/pipeline/ipc.rs env::var ENV_IPC_EVENTS",
     "src/pipeline/keyset.rs maybe_error_at_index \"keyset_parallel_worker\"",
     "src/pipeline/keyset.rs maybe_error_at_index \"keyset_parallel_worker_midrange\"",
@@ -395,10 +406,12 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/run.rs env::var_os ENV_CONCURRENT_SIBLINGS",
     "src/pipeline/run.rs env::var_os ENV_PARENT_SELF_CHECK",
     "src/pipeline/run.rs env::var_os super::ENV_PARENT_SELF_CHECK",
-    "src/pipeline/run_store.rs maybe_panic_at \"after_cursor_commit\"",
-    "src/pipeline/single.rs maybe_block_at \"after_source_read\"",
-    "src/pipeline/single.rs maybe_panic_at \"after_source_read\"",
     "src/pipeline/sink/pipelined.rs env::var \"RIVET_PIPELINE_WRITES\"",
+    "src/pipeline/unit_driver.rs maybe_block_at \"after_source_read\"",
+    "src/pipeline/unit_driver.rs maybe_panic_at \"after_cursor_commit\"",
+    "src/pipeline/unit_driver.rs maybe_panic_at \"after_file_write\"",
+    "src/pipeline/unit_driver.rs maybe_panic_at \"after_manifest_update\"",
+    "src/pipeline/unit_driver.rs maybe_panic_at \"after_source_read\"",
     "src/preflight/cdc_health.rs env::var \"RIVET_TEST_SLOT_WAL_BAR\"",
     "src/seeded.rs env::var \"RIVET_SEED\"",
     "src/source/cdc/mod.rs env::var \"RIVET_CDC_MAX_TX_BYTES\"",
