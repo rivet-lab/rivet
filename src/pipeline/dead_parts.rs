@@ -8,11 +8,12 @@ use crate::manifest::{
     MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
 };
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{LoadLease, StateStore};
+use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, StateStore};
 
 /// Why a part of a dead run stays at the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Keep {
+    LeaseLossNotRecorded,
     NamedByManifest,
     RunPublished,
     EvidenceUnreadable(String),
@@ -22,6 +23,9 @@ impl std::fmt::Display for Keep {
     /// The reason in words, for the warning that names a kept part.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::LeaseLossNotRecorded => f.write_str(
+                "the run was written by a release that does not stop on a lost lease, so it can still publish a manifest naming its parts",
+            ),
             Self::NamedByManifest => f.write_str("a published manifest names it"),
             Self::RunPublished => f.write_str("its run published a manifest"),
             Self::EvidenceUnreadable(why) => {
@@ -70,8 +74,14 @@ fn unremovable(export: &str, what: &str, cause: &anyhow::Error) -> anyhow::Error
     )
 }
 
-/// Decide one part of `run_id` from the evidence: it goes only when nothing published it.
-fn verdict(evidence: &Evidence, run_id: &str, key: &str) -> Verdict {
+/// Decide one part of `run` from the evidence: it goes only when its run stops on a lost lease and nothing published it.
+fn verdict(evidence: &Evidence, run: &RecordedRun, key: &str) -> Verdict {
+    let run_id = run.run_id.as_str();
+    if run.on_lease_loss == OnLeaseLoss::NotRecorded
+        && !seeded!("dead-run-without-lease-stop-removed", true, false)
+    {
+        return Verdict::Keep(Keep::LeaseLossNotRecorded);
+    }
     if seeded!("dead-run-evidence-ignored", true, false) {
         return Verdict::Remove;
     }
@@ -146,10 +156,14 @@ fn gather_evidence(dest: &dyn Destination, listed: &BTreeSet<&str>, runs: &[&Str
 }
 
 /// The parts of `runs` listed at the destination, by the run-scoped prefix their file name starts with.
-fn candidates<'r>(keys: &[String], export: &str, runs: &'r [String]) -> Vec<(&'r String, String)> {
-    let prefixes: Vec<(String, &String)> = runs
+fn candidates<'r>(
+    keys: &[String],
+    export: &str,
+    runs: &'r [RecordedRun],
+) -> Vec<(&'r RecordedRun, String)> {
+    let prefixes: Vec<(String, &RecordedRun)> = runs
         .iter()
-        .map(|id| (super::summary::run_part_prefix(id, export), id))
+        .map(|run| (super::summary::run_part_prefix(&run.run_id, export), run))
         .collect();
     keys.iter()
         .filter_map(|key| {
@@ -157,14 +171,29 @@ fn candidates<'r>(keys: &[String], export: &str, runs: &'r [String]) -> Vec<(&'r
             prefixes
                 .iter()
                 .find(|(p, _)| name.starts_with(p.as_str()))
-                .map(|(_, id)| (*id, key.clone()))
+                .map(|(_, run)| (*run, key.clone()))
         })
         .collect()
 }
 
+/// The WARN text for the parts of a run an older release wrote: kept outside this run's manifest, with how to clear them.
+fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let mut names: Vec<&str> = keys.iter().take(SHOWN).map(|k| base(k)).collect();
+    if keys.len() > SHOWN {
+        names.push("and more");
+    }
+    format!(
+        "export '{export}': kept {} part(s) of run {run_id}: {}; {}, and removing them could leave that manifest naming a part that is gone. They stay outside this run's manifest: a reader that follows manifest.json is whole, a reader that globs the directory sees their rows twice. Finish or stop every run of the older release on this export; running the export again publishes a whole manifest, and once no run of the older release is live these parts can be deleted by hand",
+        keys.len(),
+        names.join(", "),
+        Keep::LeaseLossNotRecorded,
+    )
+}
+
 impl Debris {
     /// Read the destination and decide which parts of `runs` nothing publishes; removes nothing.
-    fn of_runs(plan: &ResolvedRunPlan, runs: &[String]) -> Result<Self> {
+    fn of_runs(plan: &ResolvedRunPlan, runs: &[RecordedRun]) -> Result<Self> {
         if runs.is_empty() {
             return Ok(Self::default());
         }
@@ -189,17 +218,32 @@ impl Debris {
             return Ok(Self::default());
         }
         let listed: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-        let owners: Vec<&String> = found.iter().map(|(run, _)| *run).collect();
+        let owners: Vec<&String> = found.iter().map(|(run, _)| &run.run_id).collect();
         let evidence = gather_evidence(dest.as_ref(), &listed, &owners);
         let mut debris = Self::default();
+        let mut unrecorded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (run, key) in found {
             match verdict(&evidence, run, &key) {
-                Verdict::Remove => debris.removals.entry(run.clone()).or_default().push(key),
+                Verdict::Remove => debris
+                    .removals
+                    .entry(run.run_id.clone())
+                    .or_default()
+                    .push(key),
+                Verdict::Keep(Keep::LeaseLossNotRecorded) => {
+                    unrecorded.entry(&run.run_id).or_default().push(key)
+                }
                 Verdict::Keep(why) => log::warn!(
-                    "export '{}': kept {key} of run {run}, ({why}); a re-read can deliver its rows twice",
-                    plan.export_name
+                    "export '{}': kept {key} of run {}, ({why}); a re-read can deliver its rows twice",
+                    plan.export_name,
+                    run.run_id
                 ),
             }
+        }
+        for (run_id, keys) in &unrecorded {
+            log::warn!(
+                "{}",
+                kept_beside_an_older_release(&plan.export_name, run_id, keys)
+            );
         }
         Ok(debris)
     }
@@ -259,7 +303,7 @@ pub(super) fn plan_dead_snapshot_removal(
         return Ok(Debris::default());
     }
     let dead = state
-        .dead_run_ids(&plan.export_name, &plan.source.state_key())
+        .dead_runs(&plan.export_name, &plan.source.state_key())
         .map_err(|e| {
             crate::error::coded_over(
                 crate::error::codes::STATE_BACKEND_FAILED,
@@ -278,7 +322,11 @@ pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Re
     if !matches!(plan.strategy, ExtractionStrategy::Snapshot) {
         return Ok(Debris::default());
     }
-    Debris::of_runs(plan, &[run_id.to_string()])
+    let own = RecordedRun {
+        run_id: run_id.to_string(),
+        on_lease_loss: OnLeaseLoss::Stops,
+    };
+    Debris::of_runs(plan, &[own])
 }
 
 /// A run that no longer holds its export lease publishes nothing, and removes the parts it wrote.
@@ -344,6 +392,15 @@ mod tests {
             .unwrap();
     }
 
+    fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {
+        state
+            .dead_runs(&plan.export_name, &plan.source.state_key())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.run_id)
+            .collect()
+    }
+
     fn remove(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
         plan_dead_snapshot_removal(state, plan)?.apply(state, plan)
     }
@@ -404,6 +461,53 @@ mod tests {
                 finished_part,
                 "orders_other.parquet".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        let older = "orders_20260101T000000.123_4242";
+        let current = "orders_20260101T000001.123_4343";
+        begin(&state, &plan, older);
+        begin(&state, &plan, current);
+        state.forget_lease_stop_mark(older).unwrap();
+        let older_part = part_of(older, &plan, "1a2b3c4d5e6f7a8b");
+        let current_part = part_of(current, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&older_part), b"x").unwrap();
+        std::fs::write(dir.path().join(&current_part), b"x").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec![older_part]);
+    }
+
+    #[test]
+    fn the_warning_for_the_parts_of_an_older_release_names_them_and_the_remedy() {
+        let keys: Vec<String> = (0..3)
+            .map(|i| format!("sub/orders_x_{i}.parquet"))
+            .collect();
+        let text = kept_beside_an_older_release("orders", "orders_run", &keys);
+        assert!(
+            text.contains("kept 3 part(s) of run orders_run: orders_x_0.parquet, orders_x_1.parquet, orders_x_2.parquet;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("does not stop on a lost lease")
+                && text.contains("Finish or stop every run of the older release on this export")
+                && text.contains("running the export again publishes a whole manifest"),
+            "{text}"
+        );
+        let many: Vec<String> = (0..25).map(|i| format!("p{i}.parquet")).collect();
+        let text = kept_beside_an_older_release("orders", "r", &many);
+        assert!(
+            text.contains("kept 25 part(s)")
+                && text.contains("p19.parquet, and more;")
+                && !text.contains("p20.parquet"),
+            "{text}"
         );
     }
 
@@ -485,12 +589,7 @@ mod tests {
             Some("RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE")
         );
         assert!(err.to_string().contains(&part), "{err:#}");
-        assert_eq!(
-            state
-                .dead_run_ids(&plan.export_name, &plan.source.state_key())
-                .unwrap(),
-            vec![dead.to_string()]
-        );
+        assert_eq!(dead_ids(&state, &plan), vec![dead.to_string()]);
     }
 
     #[test]
@@ -633,11 +732,9 @@ mod tests {
         begin(&state, &plan, "orders_20260102T000000.123_4343");
 
         assert_eq!(names(dir.path()), vec![part], "planning removes nothing");
-        assert!(
-            state
-                .dead_run_ids(&plan.export_name, &plan.source.state_key())
-                .unwrap()
-                == ["orders_20260102T000000.123_4343"]
+        assert_eq!(
+            dead_ids(&state, &plan),
+            vec!["orders_20260102T000000.123_4343".to_string()]
         );
         debris.apply(&state, &plan).unwrap();
         assert!(names(dir.path()).is_empty(), "{dead}");

@@ -113,6 +113,59 @@ fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole(src:
     assert_whole(&rig, src, &ids, "after the stalled run resumed");
 }
 
+/// The rows the parts `manifest.json` names hold, counted file by file.
+fn manifest_rows(dir: &Path) -> usize {
+    manifest_names(dir)
+        .iter()
+        .map(|n| parquet_rows(&dir.join(n)))
+        .sum()
+}
+
+/// A killed run recorded by a release that does not stop on a lost lease keeps its parts, and the next run's manifest holds every row once.
+fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts(src: Src) {
+    src.alive();
+    let (rig, _table, ids, _guard) = src.seed();
+    let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
+    let mut dead = rig.spawn_mid_run(
+        &[
+            ("RIVET_TEST_BLOCK_AT", "before_commit_rename"),
+            ("RIVET_TEST_BLOCK_MS", "600000"),
+        ],
+        |r| r.has_a_part(),
+    );
+    std::process::Child::kill(&mut dead).expect("kill the run");
+    std::process::Child::wait(&mut dead).expect("reap the killed run");
+    let out = rig.out_dir();
+    let left = part_names(&out);
+    assert!(!left.is_empty(), "fixture: the killed run left no part");
+    let stamped = stamp_runs_without_the_lease_stop_mark(&rig.config_path(), rig.export_name());
+    assert_eq!(stamped, 1, "fixture: one run row");
+
+    let next = rig.run_args_env(&[], &[]);
+    let said = String::from_utf8_lossy(&next.stderr).into_owned();
+    assert!(next.status.success(), "the next run must succeed:\n{said}");
+    let held = part_names(&out);
+    let gone: Vec<&String> = left.iter().filter(|n| !held.contains(n)).collect();
+    assert!(
+        gone.is_empty(),
+        "a run without the lease stop mark lost parts {gone:?}:\n{said}"
+    );
+    assert!(
+        said.contains("does not stop on a lost lease"),
+        "the next run must warn that it kept the parts:\n{said}"
+    );
+    let named = manifest_names(&out);
+    assert!(
+        named.iter().all(|n| held.contains(n)),
+        "manifest.json names {named:?}, absent from {held:?}"
+    );
+    assert_eq!(
+        manifest_rows(&out),
+        ids.len(),
+        "the rows the manifest names, against the source"
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_finished_run_recorded_running_keeps_its_parts_postgres() {
@@ -181,4 +234,35 @@ fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_orac
 #[ignore = "live: requires docker compose mongo and postgres-state"]
 fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_mongo() {
     a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole(Src::Mongo);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_postgres() {
+    a_dead_run_without_the_lease_stop_mark_keeps_its_parts(Src::Sql(SqlEngine::Pg));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mysql() {
+    a_dead_run_without_the_lease_stop_mark_keeps_its_parts(Src::Sql(SqlEngine::Mysql));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mssql() {
+    a_dead_run_without_the_lease_stop_mark_keeps_its_parts(Src::Sql(SqlEngine::Mssql));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_oracle() {
+    a_dead_run_without_the_lease_stop_mark_keeps_its_parts(Src::Sql(SqlEngine::Oracle));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mongo() {
+    a_dead_run_without_the_lease_stop_mark_keeps_its_parts(Src::Mongo);
 }

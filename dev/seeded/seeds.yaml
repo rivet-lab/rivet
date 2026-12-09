@@ -3617,6 +3617,22 @@ seeds:
         cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_mongo", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
       oracle:
         cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_oracle", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
+  - name: dead-run-without-lease-stop-removed
+    class: "a run removes the parts of a dead run that was written by a release that does not stop on a lost lease, though that run can still resume and publish a manifest naming them"
+    history: "2026-12-09 - owner decision on #1441 (an older-release run stalled past its lease TTL, a new run took over and removed its part, the old run resumed and published a manifest naming it: 38 of 40 rows); fixed by removing debris only from runs whose row carries the lease-stop mark"
+    scope: source
+    switch: dead-run-without-lease-stop-removed
+    engines:
+      postgres:
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_postgres", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+      mysql:
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mysql", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+      mssql:
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mssql", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+      mongo:
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mongo", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+      oracle:
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_oracle", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
   - name: partition-child-loses-catalog-hints
     class: a `partition_by` child resolves catalog type hints from the bucket wrapper, which hides the source table, so a PostgreSQL NUMERIC(p,s) column refuses the export
     history: 2026-10-14 - open defect (partition_by over a NUMERIC column refused with `precision/scale unavailable`) through 0.31.0; fixed by the plan's catalog_query

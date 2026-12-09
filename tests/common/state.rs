@@ -584,6 +584,23 @@ pub fn stamp_runs_running(cfg: &std::path::Path, export: &str) -> u64 {
     }
 }
 
+/// Record every run of `export` as written by a release that did not stop on a lost lease, in the backend the run used; returns how many rows changed.
+pub fn stamp_runs_without_the_lease_stop_mark(cfg: &std::path::Path, export: &str) -> u64 {
+    const SQL: &str = "UPDATE run_status SET stops_on_lost_lease = NULL WHERE export_name = $1";
+    match state_url_under_test() {
+        Some(url) => postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap_or_else(|e| {
+                panic!("connect to the Postgres state at RIVET_GATE_STATE_URL: {e}")
+            })
+            .execute(SQL, &[&export])
+            .expect("clear the lease stop mark"),
+        None => StateDb::next_to_config(cfg)
+            .conn
+            .execute(&SQL.replace("$1", "?1"), [export])
+            .expect("clear the lease stop mark") as u64,
+    }
+}
+
 /// `export`'s `run_status` statuses (oldest first) and its stored cursor, from the backend the run used.
 pub fn run_statuses_and_cursor(
     cfg: &std::path::Path,
