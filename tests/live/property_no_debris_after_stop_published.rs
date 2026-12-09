@@ -59,14 +59,7 @@ fn a_finished_run_recorded_running_keeps_its_parts(src: Src) {
     assert!(delivered.len() > 1, "fixture: one part only: {delivered:?}");
     assert_whole(&rig, src, &ids, "after the first run");
 
-    let state = rusqlite::Connection::open(rig.config_path().with_file_name(".rivet_state.db"))
-        .expect("the SQLite state");
-    let stamped = state
-        .execute(
-            "UPDATE run_status SET status = 'running', finished_at = NULL WHERE export_name = ?1",
-            [rig.export_name()],
-        )
-        .expect("stamp the row running");
+    let stamped = stamp_runs_running(&rig.config_path(), rig.export_name());
     assert_eq!(stamped, 1, "fixture: one run row");
 
     let next = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_source_read")]);

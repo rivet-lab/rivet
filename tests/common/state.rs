@@ -566,6 +566,24 @@ pub fn clear_cdc_snapshot(cfg: &std::path::Path, export: &str, dest: &str) -> u6
     }
 }
 
+/// Record every run of `export` as still `running`, in the backend the run used; returns how many rows changed.
+pub fn stamp_runs_running(cfg: &std::path::Path, export: &str) -> u64 {
+    const SQL: &str =
+        "UPDATE run_status SET status = 'running', finished_at = NULL WHERE export_name = $1";
+    match state_url_under_test() {
+        Some(url) => postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap_or_else(|e| {
+                panic!("connect to the Postgres state at RIVET_GATE_STATE_URL: {e}")
+            })
+            .execute(SQL, &[&export])
+            .expect("stamp run_status running"),
+        None => StateDb::next_to_config(cfg)
+            .conn
+            .execute(&SQL.replace("$1", "?1"), [export])
+            .expect("stamp run_status running") as u64,
+    }
+}
+
 /// `export`'s `run_status` statuses (oldest first) and its stored cursor, from the backend the run used.
 pub fn run_statuses_and_cursor(
     cfg: &std::path::Path,
