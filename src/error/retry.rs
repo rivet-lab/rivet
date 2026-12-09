@@ -1604,4 +1604,22 @@ mod tests {
         assert_eq!(classify_error(&connect), classify_error(&reply()));
         assert_eq!(classify_error(&connect), PERMANENT);
     }
+
+    /// Each typed marker alone is permanent, so no operand of the marker chain can be dropped.
+    #[test]
+    fn each_typed_permanent_marker_alone_is_permanent_through_the_marker_seam() {
+        use crate::error::{JobWaitTimeout, StatementDurationTimeout, TlsHandshakeFailed, codes};
+        let markers = [
+            anyhow::Error::new(StatementDurationTimeout::postgres(10)),
+            anyhow::Error::new(JobWaitTimeout::bigquery("job_1", 900)),
+            anyhow::anyhow!("handshake").context(TlsHandshakeFailed::new(
+                "tls failed".to_string(),
+                codes::SOURCE_CONNECT_FAILED,
+            )),
+        ];
+        for marker in &markers {
+            assert_eq!(classify_marker(marker), Some(PERMANENT), "{marker:#}");
+        }
+        assert_eq!(classify_marker(&anyhow::anyhow!("plain")), None);
+    }
 }

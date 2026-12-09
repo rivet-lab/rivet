@@ -1083,6 +1083,31 @@ exports:
         assert_eq!(categorize_source_error(&uncoded), "connectivity error");
     }
 
+    /// An unresolved-host marker is connectivity whatever its words, and connect words stay connectivity without a marker.
+    #[test]
+    fn an_unresolved_host_marker_and_each_connect_word_are_each_connectivity_alone() {
+        use crate::error::{UnreachableKind, UnreachableTarget, codes};
+        let marked = anyhow::Error::msg(UnreachableTarget::new(
+            "name did not resolve".to_string(),
+            UnreachableKind::Unresolvable,
+            codes::SOURCE_CONNECT_FAILED,
+        ));
+        assert_eq!(categorize_source_error(&marked), "connectivity error");
+        let no_answer = anyhow::Error::msg(UnreachableTarget::new(
+            "name did not resolve".to_string(),
+            UnreachableKind::NoAnswer,
+            codes::SOURCE_CONNECT_FAILED,
+        ));
+        assert_eq!(categorize_source_error(&no_answer), "error");
+        for words in ["could not connect", "refused by peer", "read timed out"] {
+            assert_eq!(
+                categorize_source_error(&anyhow::anyhow!(words)),
+                "connectivity error",
+                "{words}"
+            );
+        }
+    }
+
     #[test]
     fn oracle_bad_credentials_and_unknown_service_get_their_own_categories() {
         let auth = anyhow::anyhow!(
