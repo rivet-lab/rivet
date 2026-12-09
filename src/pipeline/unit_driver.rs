@@ -237,6 +237,64 @@ pub(super) mod reached {
 mod tests {
     use super::*;
     use crate::plan::test_support::test_plan;
+    use std::collections::BTreeSet;
+
+    /// The next phase of the chain `every_phase` walks; exhaustive, so a new variant must join it.
+    const fn after(phase: UnitPhase) -> Option<UnitPhase> {
+        match phase {
+            UnitPhase::SourceRead => Some(UnitPhase::FileWrite),
+            UnitPhase::FileWrite => Some(UnitPhase::ManifestUpdate),
+            UnitPhase::ManifestUpdate => Some(UnitPhase::CursorCommit),
+            UnitPhase::CursorCommit => None,
+        }
+    }
+
+    fn every_phase() -> Vec<UnitPhase> {
+        let mut all = vec![UnitPhase::SourceRead];
+        while let Some(next) = all.last().copied().and_then(after) {
+            all.push(next);
+        }
+        all
+    }
+
+    /// The hook names the env-surface pin list declares for the unit driver under `call`.
+    fn pinned_hooks(call: &str) -> BTreeSet<String> {
+        let pins = include_str!("../../tests/offline/harness_env_hygiene_guard.rs");
+        let prefix = format!("\"src/pipeline/unit_driver.rs {call} \\\"");
+        pins.lines()
+            .filter_map(|l| l.trim().strip_prefix(prefix.as_str()))
+            .filter_map(|rest| rest.split_once("\\\"").map(|(name, _)| name.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_phase_hook_is_the_env_pin_the_crash_cells_arm_and_only_the_pinned_parking_phase_parks() {
+        let phases = every_phase();
+        let hooks: Vec<&str> = phases.iter().map(|p| p.hook()).collect();
+        let named: BTreeSet<String> = hooks.iter().map(|h| (*h).to_string()).collect();
+        assert_eq!(
+            named.len(),
+            hooks.len(),
+            "one distinct hook per phase: {hooks:?}"
+        );
+        assert_eq!(
+            named,
+            pinned_hooks("maybe_panic_at"),
+            "the hooks are the pinned panic points"
+        );
+        let parking = pinned_hooks("maybe_block_at");
+        assert!(
+            parking.is_subset(&named),
+            "a parking point is a phase hook: {parking:?}"
+        );
+        for phase in phases {
+            assert_eq!(
+                phase.blocks(),
+                parking.contains(phase.hook()),
+                "{phase:?} parks exactly when its hook is a pinned block point"
+            );
+        }
+    }
 
     #[test]
     fn only_a_multi_part_run_suffixes_its_part_names() {
