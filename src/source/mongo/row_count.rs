@@ -117,13 +117,14 @@ impl MongoSession {
             Err(e) => {
                 return match command_code(&e).and_then(withheld_by) {
                     Some(why) => Ok(CatalogCount::Withheld(why)),
-                    None => Err(crate::error::coded(
+                    None => Err(crate::error::coded_over(
                         codes::SOURCE_QUERY_FAILED,
                         format!(
                             "mongodb: `$collStats` on `{}.{collection}` failed: {}",
                             self.db(),
                             e.kind
                         ),
+                        &anyhow::Error::new(e),
                     )),
                 };
             }
@@ -232,6 +233,27 @@ mod tests {
         assert!(said.contains("`$collStats` on `shop.t` failed"), "{said}");
         assert!(said.contains("refused with 8000"), "{said}");
         assert!(!said.contains("RawDocumentBuf"), "{said}");
+    }
+
+    /// A `$collStats` failure keeps the server's typed verdict: a transient code exits 2, a permanent one exits 1, both coded.
+    #[test]
+    fn a_collstats_failure_keeps_the_retry_class_of_its_server_code() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        for (code, exit) in [(189, 2), (11602, 2), (91, 2), (10107, 2), (8000, 1)] {
+            fake.shelf.lock().unwrap().stats = Stats::Refused(code);
+            let refused = counted(&fake, CollectionKind::Collection)
+                .expect_err("a failure other than a withheld count");
+            assert_eq!(
+                crate::error::error_code(&refused),
+                Some("RIVET_SOURCE_QUERY_FAILED"),
+                "code {code}"
+            );
+            assert_eq!(crate::error::classify_exit(&refused), exit, "code {code}");
+            assert!(
+                !format!("{refused:#}").contains("RawDocumentBuf"),
+                "code {code}"
+            );
+        }
     }
 
     /// A `$collStats` reply with no count is a coded failure, never a zero.
