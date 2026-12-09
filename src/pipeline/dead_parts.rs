@@ -997,4 +997,57 @@ mod tests {
 
         assert_eq!(names(dir.path()), vec![part]);
     }
+
+    /// Each way the evidence can be unreadable reads as its own sentence.
+    #[test]
+    fn unreadable_evidence_reads_as_one_exact_sentence_per_cause() {
+        let key = || "manifest.json".to_string();
+        let cause = || "boom".to_string();
+        assert_eq!(
+            Unreadable::Read {
+                key: key(),
+                cause: cause()
+            }
+            .to_string(),
+            "manifest.json could not be read: boom"
+        );
+        assert_eq!(
+            Unreadable::Parse {
+                key: key(),
+                cause: cause()
+            }
+            .to_string(),
+            "manifest.json does not parse: boom"
+        );
+        assert_eq!(
+            Unreadable::SuccessWithoutManifest.to_string(),
+            "_SUCCESS is published and manifest.json is not listed"
+        );
+    }
+
+    /// The warning lists up to twenty part names and says "and more" only past twenty.
+    #[test]
+    fn the_older_release_warning_names_twenty_parts_and_says_more_only_past_twenty() {
+        let keys =
+            |n: usize| -> Vec<String> { (0..n).map(|i| format!("out/p{i:02}.parquet")).collect() };
+
+        let twenty = kept_beside_an_older_release("orders", "run-1", &keys(20));
+        let twenty_one = kept_beside_an_older_release("orders", "run-1", &keys(21));
+
+        assert!(
+            twenty.contains("kept 20 part(s) of run run-1: p00.parquet, "),
+            "{twenty}"
+        );
+        assert!(twenty.contains("p19.parquet; "), "{twenty}");
+        assert!(!twenty.contains("and more"), "{twenty}");
+        assert!(
+            twenty_one.contains("kept 21 part(s) of run run-1: "),
+            "{twenty_one}"
+        );
+        assert!(
+            twenty_one.contains("p19.parquet, and more; "),
+            "{twenty_one}"
+        );
+        assert!(!twenty_one.contains("p20.parquet"), "{twenty_one}");
+    }
 }
