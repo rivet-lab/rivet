@@ -8953,3 +8953,37 @@ seeds:
         na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
       mongo:
         cells: [check_strict_and_run_strict_agree_under_a_view_grant_mongo]
+
+  - name: mongo-collstats-on-a-timeseries-base
+    class: "the row count of `rivet check` for a MongoDB view over a time series collection is read from the base `$collStats`, which counts buckets: `check` reports a figure a few hundred times too small as a catalog estimate where `run` delivers every document"
+    history: "2026-12-09; found by verifying #1442 (3 reported for 1,002 documents); the base kind comes from the listCollections row and a time series base is counted through the view; this seed asks `$collStats` of it"
+    scope: source
+    switch: mongo-collstats-on-a-timeseries-base
+    engines:
+      postgres:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mysql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mssql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      oracle:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mongo:
+        cells: [check_counts_documents_not_buckets_of_a_time_series_base_with_collstats_mongo]
+
+  - name: mongo-collstats-on-a-view-base
+    class: "the row count of `rivet check` for a MongoDB view over another view asks the base `$collStats`, which the server refuses on a view (code 166): plain `check` exits 1 where `run` and the previous release exit 0"
+    history: "2026-12-09; found by verifying #1442; the base kind comes from the listCollections row and a view base is counted through the view, a refusal by code 13, 166, 59 or 115 reads as a count the metadata does not give; this seed asks `$collStats` of it and lets the 166 stop the check"
+    scope: source
+    switch: mongo-collstats-on-a-view-base
+    engines:
+      postgres:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mysql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mssql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      oracle:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mongo:
+        cells: [check_counts_through_the_view_when_the_base_is_itself_a_view_mongo]

@@ -20,6 +20,9 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 pub(crate) mod id_types;
+pub(crate) mod row_count;
+
+pub(crate) use row_count::{CatalogCount, CollectionKind, Withheld};
 
 /// The byte budget at which a document batch flushes.
 fn mongo_batch_byte_cap(max_batch_memory_mb: Option<usize>) -> usize {
@@ -104,13 +107,33 @@ fn default_server_selection_timeout(opts: &mut ClientOptions) {
         .get_or_insert(std::time::Duration::from_secs(10));
 }
 
-/// Whether the server refused the command for want of the privilege (code 13, `Unauthorized`).
-fn not_allowed(e: &mongodb::error::Error) -> bool {
-    matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == 13)
+/// The server code `Unauthorized`.
+const UNAUTHORIZED: i32 = 13;
+
+/// The server code `CommandNotFound`.
+const COMMAND_NOT_FOUND: i32 = 59;
+
+/// The server code `CommandNotSupported`.
+const COMMAND_NOT_SUPPORTED: i32 = 115;
+
+/// The server code `CommandNotSupportedOnView`.
+const COMMAND_NOT_SUPPORTED_ON_VIEW: i32 = 166;
+
+/// The numeric code of the server's refusal of a command, when the error is one.
+fn command_code(e: &mongodb::error::Error) -> Option<i32> {
+    let mongodb::error::ErrorKind::Command(c) = &*e.kind else {
+        return None;
+    };
+    Some(c.code)
 }
 
-/// The UUIDs (empty for a view) the database lists under `collection`.
-fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Option<Vec<Vec<u8>>>> {
+/// Whether the server refused the command for want of the privilege (code 13, `Unauthorized`).
+fn not_allowed(e: &mongodb::error::Error) -> bool {
+    command_code(e) == Some(UNAUTHORIZED)
+}
+
+/// The rows the database lists under `collection`; `None` when the account may not list.
+fn list_collection_rows(session: &MongoSession, collection: &str) -> Result<Option<Vec<Document>>> {
     let listed = session.block_on(async {
         let mut cursor = session
             .client()
@@ -121,12 +144,12 @@ fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Opt
             .with_type::<Document>();
         let mut rows = Vec::new();
         while let Some(row) = cursor.try_next().await? {
-            rows.push(uuid_of_listing(&row));
+            rows.push(row);
         }
         Ok::<_, mongodb::error::Error>(rows)
     });
     match listed {
-        Ok(uuids) => Ok(Some(uuids)),
+        Ok(rows) => Ok(Some(rows)),
         Err(e) if seeded!("mongo-listing-failure-fails-open", true, not_allowed(&e)) => Ok(None),
         Err(e) => Err(anyhow::Error::new(e).context(format!(
             "listing MongoDB collection `{}.{collection}` failed — the run stops rather than \
@@ -135,6 +158,16 @@ fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Opt
             session.db()
         ))),
     }
+}
+
+/// The UUIDs (empty for a view) of listing `rows`.
+fn uuids_of(rows: &[Document]) -> Vec<Vec<u8>> {
+    rows.iter().map(uuid_of_listing).collect()
+}
+
+/// The UUIDs (empty for a view) the database lists under `collection`.
+fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Option<Vec<Vec<u8>>>> {
+    Ok(list_collection_rows(session, collection)?.map(|rows| uuids_of(&rows)))
 }
 
 /// The UUID bytes a `listCollections` row carries in `info.uuid`; empty for a view, which lists none.
@@ -189,10 +222,15 @@ fn refuse_a_missing_collection(
 }
 
 impl MongoSession {
-    /// Refuse a collection the database does not list, by the rule [`MongoSource::export`] refuses it by.
-    pub(crate) fn require_collection(&self, collection: &str) -> Result<()> {
-        let listed = list_collection_uuids(self, collection)?;
-        refuse_a_missing_collection(self.db(), collection, listed.as_deref(), None)
+    /// Refuse a collection the database does not list, by the rule [`MongoSource::export`] refuses it by; else say what the listing calls it.
+    pub(crate) fn require_collection(&self, collection: &str) -> Result<CollectionKind> {
+        let rows = list_collection_rows(self, collection)?;
+        let uuids = rows.as_deref().map(uuids_of);
+        refuse_a_missing_collection(self.db(), collection, uuids.as_deref(), None)?;
+        Ok(rows
+            .as_deref()
+            .and_then(<[_]>::first)
+            .map_or(CollectionKind::Unknown, CollectionKind::of_listing))
     }
 
     /// The incarnation of `collection` as the database lists it now.
@@ -204,45 +242,6 @@ impl MongoSession {
             .filter(|uuid| !uuid.is_empty())
             .map(|uuid| crate::types::hex_bytes(uuid)))
     }
-
-    /// The document count the server keeps for `collection` (`$collStats`), or `None` when the account lacks the `collStats` action on it.
-    pub(crate) fn metadata_count(&self, collection: &str) -> Result<Option<i64>> {
-        let coll = self
-            .client()
-            .database(self.db())
-            .collection::<Document>(collection);
-        let collection_name = collection.to_string();
-        let answered = self.block_on(async move {
-            let mut cursor = match coll
-                .aggregate(vec![doc! { "$collStats": { "count": {} } }])
-                .await
-            {
-                Ok(cursor) => cursor,
-                Err(e) if not_allowed(&e) => return Ok(None),
-                Err(e) => return Err(anyhow::Error::from(e)),
-            };
-            let mut total = 0i64;
-            while let Some(part) = cursor.try_next().await? {
-                let n = count_of(&part).ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        format!("the $collStats reply for `{collection_name}` carries no count"),
-                    )
-                })?;
-                total = total.saturating_add(n);
-            }
-            Ok::<_, anyhow::Error>(Some(total))
-        })?;
-        Ok(answered)
-    }
-}
-
-/// The `count` a `$collStats` document carries, whichever integer width the server wrote.
-fn count_of(stats: &Document) -> Option<i64> {
-    stats
-        .get_i64("count")
-        .ok()
-        .or_else(|| stats.get_i32("count").ok().map(i64::from))
 }
 
 /// MongoDB source over a [`MongoSession`], carrying the resolved `source.mongo:` read options `export` applies.

@@ -321,9 +321,9 @@ fn check_reads_the_count_from_the_base_metadata_when_collstats_is_granted_mongo(
     );
 }
 
-/// The rows the run delivered, counted by DuckDB over the parquet parts.
+/// The rows the run delivered, counted from the parquet footers by the parquet crate, not by rivet.
 fn delivered_rows(rig: &Rig) -> usize {
-    duckdb_total_parquet_rows(&rig.out_dir())
+    total_parquet_rows(&rig.out_dir())
 }
 
 /// What `check --strict` says of the row count, held to what `run --strict` delivers (read by DuckDB) and the source holds.
@@ -397,6 +397,11 @@ fn check_counts_through_the_view_when_the_base_is_itself_a_view_mongo() {
     let rig = batch_rig(&account);
     let plain = rig.cli(&["check"]);
     assert!(plain.status.success(), "plain check: {}", said_by(&plain));
+    assert!(
+        said_by(&plain).contains("Row estimate: ~40  (count through the view)"),
+        "plain check counts the 40 documents through the view:\n{}",
+        said_by(&plain)
+    );
     assert_check_agrees_with_delivery(
         &rig,
         &account,

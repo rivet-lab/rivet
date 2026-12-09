@@ -658,6 +658,15 @@ scenarios:
     mongo_parallel: { na: "shared seam (the type report, before the dispatch)" }
     cdc:            { test: a_view_account_delivers_no_hidden_field_in_cdc_mongo }
 
+  - id: check_counts_the_documents_the_run_delivers_mongo
+    what: "the row count of `rivet check` for a MongoDB batch export is the document count `run` delivers, whatever the kind of the base under a view (a time series collection, whose `$collStats` counts buckets, or another view, which `$collStats` refuses): the kind is read from the listCollections row, such a base is counted through the view, and a `$collStats` refused by code 13, 166, 59 or 115 is the same count"
+    single:         { test: check_counts_documents_not_buckets_of_a_time_series_base_with_collstats_mongo }
+    chunked:        { na: "shared seam: the row count is read before the strategy dispatch" }
+    chunked_checkpoint: { na: "shared seam (the row count, before the dispatch)" }
+    keyset:         { na: "shared seam (the row count, before the dispatch)" }
+    mongo_parallel: { na: "shared seam (the row count, before the dispatch)" }
+    cdc:            { na: "a stream has no row estimate: the snapshot reads the collection through the stream pipeline" }
+
   - id: mongo_flat_id_label
     what: "the flat Mongo `_id` column's `rivet.native_type` / `rivet.fidelity` names the BSON type the collection holds (one seam: MongoSource::flat_mappings, read by export() and type_mappings)"
     single:         { test: mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds }

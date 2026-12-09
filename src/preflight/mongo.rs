@@ -4,6 +4,7 @@ use super::ExportDiagnostic;
 use super::analysis::*;
 use crate::config::{ExportConfig, TlsConfig};
 use crate::error::Result;
+use crate::source::mongo::{CatalogCount, Withheld};
 
 /// Connect and build one [`ExportDiagnostic`] per export (multi-export `check`).
 pub(super) fn check_mongo(
@@ -40,13 +41,31 @@ fn batch_collection(export: &ExportConfig) -> Option<&str> {
 /// The label of a row figure counted through the view, when the account cannot read the base's metadata.
 const VIEW_COUNT_BASIS: &str = "count through the view";
 
-/// The warning naming the scan a count through `view` costs and the grant that avoids it.
-fn view_scan_warning(db: &str, base: &str, view: &str) -> String {
-    format!(
-        "`{db}.{base}` holds no `collStats` for this account, so its row count is a scan of view \
-         `{view}`; grant the `collStats` action on `{db}.{base}` (count and size, not data) to \
-         read it from the collection's metadata"
-    )
+/// The warning naming the scan a count through `view` costs, why `base`'s metadata could not give the count, and the remedy when there is one.
+fn view_scan_warning(db: &str, base: &str, view: &str, why: Withheld) -> String {
+    match why {
+        Withheld::NotGranted => format!(
+            "`{db}.{base}` holds no `collStats` for this account, so its row count is a scan of view \
+             `{view}`; grant the `collStats` action on `{db}.{base}` (count and size, not data) to \
+             read it from the collection's metadata"
+        ),
+        Withheld::IsTimeSeries => format!(
+            "`{db}.{base}` is a time series collection, whose `$collStats` counts buckets, not \
+             documents, so its row count is a scan of view `{view}`"
+        ),
+        Withheld::IsView => format!(
+            "`{db}.{base}` is itself a view, which `$collStats` cannot read, so its row count is a \
+             scan of view `{view}`"
+        ),
+        Withheld::KindUnknown => format!(
+            "`{db}.{base}` is of a kind this build does not know, so its row count is a scan of \
+             view `{view}`"
+        ),
+        Withheld::Unsupported => format!(
+            "this server does not run `$collStats` on `{db}.{base}`, so its row count is a scan of \
+             view `{view}`"
+        ),
+    }
 }
 
 /// How many documents a run of `export` reads, and the basis when it is not the catalog's.
@@ -63,7 +82,7 @@ fn rows_read(
         return Ok((crate::source::mongo::estimated_count(url, tls, table), None));
     };
     let session = crate::source::mongo::MongoSession::connect(url, tls)?;
-    session.require_collection(collection)?;
+    let kind = session.require_collection(collection)?;
     if !seeded!(
         "mongo-check-estimate-reads-the-base-under-grants",
         false,
@@ -76,10 +95,13 @@ fn rows_read(
     }
     let (view, _) =
         crate::source::mongo::column_grants::readable_columns_for_batch(&session, collection)?;
-    if let Some(rows) = session.metadata_count(collection)? {
-        return Ok((Some(rows), None));
+    match session.catalog_count(collection, kind)? {
+        CatalogCount::Known(rows) => return Ok((Some(rows), None)),
+        CatalogCount::Withheld(why) => log::warn!(
+            "{}",
+            view_scan_warning(session.db(), collection, &view, why)
+        ),
     }
-    log::warn!("{}", view_scan_warning(session.db(), collection, &view));
     Ok((
         crate::source::mongo::estimated_count(url, tls, &view),
         Some(VIEW_COUNT_BASIS.to_string()),
@@ -136,7 +158,7 @@ fn diagnose_mongo(
 
 #[cfg(test)]
 mod tests {
-    use super::{VIEW_COUNT_BASIS, batch_collection, view_scan_warning};
+    use super::{VIEW_COUNT_BASIS, Withheld, batch_collection, view_scan_warning};
     use crate::config::ExportMode;
 
     /// A batch export's collection must exist before it is diagnosed; a CDC stream's may not exist yet.
@@ -158,10 +180,34 @@ mod tests {
     fn a_count_through_the_view_says_so_and_names_the_grant() {
         assert_eq!(VIEW_COUNT_BASIS, "count through the view");
         assert_eq!(
-            view_scan_warning("app", "users", "users_v"),
+            view_scan_warning("app", "users", "users_v", Withheld::NotGranted),
             "`app.users` holds no `collStats` for this account, so its row count is a scan of \
              view `users_v`; grant the `collStats` action on `app.users` (count and size, not \
              data) to read it from the collection's metadata"
         );
+    }
+
+    /// A base whose metadata is no document count says why, and names no grant that would not help.
+    #[test]
+    fn a_base_that_is_no_plain_collection_names_its_kind_and_no_grant() {
+        let said = |why| view_scan_warning("app", "users", "users_v", why);
+        assert_eq!(
+            said(Withheld::IsTimeSeries),
+            "`app.users` is a time series collection, whose `$collStats` counts buckets, not \
+             documents, so its row count is a scan of view `users_v`"
+        );
+        assert_eq!(
+            said(Withheld::IsView),
+            "`app.users` is itself a view, which `$collStats` cannot read, so its row count is a \
+             scan of view `users_v`"
+        );
+        for why in [
+            Withheld::IsTimeSeries,
+            Withheld::IsView,
+            Withheld::KindUnknown,
+            Withheld::Unsupported,
+        ] {
+            assert!(!said(why).contains("grant"), "{why:?}");
+        }
     }
 }

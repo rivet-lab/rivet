@@ -103,8 +103,12 @@ the row count in one of two ways:
   documents); the report says `(count through the view)` and the log carries one warning naming the
   scan and the grant that avoids it.
 
-To avoid the scan, add `collStats` on the base collection to the account's role. It exposes the count and
-the size, not the documents:
+A base that is a time series collection (its `$collStats` counts buckets, not documents) or is itself a view
+(which `$collStats` cannot read) is always counted through the view, whatever the account holds: the report says
+`(count through the view)` and the warning names the kind of the base, with no grant to add.
+
+To avoid the scan of a plain base collection, add `collStats` on it to the account's role. It exposes the count
+and the size, not the documents:
 
 ```js
 { resource: { db: "app", collection: "users" }, actions: ["collStats"] }
