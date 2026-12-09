@@ -113,14 +113,29 @@ fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole(src:
     assert_whole(&rig, src, &ids, "after the stalled run resumed");
 }
 
-/// The ids the parts `manifest.json` names hold, read file by file and sorted.
-fn named_ids(dir: &Path) -> Vec<i64> {
-    let mut ids: Vec<i64> = manifest_names(dir)
-        .iter()
-        .flat_map(|n| parquet_ids(&dir.join(n)))
-        .collect();
-    ids.sort_unstable();
-    ids
+/// The parts `manifest.json` names hold the source once: ids where the parts carry the source id column, the row count where they do not (Mongo's `_id` is not an integer).
+fn assert_named_hold_the_source(dir: &Path, src: Src, ids: &[i64]) {
+    let named = manifest_names(dir);
+    match src {
+        Src::Sql(_) => {
+            let mut got: Vec<i64> = named
+                .iter()
+                .flat_map(|n| parquet_ids(&dir.join(n)))
+                .collect();
+            got.sort_unstable();
+            let mut want = ids.to_vec();
+            want.sort_unstable();
+            assert_eq!(got, want, "the ids the manifest names, against the source");
+        }
+        Src::Mongo => {
+            let rows: usize = named.iter().map(|n| parquet_rows(&dir.join(n))).sum();
+            assert_eq!(
+                rows,
+                ids.len(),
+                "the rows the manifest names, against the source"
+            );
+        }
+    }
 }
 
 /// A killed run recorded by a release that does not stop on a lost lease keeps its parts, and the next run's manifest holds every row once.
@@ -157,13 +172,7 @@ fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts(src: Src) {
         named.iter().all(|n| held.contains(n)),
         "manifest.json names {named:?}, absent from {held:?}"
     );
-    let mut source = ids.clone();
-    source.sort_unstable();
-    assert_eq!(
-        named_ids(&out),
-        source,
-        "the ids the manifest names, against the source"
-    );
+    assert_named_hold_the_source(&out, src, &ids);
 }
 
 #[test]
