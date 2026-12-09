@@ -321,16 +321,14 @@ fn check_reads_the_count_from_the_base_metadata_when_collstats_is_granted_mongo(
     );
 }
 
-/// The rows the run delivered, counted from the parquet footers by the parquet crate, not by rivet.
-fn delivered_rows(rig: &Rig) -> usize {
-    total_parquet_rows(&rig.out_dir())
-}
-
-/// What `check --strict` says of the row count, held to what `run --strict` delivers (read by DuckDB) and the source holds.
-fn assert_check_agrees_with_delivery(rig: &Rig, account: &ViewAccount, basis: &str, warning: &str) {
-    let pair = rig.strict_check_then_run_pass();
-    let checked = said_by(&pair.preflight);
-    let delivered = delivered_rows(rig);
+/// What `check --strict` said of the row count, held to the rows the run delivered (read from the parquet footers) and the source holds.
+fn assert_check_agrees_with_delivery(
+    checked: &str,
+    delivered: usize,
+    account: &ViewAccount,
+    basis: &str,
+    warning: &str,
+) {
     let source = usize::try_from(account.admin.count(&account.base)).expect("a count");
     assert_eq!(
         delivered, source,
@@ -358,8 +356,12 @@ fn check_counts_documents_not_buckets_of_a_time_series_base_with_collstats_mongo
     account.create_time_series_base(600);
     account.create_view("ts_v", vec![project(&["v"])]);
     account.view_with_stats("ts_v");
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let delivered = total_parquet_rows(&rig.out_dir());
     assert_check_agrees_with_delivery(
-        &batch_rig(&account),
+        &said_by(&pair.preflight),
+        delivered,
         &account,
         "count through the view",
         "is a time series collection, whose `$collStats` counts buckets",
@@ -373,8 +375,12 @@ fn check_counts_documents_of_a_time_series_base_without_collstats_mongo() {
     account.create_time_series_base(600);
     account.create_view("ts_v", vec![project(&["v"])]);
     account.view_only("ts_v");
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let delivered = total_parquet_rows(&rig.out_dir());
     assert_check_agrees_with_delivery(
-        &batch_rig(&account),
+        &said_by(&pair.preflight),
+        delivered,
         &account,
         "count through the view",
         "is a time series collection, whose `$collStats` counts buckets",
@@ -402,8 +408,11 @@ fn check_counts_through_the_view_when_the_base_is_itself_a_view_mongo() {
         "plain check counts the 40 documents through the view:\n{}",
         said_by(&plain)
     );
+    let pair = rig.strict_check_then_run_pass();
+    let delivered = total_parquet_rows(&rig.out_dir());
     assert_check_agrees_with_delivery(
-        &rig,
+        &said_by(&pair.preflight),
+        delivered,
         &account,
         "count through the view",
         "is itself a view, which `$collStats` cannot read",
@@ -424,7 +433,7 @@ fn check_counts_documents_of_a_time_series_collection_without_the_policy_mongo()
         said_by(&checked)
     );
     rig.run_ok();
-    assert_eq!(delivered_rows(&rig), 600);
+    assert_eq!(total_parquet_rows(&rig.out_dir()), 600);
 }
 
 /// One refusal of a batch run under `columns_from: grants`: its code, its words, and that nothing was written.
