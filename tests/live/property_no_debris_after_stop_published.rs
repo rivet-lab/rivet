@@ -126,15 +126,11 @@ fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts(src: Src) {
     src.alive();
     let (rig, _table, ids, _guard) = src.seed();
     let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
-    let mut dead = rig.spawn_mid_run(
-        &[
-            ("RIVET_TEST_BLOCK_AT", "before_commit_rename"),
-            ("RIVET_TEST_BLOCK_MS", "600000"),
-        ],
-        |r| r.has_a_part(),
+    let dead = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_file_write")]);
+    assert!(
+        !dead.status.success(),
+        "fixture: the first run must stop at its fault"
     );
-    std::process::Child::kill(&mut dead).expect("kill the run");
-    std::process::Child::wait(&mut dead).expect("reap the killed run");
     let out = rig.out_dir();
     let left = part_names(&out);
     assert!(!left.is_empty(), "fixture: the killed run left no part");
