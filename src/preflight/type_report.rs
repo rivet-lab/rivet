@@ -2001,7 +2001,7 @@ exports:
     #[test]
     fn the_grants_of_a_report_are_read_by_the_engine_that_enforces_them() {
         let tables = vec!["orders".to_string()];
-        let mut engines = vec![
+        let engines = [
             ("mysql", DEAD_MYSQL),
             ("postgres", "postgresql://u:p@127.0.0.1:1/app"),
             ("mssql", "sqlserver://u:p@127.0.0.1:1/app"),
@@ -2009,9 +2009,9 @@ exports:
                 "mongo",
                 "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
             ),
+            #[cfg(feature = "oracle")]
+            ("oracle", DEAD_ORACLE),
         ];
-        #[cfg(feature = "oracle")]
-        engines.push(("oracle", DEAD_ORACLE));
         for (engine, url) in engines {
             let stream = if engine == "mssql" {
                 single_stream_cfg(engine, url)

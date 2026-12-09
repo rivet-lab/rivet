@@ -224,7 +224,10 @@ impl MongoSession {
             let mut total = 0i64;
             while let Some(part) = cursor.try_next().await? {
                 let n = count_of(&part).ok_or_else(|| {
-                    anyhow::anyhow!("the $collStats reply for `{collection_name}` carries no count")
+                    crate::error::coded(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        format!("the $collStats reply for `{collection_name}` carries no count"),
+                    )
                 })?;
                 total = total.saturating_add(n);
             }
