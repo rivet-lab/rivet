@@ -5,7 +5,6 @@ use std::time::Duration;
 use super::RunSummary;
 use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
-use super::sink::ExportSink;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
@@ -238,64 +237,6 @@ pub(crate) fn run_export(
     )
 }
 
-/// `err` as `RIVET_CONFIG_CURSOR_COLUMN_CASE` when the base query names the cursor column only in another case.
-fn refuse_a_cursor_case_miss(
-    err: anyhow::Error,
-    src: &mut dyn Source,
-    plan: &ResolvedRunPlan,
-) -> anyhow::Error {
-    let Some(cursor) = plan.strategy.cursor_extract_column() else {
-        return err;
-    };
-    let Ok(columns) = src.type_mappings(&plan.base_query, &plan.column_overrides) else {
-        return err;
-    };
-    let names: Vec<&str> = columns.iter().map(|c| c.column_name.as_str()).collect();
-    match seeded!(
-        "cursor-case-uncoded",
-        Ok(()),
-        crate::types::refuse_cursor_case_miss(cursor, &names)
-    ) {
-        Err(refusal) => refusal,
-        Ok(()) => err,
-    }
-}
-
-/// `err` as `RIVET_STATE_CURSOR_INCOMPARABLE` when the source refused to convert a value while a stored cursor was compared.
-fn refuse_an_incomparable_cursor(
-    err: anyhow::Error,
-    cursor: Option<&crate::types::CursorState>,
-    plan: &ResolvedRunPlan,
-) -> anyhow::Error {
-    let Some(value) = cursor.and_then(|c| c.last_cursor_value.as_deref()) else {
-        return err;
-    };
-    if seeded!(
-        "cursor-of-another-type-uncoded",
-        true,
-        !crate::error::retry::is_value_conversion(&err)
-    ) {
-        return err;
-    }
-    let column = plan
-        .strategy
-        .incremental_plan()
-        .map(|p| p.column_for_storage_extract().to_string())
-        .unwrap_or_default();
-    let export = &plan.export_name;
-    anyhow::Error::new(crate::error::CodedError::new(
-        crate::error::codes::STATE_CURSOR_INCOMPARABLE,
-        format!(
-            "export '{export}': the source refused the query that compares `{column}` with the stored \
-             cursor `{value}`: {err:#}\n  \
-             If `{value}` is not a value of `{column}` (the state was edited, or the column changed \
-             type), every run stops here.\n  \
-             Hint: `rivet state reset -c <config> --export {export}` starts `{column}` over with a full \
-             pass."
-        ),
-    ))
-}
-
 /// Refuse a stored cursor past the `cursor_high` of the destination's last success manifest.
 pub(super) fn refuse_a_cursor_past_the_manifest(
     plan: &ResolvedRunPlan,
@@ -336,21 +277,6 @@ pub(crate) fn cursor_is_past(stored: &str, high: &str) -> Option<bool> {
     (stored.len() == high.len()).then(|| stored > high)
 }
 
-/// A part's file name, `<export>_<run stamp>`: a `_part<N>` suffix whenever the run seals more than one part.
-fn part_file_name(
-    export: &str,
-    stamp: &str,
-    part_idx: usize,
-    part_count: usize,
-    ext: &str,
-) -> String {
-    if part_count > 1 {
-        format!("{export}_{stamp}_part{part_idx}.{ext}")
-    } else {
-        format!("{export}_{stamp}.{ext}")
-    }
-}
-
 pub(super) fn run_single_export(
     src: &mut dyn Source,
     query: &str,
@@ -373,68 +299,11 @@ pub(super) fn run_single_export(
     .with_incremental(plan.strategy.incremental_plan())
     .with_cursor(cursor);
 
-    let refuse = |e| refuse_an_incomparable_cursor(e, cursor, plan);
-    let mut sink = if super::sink::PipelinedSink::enabled() {
-        let mut psink = super::sink::PipelinedSink::spawn(plan)?;
-        let export_result = src.export(&request, &mut psink);
-        let sink = psink.finish()?;
-        export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
-        sink
-    } else {
-        let mut sink = ExportSink::new(plan)?;
-        let export_result = src.export(&request, &mut sink);
-        export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
-        sink
+    let Some(sealed) = super::unit_driver::drive_unit(src, plan, summary, state, &request)? else {
+        return Ok(());
     };
 
-    crate::test_hook::maybe_panic_at("after_source_read");
-    crate::test_hook::maybe_block_at("after_source_read");
-
-    sink.finish_writer()?;
-
-    sink.drain_observations_into(&mut summary.ledger);
-
-    log::info!(
-        "export '{}': {} rows written",
-        plan.export_name,
-        sink.total_rows
-    );
-
-    if sink.total_rows == 0 {
-        log::info!("export '{}': no data to export", plan.export_name);
-        return Ok(());
-    }
-
-    let frame = super::frame::RunnerFrame::open(plan)?;
-    let (dest, ext) = (frame.dest, frame.ext);
-    let ext = ext.as_str();
-
-    let stamp = seeded!(
-        "part-named-by-the-clock",
-        chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string(),
-        super::summary::run_scoped_stamp(&summary.run_id, &plan.export_name)
-    );
-
-    let (parts, wrote) = super::commit::write_sink_parts(
-        dest.as_ref(),
-        &mut sink,
-        plan.validate.then_some(plan.format),
-        |idx, count| part_file_name(&plan.export_name, &stamp, idx, count, ext),
-    );
-    let checksums = wrote.map(|()| sink.take_checksums());
-    super::fan_in::commit_unit(
-        plan,
-        summary,
-        state,
-        super::commit::UnitId::Run,
-        parts,
-        |part_index| super::commit::PartKind::File { part_index },
-        Default::default(),
-        checksums,
-        |_| Ok(()),
-    )?;
-
-    if let (Some(last_val), Some(st)) = (&sink.last_cursor_value, state) {
+    if let (Some(last_val), Some(st)) = (&sealed.last_cursor_value, state) {
         let prior_low = st
             .get(&plan.export_name, &plan.source.state_key())
             .ok()
@@ -504,19 +373,6 @@ mod tests {
 
     use crate::config::SourceConfig;
 
-    #[test]
-    fn only_a_multi_part_run_suffixes_its_part_names() {
-        assert_eq!(part_file_name("t", "ts", 0, 1, "parquet"), "t_ts.parquet");
-        assert_eq!(
-            part_file_name("t", "ts", 0, 2, "parquet"),
-            "t_ts_part0.parquet"
-        );
-        assert_eq!(
-            part_file_name("t", "ts", 2, 3, "parquet"),
-            "t_ts_part2.parquet"
-        );
-    }
-
     /// Source that emits no schema and no batches → sink sees 0 rows.
     struct EmptySource;
 
@@ -569,37 +425,6 @@ mod tests {
         ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
             Ok(vec![])
         }
-    }
-
-    #[test]
-    fn only_a_conversion_error_over_a_stored_cursor_is_refused_by_code() {
-        let plan = minimal_plan();
-        let cursor = crate::types::CursorState {
-            export_name: "test_export".into(),
-            last_cursor_value: Some("abc".into()),
-            last_run_at: None,
-            cursor_column: None,
-        };
-        let code = |e: &anyhow::Error| {
-            e.downcast_ref::<crate::error::CodedError>()
-                .map(|c| c.code())
-        };
-        let conversion = || anyhow::anyhow!("ORA-01722: invalid number");
-        let refused = refuse_an_incomparable_cursor(conversion(), Some(&cursor), &plan);
-        assert_eq!(code(&refused), Some("RIVET_STATE_CURSOR_INCOMPARABLE"));
-        assert!(
-            refused.to_string().contains("rivet state reset"),
-            "{refused}"
-        );
-        let other = refuse_an_incomparable_cursor(
-            anyhow::anyhow!("ORA-00942: table or view does not exist"),
-            Some(&cursor),
-            &plan,
-        );
-        assert_eq!(code(&other), None);
-        assert_eq!(other.to_string(), "ORA-00942: table or view does not exist");
-        let first_run = refuse_an_incomparable_cursor(conversion(), None, &plan);
-        assert_eq!(code(&first_run), None);
     }
 
     fn minimal_plan() -> ResolvedRunPlan {
@@ -705,6 +530,33 @@ mod tests {
         );
         assert_eq!(q.unique_non_null_counts.get("id"), Some(&3));
         assert_eq!(q.unique_sets.get("id").map(|s| s.len()), Some(3));
+    }
+
+    /// The phases a unit passes, in order: the source read, then the part's file, then its manifest row.
+    #[test]
+    fn a_unit_reaches_its_phases_in_the_order_the_driver_owns() {
+        use super::super::unit_driver::{UnitPhase, reached};
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = minimal_plan();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        let _ = reached::take();
+        let (result, _) = run(&mut RowSource(3), &plan);
+        result.unwrap();
+        assert_eq!(
+            reached::take(),
+            [
+                UnitPhase::SourceRead,
+                UnitPhase::FileWrite,
+                UnitPhase::ManifestUpdate
+            ]
+        );
+        let (result, _) = run(&mut EmptySource, &plan);
+        result.unwrap();
+        assert_eq!(
+            reached::take(),
+            [UnitPhase::SourceRead],
+            "a unit with no row has no file to crash after"
+        );
     }
 
     fn transient_err() -> anyhow::Error {
