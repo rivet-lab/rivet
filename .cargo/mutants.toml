@@ -599,7 +599,13 @@ exclude_re = [
     # check_postgres connects once and diagnoses each export; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres RED on the check output).
     "^src/preflight/postgres\\.rs:\\d+:\\d+: replace check_postgres -> Result<Vec<ExportDiagnostic>> with Ok\\(vec!\\[\\]\\)$",
     # 2026-12-09 ADR-0042 D5: the incremental-range branch of each live diagnose reads a server; flipping == to != was run by hand on a coalesce export (primary column NULL on one row) against a live stand and `check --json` cursor_min moved from the fallback value 2026-01-01 to 2026-02-01 on postgres, mysql, mssql and oracle.
-    "^src/preflight/(postgres|mysql|mssql|oracle)\\.rs:\\d+:\\d+: replace == with != in diagnose_(pg|mysql|mssql|oracle)$",
+    "^src/preflight/postgres\\.rs:\\d+:\\d+: replace == with != in diagnose_pg$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/mysql\\.rs:\\d+:\\d+: replace == with != in diagnose_mysql$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/mssql\\.rs:\\d+:\\d+: replace == with != in diagnose_mssql$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/oracle\\.rs:\\d+:\\d+: replace == with != in diagnose_oracle$",
     # 2026-10-31 #728: pre-existing arm, killed only by live cell a_prepared_xa_branch_is_never_published_by_another_transactions_commit (proven RED 2026-10-31).
     "^src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
 
