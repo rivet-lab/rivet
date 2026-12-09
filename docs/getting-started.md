@@ -31,9 +31,7 @@ rivet --version
 docker run --rm ghcr.io/rivet-lab/rivet:latest --version
 ```
 
-Pre-built binaries are published for **Linux and macOS** (x86-64 + arm64). On
-**Windows**, install from source with `cargo install rivet-cli` (a native binary
-is not currently published). Other install paths — `cargo install rivet-cli`,
+Pre-built binaries are published for **Linux and macOS** (x86-64 + arm64). Other install paths — `cargo install rivet-cli`,
 build from source, plus the full Docker recipe with database-on-host pointers
 (`host.docker.internal` vs `--network host`) — live in the project
 [README § Installation](https://github.com/rivet-lab/rivet/blob/main/README.md#installation).
