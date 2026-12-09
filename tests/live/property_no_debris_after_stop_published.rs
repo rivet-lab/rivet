@@ -113,12 +113,14 @@ fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole(src:
     assert_whole(&rig, src, &ids, "after the stalled run resumed");
 }
 
-/// The rows the parts `manifest.json` names hold, counted file by file.
-fn manifest_rows(dir: &Path) -> usize {
-    manifest_names(dir)
+/// The ids the parts `manifest.json` names hold, read file by file and sorted.
+fn named_ids(dir: &Path) -> Vec<i64> {
+    let mut ids: Vec<i64> = manifest_names(dir)
         .iter()
-        .map(|n| parquet_rows(&dir.join(n)))
-        .sum()
+        .flat_map(|n| parquet_ids(&dir.join(n)))
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// A killed run recorded by a release that does not stop on a lost lease keeps its parts, and the next run's manifest holds every row once.
@@ -155,10 +157,12 @@ fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts(src: Src) {
         named.iter().all(|n| held.contains(n)),
         "manifest.json names {named:?}, absent from {held:?}"
     );
+    let mut source = ids.clone();
+    source.sort_unstable();
     assert_eq!(
-        manifest_rows(&out),
-        ids.len(),
-        "the rows the manifest names, against the source"
+        named_ids(&out),
+        source,
+        "the ids the manifest names, against the source"
     );
 }
 
