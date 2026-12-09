@@ -8,7 +8,7 @@ use crate::manifest::{
     MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
 };
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::StateStore;
+use crate::state::{LoadLease, StateStore};
 
 /// Why a part of a dead run stays at the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +282,7 @@ pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Re
 }
 
 /// A run that no longer holds its export lease publishes nothing, and removes the parts it wrote.
-pub(super) fn refuse_a_lost_run_lease(
+fn refuse_a_lost_run_lease(
     lease_held: bool,
     state: &StateStore,
     plan: &ResolvedRunPlan,
@@ -299,6 +299,19 @@ pub(super) fn refuse_a_lost_run_lease(
         "export '{}': another run took over this export's lease while this one was stalled, so this run publishes no manifest and no `_SUCCESS`; the parts it wrote were removed, or are named in the log when they could not be. Run the export again.",
         plan.export_name
     )
+}
+
+/// The run's result checked against its export lease, and whether the lease was lost.
+pub(super) fn settle_run_lease(
+    result: Result<()>,
+    lease: &LoadLease<'_>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+) -> (Result<()>, bool) {
+    let lease = refuse_a_lost_run_lease(lease.is_held(), state, plan, run_id);
+    let lost = lease.is_err();
+    (result.and(lease), lost)
 }
 
 #[cfg(test)]
@@ -645,6 +658,37 @@ mod tests {
             Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
         );
         assert_eq!(names(dir.path()), vec![other]);
+    }
+
+    #[test]
+    fn a_settled_run_lease_keeps_an_earlier_failure_and_reports_a_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        let lease = LoadLease::kept_for_test(&state, "orders");
+
+        let (held, lost) = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
+        assert!(held.is_ok() && !lost);
+        assert_eq!(names(dir.path()), vec![part]);
+
+        lease.lose_for_test();
+        let (earlier, lost) = settle_run_lease(
+            Err(anyhow::anyhow!("source read failed")),
+            &lease,
+            &state,
+            &plan,
+            &own,
+        );
+        assert!(lost);
+        assert_eq!(earlier.unwrap_err().to_string(), "source read failed");
+        assert!(names(dir.path()).is_empty());
+
+        let (clean, lost) = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
+        assert!(lost);
+        assert_eq!(
+            crate::error::code_of(&clean.unwrap_err()).map(|c| c.id),
+            Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
+        );
     }
 
     #[test]

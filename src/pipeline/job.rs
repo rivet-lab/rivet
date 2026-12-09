@@ -7,6 +7,7 @@ use crate::state::{ProgressClaim, StateStore};
 
 use super::RunOptions;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
+use super::dead_parts::settle_run_lease;
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
@@ -1327,14 +1328,7 @@ fn execute_resolved_plan(
             tail.chunk_source,
         ),
     };
-    let lease = super::dead_parts::refuse_a_lost_run_lease(
-        run_lease.is_held(),
-        state,
-        plan,
-        &summary.run_id,
-    );
-    let lease_lost = lease.is_err();
-    let result = result.and(lease);
+    let (result, lease_lost) = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
