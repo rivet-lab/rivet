@@ -8919,3 +8919,143 @@ seeds:
         na: "the Oracle export reads no catalog hints per call"
       mongo:
         na: "a MongoDB export has no SQL catalog to read"
+
+  - name: retry-dns-bare-substring
+    class: "an error whose text holds the letters `dns` anywhere (an operator's function, table, column, schema or export name, or a server message quoting one) and carries no typed verdict is classified a reconnect retry by the shared text arm, so a permanent failure is retried to exhaustion and exits 2 instead of 1"
+    history: "2026-12-08 - found reading src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2"
+    scope: source
+    switch: retry-dns-bare-substring
+    engines:
+      postgres:
+        na: "classify_pg_sqlstate decides every PostgreSQL error by its SQLSTATE before the text arm is reached; an_unknown_function_named_for_a_resolver_is_not_retried_postgres is its unchanged neighbour"
+      mysql:
+        cells:
+          - an_unknown_function_named_for_a_resolver_is_not_retried_mysql
+      mssql:
+        cells:
+          - an_unknown_function_named_for_a_resolver_is_not_retried_mssql
+      oracle:
+        na: "an Oracle unknown identifier is ORA-00904, typed permanent by its number before the text arm is reached; an_unknown_function_named_for_a_resolver_is_not_retried_oracle is its unchanged neighbour"
+      mongo:
+        na: "a MongoDB export runs no function the catalog can refuse by name"
+      lib:
+        cells:
+          - "lib:a_name_holding_dns_in_a_permanent_error_is_never_retried"
+
+  - name: retry-resolver-phrase-in-text-arm
+    class: "a resolver's phrase (`no such host`, `name or service not known`, `failed to lookup address`, `dns error`) read out of any error's text by the shared text arm classifies a permanent query error that quotes data or an operator's name as a reconnect retry; the host that does not resolve is decided at the connect seam by the UnreachableTarget marker, never by the words of an arbitrary error"
+    history: "2026-12-08 - independent verification of the first fix for retry-dns-bare-substring: SQL Server 245 `Conversion failed when converting the varchar value 'dial tcp: lookup db.internal: no such host' to data type int` and MySQL 1305 `FUNCTION rivet.no such host does not exist` exited 2 with a retry where main exited 1"
+    scope: source
+    switch: retry-resolver-phrase-in-text-arm
+    engines:
+      postgres:
+        na: "classify_pg_sqlstate decides every PostgreSQL error by its SQLSTATE before the text arm is reached; an_error_quoting_a_resolver_phrase_is_not_retried_postgres is its unchanged neighbour"
+      mysql:
+        cells:
+          - an_error_quoting_a_resolver_phrase_is_not_retried_mysql
+      mssql:
+        cells:
+          - an_error_quoting_a_resolver_phrase_is_not_retried_mssql
+      oracle:
+        na: "an Oracle unknown identifier is ORA-00904, typed permanent by its number before the text arm is reached, and ORA-01722 quotes no value; an_error_quoting_a_resolver_phrase_is_not_retried_oracle is its unchanged neighbour"
+      mongo:
+        na: "a MongoDB export runs no statement whose refusal can quote a phrase back"
+      lib:
+        cells:
+          - "lib:a_resolver_phrase_in_a_query_error_is_never_retried"
+
+  - name: unresolvable-host-verdict-dropped
+    class: "the typed UnreachableTarget marker of kind Unresolvable is not read by classify_error, so a source host that does not resolve exits 1 on PostgreSQL, MySQL, SQL Server and Oracle where its code and docs/reference/errors.md say 2"
+    history: "2026-12-08 - the connect-seam verdict that replaces the resolver phrases of the shared text arm; without it the driver text of a failed lookup is permanent"
+    scope: source
+    switch: unresolvable-host-verdict-dropped
+    engines:
+      postgres:
+        cells:
+          - an_unresolvable_source_host_exits_retryable_postgres
+      mysql:
+        cells:
+          - an_unresolvable_source_host_exits_retryable_mysql
+      mssql:
+        cells:
+          - an_unresolvable_source_host_exits_retryable_mssql
+      oracle:
+        cells:
+          - an_unresolvable_source_host_exits_retryable_oracle
+      mongo:
+        na: "a MongoDB host that does not resolve is the driver's typed DnsResolve, exit 2 whatever the marker; an_unresolvable_source_host_exits_retryable_mongo is its unchanged neighbour"
+      lib:
+        cells:
+          - "lib:a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry"
+
+  - name: connect-server-reply-marked-unreachable
+    class: "a server's own refusal of the connect (a missing database, a rejected login) whose text quotes a resolver's phrase is marked an unreachable host that did not resolve, so a final refusal exits 2 with a retry where its typed verdict says 1"
+    history: "2026-12-08 - the connect seam reads the driver's text to name the endpoint; a typed server reply carries a verdict the text must not override"
+    scope: source
+    switch: connect-server-reply-marked-unreachable
+    engines:
+      postgres:
+        cells:
+          - a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres
+      mysql:
+        cells:
+          - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
+      mssql:
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+      oracle:
+        na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
+      mongo:
+        na: "a MongoDB host that does not resolve is the driver's typed DnsResolve and no server reply names a phrase back"
+      lib:
+        cells:
+          - "lib:a_server_reply_at_connect_quoting_a_resolver_phrase_is_not_an_unreachable_host"
+
+  - name: http-connect-verdict-dropped
+    class: "an HTTP client's failed connect to a warehouse or secret host is not read at the connect seam, so a host that does not resolve ends the run with an uncoded error that exits 1 where the same host in a source `url:` exits 2"
+    history: "2026-12-08 - review of #1436: a ClickHouse load to an unresolvable host exited 2 on main by the word `dns` in the client's text and 1 once that word was no longer read; Secret Manager and BigQuery tables.patch share the shape"
+    scope: target
+    switch: http-connect-verdict-dropped
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_table_patch_to_an_unresolvable_host_is_a_reconnect_retry"
+      snowflake:
+        na: "the seed edits describe_http_error, which a Snowflake load never calls: its SQL API failures are typed LOAD_WAREHOUSE_UNAVAILABLE at src/load/snowflake_rest.rs"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_to_an_unresolvable_host_exits_retryable
+          - "lib:an_http_host_that_cannot_resolve_is_a_reconnect_retry"
+          - "lib:a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry"
+
+  - name: surface-code-read-from-marker-type
+    class: "the code of a failed connect is read from the marker type the connect seam puts on it, not from the surface that dialled, so a ClickHouse load, a BigQuery tables.patch or a Secret Manager read that never reached its host carries the source's RIVET_SOURCE_CONNECT_FAILED"
+    history: "2026-12-08 - review of #1436: describe_http_error put the connect markers on non-source clients and error_code mapped any marker to the source code; on main those failures carried no code"
+    scope: target
+    switch: surface-code-read-from-marker-type
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_table_patch_to_an_unresolvable_host_is_a_reconnect_retry"
+      snowflake:
+        na: "the seed edits describe_http_error and the connect seam's markers, which a Snowflake load never calls: its SQL API failures are typed LOAD_WAREHOUSE_UNAVAILABLE at src/load/snowflake_rest.rs"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_to_an_unresolvable_host_exits_retryable
+          - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
+          - a_clickhouse_load_to_an_untrusted_certificate_names_its_own_keys
+          - "lib:an_http_connect_failure_carries_the_code_of_the_surface_that_dialled"
+          - "lib:a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry"
+
+  - name: state-connect-verdict-dropped
+    class: "the PostgreSQL state backend's refusal of a failed connect is coded without the verdict of the connect seam, so a state host that does not resolve exits 1 where the same host as a source exits 2"
+    history: "2026-12-08 - review of #1436: connect_pg formatted the seam's error into a plain coded refusal; on Linux the resolver's temporary failure went from exit 2 on main to 1"
+    scope: state
+    switch: state-connect-verdict-dropped
+    engines:
+      postgres-state:
+        cells:
+          - an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does
+          - "lib:a_state_host_that_cannot_resolve_exits_as_a_source_host_does"
+          - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
+      sqlite-state:
+        na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"

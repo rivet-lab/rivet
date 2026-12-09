@@ -249,6 +249,13 @@ impl BigQueryApi {
             .authorized(self.http.patch(&url))?
             .json(body)
             .send()
+            .map_err(|e| {
+                crate::unreachable::describe_http_error(
+                    &self.endpoint,
+                    crate::unreachable::Surface::BigQueryApi,
+                    e,
+                )
+            })
             .context("BigQuery tables.patch request failed")?;
         self.read_json(resp, "tables.patch")
     }
@@ -2303,6 +2310,28 @@ mod tests {
             })
         );
         assert_eq!(stand.asked("/jobs"), 2, "one insert, one list page");
+    }
+
+    /// A `tables.patch` to a host that does not resolve is a reconnect retry, by the seam's marker.
+    #[test]
+    fn a_table_patch_to_an_unresolvable_host_is_a_reconnect_retry() {
+        use crate::error::retry::{TRANSIENT_RECONNECT, classify_error};
+        let mut api = stand::Stand::start(|_, _| stand::json(200, "{}")).api();
+        api.endpoint = "http://rivet-no-such-host.invalid".into();
+        let err = api
+            .patch_table("d", "t", &serde_json::json!({}))
+            .unwrap_err();
+        assert_eq!(classify_error(&err), TRANSIENT_RECONNECT, "{err:#}");
+        assert!(
+            format!("{err:#}").contains("cannot resolve host `rivet-no-such-host.invalid`"),
+            "{err:#}"
+        );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+            "a warehouse API failure never carries the source's code: {err:#}"
+        );
+        assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
 }
 

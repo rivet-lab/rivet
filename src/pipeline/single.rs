@@ -356,10 +356,10 @@ fn is_port_closed(e: &anyhow::Error) -> bool {
     m.contains("connection refused")
         || m.contains("no route to host")
         || m.contains("network unreachable")
-        || m.contains("name or service not known")
-        || m.contains("nodename nor servname")
-        || m.contains("failed to lookup address")
-        || m.contains("could not translate host name")
+        || matches!(
+            crate::error::unreachable_marker_kind(e),
+            Some(crate::error::UnreachableKind::Unresolvable)
+        )
 }
 
 #[cfg(test)]
@@ -675,9 +675,20 @@ mod tests {
         assert!(is_port_closed(&anyhow::anyhow!(
             "No route to host (os error 65)"
         )));
-        assert!(is_port_closed(&anyhow::anyhow!(
-            "dns error: failed to lookup address information: Name or service not known"
-        )));
+        let unresolved = crate::unreachable::describe_unreachable(
+            "postgresql://rivet-no-such-host.invalid:5432/db",
+            crate::unreachable::Surface::Source,
+            anyhow::anyhow!(
+                "dns error: failed to lookup address information: Name or service not known"
+            ),
+        );
+        assert!(is_port_closed(&unresolved), "{unresolved:#}");
+        assert!(
+            !is_port_closed(&anyhow::anyhow!(
+                "dns error: failed to lookup address information: Name or service not known"
+            )),
+            "the seam's marker, not the words of an error, says the host did not resolve"
+        );
         assert!(!is_port_closed(&anyhow::anyhow!(
             "connection reset by peer (os error 54)"
         )));

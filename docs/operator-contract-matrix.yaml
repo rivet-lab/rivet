@@ -672,6 +672,62 @@ scenarios:
     mongo:    { na: "a MongoDB export reads whole documents; a field the documents do not hold is a null, not a refused read" }
     oracle:   { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle }
 
+  - id: unknown_function_named_for_a_resolver_is_not_retried
+    what: "2026-12-08 (seam stop-class): a read that fails on a function the catalog does not hold, whose name holds the letters dns (dns_log, addns, dnsrecords), exits 1 with no retry; the retry text arm matched the bare token dns over the whole error chain, so MySQL 1305 and SQL Server 195 were retried with reconnects and exited 2; a PostgreSQL function is a typed permanent verdict already"
+    postgres: { test: an_unknown_function_named_for_a_resolver_is_not_retried_postgres }
+    mysql:    { test: an_unknown_function_named_for_a_resolver_is_not_retried_mysql }
+    mssql:    { test: an_unknown_function_named_for_a_resolver_is_not_retried_mssql }
+    mongo:    { na: "a MongoDB export runs no function the catalog can refuse by name" }
+    oracle:   { test: an_unknown_function_named_for_a_resolver_is_not_retried_oracle }
+
+  - id: an_error_quoting_a_resolver_phrase_is_not_retried
+    what: "2026-12-08 (seam stop-class): a read that fails on a function or a value whose name or text holds a resolver's phrase (no such host, failed to lookup address, name or service not known) exits 1 with no retry; the phrase is read only at the connect seam, never out of a query error's text; SQL Server 245 and MySQL 1305 quoted the phrase and were retried with reconnects when the shared text arm read it"
+    postgres: { test: an_error_quoting_a_resolver_phrase_is_not_retried_postgres }
+    mysql:    { test: an_error_quoting_a_resolver_phrase_is_not_retried_mysql }
+    mssql:    { test: an_error_quoting_a_resolver_phrase_is_not_retried_mssql }
+    mongo:    { na: "a MongoDB export runs no statement whose refusal can quote a phrase back" }
+    oracle:   { test: an_error_quoting_a_resolver_phrase_is_not_retried_oracle }
+
+  - id: a_server_refusal_quoting_a_resolver_phrase_exits_final
+    what: "2026-12-08 (seam stop-class): a server that answers the connect with a refusal whose text quotes a resolver's phrase (a database named no such host) exits 1, no cannot resolve host hint; only a connect that never reached a server is marked unreachable"
+    postgres: { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres }
+    mysql:    { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql }
+    mssql:    { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql }
+    mongo:    { na: "a MongoDB host that does not resolve is the driver's typed DnsResolve and no server reply names a phrase back" }
+    oracle:   { na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial; its text is read as before" }
+
+  - id: unresolvable_host_is_retryable
+    what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
+    postgres: { test: an_unresolvable_source_host_exits_retryable_postgres }
+    mysql:    { test: an_unresolvable_source_host_exits_retryable_mysql }
+    mssql:    { test: an_unresolvable_source_host_exits_retryable_mssql }
+    mongo:    { test: an_unresolvable_source_host_exits_retryable_mongo }
+    oracle:   { test: an_unresolvable_source_host_exits_retryable_oracle }
+
+  - id: a_destination_host_that_cannot_resolve_is_retryable
+    what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits"
+    postgres: { test: a_clickhouse_load_to_an_unresolvable_host_exits_retryable }
+    mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mongo:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+
+  - id: a_destination_connect_that_reaches_no_server_keeps_its_exit
+    what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key"
+    postgres: { test: a_clickhouse_load_that_reaches_no_server_keeps_its_exit }
+    mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    mongo:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+
+  - id: a_state_host_that_cannot_resolve_is_retryable
+    what: "2026-12-08 (seam stop-class): a PostgreSQL state backend whose host does not resolve exits 2 with RIVET_STATE_BACKEND_FAILED naming the host, as a source host that does not resolve does; the state refusal keeps the verdict of the connect seam instead of coding the text flat (on Linux the resolver's temporary failure exited 2 on main and 1 on the first branch)"
+    postgres: { test: an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does }
+    mysql:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    mssql:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    mongo:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    oracle:   { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+
   - id: mssql_lock_timeout_exits_retryable
     what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock"
     postgres: { na: "PostgreSQL has no lock_timeout_s tuning knob in rivet; its lock_not_available (55P03) is a typed verdict the retry classifier reads, covered offline" }
