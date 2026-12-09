@@ -707,6 +707,11 @@ mod tests {
             Some("RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE")
         );
         assert!(err.to_string().contains(&part), "{err:#}");
+        assert!(
+            err.to_string()
+                .contains("the dead run stays recorded as running, so the next run looks again"),
+            "{err:#}"
+        );
         assert_eq!(dead_ids(&state, &plan), vec![dead.to_string()]);
         assert_eq!(
             state
@@ -886,6 +891,32 @@ mod tests {
             Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
         );
         assert_eq!(names(dir.path()), vec![other]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_runs_own_part_that_cannot_be_removed_says_to_delete_it_by_hand() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(dir.path().join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+
+        let err = plan_own_parts_removal(&plan, &own)
+            .and_then(|debris| debris.apply(&state, &plan))
+            .unwrap_err();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(err.to_string().contains(&part), "{err:#}");
+        assert!(
+            err.to_string()
+                .contains("the next run does not look for them again, so delete them by hand"),
+            "{err:#}"
+        );
     }
 
     #[test]
