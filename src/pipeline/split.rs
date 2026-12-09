@@ -84,6 +84,11 @@ pub(crate) fn synthesize(
         .collect()
 }
 
+/// True when a split is not attempted: the engine cannot range-split, or fewer than two units are asked for.
+fn split_declined(source_type: SourceType, n: usize) -> bool {
+    !source_type_supports_split(source_type) || n < 2
+}
+
 /// True when the split key is a range-chunk column, whose windows exclude NULL; a keyset key is read through `IS NOT NULL` instead.
 fn probes_null_keys(giant: &ExportConfig) -> bool {
     giant.chunk_by_key.is_none() && giant.chunk_column.is_some()
@@ -105,15 +110,12 @@ pub(crate) fn probe_and_synthesize(
     if seeded!("pool-split-never-realized", true, false) {
         return Ok(None);
     }
-    if !source_type_supports_split(config.source.source_type) {
+    if split_declined(config.source.source_type, n) {
         return Ok(None);
     }
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    if n < 2 {
-        return Ok(None);
-    }
     let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
     if probes_null_keys(giant) {
@@ -1258,6 +1260,15 @@ mod tests {
             "an append-only keyset_incremental export must not split — the per-unit \
              high-water mark disagrees with a re-derived partition (silent drop/dup)"
         );
+    }
+
+    #[test]
+    fn a_split_is_declined_for_an_engine_that_cannot_split_and_for_fewer_than_two_units() {
+        assert!(!split_declined(SourceType::Postgres, 2));
+        assert!(!split_declined(SourceType::Mysql, 8));
+        assert!(split_declined(SourceType::Postgres, 1));
+        assert!(split_declined(SourceType::Postgres, 0));
+        assert!(split_declined(SourceType::Mongo, 2));
     }
 
     #[test]

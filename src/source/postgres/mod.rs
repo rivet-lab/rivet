@@ -652,7 +652,7 @@ impl super::Source for PostgresSource {
             numeric_hints.as_ref(),
         )?;
 
-        if !had_schema {
+        if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
         }
 
@@ -923,8 +923,19 @@ fn unreadable_probe(pg_type: &str, sql: &str) -> String {
     )
 }
 
+/// True when the read delivered no schema, so the sink is handed an empty one.
+fn empty_result_needs_schema(had_schema: bool) -> bool {
+    !had_schema
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_result_gets_an_empty_schema_and_a_read_one_does_not() {
+        assert!(super::empty_result_needs_schema(false));
+        assert!(!super::empty_result_needs_schema(true));
+    }
+
     /// A NOT NULL column cannot be null and a nullable one can.
     #[test]
     fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
