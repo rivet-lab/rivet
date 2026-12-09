@@ -292,12 +292,88 @@ pub fn family_of(rel: &str) -> Option<Family> {
         .map(|(_, f)| *f)
 }
 
-/// The family of the hook `name` in `rel`: the read-unit driver's source-read phase is reached by `single` alone, its commit phases by every runner.
-pub fn family_at(rel: &str, name: &str) -> Option<Family> {
-    match (rel, name) {
-        ("src/pipeline/unit_driver.rs", "after_source_read") => Some(Family::Single),
-        _ => family_of(rel),
+/// The product file that defines `UnitPhase` and its hook names.
+pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
+
+/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is `single`'s alone, a commit phase is every committing runner's).
+pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
+    ("SourceRead", UNIT_PHASE_FILE, "drive_unit", Family::Single),
+    (
+        "FileWrite",
+        "src/pipeline/commit.rs",
+        "record_part",
+        Family::Commit,
+    ),
+    (
+        "ManifestUpdate",
+        "src/pipeline/commit.rs",
+        "record_part",
+        Family::Commit,
+    ),
+    (
+        "CursorCommit",
+        "src/pipeline/run_store.rs",
+        "commit",
+        Family::Commit,
+    ),
+];
+
+/// The hook of `UnitPhase::<variant>`: `after_<snake_case variant>`.
+pub fn phase_hook(variant: &str) -> String {
+    format!("after_{}", snake(variant))
+}
+
+/// Every `.reach()` call under `src/` as (receiver variant, file, enclosing fn); a receiver that is not a `UnitPhase::<variant>` keeps its text.
+pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
+    let call = regex::Regex::new(r"([\w:]+)\s*\.reach\(\)").expect("reach pattern");
+    let fn_head = regex::Regex::new(
+        r"(?m)^\s*(?:pub(?:\([a-z:]+\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)",
+    )
+    .expect("fn pattern");
+    let mut files = vec![];
+    rs_files(&root.join("src"), &mut files);
+    let mut out = BTreeSet::new();
+    for f in files {
+        let rel = f
+            .strip_prefix(root)
+            .expect("a file under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(&f).expect("read a source file");
+        for c in call.captures_iter(&text) {
+            let at = c.get(0).map_or(0, |m| m.start());
+            let enclosing = fn_head
+                .captures_iter(&text[..at])
+                .last()
+                .map_or_else(String::new, |h| h[1].to_string());
+            let segments: Vec<&str> = c[1].split("::").collect();
+            let variant = match segments.as_slice() {
+                [.., "UnitPhase", v] => (*v).to_string(),
+                _ => c[1].to_string(),
+            };
+            out.insert((variant, rel.clone(), enclosing));
+        }
     }
+    out
+}
+
+/// The hook(s) a `maybe_*(self.hook())` call fires, given the text before it: its phase when an `if self == UnitPhase::<X> {` guards it, else every phase.
+fn phase_hooks_before(before: &str) -> Vec<String> {
+    let guard = regex::Regex::new(r"if self == UnitPhase::(\w+) \{\s*(?:crate::test_hook::)?$")
+        .expect("guard pattern");
+    match guard.captures(before) {
+        Some(g) => vec![phase_hook(&g[1])],
+        None => PHASE_SITES.iter().map(|p| phase_hook(p.0)).collect(),
+    }
+}
+
+/// The family of the hook `name` in `rel`: a unit phase's own, else its file's.
+pub fn family_at(rel: &str, name: &str) -> Option<Family> {
+    PHASE_SITES
+        .iter()
+        .find(|p| phase_hook(p.0) == name)
+        .map(|p| p.3)
+        .or_else(|| family_of(rel))
 }
 
 /// A `load: target` of `LoadTarget`.
@@ -438,7 +514,21 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
                 if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                     continue;
                 }
-                if let Some((name, hole)) = first_literal(&text, i + needle.len()) {
+                let named = match first_literal(&text, i + needle.len()) {
+                    Some((name, hole)) => vec![(name, hole)],
+                    None if rel == UNIT_PHASE_FILE
+                        && text[i + needle.len()..]
+                            .trim_start()
+                            .starts_with("self.hook()") =>
+                    {
+                        phase_hooks_before(&text[..i])
+                            .into_iter()
+                            .map(|n| (n, false))
+                            .collect()
+                    }
+                    None => vec![],
+                };
+                for (name, hole) in named {
                     let family = family_at(&rel, &name);
                     found.insert(Hook {
                         name,

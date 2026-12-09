@@ -79,32 +79,47 @@ fn every_hook_is_found_in_the_code_and_belongs_to_a_family() {
 
 #[test]
 fn the_crash_phase_axis_is_the_unit_phase_enum() {
-    let phases: BTreeSet<String> =
-        enum_variants(&root(), "src/pipeline/unit_driver.rs", "UnitPhase")
-            .iter()
-            .map(|v| format!("after_{}", snake(v)))
-            .collect();
+    let variants = enum_variants(&root(), UNIT_PHASE_FILE, "UnitPhase");
+    let census: BTreeSet<String> = PHASE_SITES.iter().map(|p| p.0.to_string()).collect();
+    assert_eq!(
+        variants, census,
+        "every UnitPhase has one row of PHASE_SITES: where it is reached and which family its hook belongs to"
+    );
+    let expected: BTreeSet<(String, String, String)> = PHASE_SITES
+        .iter()
+        .map(|p| (p.0.to_string(), p.1.to_string(), p.2.to_string()))
+        .collect();
+    assert_eq!(
+        phase_reach_sites(&root()),
+        expected,
+        "every UnitPhase is reached at exactly its PHASE_SITES (variant, file, fn), and no other `.reach()` exists"
+    );
     let driven: Vec<Hook> = hooks(&root())
         .into_iter()
-        .filter(|h| h.file == "src/pipeline/unit_driver.rs")
+        .filter(|h| h.file == UNIT_PHASE_FILE)
         .collect();
     let names: BTreeSet<String> = driven.iter().map(|h| h.name.clone()).collect();
+    let hooks_of_phases: BTreeSet<String> = variants.iter().map(|v| phase_hook(v)).collect();
     assert_eq!(
-        phases, names,
+        hooks_of_phases, names,
         "every UnitPhase is one crash hook of the unit driver, and every hook there is a phase"
     );
-    let families: BTreeSet<(String, Option<Family>)> =
-        driven.iter().map(|h| (h.name.clone(), h.family)).collect();
-    assert!(families.contains(&("after_source_read".to_string(), Some(Family::Single))));
-    for commit_phase in [
-        "after_file_write",
-        "after_manifest_update",
-        "after_cursor_commit",
-    ] {
+    let driver = std::fs::read_to_string(root().join(UNIT_PHASE_FILE)).unwrap();
+    for phase in PHASE_SITES {
         assert!(
-            families.contains(&(commit_phase.to_string(), Some(Family::Commit))),
-            "{commit_phase} is reached by every runner that commits"
+            driver.contains(&format!("\"{}\"", phase_hook(phase.0))),
+            "{} has no hook literal in the unit driver",
+            phase.0
         );
+        for h in driven.iter().filter(|h| h.name == phase_hook(phase.0)) {
+            assert_eq!(
+                h.family,
+                Some(phase.3),
+                "{} belongs to {:?}",
+                h.name,
+                phase.3
+            );
+        }
     }
 }
 
