@@ -279,7 +279,7 @@ scenarios:
     postgres: { test: chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mysql:    { test: mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mssql:    { test: mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mongo:    { guarantee: AtLeastOnceAtTheDestination }
+    mongo:    { na: "Mongo has no SQL-style range chunk; its crash recovery is graded by the batch_crash_after_file_write row of docs/resilience-matrix.yaml" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   # ── other strategies ──────────────────────────────────────────────────────

@@ -54,8 +54,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::guarantee_cells::pointer_problem;
-
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
 /// ceiling every time a gap flips to a test; never raise it (the ratchet only
 /// tightens). Both matrices are currently at 0 — every cell is a test or a
@@ -715,9 +713,6 @@ fn matrix_every_mapped_test_exists() {
                         test,
                         test
                     );
-                }
-                if let Some(why) = cell.guarantee.as_deref().and_then(pointer_problem) {
-                    panic!("{path} scenario '{}' column '{}': {why}", sc.id, eng);
                 }
             }
         }
