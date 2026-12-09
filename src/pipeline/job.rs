@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
+use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
 use super::RunOptions;
@@ -686,7 +687,7 @@ fn reconcile_run_gate(
     Ok(())
 }
 
-/// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary.
+/// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary; a source with no SQL dialect is counted in the Postgres spelling its `query_scalar` reads.
 fn reconcile_source_count(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -700,9 +701,10 @@ fn reconcile_source_count(
         return None;
     }
 
+    let engine = plan.sql_engine().unwrap_or(SqlEngine::Postgres);
     let count_sql = crate::sql::select_over(
-        plan.source.source_type,
-        &crate::sql::count_expr(plan.source.source_type, None),
+        engine,
+        &crate::sql::count_expr(engine, None),
         &plan.base_query,
         "_rivet_reconcile",
     );

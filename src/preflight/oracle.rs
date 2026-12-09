@@ -5,7 +5,7 @@ use super::analysis::*;
 use super::cursor_expr::incremental_key_expr;
 use super::postgres::table_from_simple_query;
 use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, SourceType, TlsConfig};
+use crate::config::{ExportConfig, ExportMode, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::oracle::OracleSource;
@@ -158,12 +158,12 @@ fn diagnose_oracle(
     });
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
-        match incremental_key_expr(export, SourceType::Oracle) {
+        match incremental_key_expr(export, crate::sql::dialect::SqlEngine::Oracle) {
             Some(expr) => range_min_max_oracle(conn, base_query, whole_table, &expr),
             None => (None, None),
         }
     } else if let Some(col) = range_col {
-        let expr = crate::sql::quote_ident(SourceType::Oracle, col);
+        let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, col);
         range_min_max_oracle(conn, base_query, whole_table, &expr)
     } else {
         (None, None)
@@ -254,7 +254,7 @@ fn key_column_fail_oracle(
     base_table: Option<&str>,
     col: &str,
 ) -> Option<anyhow::Error> {
-    let quoted = crate::sql::quote_ident(SourceType::Oracle, col);
+    let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, col);
     let probe = format!("SELECT {quoted} FROM ({base_query}) \"_rivet_probe\"");
     let e = conn.parses(&probe).err()?;
     if !format!("{e:#}").contains("ORA-00904") {

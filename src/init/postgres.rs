@@ -128,7 +128,7 @@ pub(super) fn introspect(
         &mut columns,
         crate::source::postgres::type_mappings_on(
             client,
-            &super::select_all(SourceType::Postgres, &[schema, table]),
+            &super::select_all(crate::sql::dialect::SqlEngine::Postgres, &[schema, table]),
             &ColumnOverrides::default(),
         ),
         || Ok(Vec::new()),

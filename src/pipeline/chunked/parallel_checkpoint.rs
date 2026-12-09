@@ -75,7 +75,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-    let plan_for_workers = plan.clone();
+    let (plan_for_workers, engine) = (plan.clone(), plan.sql_engine()?);
     let cp_for_workers = cp.clone();
     let fmt_label = plan.format.label();
     let comp_label = plan.compression.label();
@@ -161,7 +161,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         start,
                         end,
                         cp_w.by_days.is_some(),
-                        plan_w.source.source_type,
+                        engine,
                     );
 
                     let mut debris: Vec<super::super::commit::PartRecord> = Vec::new();
