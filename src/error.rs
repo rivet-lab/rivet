@@ -1226,6 +1226,11 @@ pub mod codes {
         "RIVET_STATE_LEASE_LOST",
         "wait for the other `rivet load` or `rivet compact` of that table to end, then run again; nothing was written to the warehouse",
     );
+    /// A batch run's export lease stopped being its own while it ran, so it publishes no manifest and no `_SUCCESS`.
+    pub const STATE_RUN_LEASE_LOST: Code = busy(
+        "RIVET_STATE_RUN_LEASE_LOST",
+        "run the export again: another run took over its lease while this one was stalled, and this run published no manifest and no `_SUCCESS`",
+    );
     /// `rivet plan` could not read the source it plans over (no connection, a refused login, a missing table or collection).
     pub const PLAN_SOURCE_UNREADABLE: Code = environment(
         "RIVET_PLAN_SOURCE_UNREADABLE",
@@ -1684,6 +1689,12 @@ pub mod codes {
         Retry::ByCause,
         "restore list access to the destination prefix and retry the resume",
     );
+    /// A part a dead run left in the destination could not be listed or removed, so this run would deliver its rows twice.
+    pub const DEST_DEAD_RUN_PART_UNREMOVABLE: Code = environment(
+        "RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE",
+        Retry::ByCause,
+        "restore list access to the destination and run again; if the message names parts that could not be removed, delete those files by hand before the next run, which does not look for them again",
+    );
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
@@ -2080,6 +2091,7 @@ pub mod codes {
         STATE_CHUNK_WINDOWS_BROKEN,
         STATE_LEASE_KEEPER_UNAVAILABLE,
         STATE_LEASE_LOST,
+        STATE_RUN_LEASE_LOST,
         PLAN_SOURCE_UNREADABLE,
         SOURCE_COLLECTION_NOT_FOUND,
         SOURCE_TABLE_NOT_FOUND,
@@ -2169,6 +2181,7 @@ pub mod codes {
         DEST_OBJECT_NOT_FOUND,
         DEST_UPLOAD_CORRUPTED,
         DEST_PREFIX_UNLISTABLE,
+        DEST_DEAD_RUN_PART_UNREMOVABLE,
         DEST_COMMITTED_PART_GONE,
         DEST_CONTROL_ARTIFACT_INVALID,
         DEST_PART_ROWS_MISMATCH,
@@ -2737,6 +2750,7 @@ mod tests {
                 "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN",
                 "RIVET_STATE_LOCK_TIMEOUT",
                 "RIVET_STATE_LEASE_LOST",
+                "RIVET_STATE_RUN_LEASE_LOST",
                 "RIVET_LOAD_TABLE_BUSY"
             ]
         );

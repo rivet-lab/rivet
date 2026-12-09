@@ -10,6 +10,7 @@ pub(crate) mod chunked;
 pub use chunked::run_lease_key;
 mod cli;
 pub(crate) mod commit;
+mod dead_parts;
 mod finalize;
 pub(crate) use sink::batch_partition_buckets;
 mod fan_in;

@@ -306,7 +306,17 @@ impl Rig {
         envs: &[(&str, &str)],
         ready: impl Fn(&Rig) -> bool,
     ) -> Spawned<'_> {
-        let mut live = self.spawn_args_env(&[], envs);
+        self.spawn_mid_run_args(&[], envs, ready)
+    }
+
+    /// [`Rig::spawn_mid_run`] with `extra` arguments on the command line.
+    pub fn spawn_mid_run_args(
+        &self,
+        extra: &[&str],
+        envs: &[(&str, &str)],
+        ready: impl Fn(&Rig) -> bool,
+    ) -> Spawned<'_> {
+        let mut live = self.spawn_args_env(extra, envs);
         let mut exited = false;
         let seen = wait_mid_run(
             || ready(self),
