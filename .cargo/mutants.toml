@@ -1023,4 +1023,10 @@ exclude_re = [
     # 2026-12-04: the transaction_event match in grants_re_read_due feeds only `transaction_event && seeded!(column-grants-foreign-event-reconnects, true, false)`, which is `&& false` in the default build, so these two arm deletions are true equivalents there; the seeded build still reads them (seed column-grants-foreign-event-reconnects, cell writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql). Anchored to these two arms, not the function: `&& -> ||` at 2407 is a live mutant. Closes when the seed guard at 2407 is removed and the arms are read by the default build.
     "delete match arm Some\\(EventData::QueryEvent\\(qe\\)\\) in grants_re_read_due$",
     "delete match arm Some\\(EventData::TableMapEvent\\(_\\) \\| EventData::RowsEvent\\(_\\) \\| EventData::XidEvent\\(_\\)\\) in grants_re_read_due$",
+    # 2026-12-09: PostgresSource::export and MysqlSource::export open a live connection, unkillable under --lib --bins; the `Ok(())` stub is RED by hand on live_keyset_composite::composite_key_pages_every_row_once_postgres and _mysql (the oracle grade panics, rivet's own verdict was exit 0); closes never.
+    "replace <impl super::Source for PostgresSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace <impl super::Source for MysqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
+    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
+    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
 ]

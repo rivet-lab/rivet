@@ -84,6 +84,11 @@ pub(crate) fn synthesize(
         .collect()
 }
 
+/// True when the split key is a range-chunk column, whose windows exclude NULL; a keyset key is read through `IS NOT NULL` instead.
+fn probes_null_keys(giant: &ExportConfig) -> bool {
+    giant.chunk_by_key.is_none() && giant.chunk_column.is_some()
+}
+
 /// Probe the giant's key span and realize the split into `n` range sub-exports.
 pub(crate) fn probe_and_synthesize(
     config: &Config,
@@ -111,7 +116,7 @@ pub(crate) fn probe_and_synthesize(
     }
     let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
-    if giant.chunk_by_key.is_none() && giant.chunk_column.is_some() {
+    if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
             crate::rivet_bail!(
@@ -1253,6 +1258,21 @@ mod tests {
             "an append-only keyset_incremental export must not split — the per-unit \
              high-water mark disagrees with a re-derived partition (silent drop/dup)"
         );
+    }
+
+    #[test]
+    fn only_a_range_chunk_column_is_probed_for_null_keys() {
+        let mut e = sample_export("t");
+        assert!(!probes_null_keys(&e), "neither key set");
+        e.chunk_column = Some("id".into());
+        assert!(probes_null_keys(&e), "a chunk column is range-chunked");
+        e.chunk_by_key = Some("id".into());
+        assert!(
+            !probes_null_keys(&e),
+            "a keyset key reads through IS NOT NULL"
+        );
+        e.chunk_column = None;
+        assert!(!probes_null_keys(&e), "a keyset key alone is not probed");
     }
 
     fn write_unit_manifest(
