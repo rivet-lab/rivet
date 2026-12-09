@@ -441,7 +441,7 @@ pub(super) fn pg_server_text_query(sql: &str, columns: &[(&str, &Type, bool)]) -
             } else {
                 cell
             };
-            let name = crate::sql::quote_ident(crate::config::SourceType::Postgres, name);
+            let name = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name);
             format!("{value} AS {name}")
         })
         .collect::<Vec<_>>()

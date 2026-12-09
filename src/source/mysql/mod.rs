@@ -22,7 +22,7 @@ use arrow::datatypes::Schema;
 use mysql::prelude::*;
 use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
-use crate::config::{SourceType, TlsConfig, TlsMode};
+use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{
     AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE,
@@ -845,7 +845,7 @@ impl super::Source for MysqlSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, SourceType::Mysql)?;
+        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
         log::debug!(
             "executing query (connection={}): {}",
             self.proxy_kind.log_label(),
@@ -873,7 +873,7 @@ impl super::Source for MysqlSource {
         );
 
         let total_rows = result?;
-        if total_rows == 0 {
+        if read_no_rows(total_rows) {
             sink.on_schema(Arc::new(Schema::empty()))?;
         }
         log::info!("total: {} rows", total_rows);
@@ -996,8 +996,19 @@ impl super::Source for MysqlSource {
     }
 }
 
+/// True when the read returned no rows, so the sink is handed an empty schema.
+fn read_no_rows(total_rows: usize) -> bool {
+    total_rows == 0
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_read_of_no_rows_gets_an_empty_schema_and_a_read_of_one_does_not() {
+        assert!(super::read_no_rows(0));
+        assert!(!super::read_no_rows(1));
+    }
+
     use super::{bit_bytes_to_u64, correct_innodb_avg_row_length};
 
     /// The row size is the reported average, else the data length over the rows, and nothing when neither is positive.

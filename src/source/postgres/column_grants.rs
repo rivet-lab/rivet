@@ -6,7 +6,7 @@ use std::sync::Arc;
 use postgres::Client;
 use postgres::error::SqlState;
 
-use crate::config::{SourceType, TlsConfig};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::RivetValue;
@@ -60,7 +60,12 @@ fn read_columns(
     };
     let (schema, table): (String, String) = (first.get(0), first.get(1));
     let columns: Vec<String> = rows.iter().map(|r| r.get(2)).collect();
-    let select = projection_sql(SourceType::Postgres, Some(&schema), &table, &columns);
+    let select = projection_sql(
+        crate::sql::dialect::SqlEngine::Postgres,
+        Some(&schema),
+        &table,
+        &columns,
+    );
     Ok(Some((schema, table, ReadableColumns { columns, select })))
 }
 

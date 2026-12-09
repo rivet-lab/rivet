@@ -1,8 +1,9 @@
 //! Shared SQL builder for incremental extraction (ADR-0007 / Epic D).
 
-use crate::config::{IncrementalCursorMode, SourceType};
+use crate::config::IncrementalCursorMode;
 use crate::plan::IncrementalCursorPlan;
-use crate::sql::{alias, derived, quote_ident};
+use crate::sql::dialect::SqlEngine;
+use crate::sql::{alias, bind_marker, derived, page_limit, quote_ident};
 use crate::types::CursorState;
 
 /// Output of [`build_incremental_query`]: SQL text with an optional cursor bind.
@@ -28,30 +29,30 @@ pub(crate) fn build_incremental_query(
     base_query: &str,
     incremental: Option<&IncrementalCursorPlan>,
     cursor: Option<&CursorState>,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> BuiltQuery {
     let Some(plan) = incremental else {
         return BuiltQuery::without_param(base_query.to_string());
     };
 
     let cursor_value = cursor.and_then(|c| c.last_cursor_value.as_deref());
-    let primary = quote_ident(source_type, &plan.primary_column);
+    let primary = quote_ident(engine, &plan.primary_column);
 
-    let rivet = alias(source_type, "_rivet");
-    let from_rivet = derived(source_type, "_rivet");
+    let rivet = alias(engine, "_rivet");
+    let from_rivet = derived(engine, "_rivet");
     let prefix = match plan.mode {
         IncrementalCursorMode::SingleColumn => String::new(),
         IncrementalCursorMode::Coalesce => format!("{rivet}."),
     };
     let prefix = prefix.as_str();
-    let cursor = cursor_expr(plan, prefix, source_type);
-    let bare = cursor_expr(plan, "", source_type);
+    let cursor = cursor_expr(plan, prefix, engine);
+    let bare = cursor_expr(plan, "", engine);
 
     let mut preds: Vec<String> = Vec::new();
     let mut cursor_param = None;
     if let Some(val) = cursor_value {
         let (rhs, param) = cursor_rhs(
-            source_type,
+            engine,
             val,
             KeyOf {
                 base: base_query,
@@ -69,7 +70,7 @@ pub(crate) fn build_incremental_query(
             prefix,
             base_query,
             cursor_value,
-            source_type,
+            engine,
         ));
     }
     let where_clause = if preds.is_empty() {
@@ -84,11 +85,8 @@ pub(crate) fn build_incremental_query(
             base = base_query,
         ),
         IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(source_type, coalesce_fallback(plan));
-            let synthetic = quote_ident(
-                source_type,
-                IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL,
-            );
+            let fallback = quote_ident(engine, coalesce_fallback(plan));
+            let synthetic = quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL);
             format!(
                 "SELECT {rivet}.*, {cursor} AS {synthetic} FROM ({base}) {from_rivet}{where_clause} \
                  ORDER BY {cursor}, {rivet}.{primary}, {rivet}.{fallback}",
@@ -106,12 +104,12 @@ fn coalesce_fallback(plan: &IncrementalCursorPlan) -> &str {
 }
 
 /// The cursor expression (primary column or its COALESCE) over a table prefix.
-fn cursor_expr(plan: &IncrementalCursorPlan, prefix: &str, source_type: SourceType) -> String {
-    let primary = quote_ident(source_type, &plan.primary_column);
+fn cursor_expr(plan: &IncrementalCursorPlan, prefix: &str, engine: SqlEngine) -> String {
+    let primary = quote_ident(engine, &plan.primary_column);
     match plan.mode {
         IncrementalCursorMode::SingleColumn => format!("{prefix}{primary}"),
         IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(source_type, coalesce_fallback(plan));
+            let fallback = quote_ident(engine, coalesce_fallback(plan));
             format!("COALESCE({prefix}{primary}, {prefix}{fallback})")
         }
     }
@@ -125,12 +123,12 @@ fn settle_predicates(
     prefix: &str,
     base_query: &str,
     last: Option<&str>,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> Vec<String> {
-    let threshold = settle_threshold(source_type, after_secs);
+    let threshold = settle_threshold(engine, after_secs);
     let target = |pre: &str| match settle_column {
-        Some(c) => format!("{pre}{}", quote_ident(source_type, c)),
-        None => cursor_expr(plan, pre, source_type),
+        Some(c) => format!("{pre}{}", quote_ident(engine, c)),
+        None => cursor_expr(plan, pre, engine),
     };
     let t = target(prefix);
     let mut preds = vec![format!("({t} IS NULL OR {t} < {threshold})")];
@@ -141,22 +139,22 @@ fn settle_predicates(
         (Some(_), IncrementalCursorMode::Coalesce) => false,
     };
     if !settle_is_cursor {
-        let young_ref = format!("{}.", alias(source_type, "_rivet_young"));
-        let young = cursor_expr(plan, &young_ref, source_type);
+        let young_ref = format!("{}.", alias(engine, "_rivet_young"));
+        let young = cursor_expr(plan, &young_ref, engine);
         let mut young_where = vec![format!("{young} IS NOT NULL")];
         if let Some(v) = last {
-            let bare = cursor_expr(plan, "", source_type);
+            let bare = cursor_expr(plan, "", engine);
             let of = KeyOf {
                 base: base_query,
                 expr: &bare,
             };
-            young_where.push(format!("{young} > {}", inline_literal(source_type, v, of)));
+            young_where.push(format!("{young} > {}", inline_literal(engine, v, of)));
         }
         young_where.push(format!("{} >= {threshold}", target(&young_ref)));
         preds.push(format!(
             "{cursor} < ALL (SELECT {young} FROM ({base_query}) {from_young} WHERE {cond})",
-            from_young = derived(source_type, "_rivet_young"),
-            cursor = cursor_expr(plan, prefix, source_type),
+            from_young = derived(engine, "_rivet_young"),
+            cursor = cursor_expr(plan, prefix, engine),
             cond = young_where.join(" AND "),
         ));
     }
@@ -164,24 +162,21 @@ fn settle_predicates(
 }
 
 /// `now − after_secs` on the source clock (every engine reads in a UTC session).
-fn settle_threshold(source_type: SourceType, after_secs: u64) -> String {
-    match source_type {
-        SourceType::Mysql => format!("(NOW() - INTERVAL {after_secs} SECOND)"),
-        SourceType::Postgres => format!("(now() - INTERVAL '{after_secs} seconds')"),
-        SourceType::Mssql => format!("DATEADD(SECOND, -{after_secs}, SYSUTCDATETIME())"),
-        SourceType::Oracle => {
+fn settle_threshold(engine: SqlEngine, after_secs: u64) -> String {
+    match engine {
+        SqlEngine::Mysql => format!("(NOW() - INTERVAL {after_secs} SECOND)"),
+        SqlEngine::Postgres => format!("(now() - INTERVAL '{after_secs} seconds')"),
+        SqlEngine::Mssql => format!("DATEADD(SECOND, -{after_secs}, SYSUTCDATETIME())"),
+        SqlEngine::Oracle => {
             format!("(SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL({after_secs}, 'SECOND'))")
         }
-        SourceType::Mongo => unreachable!(
-            "settle_threshold: MongoDB incremental cursor is not a SQL path (guarded by full-mode-only validation)"
-        ),
     }
 }
 
 /// Pick the right query builder for an export request.
 pub(crate) fn build_export_query(
     request: &crate::source::ExportRequest<'_>,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {
     Ok(match (request.page_limit, request.incremental) {
         (Some(limit), Some(plan)) if !request.key_rest.is_empty() => {
@@ -198,35 +193,26 @@ pub(crate) fn build_export_query(
                 last.as_deref(),
                 upper.as_deref(),
                 limit,
-                source_type,
+                engine,
             )
         }
         (Some(limit), Some(plan)) => {
             let cursor = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
             match request.upper_bound {
-                None => build_keyset_query(
-                    request.query,
-                    &plan.primary_column,
-                    cursor,
-                    limit,
-                    source_type,
-                ),
+                None => {
+                    build_keyset_query(request.query, &plan.primary_column, cursor, limit, engine)
+                }
                 Some(_) => build_keyset_query_bounded(
                     request.query,
                     &plan.primary_column,
                     cursor,
                     request.upper_bound,
                     limit,
-                    source_type,
+                    engine,
                 ),
             }
         }
-        _ => build_incremental_query(
-            request.query,
-            request.incremental,
-            request.cursor,
-            source_type,
-        ),
+        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine),
     })
 }
 
@@ -251,9 +237,9 @@ pub(crate) fn build_tuple_keyset_query(
     last: Option<&[String]>,
     upper: Option<&[String]>,
     limit: usize,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> BuiltQuery {
-    let cols: Vec<String> = key.iter().map(|k| quote_ident(source_type, k)).collect();
+    let cols: Vec<String> = key.iter().map(|k| quote_ident(engine, k)).collect();
     let order = cols.join(", ");
     let lits = |vals: &[String]| -> Vec<String> {
         vals.iter()
@@ -263,7 +249,7 @@ pub(crate) fn build_tuple_keyset_query(
                     base: base_query,
                     expr: col,
                 };
-                inline_literal(source_type, v, of)
+                inline_literal(engine, v, of)
             })
             .collect()
     };
@@ -281,9 +267,9 @@ pub(crate) fn build_tuple_keyset_query(
     };
     BuiltQuery::without_param(format!(
         "SELECT * FROM ({base}) {from_rivet}{filter} ORDER BY {order} {page}",
-        from_rivet = derived(source_type, "_rivet"),
+        from_rivet = derived(engine, "_rivet"),
         base = base_query,
-        page = page_limit_clause(source_type, limit),
+        page = page_limit(engine, limit),
     ))
 }
 
@@ -315,9 +301,9 @@ pub(crate) fn build_keyset_query(
     key_column: &str,
     last: Option<&str>,
     limit: usize,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> BuiltQuery {
-    build_keyset_query_bounded(base_query, key_column, last, None, limit, source_type)
+    build_keyset_query_bounded(base_query, key_column, last, None, limit, engine)
 }
 
 /// Keyset page with an optional INCLUSIVE upper bound `<= upper`.
@@ -327,10 +313,10 @@ pub(crate) fn build_keyset_query_bounded(
     last: Option<&str>,
     upper: Option<&str>,
     limit: usize,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> BuiltQuery {
-    let key = quote_ident(source_type, key_column);
-    let page = page_limit_clause(source_type, limit);
+    let key = quote_ident(engine, key_column);
+    let page = page_limit(engine, limit);
     let of = KeyOf {
         base: base_query,
         expr: &key,
@@ -339,17 +325,17 @@ pub(crate) fn build_keyset_query_bounded(
         Some(hi) => format!(
             "{joiner}{k} <= {lit}",
             k = key,
-            lit = inline_literal(source_type, hi, of)
+            lit = inline_literal(engine, hi, of)
         ),
         None => String::new(),
     };
     match last {
         Some(val) => {
-            let (rhs, cursor_param) = cursor_rhs(source_type, val, of);
+            let (rhs, cursor_param) = cursor_rhs(engine, val, of);
             BuiltQuery {
                 sql: format!(
                     "SELECT * FROM ({base}) {from_rivet} WHERE {k} > {rhs}{up} ORDER BY {k} {page}",
-                    from_rivet = derived(source_type, "_rivet"),
+                    from_rivet = derived(engine, "_rivet"),
                     base = base_query,
                     k = key,
                     up = upper_pred(" AND "),
@@ -359,7 +345,7 @@ pub(crate) fn build_keyset_query_bounded(
         }
         None => BuiltQuery::without_param(format!(
             "SELECT * FROM ({base}) {from_rivet}{where_up} ORDER BY {k} {page}",
-            from_rivet = derived(source_type, "_rivet"),
+            from_rivet = derived(engine, "_rivet"),
             base = base_query,
             k = key,
             where_up = upper_pred(" WHERE "),
@@ -373,26 +359,26 @@ pub(crate) fn wrap_key_range(
     key_column: &str,
     lo: Option<&str>,
     hi: Option<&str>,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> String {
     if lo.is_none() && hi.is_none() {
         return base_query.to_string();
     }
-    let key = quote_ident(source_type, key_column);
+    let key = quote_ident(engine, key_column);
     let of = KeyOf {
         base: base_query,
         expr: &key,
     };
     let mut preds: Vec<String> = Vec::with_capacity(2);
     if let Some(lo) = lo {
-        preds.push(format!("{key} > {}", inline_literal(source_type, lo, of)));
+        preds.push(format!("{key} > {}", inline_literal(engine, lo, of)));
     }
     if let Some(hi) = hi {
-        preds.push(format!("{key} <= {}", inline_literal(source_type, hi, of)));
+        preds.push(format!("{key} <= {}", inline_literal(engine, hi, of)));
     }
     format!(
         "SELECT * FROM ({base}) {from_split} WHERE {preds}",
-        from_split = derived(source_type, "_rivet_split"),
+        from_split = derived(engine, "_rivet_split"),
         base = base_query,
         preds = preds.join(" AND "),
     )
@@ -406,51 +392,33 @@ pub(crate) struct KeyOf<'a> {
 }
 
 /// In-SQL literal for a key value, per dialect: the injection-safe inline form, never a bind param.
-pub(crate) fn inline_literal(source_type: SourceType, value: &str, of: KeyOf) -> String {
-    match source_type {
-        SourceType::Mysql => escape_mysql_literal(value),
-        SourceType::Postgres => escape_pg_literal(value),
-        SourceType::Mssql => mssql_cursor_literal(value, of),
-        SourceType::Oracle => escape_oracle_literal(value),
-        SourceType::Mongo => unreachable!(
-            "inline_literal: MongoDB keyset paging is not a SQL path (guarded by full-mode-only validation)"
-        ),
-    }
-}
-
-/// Dialect-appropriate "first N rows after the ORDER BY" clause for keyset pages.
-fn page_limit_clause(source_type: SourceType, limit: usize) -> String {
-    match source_type {
-        SourceType::Postgres | SourceType::Mysql => format!("LIMIT {limit}"),
-        SourceType::Mssql => format!("OFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY"),
-        SourceType::Oracle => format!("FETCH FIRST {limit} ROWS ONLY"),
-        SourceType::Mongo => unreachable!(
-            "page_limit_clause: MongoDB keyset paging is not a SQL path (guarded by full-mode-only validation)"
-        ),
+pub(crate) fn inline_literal(engine: SqlEngine, value: &str, of: KeyOf) -> String {
+    match engine {
+        SqlEngine::Mysql => escape_mysql_literal(value),
+        SqlEngine::Postgres => escape_pg_literal(value),
+        SqlEngine::Mssql => mssql_cursor_literal(value, of),
+        SqlEngine::Oracle => escape_oracle_literal(value),
     }
 }
 
 /// `base` limited to its first row, as a derived table every dialect accepts.
-pub(crate) fn first_row_probe_sql(source_type: SourceType, base: &str) -> String {
-    match source_type {
-        SourceType::Mssql => format!("SELECT TOP (1) * FROM ({base}) rivet_probe"),
-        other => format!(
-            "SELECT * FROM ({base}) rivet_probe {}",
-            page_limit_clause(other, 1)
-        ),
+pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str) -> String {
+    match engine {
+        SqlEngine::Mssql => format!("SELECT TOP (1) * FROM ({base}) rivet_probe"),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
+            format!(
+                "SELECT * FROM ({base}) rivet_probe {}",
+                page_limit(engine, 1)
+            )
+        }
     }
 }
 
 /// Produce the `>` right-hand side for the cursor predicate plus any bind value.
-fn cursor_rhs(source_type: SourceType, value: &str, of: KeyOf) -> (String, Option<String>) {
-    match source_type {
-        SourceType::Mysql => ("?".to_string(), Some(value.to_string())),
-        SourceType::Postgres => (escape_pg_literal(value), None),
-        SourceType::Mssql => (mssql_cursor_literal(value, of), None),
-        SourceType::Oracle => (":1".to_string(), Some(value.to_string())),
-        SourceType::Mongo => unreachable!(
-            "cursor_rhs: MongoDB incremental cursor is not a SQL path (guarded by full-mode-only validation)"
-        ),
+fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf) -> (String, Option<String>) {
+    match bind_marker(engine) {
+        Some(marker) => (marker.to_string(), Some(value.to_string())),
+        None => (inline_literal(engine, value, of), None),
     }
 }
 
@@ -489,7 +457,7 @@ fn mssql_text_literal(value: &str, of: KeyOf) -> String {
         "ISNULL((SELECT TOP 1 {expr} FROM ({base}) {ty} WHERE 1 = 0), {lit})",
         expr = of.expr,
         base = of.base,
-        ty = derived(SourceType::Mssql, "_rivet_ty"),
+        ty = derived(SqlEngine::Mssql, "_rivet_ty"),
     )
 }
 
@@ -543,19 +511,19 @@ mod tests {
     fn first_row_probe_sql_limits_each_dialect_to_one_row() {
         let q = "SELECT 1 AS a";
         assert_eq!(
-            first_row_probe_sql(SourceType::Postgres, q),
+            first_row_probe_sql(SqlEngine::Postgres, q),
             "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
         );
         assert_eq!(
-            first_row_probe_sql(SourceType::Mysql, q),
+            first_row_probe_sql(SqlEngine::Mysql, q),
             "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
         );
         assert_eq!(
-            first_row_probe_sql(SourceType::Mssql, q),
+            first_row_probe_sql(SqlEngine::Mssql, q),
             "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe"
         );
         assert_eq!(
-            first_row_probe_sql(SourceType::Oracle, q),
+            first_row_probe_sql(SqlEngine::Oracle, q),
             "SELECT * FROM (SELECT 1 AS a) rivet_probe FETCH FIRST 1 ROWS ONLY"
         );
     }
@@ -571,7 +539,7 @@ mod tests {
             None,
             None,
             10,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert_eq!(
             first.sql,
@@ -584,7 +552,7 @@ mod tests {
             Some(&last),
             None,
             10,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert_eq!(
             next.sql,
@@ -607,7 +575,7 @@ mod tests {
                 .with_cursor(Some(&cursor))
                 .with_key_rest(&rest)
                 .with_page_limit(5);
-        let built = build_export_query(&request, SourceType::Postgres).unwrap();
+        let built = build_export_query(&request, SqlEngine::Postgres).unwrap();
         assert!(
             built.sql.contains(r#"ORDER BY "id", "kind""#) && built.cursor_param.is_none(),
             "{}",
@@ -650,7 +618,7 @@ mod tests {
                     .with_upper_bound(upper)
                     .with_key_range(true)
                     .with_page_limit(5);
-            let built = build_export_query(&request, SourceType::Postgres).unwrap();
+            let built = build_export_query(&request, SqlEngine::Postgres).unwrap();
             assert!(
                 built.sql.contains(want),
                 "{floor:?} {upper:?}: {}",
@@ -678,7 +646,7 @@ mod tests {
                 .with_cursor(Some(&cursor))
                 .with_key_rest(&rest)
                 .with_page_limit(5);
-        let err = build_export_query(&request, SourceType::Postgres).unwrap_err();
+        let err = build_export_query(&request, SqlEngine::Postgres).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_INCOMPARABLE", 5);
     }
 
@@ -741,7 +709,7 @@ mod tests {
 
     #[test]
     fn none_returns_base_query() {
-        let q = build_incremental_query("SELECT 1", None, None, SourceType::Postgres);
+        let q = build_incremental_query("SELECT 1", None, None, SqlEngine::Postgres);
         assert_eq!(q.sql, "SELECT 1");
         assert_eq!(q.cursor_param, None);
     }
@@ -753,7 +721,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(None)),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(q.sql.contains("ORDER BY \"updated_at\""), "{}", q.sql);
         assert!(!q.sql.contains("WHERE"), "{}", q.sql);
@@ -767,7 +735,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("42"))),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert!(q.sql.contains("WHERE `id` > ?"), "{}", q.sql);
         assert!(
@@ -811,13 +779,13 @@ mod tests {
             key_rest: &[],
             key_range: false,
         };
-        let page = build_export_query(&request(Some(100), None), SourceType::Postgres).unwrap();
+        let page = build_export_query(&request(Some(100), None), SqlEngine::Postgres).unwrap();
         assert_eq!(
             page.sql,
-            build_keyset_query("SELECT * FROM t", "id", None, 100, SourceType::Postgres).sql
+            build_keyset_query("SELECT * FROM t", "id", None, 100, SqlEngine::Postgres).sql
         );
         let bounded =
-            build_export_query(&request(Some(100), Some("500")), SourceType::Postgres).unwrap();
+            build_export_query(&request(Some(100), Some("500")), SqlEngine::Postgres).unwrap();
         assert_eq!(
             bounded.sql,
             build_keyset_query_bounded(
@@ -826,15 +794,15 @@ mod tests {
                 None,
                 Some("500"),
                 100,
-                SourceType::Postgres
+                SqlEngine::Postgres
             )
             .sql
         );
         assert_ne!(page.sql, bounded.sql);
-        let whole = build_export_query(&request(None, None), SourceType::Postgres).unwrap();
+        let whole = build_export_query(&request(None, None), SqlEngine::Postgres).unwrap();
         assert_eq!(
             whole.sql,
-            build_incremental_query("SELECT * FROM t", Some(&plan), None, SourceType::Postgres).sql
+            build_incremental_query("SELECT * FROM t", Some(&plan), None, SqlEngine::Postgres).sql
         );
         assert_ne!(whole.sql, page.sql);
     }
@@ -854,7 +822,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("42"))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(q.sql.contains("WHERE \"id\" > E'42'"), "{}", q.sql);
         assert_eq!(
@@ -870,7 +838,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("O'Brien"))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(q.sql.contains(r"E'O\'Brien'"), "{}", q.sql);
         assert_eq!(q.cursor_param, None);
@@ -883,7 +851,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("O'Brien"))),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert!(!q.sql.contains("O'Brien"), "{}", q.sql);
         assert!(q.sql.contains("> ?"), "{}", q.sql);
@@ -898,7 +866,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some(malicious))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         let rhs_start = q.sql.find("> E'").expect("E'-quoted literal");
         let tail = &q.sql[rhs_start..];
@@ -914,7 +882,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("C:\\data"))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(q.sql.contains(r"E'C:\\data'"), "{}", q.sql);
     }
@@ -927,7 +895,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some(malicious))),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert!(!q.sql.contains("DROP TABLE"), "{}", q.sql);
         assert_eq!(q.cursor_param.as_deref(), Some(malicious));
@@ -940,7 +908,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("2024-01-01"))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(
             q.sql.contains("AS \"_rivet_coalesced_cursor\""),
@@ -961,7 +929,7 @@ mod tests {
 
     #[test]
     fn keyset_first_page_orders_and_limits_no_where_no_param() {
-        let q = build_keyset_query("SELECT * FROM t", "id", None, 1000, SourceType::Postgres);
+        let q = build_keyset_query("SELECT * FROM t", "id", None, 1000, SqlEngine::Postgres);
         assert!(
             !q.sql.contains("WHERE"),
             "first page has no WHERE: {}",
@@ -980,7 +948,7 @@ mod tests {
             Some("100"),
             Some("250001"),
             500,
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert!(
             q.sql.contains("WHERE `id` > ? AND `id` <= '250001'"),
@@ -998,7 +966,7 @@ mod tests {
             None,
             Some("250001"),
             500,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(
             first.sql.contains("WHERE \"id\" <= E'250001'"),
@@ -1012,7 +980,7 @@ mod tests {
             Some("9"),
             None,
             10,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(
             !seq.sql.contains("<="),
@@ -1023,7 +991,7 @@ mod tests {
 
     #[test]
     fn keyset_mssql_uses_offset_fetch_with_bracket_quoting() {
-        let first = build_keyset_query("SELECT * FROM t", "id", None, 1000, SourceType::Mssql);
+        let first = build_keyset_query("SELECT * FROM t", "id", None, 1000, SqlEngine::Mssql);
         assert!(!first.sql.contains("WHERE"), "{}", first.sql);
         assert!(first.sql.contains("ORDER BY [id]"), "{}", first.sql);
         assert!(
@@ -1040,7 +1008,7 @@ mod tests {
             "id",
             Some("00000000-0000-0000-0000-000000000001"),
             500,
-            SourceType::Mssql,
+            SqlEngine::Mssql,
         );
         assert!(next.sql.contains("WHERE [id] > '"), "{}", next.sql);
         assert!(
@@ -1053,7 +1021,7 @@ mod tests {
 
     #[test]
     fn keyset_subsequent_page_mysql_binds_value() {
-        let q = build_keyset_query("SELECT * FROM t", "id", Some("42"), 500, SourceType::Mysql);
+        let q = build_keyset_query("SELECT * FROM t", "id", Some("42"), 500, SqlEngine::Mysql);
         assert!(q.sql.contains("WHERE `id` > ?"), "{}", q.sql);
         assert!(q.sql.contains("ORDER BY `id`"), "{}", q.sql);
         assert!(q.sql.contains("LIMIT 500"), "{}", q.sql);
@@ -1072,7 +1040,7 @@ mod tests {
             "uuid",
             Some("a-b-c"),
             500,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(q.sql.contains("WHERE \"uuid\" > E'a-b-c'"), "{}", q.sql);
         assert!(q.sql.contains("ORDER BY \"uuid\""), "{}", q.sql);
@@ -1083,11 +1051,11 @@ mod tests {
     #[test]
     fn keyset_value_with_quote_is_escaped_pg_and_bound_mysql() {
         let evil = "O'Brien";
-        let pg = build_keyset_query("SELECT * FROM t", "k", Some(evil), 10, SourceType::Postgres);
+        let pg = build_keyset_query("SELECT * FROM t", "k", Some(evil), 10, SqlEngine::Postgres);
         assert!(pg.sql.contains(r"E'O\'Brien'"), "{}", pg.sql);
         assert_eq!(pg.cursor_param, None);
 
-        let my = build_keyset_query("SELECT * FROM t", "k", Some(evil), 10, SourceType::Mysql);
+        let my = build_keyset_query("SELECT * FROM t", "k", Some(evil), 10, SqlEngine::Mysql);
         assert!(
             !my.sql.contains("O'Brien"),
             "value must be bound: {}",
@@ -1103,7 +1071,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(None)),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(!q.sql.contains("WHERE"), "{}", q.sql);
         assert!(q.sql.contains("ORDER BY COALESCE"), "{}", q.sql);
@@ -1113,7 +1081,7 @@ mod tests {
     #[test]
     fn settle_on_the_cursor_itself_is_a_plain_age_filter_on_first_and_later_runs() {
         let p = settled(single("updated_at"), None);
-        let first = build_incremental_query("SELECT * FROM t", Some(&p), None, SourceType::Mysql);
+        let first = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Mysql);
         assert_eq!(
             first.sql,
             "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE (`updated_at` IS NULL OR \
@@ -1125,7 +1093,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("2026-09-11 10:00:00"))),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert_eq!(
             next.sql,
@@ -1141,7 +1109,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&explicit),
             Some(&cursor_with(Some("x"))),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert_eq!(q.sql, next.sql);
     }
@@ -1196,7 +1164,7 @@ mod tests {
             Some("é"),
             Some("ü"),
             5,
-            SourceType::Mssql,
+            SqlEngine::Mssql,
         );
         assert_eq!(
             q.sql,
@@ -1212,7 +1180,7 @@ mod tests {
             Some("abc"),
             Some("xyz"),
             5,
-            SourceType::Mssql,
+            SqlEngine::Mssql,
         );
         assert_eq!(
             q.sql,
@@ -1224,7 +1192,7 @@ mod tests {
                 "k",
                 Some("1"),
                 Some("9"),
-                SourceType::Mssql
+                SqlEngine::Mssql
             ),
             "SELECT * FROM (SELECT * FROM t) AS _rivet_split WHERE [k] > '1' AND [k] <= '9'"
         );
@@ -1234,27 +1202,27 @@ mod tests {
                 expr: "k",
             };
             assert_eq!(
-                inline_literal(SourceType::Postgres, v, of),
+                inline_literal(SqlEngine::Postgres, v, of),
                 escape_pg_literal(v)
             );
             assert_eq!(
-                inline_literal(SourceType::Mysql, v, of),
+                inline_literal(SqlEngine::Mysql, v, of),
                 escape_mysql_literal(v)
             );
             assert_eq!(
-                inline_literal(SourceType::Oracle, v, of),
+                inline_literal(SqlEngine::Oracle, v, of),
                 escape_oracle_literal(v)
             );
             assert_eq!(
-                cursor_rhs(SourceType::Postgres, v, of),
+                cursor_rhs(SqlEngine::Postgres, v, of),
                 (escape_pg_literal(v), None)
             );
             assert_eq!(
-                cursor_rhs(SourceType::Mysql, v, of),
+                cursor_rhs(SqlEngine::Mysql, v, of),
                 ("?".to_string(), Some(v.to_string()))
             );
             assert_eq!(
-                cursor_rhs(SourceType::Oracle, v, of),
+                cursor_rhs(SqlEngine::Oracle, v, of),
                 (":1".to_string(), Some(v.to_string()))
             );
         }
@@ -1263,14 +1231,14 @@ mod tests {
     #[test]
     fn settle_threshold_is_the_source_clock_in_every_dialect() {
         let p = settled(single("ts"), None);
-        let pg = build_incremental_query("SELECT * FROM t", Some(&p), None, SourceType::Postgres);
+        let pg = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Postgres);
         assert!(
             pg.sql
                 .contains("(\"ts\" IS NULL OR \"ts\" < (now() - INTERVAL '3600 seconds'))"),
             "{}",
             pg.sql
         );
-        let ms = build_incremental_query("SELECT * FROM t", Some(&p), None, SourceType::Mssql);
+        let ms = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Mssql);
         assert!(
             ms.sql
                 .contains("([ts] IS NULL OR [ts] < DATEADD(SECOND, -3600, SYSUTCDATETIME()))"),
@@ -1286,7 +1254,7 @@ mod tests {
             "SELECT * FROM lva",
             Some(&p),
             Some(&cursor_with(Some("42"))),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert_eq!(
             q.sql,
@@ -1299,7 +1267,7 @@ mod tests {
         );
         assert_eq!(q.cursor_param.as_deref(), Some("42"));
 
-        let first = build_incremental_query("SELECT * FROM lva", Some(&p), None, SourceType::Mysql);
+        let first = build_incremental_query("SELECT * FROM lva", Some(&p), None, SqlEngine::Mysql);
         assert!(
             first.sql.contains(
                 "WHERE _rivet_young.`idlink_va` IS NOT NULL AND \
@@ -1318,14 +1286,14 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some(evil))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(pg.sql.contains(r"> E'1\' OR \'1\'=\'1'"), "{}", pg.sql);
         let ms = build_incremental_query(
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some(evil))),
-            SourceType::Mssql,
+            SqlEngine::Mssql,
         );
         assert!(ms.sql.contains("> '1'' OR ''1''=''1'"), "{}", ms.sql);
     }
@@ -1337,7 +1305,7 @@ mod tests {
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some("2024-01-01"))),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         let c = "COALESCE(_rivet.\"updated_at\", _rivet.\"created_at\")";
         assert!(
@@ -1350,8 +1318,7 @@ mod tests {
         assert!(!q.sql.contains("ALL ("), "{}", q.sql);
 
         let other = settled(coalesce("updated_at", "created_at"), Some("created_at"));
-        let q =
-            build_incremental_query("SELECT * FROM t", Some(&other), None, SourceType::Postgres);
+        let q = build_incremental_query("SELECT * FROM t", Some(&other), None, SqlEngine::Postgres);
         assert!(
             q.sql
                 .contains(&format!("{c} < ALL (SELECT COALESCE(_rivet_young.")),

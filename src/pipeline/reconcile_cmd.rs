@@ -164,7 +164,7 @@ fn reconcile_chunked_inner(
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
         let count_sql = format!(
             "SELECT COUNT(*) FROM ({chunk_query}) {}",
-            crate::sql::derived(plan.source.source_type, "_rc")
+            crate::sql::derived(plan.sql_engine()?, "_rc")
         );
         let raw = src.query_scalar(&count_sql)?;
         Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
@@ -241,7 +241,7 @@ where
             start,
             end,
             cp.by_days.is_some(),
-            plan.source.source_type,
+            plan.sql_engine()?,
         );
         let source_count = count_source(&chunk_query)?;
 

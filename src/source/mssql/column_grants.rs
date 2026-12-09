@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{MssqlClient, MssqlSource};
-use crate::config::{SourceType, TlsConfig};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
@@ -82,7 +82,12 @@ fn read_columns(
     Ok(relation
         .filter(|_| !columns.is_empty())
         .map(|(schema, table)| {
-            let select = projection_sql(SourceType::Mssql, Some(&schema), &table, &columns);
+            let select = projection_sql(
+                crate::sql::dialect::SqlEngine::Mssql,
+                Some(&schema),
+                &table,
+                &columns,
+            );
             (schema, table, ReadableColumns { columns, select })
         }))
 }
@@ -178,7 +183,7 @@ pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<
 
 /// The statement that creates an instance of `schema.table` over exactly `columns`.
 fn enable_statement(schema: &str, table: &str, instance: &str, columns: &[String]) -> String {
-    let quote = |name: &str| quote_ident(SourceType::Mssql, name);
+    let quote = |name: &str| quote_ident(crate::sql::dialect::SqlEngine::Mssql, name);
     let list = columns
         .iter()
         .map(|c| quote(c))

@@ -10,13 +10,13 @@ use crate::source::Source;
 fn query_wrapped_row_count(
     src: &mut dyn Source,
     base_query: &str,
-    source_type: crate::config::SourceType,
+    engine: crate::sql::dialect::SqlEngine,
 ) -> Result<i64> {
     let sql = match strip_simple_projection_from(base_query) {
         Some(table_ident) => format!("SELECT COUNT(*) FROM {table_ident}"),
         None => format!(
             "SELECT COUNT(*) FROM ({base_query}) {}",
-            crate::sql::derived(source_type, "_rivet_rowcnt")
+            crate::sql::derived(engine, "_rivet_rowcnt")
         ),
     };
     let raw = src.query_scalar(&sql)?.ok_or_else(|| {
@@ -37,16 +37,16 @@ fn read_key_span(
     base_query: &str,
     chunk_column: &str,
     export_name: &str,
-    source_type: crate::config::SourceType,
+    engine: crate::sql::dialect::SqlEngine,
 ) -> Result<Option<(String, String)>> {
     let min = src.query_scalar(&crate::sql::aggregate_sql(
-        source_type,
+        engine,
         "min",
         chunk_column,
         base_query,
     ))?;
     let max = src.query_scalar(&crate::sql::aggregate_sql(
-        source_type,
+        engine,
         "max",
         chunk_column,
         base_query,
@@ -54,7 +54,7 @@ fn read_key_span(
     if let (Some(min), Some(max)) = (min, max) {
         return Ok(Some((min, max)));
     }
-    let rows = query_wrapped_row_count(src, base_query, source_type)?;
+    let rows = query_wrapped_row_count(src, base_query, engine)?;
     if rows <= 0 {
         return Ok(None);
     }
@@ -111,9 +111,9 @@ fn bail_if_null_keyed(
     base_query: &str,
     chunk_column: &str,
     export_name: &str,
-    source_type: crate::config::SourceType,
+    engine: crate::sql::dialect::SqlEngine,
 ) -> Result<()> {
-    let sql = crate::sql::null_key_probe_sql(source_type, chunk_column, base_query);
+    let sql = crate::sql::null_key_probe_sql(engine, chunk_column, base_query);
     if src.query_scalar(&sql)?.is_some() {
         crate::rivet_bail!(
             crate::error::codes::PLAN_CHUNK_KEY_NULL,
@@ -268,7 +268,7 @@ pub(crate) fn detect_and_generate_chunks(
     chunk_count: Option<usize>,
     export_name: &str,
     chunk_by_days: Option<u32>,
-    source_type: crate::config::SourceType,
+    engine: crate::sql::dialect::SqlEngine,
 ) -> Result<Vec<(i64, i64)>> {
     if let Some(count) = chunk_count {
         Knob::CHUNK_COUNT.validate_export(export_name, count)?;
@@ -276,9 +276,9 @@ pub(crate) fn detect_and_generate_chunks(
         Knob::CHUNK_SIZE.validate_export(export_name, chunk_size)?;
     }
     if let Some(days_per_chunk) = chunk_by_days {
-        bail_if_null_keyed(src, base_query, chunk_column, export_name, source_type)?;
+        bail_if_null_keyed(src, base_query, chunk_column, export_name, engine)?;
         let Some((min_str, max_str)) =
-            read_key_span(src, base_query, chunk_column, export_name, source_type)?
+            read_key_span(src, base_query, chunk_column, export_name, engine)?
         else {
             if seeded!("empty-table-under-chunk-by-days", true, false) {
                 crate::rivet_bail!(
@@ -320,7 +320,7 @@ pub(crate) fn detect_and_generate_chunks(
         return Ok(chunks);
     }
 
-    bail_if_null_keyed(src, base_query, chunk_column, export_name, source_type)?;
+    bail_if_null_keyed(src, base_query, chunk_column, export_name, engine)?;
     if seeded!("fractional-chunk-key-under-query", false, true) {
         bail_if_fractional(src, base_query, chunk_column, export_name)?;
     }
@@ -351,7 +351,7 @@ pub(crate) fn detect_and_generate_chunks(
         })
     };
     let (min_val, max_val) =
-        match read_key_span(src, base_query, chunk_column, export_name, source_type)? {
+        match read_key_span(src, base_query, chunk_column, export_name, engine)? {
             Some((min_text, max_text)) => {
                 (read_bound(&min_text, "min")?, read_bound(&max_text, "max")?)
             }
@@ -383,7 +383,7 @@ pub(crate) fn detect_and_generate_chunks(
     })?;
 
     let row_estimate = strip_simple_projection_from(base_query)
-        .and_then(|table_ident| crate::sql::row_estimate_sql(source_type, table_ident))
+        .and_then(|table_ident| crate::sql::row_estimate_sql(engine, table_ident))
         .and_then(|sql| {
             src.query_scalar(&sql)
                 .ok()
@@ -432,7 +432,7 @@ pub(crate) fn detect_and_generate_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SourceType;
+    use crate::sql::dialect::SqlEngine;
     use std::collections::VecDeque;
 
     /// Sniffs every SQL string that gets queried.
@@ -602,7 +602,7 @@ mod tests {
             None,
             "orders",
             chunk_by_days,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         )
     }
 
@@ -628,7 +628,7 @@ mod tests {
             chunk_count,
             "orders",
             None,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         )
     }
 
@@ -789,7 +789,7 @@ mod tests {
     fn read_key_span_reads_bounds_and_counts_only_when_one_is_absent() {
         let span = |replies: Vec<Result<Option<String>>>| {
             let mut src = ScriptedSource::new(replies);
-            let got = read_key_span(&mut src, "SELECT * FROM t", "k", "e", SourceType::Postgres);
+            let got = read_key_span(&mut src, "SELECT * FROM t", "k", "e", SqlEngine::Postgres);
             (got, src.seen_sql)
         };
         let (got, seen) = span(vec![ok("1"), ok("9")]);
@@ -842,7 +842,7 @@ mod tests {
             Some(chunk_count),
             "orders",
             None,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         )
     }
 
@@ -889,7 +889,7 @@ mod tests {
             None,
             "tbl",
             chunk_by_days,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         )
     }
 
@@ -952,7 +952,7 @@ mod tests {
             None,
             "warranty",
             None,
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         )
         .unwrap();
         assert!(!chunks.is_empty());
@@ -1104,7 +1104,7 @@ mod tests {
         let err = query_wrapped_row_count(
             &mut src,
             "SELECT * FROM t",
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);

@@ -9,6 +9,7 @@ use crate::config::{
 use crate::error::Result;
 use crate::manifest::RunManifest;
 use crate::pipeline::validate_manifest::Failure;
+use crate::sql::dialect::SqlEngine;
 
 /// Row count and per-column non-NULL count of one side.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -44,19 +45,15 @@ pub(crate) fn not_applicable(export: &ExportConfig, source_type: SourceType) -> 
 const COUNTS_PER_STATEMENT: usize = 100;
 
 /// One statement answering the row count (`None`) and column non-NULL counts over the export's query as comma-joined text.
-pub(crate) fn count_sql(
-    source_type: SourceType,
-    base_query: &str,
-    cols: &[Option<&str>],
-) -> String {
-    let counts = cols.iter().map(|c| crate::sql::count_expr(source_type, *c));
-    let item = match source_type {
-        SourceType::Mysql => format!("CONCAT_WS(',', {})", counts.collect::<Vec<_>>().join(", ")),
-        _ => {
-            let (open, close, plus) = match source_type {
-                SourceType::Mssql => ("CAST(", " AS varchar(max))", " + ',' + "),
-                SourceType::Oracle => ("TO_CHAR(", ")", " || ',' || "),
-                _ => ("", "::text", " || ',' || "),
+pub(crate) fn count_sql(engine: SqlEngine, base_query: &str, cols: &[Option<&str>]) -> String {
+    let counts = cols.iter().map(|c| crate::sql::count_expr(engine, *c));
+    let item = match engine {
+        SqlEngine::Mysql => format!("CONCAT_WS(',', {})", counts.collect::<Vec<_>>().join(", ")),
+        SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
+            let (open, close, plus) = match engine {
+                SqlEngine::Mssql => ("CAST(", " AS varchar(max))", " + ',' + "),
+                SqlEngine::Oracle => ("TO_CHAR(", ")", " || ',' || "),
+                SqlEngine::Postgres | SqlEngine::Mysql => ("", "::text", " || ',' || "),
             };
             counts
                 .map(|c| format!("{open}{c}{close}"))
@@ -64,7 +61,7 @@ pub(crate) fn count_sql(
                 .join(plus)
         }
     };
-    crate::sql::select_over(source_type, &item, base_query, "_rivet_rb")
+    crate::sql::select_over(engine, &item, base_query, "_rivet_rb")
 }
 
 /// The `n` counts of a comma-joined answer, or the unverified stop when the source answered anything else.
@@ -86,7 +83,7 @@ fn parse_counts(raw: Option<&str>, n: usize) -> Result<Vec<u64>> {
 /// The source's own row and per-column non-NULL counts for `base_query`, read through `scalar`.
 pub(crate) fn source_counts(
     scalar: &mut dyn FnMut(&str) -> Result<Option<String>>,
-    source_type: SourceType,
+    engine: SqlEngine,
     base_query: &str,
     columns: &[String],
 ) -> Result<Counts> {
@@ -95,7 +92,7 @@ pub(crate) fn source_counts(
         .collect();
     let mut got = Vec::with_capacity(asked.len());
     for group in asked.chunks(COUNTS_PER_STATEMENT) {
-        let raw = scalar(&count_sql(source_type, base_query, group))?;
+        let raw = scalar(&count_sql(engine, base_query, group))?;
         got.extend(parse_counts(raw.as_deref(), group.len())?);
     }
     let mut got = got.into_iter();
@@ -244,7 +241,7 @@ pub(crate) fn grade_export(
     let columns = query_columns(&file, &export.meta_columns)?;
     let counts = source_counts(
         &mut |sql| src.query_scalar(sql),
-        source.source_type,
+        SqlEngine::try_from(source.source_type)?,
         &base_query,
         &columns,
     )?;
@@ -340,19 +337,19 @@ mod tests {
     fn the_counts_are_asked_in_one_statement_per_engine() {
         let cols = [None, Some("a")];
         assert_eq!(
-            count_sql(SourceType::Postgres, "SELECT * FROM t", &cols),
+            count_sql(SqlEngine::Postgres, "SELECT * FROM t", &cols),
             "SELECT COUNT(*)::text || ',' || COUNT(\"a\")::text FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SourceType::Mysql, "SELECT * FROM t", &cols),
+            count_sql(SqlEngine::Mysql, "SELECT * FROM t", &cols),
             "SELECT CONCAT_WS(',', COUNT(*), COUNT(`a`)) FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SourceType::Mssql, "SELECT * FROM t", &cols),
+            count_sql(SqlEngine::Mssql, "SELECT * FROM t", &cols),
             "SELECT CAST(COUNT_BIG(*) AS varchar(max)) + ',' + CAST(COUNT_BIG(CASE WHEN [a] IS NULL THEN NULL ELSE 1 END) AS varchar(max)) FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SourceType::Oracle, "SELECT * FROM t", &cols),
+            count_sql(SqlEngine::Oracle, "SELECT * FROM t", &cols),
             "SELECT TO_CHAR(COUNT(*)) || ',' || TO_CHAR(COUNT(CASE WHEN \"a\" IS NULL THEN NULL ELSE 1 END)) FROM (SELECT * FROM t) \"_rivet_rb\""
         );
     }
@@ -373,7 +370,7 @@ mod tests {
                 next += n;
                 Ok(Some(answer.join(",")))
             },
-            SourceType::Postgres,
+            SqlEngine::Postgres,
             "SELECT 1",
             &columns,
         )

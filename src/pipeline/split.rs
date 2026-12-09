@@ -84,6 +84,16 @@ pub(crate) fn synthesize(
         .collect()
 }
 
+/// True when a split is not attempted: the engine cannot range-split, or fewer than two units are asked for.
+fn split_declined(source_type: SourceType, n: usize) -> bool {
+    !source_type_supports_split(source_type) || n < 2
+}
+
+/// True when the split key is a range-chunk column, whose windows exclude NULL; a keyset key is read through `IS NOT NULL` instead.
+fn probes_null_keys(giant: &ExportConfig) -> bool {
+    giant.chunk_by_key.is_none() && giant.chunk_column.is_some()
+}
+
 /// Probe the giant's key span and realize the split into `n` range sub-exports.
 pub(crate) fn probe_and_synthesize(
     config: &Config,
@@ -100,20 +110,16 @@ pub(crate) fn probe_and_synthesize(
     if seeded!("pool-split-never-realized", true, false) {
         return Ok(None);
     }
-    if !source_type_supports_split(config.source.source_type) {
+    if split_declined(config.source.source_type, n) {
         return Ok(None);
     }
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    if n < 2 {
-        return Ok(None);
-    }
     let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
-    if giant.chunk_by_key.is_none() && giant.chunk_column.is_some() {
-        let probe =
-            crate::sql::null_key_probe_sql(config.source.source_type, &key, &plan.base_query);
+    if probes_null_keys(giant) {
+        let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
             crate::rivet_bail!(
                 crate::error::codes::PLAN_CHUNK_KEY_NULL,
@@ -1254,6 +1260,30 @@ mod tests {
             "an append-only keyset_incremental export must not split — the per-unit \
              high-water mark disagrees with a re-derived partition (silent drop/dup)"
         );
+    }
+
+    #[test]
+    fn a_split_is_declined_for_an_engine_that_cannot_split_and_for_fewer_than_two_units() {
+        assert!(!split_declined(SourceType::Postgres, 2));
+        assert!(!split_declined(SourceType::Mysql, 8));
+        assert!(split_declined(SourceType::Postgres, 1));
+        assert!(split_declined(SourceType::Postgres, 0));
+        assert!(split_declined(SourceType::Mongo, 2));
+    }
+
+    #[test]
+    fn only_a_range_chunk_column_is_probed_for_null_keys() {
+        let mut e = sample_export("t");
+        assert!(!probes_null_keys(&e), "neither key set");
+        e.chunk_column = Some("id".into());
+        assert!(probes_null_keys(&e), "a chunk column is range-chunked");
+        e.chunk_by_key = Some("id".into());
+        assert!(
+            !probes_null_keys(&e),
+            "a keyset key reads through IS NOT NULL"
+        );
+        e.chunk_column = None;
+        assert!(!probes_null_keys(&e), "a keyset key alone is not probed");
     }
 
     fn write_unit_manifest(

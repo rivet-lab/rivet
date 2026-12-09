@@ -598,6 +598,14 @@ exclude_re = [
     "^src/preflight/postgres\\.rs:\\d+:\\d+: replace grants_projection -> Result<Option<String>> with .*$",
     # check_postgres connects once and diagnoses each export; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres RED on the check output).
     "^src/preflight/postgres\\.rs:\\d+:\\d+: replace check_postgres -> Result<Vec<ExportDiagnostic>> with Ok\\(vec!\\[\\]\\)$",
+    # 2026-12-09 ADR-0042 D5: the incremental-range branch of each live diagnose reads a server; flipping == to != was run by hand on a coalesce export (primary column NULL on one row) against a live stand and `check --json` cursor_min moved from the fallback value 2026-01-01 to 2026-02-01 on postgres, mysql, mssql and oracle.
+    "^src/preflight/postgres\\.rs:\\d+:\\d+: replace == with != in diagnose_pg$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/mysql\\.rs:\\d+:\\d+: replace == with != in diagnose_mysql$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/mssql\\.rs:\\d+:\\d+: replace == with != in diagnose_mssql$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/oracle\\.rs:\\d+:\\d+: replace == with != in diagnose_oracle$",
     # 2026-10-31 #728: pre-existing arm, killed only by live cell a_prepared_xa_branch_is_never_published_by_another_transactions_commit (proven RED 2026-10-31).
     "^src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
 
@@ -1025,4 +1033,10 @@ exclude_re = [
     # 2026-12-04: the transaction_event match in grants_re_read_due feeds only `transaction_event && seeded!(column-grants-foreign-event-reconnects, true, false)`, which is `&& false` in the default build, so these two arm deletions are true equivalents there; the seeded build still reads them (seed column-grants-foreign-event-reconnects, cell writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql). Anchored to these two arms, not the function: `&& -> ||` at 2407 is a live mutant. Closes when the seed guard at 2407 is removed and the arms are read by the default build.
     "delete match arm Some\\(EventData::QueryEvent\\(qe\\)\\) in grants_re_read_due$",
     "delete match arm Some\\(EventData::TableMapEvent\\(_\\) \\| EventData::RowsEvent\\(_\\) \\| EventData::XidEvent\\(_\\)\\) in grants_re_read_due$",
+    # 2026-12-09: PostgresSource::export and MysqlSource::export open a live connection, unkillable under --lib --bins; the `Ok(())` stub is RED by hand on live_keyset_composite::composite_key_pages_every_row_once_postgres and _mysql (the oracle grade panics, rivet's own verdict was exit 0); closes never.
+    "replace <impl super::Source for PostgresSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace <impl super::Source for MysqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
+    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
+    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
 ]

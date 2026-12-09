@@ -183,7 +183,6 @@
 "src/error.rs" = 1
 "src/error/retry.rs" = 4
 "src/format/csv.rs" = 5
-"src/init/mod.rs" = 1
 "src/journal.rs" = 1
 "src/load/bigquery/mod.rs" = 1
 "src/load/bq_rest.rs" = 1
@@ -208,7 +207,7 @@
 "src/pipeline/cli.rs" = 1
 "src/pipeline/commit.rs" = 1
 "src/pipeline/job.rs" = 3
-"src/pipeline/keyset.rs" = 3
+"src/pipeline/keyset.rs" = 2
 "src/pipeline/load_spec.rs" = 2
 "src/pipeline/mongo_parallel.rs" = 1
 "src/pipeline/plan_cmd.rs" = 1
@@ -218,13 +217,11 @@
 "src/pipeline/schema_drift.rs" = 1
 "src/pipeline/sink/cursor.rs" = 1
 "src/pipeline/sink/mod.rs" = 5
-"src/pipeline/validate_source.rs" = 2
 "src/plan/artifact.rs" = 2
 "src/plan/build.rs" = 3
-"src/plan/contract.rs" = 7
+"src/plan/contract.rs" = 6
 "src/plan/explain.rs" = 1
 "src/plan/inputs.rs" = 2
-"src/plan/partition.rs" = 2
 "src/plan/shape.rs" = 1
 "src/plan/validate.rs" = 1
 "src/preflight/analysis.rs" = 2
@@ -249,9 +246,7 @@
 "src/source/oracle/kind.rs" = 1
 "src/source/oracle/mod.rs" = 4
 "src/source/postgres/arrow_convert.rs" = 5
-"src/source/query.rs" = 1
 "src/source/value_checksum.rs" = 5
-"src/sql.rs" = 4
 "src/tuning/memory.rs" = 1
 "src/types/mapping.rs" = 3
 "src/types/narrowing.rs" = 1

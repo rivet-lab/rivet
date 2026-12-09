@@ -19,7 +19,8 @@ fn timestamp_format_produces_quoted_iso_literal() {
         TimeColumnType::Timestamp,
         7,
         SourceType::Postgres,
-    );
+    )
+    .unwrap();
     assert!(q.contains("_rivet WHERE \"created_at\" >= '"), "got: {q}");
     assert!(q.contains("-"), "should have date format, got: {q}");
 }
@@ -32,7 +33,8 @@ fn unix_format_produces_numeric_epoch() {
         TimeColumnType::Unix,
         30,
         SourceType::Postgres,
-    );
+    )
+    .unwrap();
     assert!(q.contains("_rivet WHERE \"ts\" >= "), "got: {q}");
     let after_gte = q.split("\"ts\" >= ").nth(1).unwrap();
     let num: i64 = after_gte.trim().parse().expect("should be a number");
@@ -50,7 +52,8 @@ fn wraps_base_query_as_subquery_aliased_rivet() {
         TimeColumnType::Timestamp,
         1,
         SourceType::Postgres,
-    );
+    )
+    .unwrap();
     assert!(
         q.contains("FROM (SELECT id, name FROM users) AS _rivet"),
         "got: {q}"
