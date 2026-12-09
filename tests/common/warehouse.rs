@@ -115,11 +115,7 @@ impl Warehouse {
             WarehouseKind::DuckDb => rig,
             WarehouseKind::ClickHouse => rig
                 .dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT)
-                .top_line(&format!(
-                    "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
-                     user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
-                    self.ch.as_ref().expect("a ClickHouse database").0
-                )),
+                .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk)),
             WarehouseKind::BigQuery => {
                 let bq = self.bq.as_ref().expect("a BigQuery dataset");
                 let layout = if layout.contains("base_buffer") {
@@ -136,6 +132,21 @@ impl Warehouse {
                     .top_line(&sf.load_line(&format!(", pk: [{pk}]{layout}")))
             }
         }
+    }
+
+    /// The ClickHouse `load:` line over `url`, keyed on `pk`.
+    fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
+        format!(
+            "load: {{ target: clickhouse, url: \"{url}\", database: {}, \
+             user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
+            self.ch.as_ref().expect("a ClickHouse database").0
+        )
+    }
+
+    /// `rig`'s ClickHouse `load:` line pointed at `url`, over the same config and state.
+    pub fn repoint_clickhouse_url(&self, rig: &mut Rig, pk: &str, url: &str) {
+        assert_eq!(self.kind, WarehouseKind::ClickHouse);
+        rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
     }
 
     /// Drop `table` and its change log when the cell ends, however it ends.

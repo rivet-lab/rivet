@@ -254,42 +254,99 @@ impl std::fmt::Display for StatementDurationTimeout {
 
 impl std::error::Error for StatementDurationTimeout {}
 
-/// A connect that failed in the TLS handshake — a configuration fault no retry fixes (the classifier keys on the TYPE).
+/// A connect that failed in the TLS handshake: a configuration fault no retry fixes (the classifier keys on the TYPE), coded by the surface that dialled.
 #[derive(Debug)]
-pub struct TlsHandshakeFailed(String);
+pub struct TlsHandshakeFailed {
+    text: String,
+    code: Code,
+}
 
 impl std::fmt::Display for TlsHandshakeFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl TlsHandshakeFailed {
-    /// Put the TLS verdict (and its fix) in front of a driver error; `at` names the endpoint when known.
-    pub(crate) fn wrap(err: anyhow::Error, at: Option<&str>) -> anyhow::Error {
-        let with = at.map(|a| format!(" with {a}")).unwrap_or_default();
-        err.context(Self(format!(
-            "TLS handshake{with} failed — the server does not speak TLS or its certificate \
-             is not trusted: set `tls.ca_file` for a private CA, or `tls.mode: disable` if the \
-             server has no TLS (trusted networks only); retrying will not help"
-        )))
+    /// The marker over the verdict and its remedy, carrying the code of the surface that dialled.
+    pub(crate) fn new(text: String, code: Code) -> Self {
+        Self { text, code }
+    }
+
+    /// The code the dialling surface reports this failure under.
+    pub(crate) fn code(&self) -> Code {
+        self.code
     }
 }
 
-/// A connect that never reached the server, named by host:port; rivet's own verdict, so no setup hint goes in front.
+/// Why a connect never reached the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnreachableKind {
+    /// The host name did not resolve.
+    Unresolvable,
+    /// Nothing listens on the port.
+    Refused,
+    /// The server did not answer in time.
+    NoAnswer,
+}
+
+/// A connect that never reached the server, named by host:port and coded by the surface that dialled; rivet's own verdict, so no setup hint goes in front.
 #[derive(Debug)]
-pub struct UnreachableTarget(String);
+pub struct UnreachableTarget {
+    text: String,
+    kind: UnreachableKind,
+    code: Code,
+}
 
 impl UnreachableTarget {
-    /// The marker over the words that name the endpoint.
-    pub(crate) fn new(text: String) -> Self {
-        Self(text)
+    /// The marker over the words that name the endpoint, why it was not reached, and the code of the surface that dialled.
+    pub(crate) fn new(text: String, kind: UnreachableKind, code: Code) -> Self {
+        Self { text, kind, code }
+    }
+
+    /// The code the dialling surface reports this failure under.
+    pub(crate) fn code(&self) -> Code {
+        self.code
+    }
+
+    /// Why the endpoint was not reached.
+    pub(crate) fn kind(&self) -> UnreachableKind {
+        self.kind
     }
 }
 
 impl std::fmt::Display for UnreachableTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
+    }
+}
+
+/// Whether lowercase driver text says the host name did not resolve, by any resolver's words.
+pub(crate) fn names_unresolved_host(text: &str) -> bool {
+    [
+        "failed to lookup address",
+        "nodename nor servname",
+        "name or service not known",
+        "could not translate host",
+        "no such host",
+        "name resolution",
+        "dns resolution",
+        "dns error",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+
+/// Why the lowercase driver text of a failed connect says the server was never reached, if it does.
+pub(crate) fn unreachable_kind(text: &str) -> Option<UnreachableKind> {
+    if names_unresolved_host(text) {
+        Some(UnreachableKind::Unresolvable)
+    } else if text.contains("connection refused") {
+        Some(UnreachableKind::Refused)
+    } else if text.contains("timed out") || text.contains("timeout") {
+        Some(UnreachableKind::NoAnswer)
+    } else {
+        None
     }
 }
 
@@ -568,12 +625,17 @@ pub fn error_code(err: &anyhow::Error) -> Option<&'static str> {
     if err.downcast_ref::<StatementDurationTimeout>().is_some() {
         return Some(codes::SOURCE_STATEMENT_TIMEOUT.id);
     }
-    if err.downcast_ref::<TlsHandshakeFailed>().is_some()
-        || err.downcast_ref::<UnreachableTarget>().is_some()
-    {
-        return Some(codes::SOURCE_CONNECT_FAILED.id);
+    if let Some(tls) = err.downcast_ref::<TlsHandshakeFailed>() {
+        return Some(tls.code().id);
     }
-    None
+    err.downcast_ref::<UnreachableTarget>()
+        .map(|target| target.code().id)
+}
+
+/// Why the connect seam marked the failed connect in `err` as never having reached the server, if it did.
+pub(crate) fn unreachable_marker_kind(err: &anyhow::Error) -> Option<UnreachableKind> {
+    err.downcast_ref::<UnreachableTarget>()
+        .map(UnreachableTarget::kind)
 }
 
 /// The registered [`Code`] a failure carries through [`CodedError`], if any.
