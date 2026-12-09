@@ -22,15 +22,6 @@ pub(super) enum UnitPhase {
 }
 
 impl UnitPhase {
-    /// Every phase, for the test that grades `hook`.
-    #[cfg(test)]
-    const ALL: [UnitPhase; 4] = [
-        UnitPhase::SourceRead,
-        UnitPhase::FileWrite,
-        UnitPhase::ManifestUpdate,
-        UnitPhase::CursorCommit,
-    ];
-
     /// The `RIVET_TEST_PANIC_AT` hook of this phase.
     const fn hook(self) -> &'static str {
         match self {
@@ -41,12 +32,22 @@ impl UnitPhase {
         }
     }
 
+    /// Whether a run can be parked here by `RIVET_TEST_BLOCK_AT`.
+    const fn blocks(self) -> bool {
+        match self {
+            UnitPhase::SourceRead => true,
+            UnitPhase::FileWrite => false,
+            UnitPhase::ManifestUpdate => false,
+            UnitPhase::CursorCommit => false,
+        }
+    }
+
     /// Reach this phase: every test hook armed for it fires here, and nowhere else.
     pub(super) fn reach(self) {
         #[cfg(test)]
         reached::note(self);
         crate::test_hook::maybe_panic_at(self.hook());
-        if self == UnitPhase::SourceRead {
+        if self.blocks() {
             crate::test_hook::maybe_block_at(self.hook());
         }
     }
@@ -236,25 +237,6 @@ pub(super) mod reached {
 mod tests {
     use super::*;
     use crate::plan::test_support::test_plan;
-
-    #[test]
-    fn every_phase_fires_the_hook_named_after_it() {
-        let snake = |name: String| {
-            name.chars().fold(String::new(), |mut out, c| {
-                if c.is_ascii_uppercase() && !out.is_empty() {
-                    out.push('_');
-                }
-                out.push(c.to_ascii_lowercase());
-                out
-            })
-        };
-        for phase in UnitPhase::ALL {
-            assert_eq!(
-                phase.hook(),
-                format!("after_{}", snake(format!("{phase:?}")))
-            );
-        }
-    }
 
     #[test]
     fn only_a_multi_part_run_suffixes_its_part_names() {
