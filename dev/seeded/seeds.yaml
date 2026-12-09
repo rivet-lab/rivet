@@ -3624,14 +3624,16 @@ seeds:
     switch: lost-lease-publishes-after-reconcile
     engines:
       postgres:
-        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+        cells: ["a_lease_lost_while_the_run_counts_its_source_publishes_nothing_postgres"]
       mysql:
-        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+        na: "the late lease check is one engine-independent site (publish_under_lease in src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       mssql:
-        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+        na: "the late lease check is one engine-independent site (publish_under_lease in src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       mongo:
-        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+        na: "the late lease check is one engine-independent site (publish_under_lease in src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
       oracle:
+        na: "the late lease check is one engine-independent site (publish_under_lease in src/pipeline/job.rs) behind every source; the Postgres live cell parks the run in its source count and the lib cell grades the check itself"
+      lib:
         cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
   - name: dead-parts-read-after-their-row-closes
     class: "the parts of a dead snapshot run are removed only after the run opens its own row, which stamps the dead row interrupted first, so a refusal in between leaves the dead run's parts and no later run looks again"
@@ -3640,14 +3642,16 @@ seeds:
     switch: dead-parts-read-after-their-row-closes
     engines:
       postgres:
-        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+        na: "the removal order is one engine-independent function (the dead-run removal in src/pipeline/dead_parts.rs) reached by every source's run; the lib cells grade it with no source"
       mysql:
-        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+        na: "the removal order is one engine-independent function (the dead-run removal in src/pipeline/dead_parts.rs) reached by every source's run; the lib cells grade it with no source"
       mssql:
-        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+        na: "the removal order is one engine-independent function (the dead-run removal in src/pipeline/dead_parts.rs) reached by every source's run; the lib cells grade it with no source"
       mongo:
-        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+        na: "the removal order is one engine-independent function (the dead-run removal in src/pipeline/dead_parts.rs) reached by every source's run; the lib cells grade it with no source"
       oracle:
+        na: "the removal order is one engine-independent function (the dead-run removal in src/pipeline/dead_parts.rs) reached by every source's run; the lib cells grade it with no source"
+      lib:
         cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
   - name: dead-run-without-lease-stop-removed
     class: "a run removes the parts of a dead run that was written by a release that does not stop on a lost lease, though that run can still resume and publish a manifest naming them"

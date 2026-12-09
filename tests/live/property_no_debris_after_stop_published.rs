@@ -113,6 +113,121 @@ fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole(src:
     assert_whole(&rig, src, &ids, "after the stalled run resumed");
 }
 
+/// Holds `ACCESS EXCLUSIVE` on `table` from a second session until told to let go.
+struct SourceLock {
+    release: std::sync::mpsc::Sender<()>,
+    session: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SourceLock {
+    /// Takes the lock and returns once the session holds it.
+    fn take(table: &str) -> SourceLock {
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let table = table.to_string();
+        let session = std::thread::spawn(move || {
+            let mut c = pg_connect();
+            c.batch_execute(&format!(
+                "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+            ))
+            .expect("lock the source table");
+            locked_tx.send(()).expect("report the lock");
+            let _ = release_rx.recv();
+            c.batch_execute("COMMIT").expect("release the source table");
+        });
+        locked_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the source table lock was not granted");
+        SourceLock {
+            release,
+            session: Some(session),
+        }
+    }
+
+    /// Lets go of the table and waits for the session to end.
+    fn release(mut self) {
+        self.release.send(()).expect("tell the session to release");
+        if let Some(session) = self.session.take() {
+            session.join().expect("the lock session ends");
+        }
+    }
+}
+
+/// Waits until a backend counting `table` waits on a lock, so the run is parked in its `--reconcile` count.
+fn wait_parked_in_the_count(table: &str) {
+    let mut watch = pg_connect();
+    let sql = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() \
+         AND wait_event_type = 'Lock' AND query ILIKE '%count(%' AND query ILIKE '%{table}%'"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let parked: i64 = watch
+            .query_one(&sql, &[])
+            .expect("read pg_stat_activity")
+            .get(0);
+        if parked > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never parked in its source count"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A run stalled in its `--reconcile` count past the lease TTL, after its first lease check, publishes nothing once another run took the export over.
+fn a_lease_lost_while_the_run_counts_its_source_publishes_nothing() {
+    let src = Src::Sql(SqlEngine::Pg);
+    src.alive();
+    let (rig, table, ids, _guard) = src.seed();
+    let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
+    let db = ScratchStateDb::new("run_lease_lost_late");
+    let url = db.url();
+    let a_env = [
+        ("RIVET_STATE_URL", url.as_str()),
+        ("RIVET_STATE_LEASE_TTL_S", "3"),
+        ("RIVET_TEST_BLOCK_AT", "before_commit_rename"),
+        ("RIVET_TEST_BLOCK_MS", "400"),
+    ];
+    let mut a = rig.spawn_mid_run_args(&["--reconcile"], &a_env, |r| r.has_a_part());
+    let lock = SourceLock::take(&table);
+    wait_parked_in_the_count(&table);
+    let held = Held::stop(a.id());
+    lock.release();
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let b = rig.run_args_env(&[], &[("RIVET_STATE_URL", url.as_str())]);
+    assert!(
+        b.status.success(),
+        "the run that took the export over must succeed:\n{}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    drop(held);
+    let status = std::process::Child::wait(&mut a).expect("reap the stalled run");
+    let said = a.reaped_beside_a_delivery(status);
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "the run stalled in its count must stop as busy:\n{said}"
+    );
+    assert!(
+        said.contains("RIVET_STATE_RUN_LEASE_LOST"),
+        "the run stalled in its count must name its refusal:\n{said}"
+    );
+    assert_whole(
+        &rig,
+        src,
+        &ids,
+        "after the run stalled in its count resumed",
+    );
+    assert!(
+        rig.out_dir().join("_SUCCESS").exists(),
+        "the marker of the run that took the export over is gone"
+    );
+}
+
 /// The parts `manifest.json` names hold the source once: ids where the parts carry the source id column, the row count where they do not (Mongo's `_id` is not an integer).
 fn assert_named_hold_the_source(dir: &Path, src: Src, ids: &[i64]) {
     let named = manifest_names(dir);
@@ -274,4 +389,10 @@ fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_oracle() {
 #[ignore = "live: requires docker compose mongo"]
 fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mongo() {
     a_dead_run_without_the_lease_stop_mark_keeps_its_parts(Src::Mongo);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and postgres-state"]
+fn a_lease_lost_while_the_run_counts_its_source_publishes_nothing_postgres() {
+    a_lease_lost_while_the_run_counts_its_source_publishes_nothing();
 }
