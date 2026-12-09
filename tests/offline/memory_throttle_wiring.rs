@@ -53,6 +53,7 @@ fn the_memory_throttle_stays_out_of_the_runners_the_doc_says_lack_it() {
     // or the ledger silently drifts from the code again.
     for f in [
         "src/pipeline/single.rs",
+        "src/pipeline/unit_driver.rs",
         "src/pipeline/keyset.rs",
         "src/source/mongo/mod.rs",
     ] {

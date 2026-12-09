@@ -165,6 +165,40 @@ tuning:
 
 Rivet samples the first batch to estimate row size, then adjusts subsequent batches. Cannot be used together with `batch_size`.
 
+## Wide rows and the memory budget
+
+`batch_size_memory_mb` sizes the batches after the first read, but on PostgreSQL, MySQL and SQL Server the first
+read call is 500 rows and no later batch is smaller than 500 rows (MySQL, SQL Server) or 100 rows (PostgreSQL). The
+budget therefore cannot hold rows wider than about `budget / 500` (64 KiB at 32 MB). On these three engines the peak
+RSS of a wide-row table is about `min(batch_size, 500)` rows of the row width, held up to three times (the allowance the
+release gate grades), plus the process baseline, whatever `batch_size_memory_mb` is. Oracle and MongoDB (`max_batch_memory_mb`) honor the budget.
+
+For wide rows on PostgreSQL, MySQL or SQL Server, set `tuning.batch_size` explicitly. It switches adaptive sizing
+off, so remove `batch_size_memory_mb` (the two cannot be used together):
+
+```yaml
+source:
+  tuning:
+    batch_size: 16
+```
+
+Measured on the release gate's stand: 200 rows of 1 MiB each, peak RSS of `rivet run` in full mode, three runs
+(the delivered rows are read back and equal the source's in every run).
+
+| Engine | `batch_size_memory_mb: 16` | `batch_size: 16` |
+|--------|----------------------------|------------------|
+| PostgreSQL | 653-655 MiB | 89-90 MiB |
+| MySQL | 490-491 MiB | 72-76 MiB |
+| SQL Server | 490-491 MiB | 74-76 MiB |
+| Oracle | 110-119 MiB | not needed |
+| MongoDB (`max_batch_memory_mb: 16`) | 102-103 MiB | not needed |
+
+The release gate (cell `memory_within_budget`) holds every run under the engine's flat-memory ceiling plus three copies
+of the rows one batch holds: `min(rows in the table, 500)` rows (200 here) for the `batch_size_memory_mb` column of
+PostgreSQL, MySQL and SQL Server, the rows the 16 MB budget holds for Oracle and MongoDB, and 16 rows for the
+`batch_size: 16` column. On Oracle and MongoDB it also runs a budget four times as large and requires that run to peak
+between one and three copies of the extra rows above the 16 MB run, so a budget that is ignored or overshot fails.
+
 ## Choosing `chunk_size` (and bounding statement duration)
 
 `chunk_size` is a different lever from `batch_size`. `batch_size` is internal —

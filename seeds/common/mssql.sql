@@ -331,3 +331,13 @@ INSERT INTO dbo.row_hash_probe (id, a, b) VALUES
     (2, 'a',             NCHAR(31) + 'b'),
     (3, NULL,            'x'),
     (4, '',              'x');
+
+GO
+
+-- wide_rows: 200 rows of 1 MiB (id zero-padded to 8 chars + 'abcdefghijklmnopqrstuvwx', repeated 32768 times); graded by dev/release_oracle/memory_within_budget.py.
+DROP TABLE IF EXISTS dbo.wide_rows;
+CREATE TABLE dbo.wide_rows (id INT PRIMARY KEY, payload VARCHAR(MAX) NOT NULL);
+INSERT INTO dbo.wide_rows (id, payload)
+SELECT n, REPLICATE(CAST(RIGHT('00000000' + CAST(n AS VARCHAR(8)), 8) + 'abcdefghijklmnopqrstuvwx' AS VARCHAR(MAX)), 32768)
+FROM (SELECT TOP 200 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b) s;
+GO
