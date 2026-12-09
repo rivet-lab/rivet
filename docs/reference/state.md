@@ -74,8 +74,9 @@ in place by a rollback (the previous release ignores it).
 `run_status.stops_on_lost_lease` is set to 1 when a run opens its row. A run that finds its export
 lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; an older release does
 not, so its row has no value. A `mode: full` run removes the unpublished parts of an earlier dead run
-only when that run's row carries the mark; the parts of an unmarked run stay in the destination, outside
-every manifest, and the run logs a WARN naming them. The v40 migration only adds the column, and the
+only when that run's row carries the mark; the parts of an unmarked run (including a row written before
+rows carried a source) stay in the destination, outside every manifest, and the run logs a WARN naming them.
+The removal runs before the new run opens its row, and the dead row is closed only after it. The v40 migration only adds the column, and the
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 

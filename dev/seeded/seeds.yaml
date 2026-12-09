@@ -3617,6 +3617,38 @@ seeds:
         cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_mongo", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
       oracle:
         cells: ["a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_oracle", "lib:a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts"]
+  - name: lost-lease-publishes-after-reconcile
+    class: "a batch run that holds its export lease when its data is read and loses it while it reconciles or finalizes (a stall past the lease TTL) still writes its manifest and _SUCCESS, naming parts the run that took over removed"
+    history: "2026-12-09 - found by review of #1441 (the lease was read once, before finalize_export, the harm metrics and --reconcile; a stall after that read published a manifest over removed parts); fixed by checking the lease again at the manifest write"
+    scope: source
+    switch: lost-lease-publishes-after-reconcile
+    engines:
+      postgres:
+        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+      mysql:
+        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+      mssql:
+        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+      mongo:
+        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+      oracle:
+        cells: ["lib:a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts"]
+  - name: dead-parts-read-after-their-row-closes
+    class: "the parts of a dead snapshot run are removed only after the run opens its own row, which stamps the dead row interrupted first, so a refusal in between leaves the dead run's parts and no later run looks again"
+    history: "2026-12-09 - found by review of #1441 (the removal was planned before the stamp and applied after the gate refusals; a refused run left the parts for good); fixed by removing them before the stamp, so a refusal leaves the dead run recorded as running"
+    scope: source
+    switch: dead-parts-read-after-their-row-closes
+    engines:
+      postgres:
+        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+      mysql:
+        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+      mssql:
+        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+      mongo:
+        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
+      oracle:
+        cells: ["lib:a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after", "lib:a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running"]
   - name: dead-run-without-lease-stop-removed
     class: "a run removes the parts of a dead run that was written by a release that does not stop on a lost lease, though that run can still resume and publish a manifest naming them"
     history: "2026-12-09 - owner decision on #1441 (an older-release run stalled past its lease TTL, a new run took over and removed its part, the old run resumed and published a manifest naming it: 38 of 40 rows); fixed by removing debris only from runs whose row carries the lease-stop mark"
@@ -3624,15 +3656,15 @@ seeds:
     switch: dead-run-without-lease-stop-removed
     engines:
       postgres:
-        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_postgres", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_postgres", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them", "lib:a_row_recorded_before_sources_were_keeps_its_parts"]
       mysql:
-        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mysql", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mysql", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them", "lib:a_row_recorded_before_sources_were_keeps_its_parts"]
       mssql:
-        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mssql", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mssql", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them", "lib:a_row_recorded_before_sources_were_keeps_its_parts"]
       mongo:
-        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mongo", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_mongo", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them", "lib:a_row_recorded_before_sources_were_keeps_its_parts"]
       oracle:
-        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_oracle", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them"]
+        cells: ["a_dead_run_without_the_lease_stop_mark_keeps_its_parts_oracle", "lib:a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them", "lib:a_row_recorded_before_sources_were_keeps_its_parts"]
   - name: partition-child-loses-catalog-hints
     class: a `partition_by` child resolves catalog type hints from the bucket wrapper, which hides the source table, so a PostgreSQL NUMERIC(p,s) column refuses the export
     history: 2026-10-14 - open defect (partition_by over a NUMERIC column refused with `precision/scale unavailable`) through 0.31.0; fixed by the plan's catalog_query

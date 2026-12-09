@@ -253,11 +253,10 @@ impl StateStore {
         Ok(())
     }
 
-    /// The `running` runs of `export_name` recorded as reading `source`, each with how it ends on a lost lease; a row recorded before sources were is not among them.
+    /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
     pub(crate) fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.query(
-            "SELECT run_id, stops_on_lost_lease FROM run_status \
-             WHERE export_name = ?1 AND status = 'running' AND source = ?2",
+            &format!("SELECT run_id, stops_on_lost_lease FROM run_status WHERE {DEAD_RUN_ROWS}"),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
@@ -448,6 +447,37 @@ mod tests {
             again.iter().all(|r| r.on_lease_loss == OnLeaseLoss::Stops),
             "{again:?}"
         );
+    }
+
+    /// The runs `dead_runs` names are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
+    #[test]
+    fn the_dead_runs_named_are_the_dead_runs_closed() {
+        let s = StateStore::open_in_memory().unwrap();
+        for (run, source) in [
+            ("a", Some("pg://a/db")),
+            ("legacy", None),
+            ("b", Some("pg://b/db")),
+        ] {
+            s.begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
+                .unwrap();
+            if let Some(source) = source {
+                s.record_run_source(run, source).unwrap();
+            }
+        }
+        let mut named: Vec<String> = s
+            .dead_runs("orders", "pg://a/db")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.run_id)
+            .collect();
+        named.sort();
+        assert_eq!(named, ["a", "legacy"]);
+        assert_eq!(
+            s.interrupt_dead_runs("orders", "pg://a/db", "2026-01-02T00:00:00Z")
+                .unwrap(),
+            named.len()
+        );
+        assert!(s.dead_runs("orders", "pg://a/db").unwrap().is_empty());
     }
 
     /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, and leaves finished rows, another source's live run and other exports alone.

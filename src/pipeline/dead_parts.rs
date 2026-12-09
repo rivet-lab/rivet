@@ -16,7 +16,29 @@ enum Keep {
     LeaseLossNotRecorded,
     NamedByManifest,
     RunPublished,
-    EvidenceUnreadable(String),
+    EvidenceUnreadable(Unreadable),
+}
+
+/// What of the published evidence could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unreadable {
+    Read { key: String, cause: String },
+    Parse { key: String, cause: String },
+    SuccessWithoutManifest,
+}
+
+impl std::fmt::Display for Unreadable {
+    /// The unreadable evidence in words.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read { key, cause } => write!(f, "{key} could not be read: {cause}"),
+            Self::Parse { key, cause } => write!(f, "{key} does not parse: {cause}"),
+            Self::SuccessWithoutManifest => write!(
+                f,
+                "{SUCCESS_FILENAME} is published and {MANIFEST_FILENAME} is not listed"
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for Keep {
@@ -47,14 +69,35 @@ enum Verdict {
 struct Evidence {
     named: BTreeSet<String>,
     published: BTreeSet<String>,
-    unreadable: Option<String>,
-    unreadable_runs: BTreeMap<String, String>,
+    unreadable: Option<Unreadable>,
+    unreadable_runs: BTreeMap<String, Unreadable>,
+}
+
+/// Whether the run a removal belongs to stays recorded as `running`, so that a later run looks again for what stays.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Recorded {
+    #[default]
+    StillRunning,
+    Closed,
+}
+
+impl Recorded {
+    /// What happens to a part that stays, in words, for the refusal that names it.
+    fn left_over(self) -> &'static str {
+        match self {
+            Self::StillRunning => {
+                "the dead run stays recorded as running, so the next run looks again"
+            }
+            Self::Closed => "the next run does not look for them again, so delete them by hand",
+        }
+    }
 }
 
 /// The parts of dead runs found at the destination that nothing publishes, with the run each belongs to.
 #[derive(Debug, Default)]
 pub(super) struct Debris {
     removals: BTreeMap<String, Vec<String>>,
+    recorded: Recorded,
 }
 
 /// The final path segment of an object key.
@@ -108,14 +151,23 @@ fn published_verdict(evidence: &Evidence, run_id: &str, key: &str) -> Verdict {
 }
 
 /// Read and parse the manifest at `key` within the control-artifact cap.
-fn read_manifest(dest: &dyn Destination, key: &str) -> std::result::Result<RunManifest, String> {
+fn read_manifest(
+    dest: &dyn Destination,
+    key: &str,
+) -> std::result::Result<RunManifest, Unreadable> {
     let bytes = super::validate_manifest::read_capped(
         dest,
         key,
         super::validate_manifest::MANIFEST_MAX_BYTES,
     )
-    .map_err(|e| format!("{key} could not be read: {e:#}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("{key} does not parse: {e}"))
+    .map_err(|e| Unreadable::Read {
+        key: key.to_string(),
+        cause: format!("{e:#}"),
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| Unreadable::Parse {
+        key: key.to_string(),
+        cause: e.to_string(),
+    })
 }
 
 /// Fold the manifest at `key` into the evidence; a `running` manifest publishes nothing.
@@ -148,9 +200,7 @@ fn gather_evidence(dest: &dyn Destination, listed: &BTreeSet<&str>, runs: &[&Str
     if listed.contains(MANIFEST_FILENAME) {
         record_manifest(dest, MANIFEST_FILENAME, None, &mut evidence);
     } else if listed.contains(SUCCESS_FILENAME) {
-        evidence.unreadable = Some(format!(
-            "{SUCCESS_FILENAME} is published and {MANIFEST_FILENAME} is not listed"
-        ));
+        evidence.unreadable = Some(Unreadable::SuccessWithoutManifest);
     }
     for run in runs {
         let name = run_unique_manifest_name(run);
@@ -199,7 +249,7 @@ fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> 
 
 impl Debris {
     /// Read the destination and decide which parts of `runs` nothing publishes; removes nothing.
-    fn of_runs(plan: &ResolvedRunPlan, runs: &[RecordedRun]) -> Result<Self> {
+    fn of_runs(plan: &ResolvedRunPlan, runs: &[RecordedRun], recorded: Recorded) -> Result<Self> {
         if runs.is_empty() {
             return Ok(Self::default());
         }
@@ -212,7 +262,10 @@ impl Debris {
             .map_err(|e| {
                 unremovable(
                     &plan.export_name,
-                    "the destination could not be listed; the dead run stays recorded as running, so the next run looks again",
+                    &format!(
+                        "the destination could not be listed; {}",
+                        recorded.left_over()
+                    ),
                     &e,
                 )
             })?
@@ -226,7 +279,10 @@ impl Debris {
         let listed: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
         let owners: Vec<&String> = found.iter().map(|(run, _)| &run.run_id).collect();
         let evidence = gather_evidence(dest.as_ref(), &listed, &owners);
-        let mut debris = Self::default();
+        let mut debris = Self {
+            recorded,
+            ..Self::default()
+        };
         let mut unrecorded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (run, key) in found {
             match verdict(&evidence, run, &key) {
@@ -238,7 +294,10 @@ impl Debris {
                 Verdict::Keep(Keep::LeaseLossNotRecorded) => {
                     unrecorded.entry(&run.run_id).or_default().push(key)
                 }
-                Verdict::Keep(why) => log::warn!(
+                Verdict::Keep(
+                    why
+                    @ (Keep::NamedByManifest | Keep::RunPublished | Keep::EvidenceUnreadable(_)),
+                ) => log::warn!(
                     "export '{}': kept {key} of run {}, ({why}); a re-read can deliver its rows twice",
                     plan.export_name,
                     run.run_id
@@ -288,7 +347,8 @@ impl Debris {
                 Err(unremovable(
                     &plan.export_name,
                     &format!(
-                        "these parts could not be removed and the next run does not look for them again, so delete them by hand: {}",
+                        "these parts could not be removed ({}): {}",
+                        self.recorded.left_over(),
                         names.join(", ")
                     ),
                     cause,
@@ -298,11 +358,13 @@ impl Debris {
     }
 }
 
-/// The dead snapshot runs' parts to remove, read before this run's row closes theirs; removes nothing.
-pub(super) fn plan_dead_snapshot_removal(
-    state: &StateStore,
-    plan: &ResolvedRunPlan,
-) -> Result<Debris> {
+/// Remove the unpublished parts of the dead snapshot runs, before this run's row closes theirs, so a refusal leaves them recorded as running.
+pub(super) fn remove_dead_snapshot_parts(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
+    plan_dead_snapshot_removal(state, plan)?.apply(state, plan)
+}
+
+/// The dead snapshot runs' parts to remove; removes nothing.
+fn plan_dead_snapshot_removal(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Debris> {
     if !matches!(plan.strategy, ExtractionStrategy::Snapshot)
         || seeded!("dead-snapshot-parts-kept", true, false)
     {
@@ -320,7 +382,7 @@ pub(super) fn plan_dead_snapshot_removal(
                 &e,
             )
         })?;
-    Debris::of_runs(plan, &dead)
+    Debris::of_runs(plan, &dead, Recorded::StillRunning)
 }
 
 /// The parts a run that lost its lease wrote and never published, to remove.
@@ -332,7 +394,7 @@ pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Re
         run_id: run_id.to_string(),
         on_lease_loss: OnLeaseLoss::Stops,
     };
-    Debris::of_runs(plan, &[own])
+    Debris::of_runs(plan, &[own], Recorded::Closed)
 }
 
 /// A run that no longer holds its export lease publishes nothing, and removes the parts it wrote.
@@ -355,17 +417,52 @@ fn refuse_a_lost_run_lease(
     )
 }
 
-/// The run's result checked against its export lease, and whether the lease was lost.
+/// The run's result checked against its export lease.
+pub(super) enum Settled {
+    Held(Result<()>),
+    Lost(anyhow::Error),
+}
+
+impl Settled {
+    /// Whether the export lease was taken over.
+    pub(super) fn lost(&self) -> bool {
+        matches!(self, Self::Lost(_))
+    }
+
+    /// The error the run ends with, or its own result when the lease held.
+    pub(super) fn into_result(self) -> Result<()> {
+        match self {
+            Self::Held(result) => result,
+            Self::Lost(e) => Err(e),
+        }
+    }
+}
+
+/// The run's result checked against its export lease: a lost lease keeps the run's own earlier failure over its refusal.
 pub(super) fn settle_run_lease(
     result: Result<()>,
     lease: &LoadLease<'_>,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     run_id: &str,
-) -> (Result<()>, bool) {
-    let lease = refuse_a_lost_run_lease(lease.is_held(), state, plan, run_id);
-    let lost = lease.is_err();
-    (result.and(lease), lost)
+) -> Settled {
+    match refuse_a_lost_run_lease(lease.is_held(), state, plan, run_id) {
+        Ok(()) => Settled::Held(result),
+        Err(refusal) => Settled::Lost(result.err().unwrap_or(refusal)),
+    }
+}
+
+/// Publish only while the run still holds its export lease, checked again at the write; a lost lease writes nothing.
+pub(super) fn publish_under_lease<T>(
+    lease: &LoadLease<'_>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+    publish: impl FnOnce() -> T,
+) -> Result<T> {
+    let held = lease.is_held() || seeded!("lost-lease-publishes-after-reconcile", true, false);
+    refuse_a_lost_run_lease(held, state, plan, run_id)?;
+    Ok(publish())
 }
 
 #[cfg(test)]
@@ -398,6 +495,24 @@ mod tests {
             .unwrap();
     }
 
+    fn dead_run(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) {
+        state
+            .begin_run(
+                run_id,
+                &plan.export_name,
+                "file:///out",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+        state
+            .record_run_source(run_id, &plan.source.state_key())
+            .unwrap();
+    }
+
+    fn start(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) -> Result<()> {
+        super::super::job::begin_batch_run(state, plan, "orders", run_id).map(|_| ())
+    }
+
     fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {
         state
             .dead_runs(&plan.export_name, &plan.source.state_key())
@@ -424,7 +539,7 @@ mod tests {
     ) -> (StateStore, String, String) {
         let state = StateStore::open_in_memory().unwrap();
         let dead = "orders_20260101T000000.123_4242".to_string();
-        begin(&state, plan, &dead);
+        dead_run(&state, plan, &dead);
         let part = part_of(&dead, plan, "1a2b3c4d5e6f7a8b");
         std::fs::write(dir.join(&part), b"x").unwrap();
         (state, dead, part)
@@ -475,16 +590,13 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_into(dir.path());
-        let state = StateStore::open_in_memory().unwrap();
-        let older = "orders_20260101T000000.123_4242";
+        let (state, older, older_part) = dead_run_with_a_part(dir.path(), &plan);
+        state.forget_lease_stop_mark(&older).unwrap();
         let current = "orders_20260101T000001.123_4343";
-        begin(&state, &plan, older);
-        begin(&state, &plan, current);
-        state.forget_lease_stop_mark(older).unwrap();
-        let older_part = part_of(older, &plan, "1a2b3c4d5e6f7a8b");
+        dead_run(&state, &plan, current);
         let current_part = part_of(current, &plan, "1a2b3c4d5e6f7a8b");
-        std::fs::write(dir.path().join(&older_part), b"x").unwrap();
         std::fs::write(dir.path().join(&current_part), b"x").unwrap();
+        assert_eq!(dead_ids(&state, &plan).len(), 2, "fixture: both rows run");
 
         remove(&state, &plan).unwrap();
 
@@ -578,7 +690,7 @@ mod tests {
         let plan = plan_into(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let dead = "orders_20260101T000000.123_4242";
-        begin(&state, &plan, dead);
+        dead_run(&state, &plan, dead);
         let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
         std::fs::write(dir.path().join(&part), b"x").unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -587,7 +699,7 @@ mod tests {
             return;
         }
 
-        let err = remove(&state, &plan).unwrap_err();
+        let err = start(&state, &plan, "orders_20260102T000000.123_4343").unwrap_err();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(
@@ -596,6 +708,14 @@ mod tests {
         );
         assert!(err.to_string().contains(&part), "{err:#}");
         assert_eq!(dead_ids(&state, &plan), vec![dead.to_string()]);
+        assert_eq!(
+            state
+                .newest_running_run(&plan.export_name, &plan.source.state_key())
+                .unwrap()
+                .as_deref(),
+            Some(dead),
+            "the refused run opened no row"
+        );
     }
 
     #[test]
@@ -703,6 +823,7 @@ mod tests {
                 "2026-01-01T00:00:00Z",
             )
             .unwrap();
+        state.forget_lease_stop_mark(legacy).unwrap();
         let part = part_of(legacy, &plan, "1a2b3c4d5e6f7a8b");
         std::fs::write(dir.path().join(&part), b"x").unwrap();
 
@@ -729,21 +850,25 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_run_is_read_before_this_runs_row_closes_it() {
+    fn a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after() {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_into(dir.path());
-        let (state, dead, part) = dead_run_with_a_part(dir.path(), &plan);
+        let (state, _dead, _part) = dead_run_with_a_part(dir.path(), &plan);
 
-        let debris = plan_dead_snapshot_removal(&state, &plan).unwrap();
-        begin(&state, &plan, "orders_20260102T000000.123_4343");
+        start(&state, &plan, "orders_20260102T000000.123_4343").unwrap();
 
-        assert_eq!(names(dir.path()), vec![part], "planning removes nothing");
+        let left: Vec<String> = names(dir.path())
+            .into_iter()
+            .filter(|n| n.ends_with(".parquet"))
+            .collect();
+        assert!(
+            left.is_empty(),
+            "the dead run's part survived the begin: {left:?}"
+        );
         assert_eq!(
             dead_ids(&state, &plan),
             vec!["orders_20260102T000000.123_4343".to_string()]
         );
-        debris.apply(&state, &plan).unwrap();
-        assert!(names(dir.path()).is_empty(), "{dead}");
     }
 
     #[test]
@@ -770,28 +895,65 @@ mod tests {
         let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
         let lease = LoadLease::kept_for_test(&state, "orders");
 
-        let (held, lost) = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
-        assert!(held.is_ok() && !lost);
+        let held = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
+        assert!(!held.lost() && held.into_result().is_ok());
         assert_eq!(names(dir.path()), vec![part]);
 
         lease.lose_for_test();
-        let (earlier, lost) = settle_run_lease(
+        let earlier = settle_run_lease(
             Err(anyhow::anyhow!("source read failed")),
             &lease,
             &state,
             &plan,
             &own,
         );
-        assert!(lost);
-        assert_eq!(earlier.unwrap_err().to_string(), "source read failed");
+        assert!(earlier.lost());
+        assert_eq!(
+            earlier.into_result().unwrap_err().to_string(),
+            "source read failed"
+        );
         assert!(names(dir.path()).is_empty());
 
-        let (clean, lost) = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
-        assert!(lost);
+        let clean = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
+        assert!(clean.lost());
         assert_eq!(
-            crate::error::code_of(&clean.unwrap_err()).map(|c| c.id),
+            crate::error::code_of(&clean.into_result().unwrap_err()).map(|c| c.id),
             Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
         );
+    }
+
+    #[test]
+    fn a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, _part) = dead_run_with_a_part(dir.path(), &plan);
+        let lease = LoadLease::kept_for_test(&state, "orders");
+        assert!(!settle_run_lease(Ok(()), &lease, &state, &plan, &own).lost());
+
+        lease.lose_for_test();
+        let mut published = false;
+        let err =
+            publish_under_lease(&lease, &state, &plan, &own, || published = true).unwrap_err();
+
+        assert!(!published, "the manifest was written under a lost lease");
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
+        );
+        assert!(names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_lease_the_run_still_holds_publishes_and_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        let lease = LoadLease::kept_for_test(&state, "orders");
+
+        let published = publish_under_lease(&lease, &state, &plan, &own, || 7).unwrap();
+
+        assert_eq!(published, 7);
+        assert_eq!(names(dir.path()), vec![part]);
     }
 
     #[test]
