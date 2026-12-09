@@ -8,7 +8,7 @@ copies of the rows one batch holds. Postgres, MySQL and SQL Server fetch a first
 rows whatever `batch_size_memory_mb` says, so their budget leg holds that many rows and their `batch_size` leg is the
 operator remedy. Oracle and MongoDB honor the budget; the ceiling leaves slack a run that ignores it fits in, so
 their `budget_x4` leg (a budget four times as large) must peak at least one copy of the rows it adds above the
-`budget` leg. The delivered parts are read back by DuckDB, never by rivet's own counters.
+`budget` leg, and at most COPIES copies of them. The delivered parts are read back by DuckDB, never by rivet's own counters.
 
 One stage alone: `python -m dev.release_oracle.memory_within_budget`; `--self-test` grades the graders.
 """
@@ -41,6 +41,7 @@ SMALL_BATCH = 16
 COPIES = 3
 OVER = "peak RSS above the documented bound"
 UNSCALED = "peak RSS did not grow with the budget"
+OVERGROWN = "peak RSS grew past three copies of the rows the budget added"
 KEYS = rf"^{SCEN}\["
 BUDGET_KEY = {"mongo": "max_batch_memory_mb"}
 PROBE_FIRST = ("postgres", "mysql", "mssql")
@@ -200,15 +201,20 @@ def grade(engine: str, leg: Leg, peak: int | None) -> list[str]:
     return over_ceiling({TABLE: peak}, bound_mib(engine, leg.rows))
 
 
-def unscaled(engine: str, leg: Leg, peak: int | None, base: int | None) -> str | None:
-    """Why `peak` does not outgrow the `base` peak of the leg it must outgrow by one copy of the extra rows the leg holds; None when it does or the leg outgrows none."""
+def growth_off(engine: str, leg: Leg, peak: int | None, base: int | None) -> tuple[str, str] | None:
+    """The finding and the detail when `peak` does not rise above the `base` peak by one copy of the extra rows the leg holds, or rises by more than COPIES copies; None when it rises within that or the leg outgrows none."""
     if not leg.outgrows:
         return None
     rows = leg.rows - next(b.rows for b in legs(engine) if b.name == leg.outgrows)
     need = rows * row_bytes()
-    if peak and base and peak - base >= need:
-        return None
-    return f"{leg.name} peaked {(peak or 0) // MIB} MiB against {(base or 0) // MIB} MiB at {leg.outgrows}, short of the {need // MIB} MiB its {rows} more rows hold once"
+    if not base:
+        return UNSCALED, f"the {leg.outgrows} leg gave no peak to measure the growth from"
+    grew = (peak or 0) - base
+    if peak and grew < need:
+        return UNSCALED, f"{leg.name} peaked {peak // MIB} MiB against {base // MIB} MiB at {leg.outgrows}, short of the {need // MIB} MiB its {rows} more rows hold once"
+    if peak and grew > COPIES * need:
+        return OVERGROWN, f"{leg.name} peaked {peak // MIB} MiB against {base // MIB} MiB at {leg.outgrows}, past the {COPIES * need // MIB} MiB ({COPIES} copies) its {rows} more rows hold"
+    return None if peak else (UNSCALED, f"{leg.name} gave no peak")
 
 
 def _leg(led: Ledger, engine: str, url: str, leg: Leg, want: Rows, peaks: dict[str, int | None]) -> None:
@@ -228,8 +234,8 @@ def _leg(led: Ledger, engine: str, url: str, leg: Leg, want: Rows, peaks: dict[s
                        got if isinstance(got, str) else why)
         elif grade(engine, leg, s.rss):
             led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, OVER), shown)
-        elif why := unscaled(engine, leg, s.rss, peaks.get(leg.outgrows)):
-            led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, UNSCALED), f"{shown}: {why}")
+        elif off := growth_off(engine, leg, s.rss, peaks.get(leg.outgrows)):
+            led.failed(engine, "-", SCEN, leg.name, message(engine, leg.name, off[0]), f"{shown}: {off[1]}")
         else:
             led.passed(engine, "-", SCEN, leg.name, message(engine, leg.name, f"{shown}, {ROWS} rows equal the source"), shown)
         peaks[leg.name] = s.rss if s.ok else None
@@ -255,7 +261,7 @@ def _cell(led: Ledger, engine: str) -> None:
 
 
 def verify_memory_within_budget(led: Ledger, engines: tuple[str, ...] = ENGINES) -> None:
-    """`wide_rows` on every engine: delivered whole, its peak RSS within the documented bound at a BUDGET_MB budget, growing with the budget where the engine honors it, and within its bound at a SMALL_BATCH batch where the probe batch ignores the budget."""
+    """`wide_rows` on every engine: delivered whole, its peak RSS within the documented bound at a BUDGET_MB budget, growing with the budget by one to three copies of the rows it adds where the engine honors it, and within its bound at a SMALL_BATCH batch where the probe batch ignores the budget."""
     led.phase(f"Memory within budget (1 MiB rows, a {BUDGET_MB} MB budget, peak RSS per engine)")
     run_lanes(led, [(e, lambda sub, e=e: _cell(sub, e), (e, "-", SCEN, TABLE)) for e in engines], workers=len(ENGINES))
 
@@ -294,14 +300,16 @@ def self_test() -> None:
             base = next((b for b in legs(engine) if b.name == leg.outgrows), None)
             assert (base is None) == (engine in PROBE_FIRST or leg.name == "budget"), f"{engine}/{leg.name}: only a budget-honoring engine's wide leg outgrows the budget leg"
             if base is None:
-                assert unscaled(engine, leg, 1, 1) is None, f"{engine}/{leg.name}: a leg that outgrows none is never short"
+                assert growth_off(engine, leg, 1, 1) is None, f"{engine}/{leg.name}: a leg that outgrows none is never short"
                 continue
             need = (leg.rows - base.rows) * row_bytes()
             assert leg.rows == base.rows * 4 and need >= 48 * MIB, f"{engine}: the wide leg holds four times the budget leg's rows, 48 of them more"
-            assert unscaled(engine, leg, 100 * MIB + need, 100 * MIB) is None, f"{engine}: a peak one copy of the extra rows above the budget leg's holds"
-            assert unscaled(engine, leg, 100 * MIB + need - 1, 100 * MIB) and unscaled(engine, leg, 100 * MIB, 100 * MIB), \
-                f"{engine}: a peak that did not grow by one copy of the extra rows (a run that ignored the budget) fails"
-            assert unscaled(engine, leg, None, 100 * MIB) and unscaled(engine, leg, 200 * MIB, None), f"{engine}: a run without a measurement fails"
+            base_peak = 100 * MIB
+            for grew, finding in ((need, None), (3 * need, None), (need - 1, UNSCALED), (0, UNSCALED), (3 * need + 1, OVERGROWN), (50 * need, OVERGROWN)):
+                got = growth_off(engine, leg, base_peak + grew, base_peak)
+                assert (got[0] if got else None) == finding, f"{engine}: a peak {grew} bytes above the budget leg's is graded {got}, want {finding}"
+            assert growth_off(engine, leg, None, base_peak) and growth_off(engine, leg, 200 * MIB, None), f"{engine}: a run without a measurement fails"
+            assert "gave no peak" in growth_off(engine, leg, 200 * MIB, None)[1], f"{engine}: a failed budget leg is named, not read as 0 MiB"
     assert "max_batch_memory_mb" in legs("mongo")[0].tuning and "batch_size_memory_mb" in legs("mysql")[0].tuning and "batch_size: " in legs("mssql")[1].tuning
     assert profile_budgets() >= {32, 64} and BUDGET_MB not in profile_budgets(), "the budget is not a profile's own default, so only the key can have set it"
     assert message("mysql", "budget", "x") == "memory_within_budget[mysql/budget]: x"

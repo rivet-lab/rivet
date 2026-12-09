@@ -197,7 +197,7 @@ The release gate (cell `memory_within_budget`) holds every run under the engine'
 of the rows one batch holds: `min(rows in the table, 500)` rows (200 here) for the `batch_size_memory_mb` column of
 PostgreSQL, MySQL and SQL Server, the rows the 16 MB budget holds for Oracle and MongoDB, and 16 rows for the
 `batch_size: 16` column. On Oracle and MongoDB it also runs a budget four times as large and requires that run to peak
-at least one copy of the extra rows above the 16 MB run, so a budget that is ignored fails.
+between one and three copies of the extra rows above the 16 MB run, so a budget that is ignored or overshot fails.
 
 ## Choosing `chunk_size` (and bounding statement duration)
 
