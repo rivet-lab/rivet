@@ -693,16 +693,26 @@ mod tests {
     #[test]
     fn a_directory_is_swept_only_on_its_first_write() {
         let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp");
-        let second = dir.path().join(".part.parquet.4242-1a2b.1.lk.tmp");
-        std::fs::write(&first, b"dead").unwrap();
+        std::fs::write(dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp"), b"dead").unwrap();
 
         sweep_once(dir.path());
-        std::fs::write(&second, b"dead later").unwrap();
+        std::fs::write(
+            dir.path().join(".part.parquet.4242-1a2b.1.lk.tmp"),
+            b"dead later",
+        )
+        .unwrap();
         sweep_once(dir.path());
 
-        assert!(!first.exists(), "the first call sweeps the directory");
-        assert!(second.exists(), "a later call does not sweep it again");
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![".part.parquet.4242-1a2b.1.lk.tmp".to_string()],
+            "the first call sweeps the directory and a later call does not sweep it again"
+        );
     }
 
     /// A staging file that is already gone is removed without a warning; one that cannot be removed warns, naming it.
