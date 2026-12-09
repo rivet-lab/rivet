@@ -74,14 +74,21 @@ fn unremovable(export: &str, what: &str, cause: &anyhow::Error) -> anyhow::Error
     )
 }
 
-/// Decide one part of `run` from the evidence: it goes only when its run stops on a lost lease and nothing published it.
+/// Decide one part of `run`: the evidence keeps it, and so does a run that does not stop on a lost lease, which can still publish a manifest naming it.
 fn verdict(evidence: &Evidence, run: &RecordedRun, key: &str) -> Verdict {
-    let run_id = run.run_id.as_str();
-    if run.on_lease_loss == OnLeaseLoss::NotRecorded
-        && !seeded!("dead-run-without-lease-stop-removed", true, false)
-    {
-        return Verdict::Keep(Keep::LeaseLossNotRecorded);
+    match published_verdict(evidence, &run.run_id, key) {
+        Verdict::Remove
+            if run.on_lease_loss == OnLeaseLoss::NotRecorded
+                && !seeded!("dead-run-without-lease-stop-removed", true, false) =>
+        {
+            Verdict::Keep(Keep::LeaseLossNotRecorded)
+        }
+        decided => decided,
     }
+}
+
+/// Decide one part of `run_id` from the evidence: it goes only when nothing published it.
+fn published_verdict(evidence: &Evidence, run_id: &str, key: &str) -> Verdict {
     if seeded!("dead-run-evidence-ignored", true, false) {
         return Verdict::Remove;
     }

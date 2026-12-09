@@ -76,8 +76,8 @@ lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; a
 not, so its row has no value. A `mode: full` run removes the unpublished parts of an earlier dead run
 only when that run's row carries the mark; the parts of an unmarked run stay in the destination, outside
 every manifest, and the run logs a WARN naming them. The v40 migration only adds the column, and the
-rows it finds keep no value. The copy it leaves behind restores v39, and the column is left in place by
-a rollback (the previous release ignores it).
+rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
+v40 state until that copy is put back ("Rolling back an upgrade").
 
 ## An upgrade beside a live run of the older release
 
@@ -178,8 +178,7 @@ COMMIT;
 ```
 
 A table the newer release created and the copy does not hold (`run_shape` since v39, none between v32 and v38) is left in
-place; the previous release ignores it. Drop it before upgrading again. The `run_status.stops_on_lost_lease` column (v40) is left
-in place the same way, and a run of the previous release leaves it empty.
+place; the previous release ignores it. Drop it before upgrading again.
 
 ### What it costs
 
