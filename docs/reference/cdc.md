@@ -710,8 +710,11 @@ Notes:
 - **Retention is the DBA's**, as with the binlog: nothing pins archived logs for
   rivet. If the checkpoint needs a log that was deleted, the run fails with a
   data-loss error (see *Failure modes*).
-- **Loading** an Oracle stream with `rivet load` is not supported in the preview: a
-  `mode: cdc` Oracle export under a `load:` block is refused when the config is read.
+- **Loading** an Oracle stream with `rivet load` works as for every CDC engine: the
+  snapshot and stream parts land in `<table>__changes` and the latest row per key
+  wins, in the order of the commit SCN of `__pos` and then `__seq` (the position of a
+  change inside its transaction). Several changes to one key in one transaction
+  resolve to the last one.
 
 #### Oracle — column grants (`source.columns_from: grants`)
 

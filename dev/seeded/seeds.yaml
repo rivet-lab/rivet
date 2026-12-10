@@ -2012,7 +2012,7 @@ seeds:
       mongo:
         cells: ["lib:a_batch_load_skips_the_runs_of_a_cdc_export_nested_in_its_prefix_and_says_so"]
       oracle:
-        na: "an Oracle CDC export has no `rivet load` yet (ADR-0037), so no CDC run of it is ever loaded beside a batch one"
+        na: "the skip set is read from the manifests of the export's prefix, one code path for every CDC engine, graded on the lib cell; an Oracle CDC export carries no nested-prefix cell of its own"
       lib:
         cells: ["lib:a_batch_load_skips_the_runs_of_a_cdc_export_nested_in_its_prefix_and_says_so"]
 
@@ -5708,6 +5708,25 @@ seeds:
       lib:
         cells: ["lib:a_mongo_position_orders_by_cluster_time_then_ordinal_then_token", "lib:mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id"]
 
+  - name: oracle-warehouse-order-drops-commit-scn
+    class: a BigQuery, Snowflake or ClickHouse view or compaction of an Oracle CDC change log ranks a change by its in-run ordinal alone and not by the commit SCN of its position, so a key changed in two runs keeps the older image and a key deleted after an insert comes back
+    history: 2026-12-10 - Oracle CDC began to load; the Oracle row of the order table is the whole ordering of its log (the commit SCN, then __seq), and the ordinal restarts at 0 on every run
+    scope: source
+    switch: oracle-warehouse-order-drops-commit-scn
+    engines:
+      postgres:
+        na: "the Oracle row of the order table is the only one patched; a PostgreSQL position keeps its own row, pinned by each_row_renders_its_order_for_both_dialects"
+      mysql:
+        na: "the Oracle row of the order table is the only one patched; a MySQL position keeps its own row, pinned by each_row_renders_its_order_for_both_dialects"
+      mssql:
+        na: "the Oracle row of the order table is the only one patched; a SQL Server position keeps its own row, pinned by each_row_renders_its_order_for_both_dialects"
+      mongo:
+        na: "the Oracle row of the order table is the only one patched; a MongoDB position keeps its own row, pinned by each_row_renders_its_order_for_both_dialects"
+      oracle:
+        cells: [cdc_orders_one_key_into_clickhouse_oracle, cdc_orders_one_key_into_bigquery_oracle, cdc_orders_one_key_into_snowflake_oracle]
+      lib:
+        cells: ["lib:each_row_renders_its_order_for_both_dialects", "lib:the_clickhouse_version_is_the_pinned_expression"]
+
   - name: failed-first-load-owns-target
     class: "a ledger row of a load that never succeeded (`failed`, `writing`) is read as ownership of the target, so a table someone created after a failed first load is overwritten or adopted without RIVET_LOAD_TARGET_NOT_RIVETS"
     history: "issue #613, found 2026-10-08 verifying #611; owner decision 2026-10-28 (own only after the first successful load); RED on main 2026-10-31 (lib: the retry after a failed first full load reached the write over a table that appeared since)"
@@ -7246,7 +7265,7 @@ seeds:
       mongo:
         na: "MongoDB timestamps are at most a millisecond"
       oracle:
-        na: "an Oracle CDC stream cannot be loaded (RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so no CDC key is admitted by landing"
+        na: "the admission is one shared mode predicate graded on SQL Server and the lib cell; an Oracle CDC key reaches it unchanged and carries no cell of its own yet"
       lib:
         cells: ["lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
 

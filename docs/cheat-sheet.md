@@ -364,7 +364,8 @@ Recovery:
 
 Put a top-level `load:` block in the **same** config. The load reads column types
 from the state DB and never connects to the source. An Oracle `mode: cdc` export
-cannot feed a `load:` block yet (refused at config load). An Oracle batch export under
+feeds a `load:` block like any other CDC stream: the snapshot and stream parts land in
+`<table>__changes` and are ordered by the commit SCN of `__pos` and `__seq`. An Oracle batch export under
 `load:` is accepted, but no live test loads one into a warehouse yet.
 
 ```yaml

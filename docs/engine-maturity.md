@@ -71,7 +71,6 @@ code does not count.
   - `SEQUENCE#` across a log switch;
   - PDB point-in-time recovery;
   - LOB and other refused types;
-  - `rivet load` of an Oracle stream;
   - gate cells beyond the live module;
   - the full in-diff mutation run;
   - M9.

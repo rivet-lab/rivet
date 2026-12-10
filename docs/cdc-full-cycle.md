@@ -57,8 +57,7 @@ load: { target: bigquery, project: my-proj, dataset: my_ds, pk: auto }
   by a key (MySQL, PostgreSQL `public`) gets its one recipe and one CDC export with
   `backfill: auto`; a single table that cannot be paged, SQL Server, MongoDB, Oracle
   or a non-`public` schema get one stream per table with `initial: snapshot` instead. Pass `--bigquery-project`/`--bigquery-dataset` and
-  init writes the `load:` block too (not for Oracle: its CDC does not load yet,
-  ADR-0037).
+  init writes the `load:` block too, Oracle included.
 - A stream over several tables rarely shares one partition column or one key.
   Put the per-table layer on the stream's own `load:` block:
   `load: { partition: { column: created_at, granularity: day }, tables: { customers:

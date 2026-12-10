@@ -449,27 +449,7 @@ impl LoadTarget {
     pub(crate) fn budgets_partitions(&self) -> bool {
         matches!(self, LoadTarget::Bigquery { .. })
     }
-
-    /// Why a CDC stream from `source` cannot load into this warehouse, or `None`.
-    pub(crate) fn cdc_refusal(&self, source: crate::config::SourceType) -> Option<&'static str> {
-        cdc_refusal_into(self.name(), source)
-    }
 }
-
-/// Why a CDC stream from `source` cannot load into the warehouse named `target`, or `None`.
-pub(crate) fn cdc_refusal_into(
-    target: &str,
-    source: crate::config::SourceType,
-) -> Option<&'static str> {
-    match (target, source) {
-        (_, crate::config::SourceType::Oracle) => Some(ORACLE_CDC_NOT_LOADABLE),
-        _ => None,
-    }
-}
-
-/// Why an Oracle CDC stream cannot load into any warehouse — said by config validation and by the load.
-pub(crate) const ORACLE_CDC_NOT_LOADABLE: &str = "loading an Oracle CDC stream is not supported yet: the Oracle CDC preview \
-     captures to files only (ADR-0037); load its parts with your own tooling";
 
 /// Per-export overrides of the top-level [`LoadSection`]: every field optional, `None`
 /// inherits. The warehouse is shared, so `target` is not among them.
@@ -1188,7 +1168,7 @@ mod partition_form_tests {
     /// Each warehouse capability, per target, against values written here — not derived from the methods.
     #[test]
     fn warehouse_capabilities_are_what_each_target_can_do() {
-        use crate::config::{DestinationType, SourceType};
+        use crate::config::DestinationType;
         let bq = LoadTarget::Bigquery {
             project: "p".into(),
             dataset: "d".into(),
@@ -1243,16 +1223,6 @@ mod partition_form_tests {
         }
         assert!(ch.reads_from(DestinationType::Gcs) && ch.reads_from(DestinationType::S3));
         assert!(ch.reads_from(DestinationType::Azure) && !ch.reads_from(DestinationType::Local));
-        for t in [&bq, &sf, &ch] {
-            assert_eq!(t.cdc_refusal(SourceType::Mongo), None);
-            assert_eq!(t.cdc_refusal(SourceType::Mysql), None);
-        }
-        for t in [&bq, &sf, &ch] {
-            assert_eq!(
-                t.cdc_refusal(SourceType::Oracle),
-                Some(ORACLE_CDC_NOT_LOADABLE)
-            );
-        }
     }
 
     use super::*;

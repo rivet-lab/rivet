@@ -550,7 +550,7 @@ scenarios:
     mysql:    { test: the_config_init_writes_runs_cdc_mysql }
     mssql:    { test: init_cdc_writes_the_capture_instance_the_catalog_holds_mssql }
     mongo:    { test: the_config_init_writes_runs_cdc_mongo }
-    oracle:   { test: a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet }
+    oracle:   { test: a_generated_oracle_cdc_config_has_a_load_block_and_runs_to_parquet }
 
   - id: init_config_runs_cdc_on_a_standby
     what: "devbox E2: the config `rivet init --mode cdc` writes against a PostgreSQL standby runs"
@@ -646,7 +646,7 @@ scenarios:
     mysql:    { na: "a MySQL datetime/timestamp holds at most microseconds, so the landing loses nothing" }
     mssql:    { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
     mongo:    { na: "a MongoDB timestamp holds at most milliseconds and its key is the document _id" }
-    oracle:   { na: "an Oracle CDC stream cannot be loaded (RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so no CDC key is admitted by its landing" }
+    oracle:   { na: "the admission is one shared mode predicate (key_admission::admits_keys) graded on SQL Server, whose CDC key can be finer than a microsecond; an Oracle CDC key reaches it unchanged and carries no cell of its own yet" }
 
   - id: load_key_landing_of_a_query_export
     what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table"

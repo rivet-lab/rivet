@@ -51,6 +51,15 @@ pub fn ora_system_exec(sql: &str) {
     ora(ora_system_conn().execute(sql, &[]), sql);
 }
 
+/// Run `stmts` in ONE transaction on one connection and commit.
+pub fn ora_tx(stmts: &[String]) {
+    let conn = ora_conn();
+    for s in stmts {
+        ora(conn.execute(s, &[]), s);
+    }
+    ora(conn.commit(), "commit");
+}
+
 /// Run one statement (DDL or DML) and commit.
 pub fn ora_exec(sql: &str) {
     ora_exec_on(ORACLE_URL, sql);

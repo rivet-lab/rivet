@@ -141,14 +141,20 @@ pub(crate) const MYSQL: Row = Row {
     }),
 };
 
-/// Oracle `{low_water, commit_scn}`, ordered by the commit SCN; not loadable.
+const ORACLE_COMMIT_SCN: Part = Part {
+    field: "commit_scn",
+    kind: PartKind::DecimalText,
+};
+
+/// Oracle `{low_water, commit_scn}`, ordered by the commit SCN.
 pub(crate) const ORACLE: Row = Row {
     sniff: Sniff::Str("commit_scn"),
-    parts: &[Part {
-        field: "commit_scn",
-        kind: PartKind::DecimalText,
-    }],
-    clickhouse: None,
+    parts: &[ORACLE_COMMIT_SCN],
+    clickhouse: Some(ChArm {
+        when: ChWhen::HasField("commit_scn"),
+        pack: ChPack::Single(ORACLE_COMMIT_SCN),
+        legacy: None,
+    }),
 };
 
 /// Mongo `{_data, rt, ct, ord}`: every consumer orders by `(ct, ord)`, the warehouse views then by the resume token keystring.
@@ -229,7 +235,9 @@ impl Row {
     /// The parts the order is read from.
     fn ordered(&self) -> impl Iterator<Item = &Part> {
         self.parts.iter().filter(|p| {
-            p.kind != PartKind::Stamp || seeded!("mongo-warehouse-order-by-token", false, true)
+            (p.kind != PartKind::Stamp || seeded!("mongo-warehouse-order-by-token", false, true))
+                && (p.field != ORACLE_COMMIT_SCN.field
+                    || seeded!("oracle-warehouse-order-drops-commit-scn", false, true))
         })
     }
 
@@ -336,7 +344,12 @@ leftPad(splitByChar('/', {text})[2], 8, '0'))))))"
             PartKind::FixedHex => Some(format!(
                 "reinterpretAsUInt128(reverse(unhex(leftPad({text}, 32, '0'))))"
             )),
-            PartKind::DecimalText | PartKind::KeyString => None,
+            PartKind::DecimalText => Some(seeded!(
+                "oracle-warehouse-order-drops-commit-scn",
+                "toUInt128(0)".to_string(),
+                format!("toUInt128(toUInt64OrZero({text}))")
+            )),
+            PartKind::KeyString => None,
         }
     }
 }
@@ -449,6 +462,8 @@ mod tests {
         "JSONHas(ifNull(__pos, ''), 'file'), bitOr(bitShiftLeft(toUInt128(toUInt64OrZero(extract(",
         "JSONExtractString(ifNull(__pos, ''), 'file'), '[0-9]+$'))), 64), ",
         "toUInt128(JSONExtractUInt(ifNull(__pos, ''), 'pos'))), ",
+        "JSONHas(ifNull(__pos, ''), 'commit_scn'), toUInt128(toUInt64OrZero(",
+        "JSONExtractString(ifNull(__pos, ''), 'commit_scn'))), ",
         "JSONHas(ifNull(__pos, ''), 'ct'), bitOr(bitShiftLeft(",
         "toUInt128(JSONExtractUInt(ifNull(__pos, ''), 'ct')), 64), ",
         "toUInt128(JSONExtractUInt(ifNull(__pos, ''), 'ord'))), ",
@@ -459,7 +474,8 @@ mod tests {
         "reinterpretAsUInt128(reverse(unhex(leftPad(",
         "JSONExtractString(ifNull(__pos, ''), 'lsn'), 32, '0')))))), 128), ",
         "toUInt256(ifNull(__seq, -1) + 1)) + toUInt256(throwIf(__pos IS NOT NULL AND NOT (",
-        "JSONHas(ifNull(__pos, ''), 'file') OR JSONHas(ifNull(__pos, ''), 'ct') OR ",
+        "JSONHas(ifNull(__pos, ''), 'file') OR JSONHas(ifNull(__pos, ''), 'commit_scn') OR ",
+        "JSONHas(ifNull(__pos, ''), 'ct') OR ",
         "JSONHas(ifNull(__pos, ''), '_data') OR JSONHas(ifNull(__pos, ''), 'lsn')), ",
         "'rivet: unrecognised __pos shape — no source position to version this row by ",
         "(ADR-0035 CH3)')) + toUInt256(throwIf(JSONHas(ifNull(__pos, ''), '_data') AND NOT ",
@@ -511,7 +527,7 @@ mod tests {
     #[test]
     fn every_clickhouse_arm_has_an_integer_form_and_otherwise_is_last() {
         let arms: Vec<ChArm> = ROWS.iter().filter_map(|r| r.clickhouse).collect();
-        assert_eq!(arms.len(), 4);
+        assert_eq!(arms.len(), 5);
         assert!(arms.iter().all(|a| a.value().is_some()));
         let otherwise: Vec<usize> = arms
             .iter()
@@ -523,10 +539,10 @@ mod tests {
     }
 
     #[test]
-    fn a_row_without_an_integer_form_has_no_clickhouse_arm() {
-        assert!(ORACLE.clickhouse.is_none() && MONGO.clickhouse.is_some());
+    fn only_a_key_string_has_no_integer_form() {
         assert!(PartKind::KeyString.clickhouse("_data").is_none());
-        assert!(PartKind::DecimalText.clickhouse("commit_scn").is_none());
+        assert!(PartKind::DecimalText.clickhouse("commit_scn").is_some());
+        assert!(ROWS.iter().all(|r| r.clickhouse.is_some()));
     }
 
     #[test]
@@ -587,6 +603,14 @@ mod tests {
                 "LPAD(SPLIT_PART(PARSE_JSON(__pos):lsn::string,'/',1),8,'0')",
                 "LPAD(SPLIT_PART(PARSE_JSON(__pos):lsn::string,'/',2),8,'0')"
             ]
+        );
+        assert_eq!(
+            sql(&ORACLE, Dialect::BigQuery),
+            ["CAST(JSON_VALUE(__pos,'$.commit_scn') AS INT64)"]
+        );
+        assert_eq!(
+            sql(&ORACLE, Dialect::Snowflake),
+            ["PARSE_JSON(__pos):commit_scn::integer"]
         );
         assert_eq!(
             sql(&SQL_SERVER, Dialect::BigQuery),

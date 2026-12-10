@@ -418,7 +418,7 @@ const MATRICES: &[(&str, usize)] = &[
     // SQL-text proofs (no live Snowflake from this stand); duckdb/clickhouse are `na`. 0 gaps.
     ("docs/load-spec-matrix.yaml", 0),
     // The same config three times (whole, unchanged, delta) per mode x warehouse x engine.
-    // Lowered 3 -> 0 (2026-10-14): the Oracle CDC-into-a-warehouse cells grade the ADR-0037 refusal by code.
+    // Lowered 3 -> 0 (2026-10-14); 2026-12-10: the Oracle CDC-into-a-warehouse cells load the stream and compare it with the source.
     ("docs/cycle-matrix.yaml", 0),
 ]; // ratchet-pin: end
 

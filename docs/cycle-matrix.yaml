@@ -161,25 +161,25 @@ scenarios:
     oracle:  { test: cdc_into_duckdb_three_cycles_oracle }
 
   - id: cycle_cdc_clickhouse
-    what: "cycle 1 anchors and snapshots the rows that are there; cycle 2 (no change) captures nothing, loads nothing (a 0-row success, warehouse metadata unchanged); cycle 3 carries five inserts, one update and one delete: the live view equals the source and the log holds the snapshot plus seven changes, nothing twice. Oracle: `load:` over an Oracle CDC stream is refused when the config is read (ADR-0037 preview), by code, twice, with no part, no state and no warehouse object; the cell becomes the three cycles when the loader lands. Target: ClickHouse on the stand, read back over HTTP."
+    what: "cycle 1 anchors and snapshots the rows that are there; cycle 2 (no change) captures nothing, loads nothing (a 0-row success, warehouse metadata unchanged); cycle 3 carries five inserts, one update and one delete: the live view equals the source and the log holds the snapshot plus seven changes, nothing twice. Target: ClickHouse on the stand, read back over HTTP."
     postgres: { test: cdc_into_clickhouse_three_cycles_postgres }
     mysql:   { test: cdc_into_clickhouse_three_cycles_mysql }
     mssql:   { test: cdc_into_clickhouse_three_cycles_mssql }
     mongo:   { test: cdc_into_clickhouse_three_cycles_mongo }
-    oracle:  { test: cdc_into_clickhouse_three_cycles_oracle, oracle: fail_loud }
+    oracle:  { test: cdc_into_clickhouse_three_cycles_oracle }
 
   - id: cycle_cdc_bigquery
-    what: "cycle 1 anchors and snapshots the rows that are there; cycle 2 (no change) captures nothing, loads nothing (a 0-row success, warehouse metadata unchanged); cycle 3 carries five inserts, one update and one delete: the live view equals the source and the log holds the snapshot plus seven changes, nothing twice. Oracle: refused at config load (ADR-0037 preview), see the ClickHouse row. Target: BigQuery, read back through `bq`."
+    what: "cycle 1 anchors and snapshots the rows that are there; cycle 2 (no change) captures nothing, loads nothing (a 0-row success, warehouse metadata unchanged); cycle 3 carries five inserts, one update and one delete: the live view equals the source and the log holds the snapshot plus seven changes, nothing twice. Target: BigQuery, read back through `bq`."
     postgres: { test: cdc_into_bigquery_three_cycles_postgres }
     mysql:   { test: cdc_into_bigquery_three_cycles_mysql }
     mssql:   { test: cdc_into_bigquery_three_cycles_mssql }
     mongo:   { test: cdc_into_bigquery_three_cycles_mongo }
-    oracle:  { test: cdc_into_bigquery_three_cycles_oracle, oracle: fail_loud }
+    oracle:  { test: cdc_into_bigquery_three_cycles_oracle }
 
   - id: cycle_cdc_snowflake
-    what: "cycle 1 anchors and snapshots the rows that are there; cycle 2 (no change) captures nothing, loads nothing (a 0-row success, warehouse metadata unchanged); cycle 3 carries five inserts, one update and one delete: the live view equals the source and the log holds the snapshot plus seven changes, nothing twice. Oracle: refused at config load (ADR-0037 preview), see the ClickHouse row. Target: Snowflake, read back through DuckDB's ADBC reader (never `snow`)."
+    what: "cycle 1 anchors and snapshots the rows that are there; cycle 2 (no change) captures nothing, loads nothing (a 0-row success, warehouse metadata unchanged); cycle 3 carries five inserts, one update and one delete: the live view equals the source and the log holds the snapshot plus seven changes, nothing twice. Target: Snowflake, read back through DuckDB's ADBC reader (never `snow`)."
     postgres: { test: cdc_into_snowflake_three_cycles_postgres }
     mysql:   { test: cdc_into_snowflake_three_cycles_mysql }
     mssql:   { test: cdc_into_snowflake_three_cycles_mssql }
     mongo:   { test: cdc_into_snowflake_three_cycles_mongo }
-    oracle:  { test: cdc_into_snowflake_three_cycles_oracle, oracle: fail_loud }
+    oracle:  { test: cdc_into_snowflake_three_cycles_oracle }

@@ -248,9 +248,6 @@ works the same way: name it in `named_collection:`.
 
 ## Not supported
 
-- **An Oracle CDC stream** under any `load:`: refused when the config is read, on every
-  warehouse. The Oracle CDC preview captures to files only (ADR-0037); an Oracle batch
-  export loads.
 - **`rivet compact`** and **`layout: base_buffer`**: the engine collapses the log
   itself, so there is nothing to merge.
 - **A CDC stream over a table from an earlier full load**: refused; drop or

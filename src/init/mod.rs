@@ -781,9 +781,8 @@ pub fn init(
             }
             if matches!(format, InitFormat::Yaml) && runnable {
                 eprint!(
-                    "{}{}",
-                    next_steps_block(path, provenance, mode_override, &decisions),
-                    no_load_note(&decisions)
+                    "{}",
+                    next_steps_block(path, provenance, mode_override, &decisions)
                 );
             }
         }
@@ -791,9 +790,8 @@ pub fn init(
             print!("{text}");
             if matches!(format, InitFormat::Yaml) && runnable {
                 eprint!(
-                    "{}{}",
-                    next_steps_block("rivet.yaml", provenance, mode_override, &decisions),
-                    no_load_note(&decisions)
+                    "{}",
+                    next_steps_block("rivet.yaml", provenance, mode_override, &decisions)
                 );
             }
         }
@@ -814,16 +812,6 @@ fn refuse_nothing_exportable(d: &yaml_scaffold::ScaffoldDecisions, tables: usize
         d.skipped.join(", "),
         d.skip_reasons.join("\n  ")
     );
-}
-
-/// The next-steps line for a scaffold that left its `load:` block out because the loader refuses it.
-fn no_load_note(d: &yaml_scaffold::ScaffoldDecisions) -> &'static str {
-    if d.load_refused {
-        "\nNo `load:` block: `rivet load` cannot take this source's CDC stream yet (the reason \
-         is in the file). `rivet run` writes its Parquet; load those parts with your own tooling.\n"
-    } else {
-        ""
-    }
 }
 
 /// The friendly "do this next" ladder printed after a YAML scaffold.
