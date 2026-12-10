@@ -54,3 +54,4 @@ src/source/postgres/arrow_convert.rs::utf8: _ => None	2026-11-10 goes when the I
 src/source/postgres/arrow_convert.rs::utf8: _ => None #2	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 src/source/postgres/arrow_convert.rs::utf8: _ => None #3	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 src/source/value_checksum.rs::list_cell_elems: _ => ListElem::Null	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
+src/source/postgres/cdc.rs::pg_bool_text: _ => None	2026-12-10 stays: the four literals the server spells are listed, any other text is not a boolean and is refused; goes with the typed cell decode (#1405)

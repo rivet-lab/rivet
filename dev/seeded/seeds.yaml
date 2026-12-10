@@ -7042,6 +7042,23 @@ seeds:
       oracle:
         na: "an Oracle mining row has no boolean column type and no text-to-boolean decode"
 
+  - name: cdc-label-shift-stop-prints-the-generic-text
+    class: "the PostgreSQL CDC stop for a boolean or bytea cell that is not that type's text prints the generic undecodable remedy (map the value in the source), which the slot keeps refusing, where it prints the re-baseline order that delivers the source"
+    history: "found 2026-12-10 on #1474: the verifier mapped the value in the source as the stop said and the next run refused again; only the slot drop re-baseline delivered"
+    scope: source
+    switch: cdc-label-shift-stop-prints-the-generic-text
+    engines:
+      postgres:
+        cells: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_label_a_boolean_or_bytea_domain_now_bears_is_refused_not_false", "a_value_under_a_label_a_boolean_domain_took_is_refused_and_the_printed_remedy_delivers_postgres"]
+      mysql:
+        na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it"
+      mssql:
+        na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
   - name: cdc-bytea-non-hex-delivered-as-text
     class: "the PostgreSQL CDC reader delivers a bytea cell that is not the server's hex text as the bytes of that text, which is wrong data at exit 0, where it refuses the cell as unrepresentable"
     history: "found 2026-12-09 on #1406: the sibling of the boolean arm, a bytea label shadowed by a domain of another type delivered the text's own bytes"

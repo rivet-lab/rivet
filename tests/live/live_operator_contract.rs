@@ -4470,6 +4470,53 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
     );
 }
 
+/// A date domain whose column became text, the domain renamed and its name taken by a boolean domain, with one change written under the old meaning: refused on the next read.
+fn a_stream_refused_under_a_shifted_label() -> (CdcScenario, PgDomains, String) {
+    let dom = unique_name("oc_shift");
+    let renamed = format!("{dom}_r");
+    let domains = PgDomains(vec![dom.clone(), renamed.clone()]);
+    let mut s = CdcScenario::pg_with("oc_shift", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+        r.cdc("initial: snapshot")
+    });
+    let table = s.table.clone();
+    s.sql(&format!(
+        "CREATE DOMAIN {dom} AS date; ALTER TABLE {table} ADD COLUMN b {dom}"
+    ));
+    s.insert(1);
+    s.rig.run_ok();
+    s.sql(&format!(
+        "INSERT INTO {table} VALUES (2, 2, '2024-01-02'); ALTER TABLE {table} ALTER COLUMN b TYPE text; ALTER DOMAIN {dom} RENAME TO {renamed}; CREATE DOMAIN {dom} AS boolean; INSERT INTO {table} VALUES (3, 3, 'x')"
+    ));
+    let slot = slot_of(&s.rig);
+    (s, domains, slot)
+}
+
+/// A date written under a domain name a boolean domain took afterwards is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run with the re-baseline order printed; the checkpoint deleted alone is refused again; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_value_under_a_label_a_boolean_domain_took_is_refused_and_the_printed_remedy_delivers_postgres()
+{
+    let (mut s, _domains, slot) = a_stream_refused_under_a_shifted_label();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence = format!(
+        "Re-baseline the stream in this order: first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source)"
+    );
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(&sentence, Then::DeliversTheSource, move |r| {
+                drop_the_slot(&slot);
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+            }),
+        ],
+    );
+}
+
 /// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]

@@ -1666,7 +1666,9 @@ fn decode_line<'a>(
         })
     };
     let refused = |cols: &[ParsedColumn]| {
-        undecodable(cols).or_else(|| unresolved_label_refusal(&schema, &table, &domains.slot, cols))
+        undecodable(cols)
+            .or_else(|| unresolved_label_refusal(&schema, &table, &domains.slot, cols))
+            .or_else(|| shifted_label_refusal(&schema, &table, &domains.slot, cols))
     };
     let infinity_poison = refused(&named);
     let before_poison = old_named.as_deref().and_then(refused);
@@ -1856,6 +1858,40 @@ struct ParsedColumn {
     toast_unchanged: bool,
     unrepresentable: bool,
     unresolved: Option<String>,
+    shifted: Option<String>,
+}
+
+/// The re-baseline order a refusal prints, each step built by its own seeded switch.
+fn rebaseline_steps(slot: &str) -> String {
+    let drop_slot = seeded!(
+        "pg-cdc-refusal-remedy-omits-the-slot-drop",
+        String::new(),
+        format!(
+            "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source): \
+             a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+             re-baseline that keeps the slot reads the same log from the same position and \
+             refuses again; then "
+        )
+    );
+    let truncate = seeded!(
+        "pg-cdc-refusal-remedy-omits-the-changes-truncate",
+        "",
+        "truncate its `<table>__changes` table if a warehouse load consumes the stream, "
+    );
+    let late = seeded!(
+        "pg-cdc-refusal-remedy-omits-the-late-drop-recovery",
+        "",
+        " If a re-baseline already ran before the slot was dropped, it wrote a snapshot into \
+         the destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
+         re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete \
+         those rows again first."
+    );
+    format!(
+        "Re-baseline the stream in this order: {drop_slot}move every file out of the export's \
+         destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
+         `cdc.initial: snapshot`, and re-run. The new baseline reads the table as it is now, \
+         under the column's current type.{late}"
+    )
 }
 
 /// Why a change that carries a value written under a type label no catalog type holds is refused, or `None` when it carries none.
@@ -1874,40 +1910,43 @@ fn unresolved_label_refusal(
         })
         .collect();
     (!bad.is_empty()).then(|| {
-        let drop_slot = seeded!(
-            "pg-cdc-refusal-remedy-omits-the-slot-drop",
-            String::new(),
-            format!(
-                "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source): \
-                 a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
-                 re-baseline that keeps the slot reads the same log from the same position and \
-                 refuses again; then "
-            )
-        );
-        let truncate = seeded!(
-            "pg-cdc-refusal-remedy-omits-the-changes-truncate",
-            "",
-            "truncate its `<table>__changes` table if a warehouse load consumes the stream, "
-        );
-        let late = seeded!(
-            "pg-cdc-refusal-remedy-omits-the-late-drop-recovery",
-            "",
-            " If a re-baseline already ran before the slot was dropped, it wrote a snapshot into \
-             the destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
-             re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete \
-             those rows again first."
-        );
         format!(
             "pg cdc: {schema}.{table}: column(s) [{}] hold a value written under a type that no \
              catalog type bears under that name now: it was dropped, renamed or moved to another \
              schema after the change was written. The log records only a type's name, never its \
              definition, so rivet cannot tell how the value is to be read, and refuses rather \
-             than reading it as text, which delivers wrong bytes for a binary type. Re-baseline the \
-             stream in this order: {drop_slot}move every file out of the export's destination, \
-             delete the export's `cdc_snapshot` rows, {truncate}give it `cdc.initial: snapshot`, \
-             and re-run. The new baseline reads the table as it is now, under the column's current \
-             type.{late}",
-            bad.join(", ")
+             than reading it as text, which delivers wrong bytes for a binary type. {}",
+            bad.join(", "),
+            rebaseline_steps(slot)
+        )
+    })
+}
+
+/// Why a change that carries a boolean or bytea cell whose text is not that type's text is refused, or `None` when it carries none.
+fn shifted_label_refusal(
+    schema: &str,
+    table: &str,
+    slot: &str,
+    cols: &[ParsedColumn],
+) -> Option<String> {
+    let bad: Vec<String> = cols
+        .iter()
+        .filter_map(|c| {
+            c.shifted
+                .as_ref()
+                .map(|label| format!("{} (type {label})", c.name))
+        })
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "pg cdc: {schema}.{table}: column(s) [{}] hold a value that is not the text a boolean \
+             or bytea spells, under a type name that now means a boolean or bytea type: another \
+             type bore that name when the change was written, and a type was dropped, renamed or \
+             moved to another schema since. The log records only a type's name, never its \
+             definition, so rivet cannot tell how the value is to be read, and refuses rather \
+             than writing it as `false` or as the text's own bytes. {}",
+            bad.join(", "),
+            rebaseline_steps(slot)
         )
     })
 }
@@ -2284,18 +2323,29 @@ fn map_columns(
                     value: text.unwrap_or(RivetValue::Null),
                     toast_unchanged,
                     unrepresentable: false,
+                    shifted: None,
                 };
             }
-            let mapped = match left_array_elem(domains, &c.typ, now) {
-                Some(elem) => map_pg_value(&format!("{elem}[]"), &c.value, c.quoted),
-                None => map_pg_value(domain_base(domains, &c.typ), &c.value, c.quoted),
+            let (mapped, base) = match left_array_elem(domains, &c.typ, now) {
+                Some(elem) => (map_pg_value(&format!("{elem}[]"), &c.value, c.quoted), None),
+                None => {
+                    let base = domain_base(domains, &c.typ);
+                    (map_pg_value(base, &c.value, c.quoted), Some(base))
+                }
             };
-            let unrepresentable = mapped.is_none() && !toast_unchanged;
+            let refused = mapped.is_none() && !toast_unchanged;
+            let shifted = refused
+                && seeded!(
+                    "cdc-label-shift-stop-prints-the-generic-text",
+                    false,
+                    base.is_some_and(spells_only_its_own_text)
+                );
             ParsedColumn {
+                shifted: shifted.then(|| c.typ.clone()),
                 name: c.name,
                 value: mapped.unwrap_or(RivetValue::Null),
                 toast_unchanged,
-                unrepresentable,
+                unrepresentable: refused && !shifted,
                 unresolved: None,
             }
         })
@@ -2408,12 +2458,18 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
 }
 
+/// Whether a type's cells are exactly the server's own text for it, so a cell that is not that text came from another type that bore the same name.
+fn spells_only_its_own_text(base: &str) -> bool {
+    matches!(base, "boolean" | "bytea")
+}
+
 /// The boolean a `test_decoding` boolean cell spells: the decoder's `true`/`false` or the server's `t`/`f`; any other text is not a boolean.
 fn pg_bool_text(val: &str) -> Option<bool> {
-    ["t", "true"]
-        .contains(&val)
-        .then_some(true)
-        .or_else(|| ["f", "false"].contains(&val).then_some(false))
+    match val {
+        "t" | "true" => Some(true),
+        "f" | "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// True when an array of `inner` becomes a CDC list column; a `numeric` array travels as the server's own literal text.
@@ -2858,7 +2914,7 @@ mod tests {
             "0",
             "1",
             "yes",
-            "tru",
+            "tr",
             "trueish",
             "\u{1F600}",
         ] {
@@ -2888,10 +2944,14 @@ mod tests {
             &shadow,
             None,
         );
-        assert!(cols[0].unrepresentable && cols[0].value == RivetValue::Null);
-        assert!(cols[1].unrepresentable && cols[1].value == RivetValue::Null);
-        assert!(!cols[2].unrepresentable && cols[2].value == RivetValue::Bool(true));
-        assert!(!cols[3].unrepresentable && cols[3].value == RivetValue::Null);
+        for c in &cols[..2] {
+            assert!(c.shifted.as_deref() == Some("d") && !c.unrepresentable);
+            assert_eq!(c.value, RivetValue::Null);
+        }
+        assert!(cols[2].shifted.is_none() && !cols[2].unrepresentable);
+        assert_eq!(cols[2].value, RivetValue::Bool(true));
+        assert!(cols[3].shifted.is_none() && !cols[3].unrepresentable);
+        assert_eq!(cols[3].value, RivetValue::Null);
     }
 
     /// A bytea cell is the server's hex text; any other text is unrepresentable, never the text's own bytes.
@@ -2926,8 +2986,56 @@ mod tests {
             &shadow,
             None,
         );
-        assert!(cols[0].unrepresentable && cols[0].value == RivetValue::Null);
-        assert!(!cols[1].unrepresentable && cols[1].value == RivetValue::Bytes(vec![1, 2, 255]));
+        assert!(cols[0].shifted.as_deref() == Some("d") && !cols[0].unrepresentable);
+        assert_eq!(cols[0].value, RivetValue::Null);
+        assert!(cols[1].shifted.is_none() && !cols[1].unrepresentable);
+        assert_eq!(cols[1].value, RivetValue::Bytes(vec![1, 2, 255]));
+    }
+
+    /// Only a type whose cell is the server's own text is a label shift when its cell is not that text; `infinity` under a date stays the undecodable value.
+    #[test]
+    fn a_label_shift_is_only_a_type_that_spells_its_own_text() {
+        for (base, val, quoted) in [("boolean", "x", false), ("bytea", "x", true)] {
+            assert!(spells_only_its_own_text(base) && map_pg_value(base, val, quoted).is_none());
+        }
+        assert!(!spells_only_its_own_text("date"));
+        let cols = map_columns(
+            td_line::columns("v[date]:'infinity'").0,
+            &Domains::default(),
+            None,
+        );
+        assert!(cols[0].unrepresentable && cols[0].shifted.is_none());
+    }
+
+    /// The label-shift stop names the column and its label, why the log cannot tell, and the re-baseline order from the slot drop on; the generic stop does not.
+    #[test]
+    fn a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not() {
+        let shadow: Domains = [("d".to_string(), "boolean".to_string())].into();
+        let cols = map_columns(
+            td_line::columns("v[d]:'2024-01-02' w[date]:'infinity'").0,
+            &shadow,
+            None,
+        );
+        let said = shifted_label_refusal("public", "t", "the_slot", &cols).expect("a shifted cell");
+        let want = "pg cdc: public.t: column(s) [v (type d)] hold a value that is not the text a \
+            boolean or bytea spells, under a type name that now means a boolean or bytea type: \
+            another type bore that name when the change was written, and a type was dropped, \
+            renamed or moved to another schema since. The log records only a type's name, never \
+            its definition, so rivet cannot tell how the value is to be read, and refuses rather \
+            than writing it as `false` or as the text's own bytes. Re-baseline the stream in this \
+            order: first drop its slot (`SELECT pg_drop_replication_slot('the_slot')` on the \
+            source): a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+            re-baseline that keeps the slot reads the same log from the same position and \
+            refuses again; then move every file out of the export's destination, delete the \
+            export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
+            load consumes the stream, give it `cdc.initial: snapshot`, and re-run. The new \
+            baseline reads the table as it is now, under the column's current type. If a \
+            re-baseline already ran before the slot was dropped, it wrote a snapshot into the \
+            destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
+            re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete those \
+            rows again first.";
+        assert_eq!(said, want);
+        assert!(unresolved_label_refusal("public", "t", "the_slot", &cols).is_none());
     }
 
     #[test]
@@ -6061,7 +6169,8 @@ mod tests {
             let first = got.first().map(|e| (e.poison.clone(), last_cell(e)));
             let ok = got.len() == 2
                 && matches!(&first, Some((Some(why), RivetValue::Null))
-                    if why.contains("public.t: column(s) [b] hold a value rivet cannot decode faithfully"))
+                    if why.contains("public.t: column(s) [b (type d)] hold a value that is not the text a boolean or bytea spells")
+                        && why.contains("Re-baseline the stream in this order: first drop its slot (`SELECT pg_drop_replication_slot('"))
                 && got[1].poison.is_none();
             if !ok {
                 diverged.push(format!("{tag}: got {first:?} of {} events", got.len()));

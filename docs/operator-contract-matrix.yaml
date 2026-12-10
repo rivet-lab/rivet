@@ -288,6 +288,14 @@ scenarios:
     mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
     oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
 
+  - id: cdc_value_under_a_label_a_boolean_or_bytea_type_took
+    what: "a PostgreSQL CDC boolean or bytea cell whose text is not that type's text (a value written under a type name a boolean or bytea domain took afterwards) is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run, never delivered as false or the text's bytes; the stop prints the re-baseline order from the slot drop on, the checkpoint deleted alone is refused again, and the printed order delivers the source"
+    postgres: { test: a_value_under_a_label_a_boolean_domain_took_is_refused_and_the_printed_remedy_delivers_postgres }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
+
   - id: cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop
     what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source"
     postgres: { test: a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres }
