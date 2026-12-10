@@ -103,8 +103,8 @@ impl Stand for Model {
     fn in_flight(&self) -> usize {
         self.in_flight
     }
-    fn failed_run_manifest(&self) -> bool {
-        self.failed_manifest
+    fn failed_run_manifest_files(&self) -> usize {
+        if self.failed_manifest { 2 } else { 0 }
     }
     fn seed(&mut self, rows: i64) {
         self.source.set(rows);
@@ -119,10 +119,12 @@ impl Stand for Model {
         let to = self.source.get();
         match boundary {
             Boundary::SourceRead => {
-                let stray =
-                    self.failed_manifest || self.fault == Fault::ManifestBeforeTheFirstWrite;
-                self.manifest_files
-                    .set(self.manifest_files.get() + usize::from(stray));
+                let stray = if self.failed_manifest {
+                    2
+                } else {
+                    usize::from(self.fault == Fault::ManifestBeforeTheFirstWrite)
+                };
+                self.manifest_files.set(self.manifest_files.get() + stray);
             }
             Boundary::FileWrite => {
                 self.export(1, to, false, self.in_flight);

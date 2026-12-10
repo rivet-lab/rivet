@@ -130,9 +130,9 @@ pub trait Stand {
     fn in_flight(&self) -> usize {
         1
     }
-    /// Whether a run that dies before its first write still leaves the manifest of its failed run, as a parallel chunked run does for its failed workers.
-    fn failed_run_manifest(&self) -> bool {
-        false
+    /// Manifest files a run that dies before its first write still leaves: a parallel chunked run writes its failed workers' record under a stamped name and as `manifest.json`.
+    fn failed_run_manifest_files(&self) -> usize {
+        0
     }
     /// Seed `rows` rows with ids 1..=`rows` and build the rig that exports them.
     fn seed(&mut self, rows: i64);
@@ -227,7 +227,7 @@ impl Scenario for AfterSourceRead {
         assert_eq!(dest.parts(), 0, "no part before the first write");
         assert_eq!(
             dest.manifest_files(),
-            usize::from(stand.failed_run_manifest()),
+            stand.failed_run_manifest_files(),
             "no manifest file before the first write, but the failed run's own"
         );
         assert_eq!(

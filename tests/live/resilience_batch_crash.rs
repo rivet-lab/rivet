@@ -506,9 +506,12 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
         }
     }
 
-    /// The parallel runner reports its failed workers in a failed-run manifest.
-    fn failed_run_manifest(&self) -> bool {
-        self.runner == BatchRunner::ChunkedParallel
+    /// The parallel runner reports its failed workers in a failed-run manifest, stamped and as `manifest.json`.
+    fn failed_run_manifest_files(&self) -> usize {
+        match self.runner {
+            BatchRunner::Single | BatchRunner::ChunkedSequential => 0,
+            BatchRunner::ChunkedParallel => 2,
+        }
     }
 
     /// Seed the table and build the rig.
