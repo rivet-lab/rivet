@@ -303,7 +303,7 @@ def verify_registry_covered(led: Ledger) -> None:
     led.passed("-", "-", "live_registry", "-", f"live registry: {len(RAN_LIVE_TESTS)} test(s) and {len(RAN_LIVE_MODULES)} module(s) registered, all held by the static dedicated set")
 
 
-def verify_listing(led: Ledger, table: list[tuple[str, str, bool]]) -> None:
+def grade_listing(led: Ledger, table: list[tuple[str, str, bool]]) -> None:
     """The planned table equals nextest's ignored listing of live_suite: a test the planner does not read is run by no part, which no other check sees."""
     try:
         bad = listing_problems(table, listed_live_tests())
@@ -427,7 +427,7 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     sel = select_modules(engines, modules, live_owners.module_owners(), cfg("engines").split())
     owners = frozenset(sel.engines)
     table = live_test_table()
-    verify_listing(led, table)
+    grade_listing(led, table)
     dedicated_modules, dedicated_tests = dedicated_live()
     gone = set(RAN_LIVE_TESTS) | dedicated_tests
     ran_modules = dedicated_modules | set(RAN_LIVE_MODULES) if part == HOSTED else set()
@@ -554,7 +554,7 @@ def self_test() -> None:
             st.enter_context(mock.patch(f"{__name__}.cfg", lambda *q: " ".join(known)))
             st.enter_context(mock.patch(f"{__name__}.exclusive_tests", lambda modules=None: []))
             st.enter_context(mock.patch(f"{__name__}.live_test_table", lambda: table))
-            st.enter_context(mock.patch(f"{__name__}.verify_listing", lambda led, table: None))
+            st.enter_context(mock.patch(f"{__name__}.grade_listing", lambda led, table: None))
             st.enter_context(mock.patch(f"{__name__}.dedicated_live", lambda: (set(), set())))
             st.enter_context(mock.patch(f"{__name__}._run_live_modules", lambda led, s, label, phase, left, **k: seen.append(list(left))))
             verify_live_modules(led, engines, part, shard)
@@ -563,7 +563,7 @@ def self_test() -> None:
     for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "pg_a::stray"}, True)):
         led = Ledger(colour=False)
         with mock.patch(f"{__name__}.listed_live_tests", lambda: listed):
-            verify_listing(led, table)
+            grade_listing(led, table)
         assert led.red is red and len(led.cells) == 1, f"the nextest listing pin graded {len(listed)} listed tests {'green' if led.red is False else 'red'} wrongly"
     ran, said, cells = stage(["mysql"])
     assert ran == list(one.run), ran
