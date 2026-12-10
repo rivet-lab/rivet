@@ -33,6 +33,7 @@ seams:
       - {at: src/pipeline/keyset.rs::rehydrate_keyset_pages_probed, dated: 2026-12-04, reason: "keyset resume preamble lists the prefix itself", closes: "ADR-0041 step 2: the keyset preamble takes the verdict's listing and refuses Unreadable"}
       - {at: src/pipeline/split.rs::list_split_prefix, dated: 2026-12-04, reason: "split unit census lists the prefix itself", closes: "ADR-0041 step 2: split::skip_completed asks the verdict per window"}
       - {at: src/pipeline/dead_parts.rs::of_runs, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
+      - {at: src/pipeline/repair_gone.rs::with_gone_chunks, dated: 2026-12-10, reason: "lists the prefix to find committed manifest parts the destination no longer holds, which the verdict names without the chunk index of the part or the run of the manifest", closes: "the verdict's CompleteGone parts carry the run and the chunk index (ADR-0041)"}
   - id: run-set
     owner: src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"

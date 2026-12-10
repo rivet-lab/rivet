@@ -36,6 +36,7 @@ mod prefix_verdict;
 pub(crate) mod progress;
 mod reconcile_cmd;
 mod repair_cmd;
+mod repair_gone;
 pub(crate) mod report;
 mod resume_decisions;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.

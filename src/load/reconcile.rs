@@ -157,8 +157,10 @@ fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str) -> String {
         .collect();
     format!(
         "{} are no longer under {gcs_prefix}; nothing was written to the target, which keeps what it \
-         held. Loading the rest would deliver an incomplete table. Remedy by export mode: a full or \
-         chunked export: run `rivet run` again, then load; an incremental or keyset export: run \
+         held. Loading the rest would deliver an incomplete table. Remedy by export mode: a full \
+         export: run `rivet run` again, then load; a chunked export: run `rivet repair -c <config> \
+         --export <name> --execute`, which reads the chunks of the lost parts again, then load; an \
+         incremental or keyset export: run \
          `rivet state reset -c <config> --export <name>`, then `rivet run`, then load (the whole table \
          is delivered again and, for an append load, lands beside the rows already loaded); a cdc \
          export: its lost change events cannot be read again from the source, so start a fresh \
@@ -1158,6 +1160,10 @@ mod tests {
         assert!(!said.contains("r1-000.parquet"), "{said}");
         assert!(said.contains("nothing was written to the target"), "{said}");
         assert!(said.contains("`rivet run` again, then load"), "{said}");
+        assert!(
+            said.contains("`rivet repair -c <config> --export <name> --execute`"),
+            "{said}"
+        );
         assert!(
             said.contains("`rivet state reset -c <config> --export <name>`"),
             "{said}"

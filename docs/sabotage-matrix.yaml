@@ -1234,6 +1234,14 @@ scenarios:
     mongo:    { na: "a document store has no `chunk_column`: a collection is read whole or by `_id` ranges" }
     oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
+  - id: refusal_repair_part_unmapped
+    what: "RIVET_REPAIR_PART_UNMAPPED: `rivet repair --execute` finds a manifest part the destination lost that no chunk of the manifest's run recorded, so it has no key range to read again"
+    postgres: { gap: "asserted by its code offline (repair_cmd: a_lost_part_of_another_runs_manifest_is_refused_as_unmapped); a real run always records its chunks, so the walk needs a cell that edits the state's chunk tasks or the manifest, which no cell does" }
+    mysql:    { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+    mssql:    { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+    mongo:    { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+    oracle:   { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+
   - id: refusal_dest_committed_part_gone
     what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
     postgres: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_postgres }

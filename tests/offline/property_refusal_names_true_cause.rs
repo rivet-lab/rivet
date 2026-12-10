@@ -341,6 +341,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_DEST_PREFIX_UNLISTABLE", Inj::Stand),
     ("RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE", Inj::Stand),
     ("RIVET_DEST_COMMITTED_PART_GONE", Inj::Stand),
+    ("RIVET_REPAIR_PART_UNMAPPED", Inj::Stand),
     ("RIVET_DEST_CONTROL_ARTIFACT_INVALID", Inj::Stand),
     ("RIVET_DEST_PART_ROWS_MISMATCH", Inj::Stand),
     ("RIVET_RUN_UNITS_FAILED", Inj::Stand),
