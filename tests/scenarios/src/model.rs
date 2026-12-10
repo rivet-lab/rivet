@@ -16,6 +16,7 @@ enum Fault {
 struct Part {
     ids: Vec<i64>,
     declared: bool,
+    logged: bool,
 }
 
 struct Model {
@@ -77,6 +78,7 @@ impl Model {
             self.parts.borrow_mut().push(Part {
                 ids: (start..=end).collect(),
                 declared,
+                logged: false,
             });
             written += 1;
             start = end + 1;
@@ -119,6 +121,9 @@ impl Stand for Model {
             UnitPhase::ManifestUpdate => {
                 self.export(1, to, false, 1);
                 self.manifest.set(self.manifest.get() + 1);
+                if let Some(part) = self.parts.borrow_mut().last_mut() {
+                    part.logged = true;
+                }
             }
             UnitPhase::CursorCommit => {
                 let written = self.export(1, to, true, usize::MAX);
@@ -135,6 +140,12 @@ impl Stand for Model {
             _ => 1,
         };
         let to = self.source.get();
+        if self.removes_dead_parts() {
+            let mut parts = self.parts.borrow_mut();
+            let forgotten = parts.iter().filter(|p| !p.declared && p.logged).count();
+            parts.retain(|p| p.declared);
+            self.manifest.set(self.manifest.get() - signed(forgotten));
+        }
         let written = self.export(from, to, true, usize::MAX);
         if self.fault == Fault::LateRowsTwice && self.late.get() && written > 0 {
             self.export(from, to, true, usize::MAX);
@@ -152,6 +163,7 @@ impl Stand for Model {
             Fault::StrayEmptyPart => self.parts.borrow_mut().push(Part {
                 ids: Vec::new(),
                 declared: false,
+                logged: false,
             }),
             Fault::ExtraRowInOrphan => {
                 if let Some(p) = self.parts.borrow_mut().iter_mut().find(|p| !p.declared) {
@@ -259,7 +271,8 @@ fn an_extra_row_in_an_orphan_part_fails_the_bodies_that_leave_one() {
     for phase in [UnitPhase::FileWrite, UnitPhase::ManifestUpdate] {
         let got = every_config(phase, Fault::ExtraRowInOrphan);
         assert!(
-            got.iter().all(|c| !c.2),
+            got.iter()
+                .all(|&(tracks, page, ok)| ok == (!tracks && page.is_none())),
             "{} passes an extra physical row: {got:?}",
             phase.hook()
         );

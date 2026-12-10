@@ -95,6 +95,10 @@ pub trait Stand {
     fn tracks_cursor(&self) -> bool;
     /// Rows per page where the engine exports by pages.
     fn page_size(&self) -> Option<i64>;
+    /// Whether the next run removes the parts a dead run left outside every manifest (a `mode: full` single-stream run does; incremental, range and keyset runs keep them).
+    fn removes_dead_parts(&self) -> bool {
+        !self.tracks_cursor() && self.page_size().is_none()
+    }
     /// Seed `rows` rows with ids 1..=`rows` and build the rig that exports them.
     fn seed(&mut self, rows: i64);
     /// Rows the source holds now, counted at the source.
@@ -224,6 +228,15 @@ fn after_source_read<S: Stand>(stand: &mut S) {
     got.assert_physical(rows, rows, "recovery after a pre-write crash");
 }
 
+/// The parts and rows a crashed first part leaves beside the recovery: none where the run removes dead parts.
+fn orphans<S: Stand>(stand: &S, rows: i64) -> (usize, i64) {
+    if stand.removes_dead_parts() {
+        (0, 0)
+    } else {
+        (1, stand.first_part_rows(rows))
+    }
+}
+
 /// Killed after the part is on disk and before its manifest row: part on disk, manifest and cursor absent, no success run; recovery re-exports at least once with no row lost and the manifest declares every id.
 fn after_file_write<S: Stand>(stand: &mut S) {
     let rows = seeded(stand, 8);
@@ -247,8 +260,8 @@ fn after_file_write<S: Stand>(stand: &mut S) {
     cursor_after_recovery(stand);
     assert_eq!(
         stand.destination().parts(),
-        1 + parts,
-        "the orphan part stays beside the recovery's parts"
+        parts + orphans(stand, rows).0,
+        "the orphan part stays beside the recovery's parts unless the run removes dead parts"
     );
     let got = stand.destination().delivered();
     got.assert_declared(
@@ -262,8 +275,8 @@ fn after_file_write<S: Stand>(stand: &mut S) {
     );
     got.assert_physical(
         rows,
-        rows + stand.first_part_rows(rows),
-        "at-least-once: the orphan duplicates exactly the first part",
+        rows + orphans(stand, rows).1,
+        "at-least-once: the orphan duplicates exactly the first part, or is gone",
     );
 }
 
@@ -284,16 +297,20 @@ fn after_manifest_update<S: Stand>(stand: &mut S) {
     );
     stand.recover();
     let parts = stand.parts_for(rows);
-    assert_eq!(stand.manifest_rows(), 1 + signed(parts));
+    assert_eq!(
+        stand.manifest_rows(),
+        signed(parts + orphans(stand, rows).0),
+        "the dead run's file-log row stays unless its part was removed"
+    );
     cursor_after_recovery(stand);
-    assert_eq!(stand.destination().parts(), 1 + parts);
+    assert_eq!(stand.destination().parts(), parts + orphans(stand, rows).0);
     let got = stand.destination().delivered();
     got.assert_declared(rows, rows, "recovery re-exports the full source");
     got.assert_values(&stand.source_values(), "recovery re-exports every value");
     got.assert_physical(
         rows,
-        rows + stand.first_part_rows(rows),
-        "at-least-once: the crashed part is delivered again",
+        rows + orphans(stand, rows).1,
+        "at-least-once: the crashed part is delivered again, or was removed",
     );
 }
 

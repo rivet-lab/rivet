@@ -66,7 +66,7 @@ scenarios:
     mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
     oracle:   { guarantee: ManifestDrivenRecovery }
     runners:
-      mongo_single: { guarantee: ManifestDrivenRecovery }
+      mongo_single: { na: "2026-12-10: a mode full single-stream export keeps no cursor, so the commit phase is never reached; the live cell asserts the hook stays silent." }
 
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────
   - id: chunked_crash_after_chunk_complete
