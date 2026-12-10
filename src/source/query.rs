@@ -436,14 +436,12 @@ pub(crate) fn is_sortable(source_type: SourceType, native: &str) -> bool {
 }
 
 /// The expression of `quoted` that tells apart two values the column's collation or numeric order calls equal (`'7'` and `'7 '`, `'A'` and `'a'`, `1.0` and `1.00`), so no two different values tie.
-fn exact_form(source_type: SourceType, quoted: &str) -> String {
-    match source_type {
-        SourceType::Mssql => format!("CAST({quoted} AS VARBINARY(MAX)), DATALENGTH({quoted})"),
-        SourceType::Oracle => format!("DUMP({quoted})"),
-        SourceType::Mysql => format!("CAST({quoted} AS BINARY)"),
-        SourceType::Postgres | SourceType::Mongo => {
-            format!("CAST({quoted} AS text) COLLATE \"C\"")
-        }
+fn exact_form(engine: SqlEngine, quoted: &str) -> String {
+    match engine {
+        SqlEngine::Mssql => format!("CAST({quoted} AS VARBINARY(MAX)), DATALENGTH({quoted})"),
+        SqlEngine::Oracle => format!("DUMP({quoted})"),
+        SqlEngine::Mysql => format!("CAST({quoted} AS BINARY)"),
+        SqlEngine::Postgres => format!("CAST({quoted} AS text) COLLATE \"C\""),
     }
 }
 
@@ -462,7 +460,7 @@ pub(crate) fn first_row_probe_sql(
                 let q = quoted(c);
                 format!(
                     "CASE WHEN {q} IS NULL THEN 1 ELSE 0 END, {q}, {}",
-                    exact_form(source_type, &q)
+                    exact_form(engine, &q)
                 )
             })
             .collect()
