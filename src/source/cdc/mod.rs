@@ -2507,9 +2507,15 @@ mod engine_identity {
             let engine = opts.engine();
             assert_eq!(engine, CdcEngine::from(st), "{url}");
             assert_eq!(CdcEngine::source_type_from_url(url).unwrap(), st, "{url}");
-            assert_eq!(engine.label(), st.label(), "{url}");
         }
         assert!(CdcEngine::source_type_from_url("redis://h").is_err());
+    }
+
+    #[test]
+    fn every_source_type_labels_its_cdc_engine_the_same_way() {
+        for st in SourceType::ALL {
+            assert_eq!(CdcEngine::from(st).label(), st.label(), "{st:?}");
+        }
     }
 }
 
