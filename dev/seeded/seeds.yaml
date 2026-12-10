@@ -7025,6 +7025,40 @@ seeds:
       oracle:
         na: "an Oracle mining row carries no type labels, so no label outlives its type"
 
+  - name: cdc-boolean-text-defaults-to-false
+    class: "the PostgreSQL CDC reader decodes a boolean cell whose text is neither the decoder's true or false nor the server's t or f as false, which delivers wrong data at exit 0, where it refuses the cell as unrepresentable"
+    history: "found 2026-12-09 on #1406: a date written under a label that a domain of another type later shadowed arrived as false"
+    scope: source
+    switch: cdc-boolean-text-defaults-to-false
+    engines:
+      postgres:
+        cells: ["lib:a_boolean_cell_is_the_servers_boolean_text_and_no_other_text_is_false", "lib:live_a_value_under_a_label_a_boolean_or_bytea_domain_now_bears_is_refused_not_false"]
+      mysql:
+        na: "a MySQL binlog row carries a typed value, never a boolean spelled as text"
+      mssql:
+        na: "a SQL Server CDC row carries a typed bit, never a boolean spelled as text"
+      mongo:
+        na: "a MongoDB change stream carries typed BSON, never a boolean spelled as text"
+      oracle:
+        na: "an Oracle mining row has no boolean column type and no text-to-boolean decode"
+
+  - name: cdc-bytea-non-hex-delivered-as-text
+    class: "the PostgreSQL CDC reader delivers a bytea cell that is not the server's hex text as the bytes of that text, which is wrong data at exit 0, where it refuses the cell as unrepresentable"
+    history: "found 2026-12-09 on #1406: the sibling of the boolean arm, a bytea label shadowed by a domain of another type delivered the text's own bytes"
+    scope: source
+    switch: cdc-bytea-non-hex-delivered-as-text
+    engines:
+      postgres:
+        cells: ["lib:a_bytea_cell_is_the_servers_hex_text_and_no_other_text_is_its_bytes", "lib:live_a_value_under_a_label_a_boolean_or_bytea_domain_now_bears_is_refused_not_false"]
+      mysql:
+        na: "a MySQL binlog row carries typed bytes, not the server's hex text"
+      mssql:
+        na: "a SQL Server CDC row carries typed bytes, not the server's hex text"
+      mongo:
+        na: "a MongoDB change stream carries typed BSON, not the server's hex text"
+      oracle:
+        na: "an Oracle mining row decodes RAW through its own reader, not the PostgreSQL hex text"
+
   - name: pg-cdc-left-array-label-decoded-by-label
     class: "the PostgreSQL CDC reader decodes a value written under an array label the column has since left by the label, so a column retyped to another array type is delivered as the server's text literal where the list it holds now is the value"
     history: "found 2026-12-06 by the coordinator on #1379 head 0d26b89c: a bytea-domain array column retyped to bytea[] delivered the text bytes of the array literal where main refused"
