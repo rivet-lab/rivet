@@ -83,29 +83,34 @@ fn rows_read(
     };
     let session = crate::source::mongo::MongoSession::connect(url, tls)?;
     let kind = session.require_collection(collection)?;
-    if !seeded!(
+    if counts_through_the_view(grants) {
+        let (view, _) =
+            crate::source::mongo::column_grants::readable_columns_for_batch(&session, collection)?;
+        match session.catalog_count(collection, kind)? {
+            CatalogCount::Known(rows) => return Ok((Some(rows), None)),
+            CatalogCount::Withheld(why) => log::warn!(
+                "{}",
+                view_scan_warning(session.db(), collection, &view, why)
+            ),
+        }
+        return Ok((
+            crate::source::mongo::estimated_count(url, tls, &view),
+            Some(VIEW_COUNT_BASIS.to_string()),
+        ));
+    }
+    Ok((
+        crate::source::mongo::estimated_count(url, tls, collection),
+        None,
+    ))
+}
+
+/// Whether the row figure is read through the view and the base's metadata, as the grants policy requires.
+fn counts_through_the_view(grants: bool) -> bool {
+    seeded!(
         "mongo-check-estimate-reads-the-base-under-grants",
         false,
         grants
-    ) {
-        return Ok((
-            crate::source::mongo::estimated_count(url, tls, collection),
-            None,
-        ));
-    }
-    let (view, _) =
-        crate::source::mongo::column_grants::readable_columns_for_batch(&session, collection)?;
-    match session.catalog_count(collection, kind)? {
-        CatalogCount::Known(rows) => return Ok((Some(rows), None)),
-        CatalogCount::Withheld(why) => log::warn!(
-            "{}",
-            view_scan_warning(session.db(), collection, &view, why)
-        ),
-    }
-    Ok((
-        crate::source::mongo::estimated_count(url, tls, &view),
-        Some(VIEW_COUNT_BASIS.to_string()),
-    ))
+    )
 }
 
 fn diagnose_mongo(
@@ -158,8 +163,17 @@ fn diagnose_mongo(
 
 #[cfg(test)]
 mod tests {
-    use super::{VIEW_COUNT_BASIS, Withheld, batch_collection, view_scan_warning};
+    use super::{
+        VIEW_COUNT_BASIS, Withheld, batch_collection, counts_through_the_view, view_scan_warning,
+    };
     use crate::config::ExportMode;
+
+    /// The row figure goes through the view exactly when the grants policy is on.
+    #[test]
+    fn the_row_figure_goes_through_the_view_only_under_grants() {
+        assert!(counts_through_the_view(true));
+        assert!(!counts_through_the_view(false));
+    }
 
     /// A batch export's collection must exist before it is diagnosed; a CDC stream's may not exist yet.
     #[test]
