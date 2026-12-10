@@ -37,7 +37,7 @@ class KnownRed:
 
 _EXPIRES = "2026-12-15"
 GATE, ISLAND, OFFLINE, NIGHTLY = "gate", "island", "offline", "nightly"
-_ISLAND_KEY = re.compile(r"\] full: |^(?:ab-diff[\[:]|field replay|flat-rss\[|harm\[|perf(?:\[| A/A)|release regression|scale\[)")
+NO_ISLAND = re.compile(r"(?!)")
 _OFFLINE_TIER = re.compile(r"\[offline\]: ")
 _NIGHTLY_KEY = re.compile(r"^nightly\[")
 _GATE_CLASS = re.compile(r"^(?P<matrix>[a-z_]+)\[(?P<kind>[a-z_]+)\](?: (?P<tier>[a-z]+))?: (?P<cause>[A-Z_]+) over ")
@@ -188,18 +188,18 @@ def nightly_classes(entries: tuple[KnownRed, ...] | None = None) -> dict[str, Kn
     return out
 
 
-def lane_of(key: str) -> str:
-    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for the full tier and the measured stages, the offline CLI test for the offline tier, else the per-run gate."""
+def lane_of(key: str, island: re.Pattern[str]) -> str:
+    """The run that grades a failure message: the nightly workflow for a `nightly[...]` class, the weekly island for what the gate table's measured stages print (`island`) and the full tier, the offline CLI test for the offline tier, else the per-run gate."""
     if _NIGHTLY_KEY.match(key):
         return NIGHTLY
-    if _ISLAND_KEY.search(key):
+    if island.search(key):
         return ISLAND
     return OFFLINE if _OFFLINE_TIER.search(key) else GATE
 
 
-def owed_by(k: KnownRed, lane: str) -> bool:
+def owed_by(k: KnownRed, lane: str, island: re.Pattern[str]) -> bool:
     """Whether a full run of `lane` must see this entry fire: one of its messages is graded by that lane."""
-    return here(k) and any(lane_of(key) == lane for key in k.keys())
+    return here(k) and any(lane_of(key, island) == lane for key in k.keys())
 
 
 def unframed(msg: str) -> str:
@@ -282,7 +282,7 @@ def self_test() -> int:
     assert exact.by_class is False and not any(k.by_class and " over " not in k.match for k in KNOWN_RED)
     own = nightly_key("refusal_names_true_cause", "source", "named")
     nightly = KnownRed(own, "2026-11-19: x", _EXPIRES)
-    assert lane_of(own) == NIGHTLY and not any(owed_by(nightly, lane) for lane in (GATE, ISLAND, OFFLINE)), \
+    assert lane_of(own, NO_ISLAND) == NIGHTLY and not any(owed_by(nightly, lane, NO_ISLAND) for lane in (GATE, ISLAND, OFFLINE)), \
         "a nightly class is owed by no gate run: a full gate would block on it"
     cut = nightly_classes((KnownRed("no_silent_null[mysql] smoke: CHECK_RUN_SPLIT over 3 source->override pairs #ab", "2026-11-19: x", _EXPIRES), KnownRed("no_silent_null[oracle] full: CHECK_RUN_SPLIT over 3 source->override pairs #ab", "2026-11-19: x", _EXPIRES)))
     assert nightly_key("no_silent_null", "mysql", "CHECK_RUN_SPLIT") in cut and nightly_key("no_silent_null", "oracle", "CHECK_RUN_SPLIT") in cut, \
@@ -293,9 +293,6 @@ def self_test() -> int:
         msg = failure_message("mysql", "CHECK_RUN_SPLIT", rs, scenario, tier)
         assert nightly_key(scenario, "mysql", "CHECK_RUN_SPLIT") in nightly_classes((KnownRed(msg, "2026-11-19: x", _EXPIRES),)), f"a producer line is cut to its class: {msg}"
     assert all(nightly_classes((k,)) for k in KNOWN_RED if " over " in k.match), "every per-cell-set entry of the ledger is cut to a class"
-    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y",
-                 "harm[mysql] regression: x", "field replay: x", "release regression: x", "scale[mysql]: x", "flat-rss[mysql/cdc]: x"):
-        assert lane_of(owed) == ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
     held = KnownRed("m::open_defect_x — boom", "2026-11-16: why", "2026-11-22")
     assert cells((held,)) == {"m::open_defect_x": held} == nightly_classes((held,)), "a live-cell entry is held under its cell"
     framed = "audit suspects FAILED · m::t — [2026-11-16T00:13:32Z WARN rivet::config::source] inline `url:` plaintext password (see log)"
@@ -308,6 +305,7 @@ def self_test() -> int:
     with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
         _perf_entries_hold_the_stage_messages()
     _platform_entries_are_owed_where_measured()
+    _memory_entries_hold_the_stage_messages()
     print("known_red self-test: ok")
     return 0
 
@@ -343,6 +341,21 @@ def _class_entries_hold_the_stage_messages() -> None:
             assert match(msg, day)[0] is k, f"the class entry {k.match} does not hold the stage message {msg}"
     assert all(k.by_class for k in KNOWN_RED if "flap" in k.reason and _GATE_CLASS.match(k.match)), \
         "a gate entry whose reason says the pair set flaps between runs is keyed by class"
+
+
+def _memory_entries_hold_the_stage_messages() -> None:
+    """Every `memory_within_budget[...]` key of the ledger is the line the stage prints for a leg's peak over its bound, and nothing else."""
+    from . import memory_within_budget as m
+
+    held = {k for e in KNOWN_RED for k in e.keys() if k.startswith(f"{m.SCEN}[")}
+    legs = [(e, leg.name) for e in m.ENGINES for leg in m.legs(e)]
+    printed = {m.message(e, leg, m.OVER) for e, leg in legs}
+    assert held <= printed, f"the ledger holds a line the stage does not print: {sorted(held - printed)}"
+    day = _dt.date(2026, 12, 8)
+    for e, leg in legs:
+        assert (match(m.message(e, leg, m.OVER), day)[0] is None) == (m.message(e, leg, m.OVER) not in held), f"{e}/{leg}: the entry holds the stage line or none does"
+        assert match(m.message(e, leg, "the run failed"), day)[0] is None and match(m.message(e, leg, "the delivered rows differ from the source"), day)[0] is None, \
+            f"{e}/{leg}: a failed run or a wrong delivery is never an accepted red"
 
 
 def _perf_entries_hold_the_stage_messages() -> None:
@@ -412,7 +425,7 @@ def _perf_entries_hold_the_stage_messages() -> None:
     assert held(failed.replace("; harm not measured: no counters from host", "; ")) is None, "a trailing separator is leftover text"
     assert held("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None and perf_key("perf[oracle/cdc]: a run failed (prev ok, this failed)") is None
     assert held("perf[oracle/cdc]: oracle_logical_reads") is None and perf_key("byte-identical[mysql/full]: 1 of 1 parts differ in bytes") is None
-    assert all(lane_of(k.match) == ISLAND and perf_class(k.match) in nightly_classes() for k in KNOWN_RED if k.match.startswith("perf[")), "a perf entry is graded by the island and is a nightly class"
+    assert all(perf_class(k.match) in nightly_classes() for k in KNOWN_RED if k.match.startswith("perf[")), "a perf entry is a nightly class"
     assert held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes; oracle_logical_reads 9 > 3") is None, "a line that is no perf line keeps whole-message matching"
 
 
@@ -431,7 +444,7 @@ def _platform_entries_are_owed_where_measured() -> None:
             assert (kr.match(line, day)[0] is scoped) == on_linux, f"a scoped entry excuses the cell on {on_linux and 'its own' or 'another'} platform only: {this}"
             led = Ledger(colour=False)
             led._buf = []
-            led.close_known_red("island")
+            led.close_known_red("island", re.compile(r"^perf\["))
             unmatched = [c.detail for c in led.cells if c.status is Status.FAIL]
             assert len(unmatched) == 1 + on_linux and any(stale.match in d for d in unmatched), f"every unscoped entry still fails a full run that never saw it: {unmatched}"
             assert any(scoped.match in d for d in unmatched) == on_linux, "a scoped entry is owed on its own platform only"

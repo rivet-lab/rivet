@@ -2,7 +2,7 @@ use super::ExportDiagnostic;
 use super::analysis::*;
 use super::cursor_expr::incremental_key_expr;
 use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, SourceType, TlsConfig};
+use crate::config::{ExportConfig, ExportMode, TlsConfig};
 use crate::connect::postgres::read_pinned;
 use crate::error::Result;
 
@@ -76,7 +76,9 @@ fn diagnose_pg(
 
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
 
-    let effective_query = if let Some(order) = incremental_key_expr(export, SourceType::Postgres) {
+    let effective_query = if let Some(order) =
+        incremental_key_expr(export, crate::sql::dialect::SqlEngine::Postgres)
+    {
         format!(
             "SELECT * FROM ({}) AS _rivet ORDER BY {}",
             base_query, order
@@ -88,7 +90,7 @@ fn diagnose_pg(
     let (row_estimate, avg_row_bytes) = estimate_rows_pg(client, &effective_query, export)?;
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
-        if let Some(expr) = incremental_key_expr(export, SourceType::Postgres) {
+        if let Some(expr) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Postgres) {
             let range_query = match crate::pipeline::chunked::strip_select_star_from(base_query) {
                 Some(tbl) => format!("SELECT min({expr})::text, max({expr})::text FROM {tbl}"),
                 None => format!(
@@ -220,7 +222,7 @@ fn get_cursor_range_pg(
     base_query: &str,
     cursor_col: &str,
 ) -> (Option<String>, Option<String>) {
-    let expr = crate::sql::quote_ident(SourceType::Postgres, cursor_col);
+    let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, cursor_col);
     let range_query = match crate::pipeline::chunked::strip_select_star_from(base_query) {
         Some(tbl) => format!("SELECT min({expr})::text, max({expr})::text FROM {tbl}"),
         None => {

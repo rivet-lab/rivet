@@ -93,6 +93,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_CHUNK_WINDOWS_BROKEN` | refusal | 5 | `rivet state reset-chunks -c <config> --export <name>` abandons the run; the next run plans the export again and reads every key |
 | `RIVET_STATE_LEASE_KEEPER_UNAVAILABLE` | environment | 2 if its cause is transient, else 1 | free a connection on the state database (rivet holds one per worker plus one for the lease keeper), raise the open-file limit, or lower `--pool`, then run again; nothing ran under the lease |
 | `RIVET_STATE_LEASE_LOST` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again; nothing was written to the warehouse |
+| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: another run took over its lease while this one was stalled, and this run published no manifest and no `_SUCCESS` |
 | `RIVET_PLAN_SOURCE_UNREADABLE` | environment | 2 if its cause is transient, else 1 | fix what the message names (the connection, the credentials, or the table the export reads), then run `rivet plan` again |
 | `RIVET_SOURCE_COLLECTION_NOT_FOUND` | environment | 1 | correct the export's `table:` (a dotted collection name is written whole), or create the collection |
 | `RIVET_SOURCE_TABLE_NOT_FOUND` | environment | 1 | correct the export's `table:` (or the relation its `query:` reads), or remove the export from `exports:` if the table was dropped on purpose |
@@ -182,6 +183,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_OBJECT_NOT_FOUND` | environment | 2 | run again: the object vanished between rivet's two reads of it; if it repeats, check what else writes to the prefix |
 | `RIVET_DEST_UPLOAD_CORRUPTED` | environment | 2 | run again: the part is uploaded afresh; if it repeats, check the network path and any proxy in front of the destination |
 | `RIVET_DEST_PREFIX_UNLISTABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination prefix and retry the resume |
+| `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination and run again; if the message names parts that could not be removed, delete those files by hand before the next run, which does not look for them again |
 | `RIVET_DEST_COMMITTED_PART_GONE` | refusal | 5 | `rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix |
 | `RIVET_DEST_CONTROL_ARTIFACT_INVALID` | refusal | 5 | inspect the manifest at the prefix: one rivet wrote parses and is small; restore or remove it, then run again |
 | `RIVET_DEST_PART_ROWS_MISMATCH` | integrity | 3 | stop and report it: a writer bug or a damaged disk; the part was not committed |

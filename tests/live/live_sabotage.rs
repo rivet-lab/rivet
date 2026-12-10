@@ -52,7 +52,9 @@ fn mongo_rig_of(tag: &str, docs: i64) -> (Rig, MongoDbGuard) {
     };
     MongoTest::connect(MONGO_PORT, &db).seed_int_id("t", docs);
     (
-        Rig::mongo_batch("t").source_url(&MongoTest::url(MONGO_PORT, &db)),
+        Rig::mongo_batch("t")
+            .export_named(&db)
+            .source_url(&MongoTest::url(MONGO_PORT, &db)),
         guard,
     )
 }

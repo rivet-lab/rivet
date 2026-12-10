@@ -324,7 +324,7 @@ pub(crate) fn record_part(
     unit: UnitId,
 ) -> bool {
     if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
-        crate::test_hook::maybe_panic_at("after_file_write");
+        super::unit_driver::UnitPhase::FileWrite.reach();
     }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
@@ -390,9 +390,9 @@ pub(crate) fn record_part(
     }
 
     if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
-        crate::test_hook::maybe_panic_at("after_file_write");
+        super::unit_driver::UnitPhase::FileWrite.reach();
     }
-    crate::test_hook::maybe_panic_at("after_manifest_update");
+    super::unit_driver::UnitPhase::ManifestUpdate.reach();
     deduped
 }
 

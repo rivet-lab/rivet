@@ -177,6 +177,17 @@ pub(super) struct Finalized {
     pub held_marker: Option<String>,
 }
 
+impl Finalized {
+    /// The end of a run that wrote no manifest and left its prefix alone.
+    pub(super) fn nothing_written() -> Self {
+        Self {
+            gap: None,
+            left_alone: true,
+            held_marker: None,
+        }
+    }
+}
+
 /// Whether the prefix already holds a canonical manifest, an earlier run's record of what is there.
 fn prefix_holds_a_manifest(dest: &dyn crate::destination::Destination) -> bool {
     !matches!(dest.head(crate::manifest::MANIFEST_FILENAME), Ok(None))

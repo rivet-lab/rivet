@@ -533,3 +533,22 @@ INSERT INTO row_hash_probe (id, a, b) VALUES
     (4, '',             'x');
 
 COMMIT;
+
+-- wide_rows: 200 rows of 1 MiB (id zero-padded to 8 chars + 'abcdefghijklmnopqrstuvwx', repeated 32768 times); graded by dev/release_oracle/memory_within_budget.py.
+DROP TABLE IF EXISTS wide_rows PURGE;
+CREATE TABLE wide_rows (id NUMBER(10) PRIMARY KEY, payload BLOB NOT NULL);
+DECLARE
+    b BLOB;
+    blk RAW(32);
+BEGIN
+    FOR n IN 1..200 LOOP
+        INSERT INTO wide_rows (id, payload) VALUES (n, EMPTY_BLOB()) RETURNING payload INTO b;
+        blk := UTL_RAW.CAST_TO_RAW(LPAD(n, 8, '0') || 'abcdefghijklmnopqrstuvwx');
+        FOR k IN 1..32 LOOP
+            DBMS_LOB.WRITEAPPEND(b, 32000, UTL_RAW.COPIES(blk, 1000));
+        END LOOP;
+        DBMS_LOB.WRITEAPPEND(b, 24576, UTL_RAW.COPIES(blk, 768));
+    END LOOP;
+    COMMIT;
+END;
+/

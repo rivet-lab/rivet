@@ -11,6 +11,10 @@
     "users": {
       "strategy": "full",
       "verdict": "DEGRADED"
+    },
+    "wide_rows": {
+      "strategy": "full",
+      "verdict": "ACCEPTABLE"
     }
   },
   "mssql": {
@@ -91,6 +95,10 @@
       "verdict": "ACCEPTABLE"
     },
     "wide_cols": {
+      "strategy": "full",
+      "verdict": "ACCEPTABLE"
+    },
+    "wide_rows": {
       "strategy": "full",
       "verdict": "ACCEPTABLE"
     }
@@ -174,6 +182,10 @@
     },
     "users": {
       "strategy": "keyset",
+      "verdict": "ACCEPTABLE"
+    },
+    "wide_rows": {
+      "strategy": "full",
       "verdict": "ACCEPTABLE"
     }
   },
@@ -261,6 +273,10 @@
     "USERS": {
       "strategy": "keyset",
       "verdict": "ACCEPTABLE"
+    },
+    "WIDE_ROWS": {
+      "strategy": "full",
+      "verdict": "DEGRADED"
     }
   },
   "postgres": {
@@ -342,6 +358,10 @@
     },
     "users": {
       "strategy": "keyset",
+      "verdict": "ACCEPTABLE"
+    },
+    "wide_rows": {
+      "strategy": "full",
       "verdict": "ACCEPTABLE"
     }
   }

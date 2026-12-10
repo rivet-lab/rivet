@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
 
 use super::contract::{
@@ -191,26 +192,14 @@ pub(crate) fn build_plan_on(
     let projected = project_table_read(probe.as_deref_mut(), &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
-    let bounded = |q: String| {
-        let q = match &export.split {
-            Some(s) => crate::source::query::wrap_key_range(
-                &q,
-                &s.key_column,
-                s.lo.as_deref(),
-                s.hi.as_deref(),
-                config.source.source_type,
-            ),
-            None => q,
-        };
-        match &export.partition_window {
-            Some(w) => crate::plan::partition::apply_bucket(&q, w, config.source.source_type),
-            None => q,
-        }
-    };
-    let query_template = written.filter(|w| *w != resolved).map(&bounded);
+    let bounded = |q: String| bound_query(config, export, q);
+    let query_template = written
+        .filter(|w| *w != resolved)
+        .map(&bounded)
+        .transpose()?;
     let catalog_query =
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
-    let base_query = bounded(resolved);
+    let base_query = bounded(resolved)?;
 
     let merged = merge_tuning_config(config.source.tuning.as_ref(), export.tuning.as_ref());
     let fallback_profile = config
@@ -446,6 +435,25 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
     ExtractionStrategy::Snapshot
 }
 
+/// `q` narrowed to the export's key range and partition window; a source with no SQL dialect refuses either.
+fn bound_query(config: &Config, export: &ExportConfig, q: String) -> Result<String> {
+    let engine = SqlEngine::try_from(config.source.source_type);
+    let q = match &export.split {
+        Some(s) => crate::source::query::wrap_key_range(
+            &q,
+            &s.key_column,
+            s.lo.as_deref(),
+            s.hi.as_deref(),
+            engine?,
+        ),
+        None => q,
+    };
+    Ok(match &export.partition_window {
+        Some(w) => crate::plan::partition::apply_bucket(&q, w, engine?),
+        None => q,
+    })
+}
+
 /// Resolve the strategy for `mode: chunked`.
 pub(crate) fn chunked_without_table_error(export: &ExportConfig) -> Option<String> {
     if export.table.is_some() {
@@ -484,7 +492,13 @@ fn introspect_table(
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
     let mut introspection = src.introspect_for_chunking(tbl)?;
-    confirm_one_chunk_estimate(src, source_type, tbl, export, &mut introspection)?;
+    confirm_one_chunk_estimate(
+        src,
+        SqlEngine::try_from(source_type)?,
+        tbl,
+        export,
+        &mut introspection,
+    )?;
     let composite = export
         .chunk_by_key
         .as_ref()
@@ -528,7 +542,7 @@ fn chunk_rows_ceiling(export: &ExportConfig) -> usize {
 /// Raises a catalog estimate that says the table fits one chunk to what a read bounded by that chunk finds, so a stale low estimate never downgrades `mode: chunked` to one pass.
 fn confirm_one_chunk_estimate(
     src: &mut dyn crate::source::Source,
-    source_type: crate::config::SourceType,
+    source_type: SqlEngine,
     tbl: &str,
     export: &ExportConfig,
     introspection: &mut crate::source::TableIntrospection,

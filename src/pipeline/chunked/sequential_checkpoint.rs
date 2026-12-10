@@ -38,7 +38,7 @@ fn export_one_chunk_range(
         start,
         end,
         cp.by_days.is_some(),
-        plan.source.source_type,
+        plan.sql_engine()?,
     );
 
     let mut sink = ExportSink::new(plan)?;

@@ -101,7 +101,7 @@ On Debian 12, RHEL 8/9, Amazon Linux 2023 or an Apache Airflow image (glibc olde
 `-glibc2.28` asset of your architecture instead, e.g. `rivet-$VERSION-x86_64-unknown-linux-gnu-glibc2.28.tar.gz`:
 it runs on any glibc 2.28 or newer.
 
-Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux). Windows: `cargo install rivet-cli`.
+Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux).
 
 From a container, `localhost` is not your machine — use `host.docker.internal` (Docker Desktop) or `--add-host=host.docker.internal:host-gateway` on Linux.
 

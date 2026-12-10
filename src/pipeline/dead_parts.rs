@@ -1,0 +1,1053 @@
+//! The parts a dead snapshot run left in the destination, removed only where no published manifest names them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::destination::Destination;
+use crate::error::Result;
+use crate::manifest::{
+    MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
+};
+use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
+use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, StateStore};
+
+/// Why a part of a dead run stays at the destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Keep {
+    LeaseLossNotRecorded,
+    NamedByManifest,
+    RunPublished,
+    EvidenceUnreadable(Unreadable),
+}
+
+/// What of the published evidence could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unreadable {
+    Read { key: String, cause: String },
+    Parse { key: String, cause: String },
+    SuccessWithoutManifest,
+}
+
+impl std::fmt::Display for Unreadable {
+    /// The unreadable evidence in words.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read { key, cause } => write!(f, "{key} could not be read: {cause}"),
+            Self::Parse { key, cause } => write!(f, "{key} does not parse: {cause}"),
+            Self::SuccessWithoutManifest => write!(
+                f,
+                "{SUCCESS_FILENAME} is published and {MANIFEST_FILENAME} is not listed"
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for Keep {
+    /// The reason in words, for the warning that names a kept part.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeaseLossNotRecorded => f.write_str(
+                "the run was written by a release that does not stop on a lost lease, so it can still publish a manifest naming its parts",
+            ),
+            Self::NamedByManifest => f.write_str("a published manifest names it"),
+            Self::RunPublished => f.write_str("its run published a manifest"),
+            Self::EvidenceUnreadable(why) => {
+                write!(f, "what was published could not be read: {why}")
+            }
+        }
+    }
+}
+
+/// What the destination shows of a part: nothing publishes it, or a reason it stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    Remove,
+    Keep(Keep),
+}
+
+/// What the manifests at the destination say was published.
+#[derive(Debug, Default)]
+struct Evidence {
+    named: BTreeSet<String>,
+    published: BTreeSet<String>,
+    unreadable: Option<Unreadable>,
+    unreadable_runs: BTreeMap<String, Unreadable>,
+}
+
+/// Whether the run a removal belongs to stays recorded as `running`, so that a later run looks again for what stays.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Recorded {
+    #[default]
+    StillRunning,
+    Closed,
+}
+
+impl Recorded {
+    /// What happens to a part that stays, in words, for the refusal that names it.
+    fn left_over(self) -> &'static str {
+        match self {
+            Self::StillRunning => {
+                "the dead run stays recorded as running, so the next run looks again"
+            }
+            Self::Closed => "the next run does not look for them again, so delete them by hand",
+        }
+    }
+}
+
+/// The parts of dead runs found at the destination that nothing publishes, with the run each belongs to.
+#[derive(Debug, Default)]
+pub(super) struct Debris {
+    removals: BTreeMap<String, Vec<String>>,
+    recorded: Recorded,
+}
+
+/// The final path segment of an object key.
+fn base(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}
+
+/// The refusal for debris that cannot be listed or removed, naming what was left and how to clear it.
+fn unremovable(export: &str, what: &str, cause: &anyhow::Error) -> anyhow::Error {
+    crate::error::coded_over(
+        crate::error::codes::DEST_DEAD_RUN_PART_UNREMOVABLE,
+        format!(
+            "export '{export}': {what} ({cause:#}); a snapshot re-reads every row, so a part a dead \
+             run left would be delivered twice. Nothing of this run was delivered."
+        ),
+        cause,
+    )
+}
+
+/// Decide one part of `run`: the evidence keeps it, and so does a run that does not stop on a lost lease, which can still publish a manifest naming it.
+fn verdict(evidence: &Evidence, run: &RecordedRun, key: &str) -> Verdict {
+    let decided = published_verdict(evidence, &run.run_id, key);
+    let unmarked = run.on_lease_loss == OnLeaseLoss::NotRecorded
+        && !seeded!("dead-run-without-lease-stop-removed", true, false);
+    if unmarked && matches!(decided, Verdict::Remove) {
+        Verdict::Keep(Keep::LeaseLossNotRecorded)
+    } else {
+        decided
+    }
+}
+
+/// Decide one part of `run_id` from the evidence: it goes only when nothing published it.
+fn published_verdict(evidence: &Evidence, run_id: &str, key: &str) -> Verdict {
+    if seeded!("dead-run-evidence-ignored", true, false) {
+        return Verdict::Remove;
+    }
+    if let Some(why) = evidence
+        .unreadable
+        .as_ref()
+        .or_else(|| evidence.unreadable_runs.get(run_id))
+    {
+        return Verdict::Keep(Keep::EvidenceUnreadable(why.clone()));
+    }
+    if evidence.published.contains(run_id) {
+        return Verdict::Keep(Keep::RunPublished);
+    }
+    if evidence.named.contains(base(key)) {
+        return Verdict::Keep(Keep::NamedByManifest);
+    }
+    Verdict::Remove
+}
+
+/// Read and parse the manifest at `key` within the control-artifact cap.
+fn read_manifest(
+    dest: &dyn Destination,
+    key: &str,
+) -> std::result::Result<RunManifest, Unreadable> {
+    let bytes = super::validate_manifest::read_capped(
+        dest,
+        key,
+        super::validate_manifest::MANIFEST_MAX_BYTES,
+    )
+    .map_err(|e| Unreadable::Read {
+        key: key.to_string(),
+        cause: format!("{e:#}"),
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| Unreadable::Parse {
+        key: key.to_string(),
+        cause: e.to_string(),
+    })
+}
+
+/// Fold the manifest at `key` into the evidence; a `running` manifest publishes nothing.
+fn record_manifest(
+    dest: &dyn Destination,
+    key: &str,
+    run: Option<&String>,
+    evidence: &mut Evidence,
+) {
+    match read_manifest(dest, key) {
+        Ok(m) if m.status == ManifestStatus::Running => {}
+        Ok(m) => {
+            evidence.published.insert(m.run_id);
+            evidence
+                .named
+                .extend(m.parts.iter().map(|p| base(&p.path).to_string()));
+        }
+        Err(why) => match run {
+            Some(run) => {
+                evidence.unreadable_runs.insert(run.clone(), why);
+            }
+            None => evidence.unreadable = Some(why),
+        },
+    }
+}
+
+/// Read the canonical manifest, the `_SUCCESS` marker and each candidate run's own manifest from the listing.
+fn gather_evidence(dest: &dyn Destination, listed: &BTreeSet<&str>, runs: &[&String]) -> Evidence {
+    let mut evidence = Evidence::default();
+    if listed.contains(MANIFEST_FILENAME) {
+        record_manifest(dest, MANIFEST_FILENAME, None, &mut evidence);
+    } else if listed.contains(SUCCESS_FILENAME) {
+        evidence.unreadable = Some(Unreadable::SuccessWithoutManifest);
+    }
+    for run in runs {
+        let name = run_unique_manifest_name(run);
+        if listed.contains(name.as_str()) {
+            record_manifest(dest, &name, Some(run), &mut evidence);
+        }
+    }
+    evidence
+}
+
+/// The parts of `runs` listed at the destination, by the run-scoped prefix their file name starts with.
+fn candidates<'r>(
+    keys: &[String],
+    export: &str,
+    runs: &'r [RecordedRun],
+) -> Vec<(&'r RecordedRun, String)> {
+    let prefixes: Vec<(String, &RecordedRun)> = runs
+        .iter()
+        .map(|run| (super::summary::run_part_prefix(&run.run_id, export), run))
+        .collect();
+    keys.iter()
+        .filter_map(|key| {
+            let name = base(key);
+            prefixes
+                .iter()
+                .find(|(p, _)| name.starts_with(p.as_str()))
+                .map(|(_, run)| (*run, key.clone()))
+        })
+        .collect()
+}
+
+/// The WARN text for the parts of a run an older release wrote: kept outside this run's manifest, with how to clear them.
+fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let mut names: Vec<&str> = keys.iter().take(SHOWN).map(|k| base(k)).collect();
+    if keys.len() > SHOWN {
+        names.push("and more");
+    }
+    format!(
+        "export '{export}': kept {} part(s) of run {run_id}: {}; {}, and removing them could leave that manifest naming a part that is gone. They stay outside this run's manifest: a reader that follows manifest.json is whole, a reader that globs the directory sees their rows twice. Finish or stop every run of the older release on this export; running the export again publishes a whole manifest, and once no run of the older release is live these parts can be deleted by hand",
+        keys.len(),
+        names.join(", "),
+        Keep::LeaseLossNotRecorded,
+    )
+}
+
+impl Debris {
+    /// Read the destination and decide which parts of `runs` nothing publishes; removes nothing.
+    fn of_runs(plan: &ResolvedRunPlan, runs: &[RecordedRun], recorded: Recorded) -> Result<Self> {
+        if runs.is_empty() {
+            return Ok(Self::default());
+        }
+        let dest = crate::destination::create_destination(&plan.destination)?;
+        if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
+            return Ok(Self::default());
+        }
+        let keys: Vec<String> = dest
+            .list_prefix("")
+            .map_err(|e| {
+                unremovable(
+                    &plan.export_name,
+                    &format!(
+                        "the destination could not be listed; {}",
+                        recorded.left_over()
+                    ),
+                    &e,
+                )
+            })?
+            .into_iter()
+            .map(|o| o.key)
+            .collect();
+        let found = candidates(&keys, &plan.export_name, runs);
+        if found.is_empty() {
+            return Ok(Self::default());
+        }
+        let listed: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        let owners: Vec<&String> = found.iter().map(|(run, _)| &run.run_id).collect();
+        let evidence = gather_evidence(dest.as_ref(), &listed, &owners);
+        let mut debris = Self {
+            recorded,
+            ..Self::default()
+        };
+        let mut unrecorded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (run, key) in found {
+            match verdict(&evidence, run, &key) {
+                Verdict::Remove => debris
+                    .removals
+                    .entry(run.run_id.clone())
+                    .or_default()
+                    .push(key),
+                Verdict::Keep(Keep::LeaseLossNotRecorded) => {
+                    unrecorded.entry(&run.run_id).or_default().push(key)
+                }
+                Verdict::Keep(
+                    why
+                    @ (Keep::NamedByManifest | Keep::RunPublished | Keep::EvidenceUnreadable(_)),
+                ) => log::warn!(
+                    "export '{}': kept {key} of run {}, ({why}); a re-read can deliver its rows twice",
+                    plan.export_name,
+                    run.run_id
+                ),
+            }
+        }
+        for (run_id, keys) in &unrecorded {
+            log::warn!(
+                "{}",
+                kept_beside_an_older_release(&plan.export_name, run_id, keys)
+            );
+        }
+        Ok(debris)
+    }
+
+    /// Remove the planned parts and forget them in the ledger; every part that stays is named in the refusal.
+    pub(super) fn apply(&self, state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
+        if self.removals.is_empty() {
+            return Ok(());
+        }
+        let dest = crate::destination::create_destination(&plan.destination)?;
+        let mut left: Vec<(&str, anyhow::Error)> = Vec::new();
+        for (run_id, keys) in &self.removals {
+            let mut removed: Vec<String> = Vec::new();
+            for key in keys {
+                match dest.remove(key) {
+                    Ok(()) => removed.push(base(key).to_string()),
+                    Err(e) => left.push((key.as_str(), e)),
+                }
+            }
+            if let Err(e) = state.forget_parts(run_id, &removed) {
+                log::warn!(
+                    "export '{}': forgetting the removed parts of dead run {run_id}: {e:#}",
+                    plan.export_name
+                );
+            }
+            log::warn!(
+                "export '{}': removed {} part(s) of dead run {run_id} before this run re-reads the same rows",
+                plan.export_name,
+                removed.len()
+            );
+        }
+        match left.first() {
+            None => Ok(()),
+            Some((_, cause)) => {
+                let names: Vec<&str> = left.iter().map(|(k, _)| *k).collect();
+                Err(unremovable(
+                    &plan.export_name,
+                    &format!(
+                        "these parts could not be removed ({}): {}",
+                        self.recorded.left_over(),
+                        names.join(", ")
+                    ),
+                    cause,
+                ))
+            }
+        }
+    }
+}
+
+/// Remove the unpublished parts of the dead snapshot runs, before this run's row closes theirs, so a refusal leaves them recorded as running.
+pub(super) fn remove_dead_snapshot_parts(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
+    plan_dead_snapshot_removal(state, plan)?.apply(state, plan)
+}
+
+/// The dead snapshot runs' parts to remove; removes nothing.
+fn plan_dead_snapshot_removal(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Debris> {
+    if !matches!(plan.strategy, ExtractionStrategy::Snapshot)
+        || seeded!("dead-snapshot-parts-kept", true, false)
+    {
+        return Ok(Debris::default());
+    }
+    let dead = state
+        .dead_runs(&plan.export_name, &plan.source.state_key())
+        .map_err(|e| {
+            crate::error::coded_over(
+                crate::error::codes::STATE_BACKEND_FAILED,
+                format!(
+                    "export '{}': the runs the state records as running could not be read ({e:#}); nothing was removed or delivered",
+                    plan.export_name
+                ),
+                &e,
+            )
+        })?;
+    Debris::of_runs(plan, &dead, Recorded::StillRunning)
+}
+
+/// The parts a run that lost its lease wrote and never published, to remove.
+pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Result<Debris> {
+    if !matches!(plan.strategy, ExtractionStrategy::Snapshot) {
+        return Ok(Debris::default());
+    }
+    let own = RecordedRun {
+        run_id: run_id.to_string(),
+        on_lease_loss: OnLeaseLoss::Stops,
+    };
+    Debris::of_runs(plan, &[own], Recorded::Closed)
+}
+
+/// A run that no longer holds its export lease publishes nothing, and removes the parts it wrote.
+fn refuse_a_lost_run_lease(
+    lease_held: bool,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+) -> Result<()> {
+    if lease_held || seeded!("lost-run-lease-publishes", true, false) {
+        return Ok(());
+    }
+    if let Err(e) = plan_own_parts_removal(plan, run_id).and_then(|own| own.apply(state, plan)) {
+        log::warn!("{e:#}");
+    }
+    crate::rivet_bail!(
+        crate::error::codes::STATE_RUN_LEASE_LOST,
+        "export '{}': another run took over this export's lease while this one was stalled, so this run publishes no manifest and no `_SUCCESS`; the parts it wrote were removed, or are named in the log when they could not be. Run the export again.",
+        plan.export_name
+    )
+}
+
+/// The run's result checked against its export lease.
+pub(super) enum Settled {
+    Held(Result<()>),
+    Lost(anyhow::Error),
+}
+
+impl Settled {
+    /// Whether the export lease was taken over.
+    pub(super) fn lost(&self) -> bool {
+        matches!(self, Self::Lost(_))
+    }
+
+    /// The error the run ends with, or its own result when the lease held.
+    pub(super) fn into_result(self) -> Result<()> {
+        match self {
+            Self::Held(result) => result,
+            Self::Lost(e) => Err(e),
+        }
+    }
+}
+
+/// The run's result checked against its export lease: a lost lease keeps the run's own earlier failure over its refusal.
+pub(super) fn settle_run_lease(
+    result: Result<()>,
+    lease: &LoadLease<'_>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+) -> Settled {
+    match refuse_a_lost_run_lease(lease.is_held(), state, plan, run_id) {
+        Ok(()) => Settled::Held(result),
+        Err(refusal) => Settled::Lost(result.err().unwrap_or(refusal)),
+    }
+}
+
+/// Publish only while the run still holds its export lease, checked again at the write; a lost lease writes nothing.
+pub(super) fn publish_under_lease<T>(
+    lease: &LoadLease<'_>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+    publish: impl FnOnce() -> T,
+) -> Result<T> {
+    let held = lease.is_held() || seeded!("lost-lease-publishes-after-reconcile", true, false);
+    refuse_a_lost_run_lease(held, state, plan, run_id)?;
+    Ok(publish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::test_support::test_plan;
+
+    fn plan_into(dir: &std::path::Path) -> ResolvedRunPlan {
+        let mut plan = test_plan();
+        plan.destination.path = Some(dir.to_string_lossy().into_owned());
+        plan
+    }
+
+    fn part_of(run_id: &str, plan: &ResolvedRunPlan, tail: &str) -> String {
+        format!(
+            "{}{tail}.parquet",
+            super::super::summary::run_part_prefix(run_id, &plan.export_name)
+        )
+    }
+
+    fn begin(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) {
+        state
+            .begin_run_under_lease(
+                run_id,
+                &plan.export_name,
+                &plan.source.state_key(),
+                "file:///out",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+    }
+
+    fn dead_run(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) {
+        state
+            .begin_run(
+                run_id,
+                &plan.export_name,
+                "file:///out",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+        state
+            .record_run_source(run_id, &plan.source.state_key())
+            .unwrap();
+    }
+
+    fn start(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) -> Result<()> {
+        super::super::job::begin_batch_run(state, plan, "orders", run_id).map(|_| ())
+    }
+
+    fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {
+        state
+            .dead_runs(&plan.export_name, &plan.source.state_key())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.run_id)
+            .collect()
+    }
+
+    fn remove(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
+        plan_dead_snapshot_removal(state, plan)?.apply(state, plan)
+    }
+
+    fn manifest(run_id: &str, status: ManifestStatus, parts: &[&str]) -> Vec<u8> {
+        let paths: Vec<(&str, i64)> = parts.iter().map(|p| (*p, 1)).collect();
+        let mut m = RunManifest::for_test(run_id, &paths);
+        m.status = status;
+        serde_json::to_vec(&m).unwrap()
+    }
+
+    fn dead_run_with_a_part(
+        dir: &std::path::Path,
+        plan: &ResolvedRunPlan,
+    ) -> (StateStore, String, String) {
+        let state = StateStore::open_in_memory().unwrap();
+        let dead = "orders_20260101T000000.123_4242".to_string();
+        dead_run(&state, plan, &dead);
+        let part = part_of(&dead, plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.join(&part), b"x").unwrap();
+        (state, dead, part)
+    }
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        let dead = "orders_20260101T000000.123_4242";
+        let finished = "orders_20250101T000000.123_4242";
+        begin(&state, &plan, finished);
+        state
+            .finish_run(finished, "success", "2026-01-01T00:00:01Z")
+            .unwrap();
+        begin(&state, &plan, dead);
+        let dead_part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+        let finished_part = part_of(finished, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&dead_part), b"x").unwrap();
+        std::fs::write(dir.path().join(&finished_part), b"x").unwrap();
+        std::fs::write(dir.path().join("orders_other.parquet"), b"x").unwrap();
+        std::fs::write(dir.path().join("_manifest.json"), b"{}").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(
+            names(dir.path()),
+            vec![
+                "_manifest.json".to_string(),
+                finished_part,
+                "orders_other.parquet".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dead_run_without_the_lease_stop_mark_keeps_its_parts_and_a_marked_one_beside_it_loses_them()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, older, older_part) = dead_run_with_a_part(dir.path(), &plan);
+        state.forget_lease_stop_mark(&older).unwrap();
+        let current = "orders_20260101T000001.123_4343";
+        dead_run(&state, &plan, current);
+        let current_part = part_of(current, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&current_part), b"x").unwrap();
+        assert_eq!(dead_ids(&state, &plan).len(), 2, "fixture: both rows run");
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec![older_part]);
+    }
+
+    #[test]
+    fn the_warning_for_the_parts_of_an_older_release_names_them_and_the_remedy() {
+        let keys: Vec<String> = (0..3)
+            .map(|i| format!("sub/orders_x_{i}.parquet"))
+            .collect();
+        let text = kept_beside_an_older_release("orders", "orders_run", &keys);
+        assert!(
+            text.contains("kept 3 part(s) of run orders_run: orders_x_0.parquet, orders_x_1.parquet, orders_x_2.parquet;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("does not stop on a lost lease")
+                && text.contains("Finish or stop every run of the older release on this export")
+                && text.contains("running the export again publishes a whole manifest"),
+            "{text}"
+        );
+        let many: Vec<String> = (0..25).map(|i| format!("p{i}.parquet")).collect();
+        let text = kept_beside_an_older_release("orders", "r", &many);
+        assert!(
+            text.contains("kept 25 part(s)")
+                && text.contains("p19.parquet, and more;")
+                && !text.contains("p20.parquet"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_a_snapshot_export_removes_the_parts_of_a_dead_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = plan_into(dir.path());
+        plan.strategy = ExtractionStrategy::Incremental(crate::plan::IncrementalCursorPlan {
+            primary_column: "id".into(),
+            fallback_column: None,
+            mode: Default::default(),
+            settle: None,
+        });
+        let state = StateStore::open_in_memory().unwrap();
+        let dead = "orders_20260101T000000.123_4242";
+        begin(&state, &plan, dead);
+        let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&part), b"x").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    #[test]
+    fn a_run_with_no_dead_predecessor_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(&dir.path().join("never-created"));
+        let state = StateStore::open_in_memory().unwrap();
+        remove(&state, &plan).unwrap();
+        assert!(!dir.path().join("never-created").exists());
+    }
+
+    #[test]
+    fn a_dead_run_of_another_source_keeps_its_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        let dead = "orders_20260101T000000.123_4242";
+        state
+            .begin_run_under_lease(
+                dead,
+                &plan.export_name,
+                "pg://another-host/db",
+                "file:///out",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+        let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&part), b"x").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_part_that_cannot_be_removed_refuses_by_code_and_keeps_the_dead_run_running() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        let dead = "orders_20260101T000000.123_4242";
+        dead_run(&state, &plan, dead);
+        let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&part), b"x").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(dir.path().join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+
+        let err = start(&state, &plan, "orders_20260102T000000.123_4343").unwrap_err();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE")
+        );
+        assert!(err.to_string().contains(&part), "{err:#}");
+        assert!(
+            err.to_string()
+                .contains("the dead run stays recorded as running, so the next run looks again"),
+            "{err:#}"
+        );
+        assert_eq!(dead_ids(&state, &plan), vec![dead.to_string()]);
+        assert_eq!(
+            state
+                .newest_running_run(&plan.export_name, &plan.source.state_key())
+                .unwrap()
+                .as_deref(),
+            Some(dead),
+            "the refused run opened no row"
+        );
+    }
+
+    #[test]
+    fn a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, dead, part) = dead_run_with_a_part(dir.path(), &plan);
+        let body = manifest(&dead, ManifestStatus::Success, &[&part]);
+        std::fs::write(dir.path().join("manifest.json"), &body).unwrap();
+        std::fs::write(
+            dir.path().join("_SUCCESS"),
+            crate::manifest::success_marker_body(&body),
+        )
+        .unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(
+            names(dir.path()),
+            vec!["_SUCCESS".to_string(), "manifest.json".to_string(), part]
+        );
+    }
+
+    #[test]
+    fn a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, dead, part) = dead_run_with_a_part(dir.path(), &plan);
+        let own = crate::manifest::run_unique_manifest_name(&dead);
+        std::fs::write(
+            dir.path().join(&own),
+            manifest(&dead, ManifestStatus::Failed, &[]),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("manifest.json"),
+            manifest(
+                "another_run",
+                ManifestStatus::Success,
+                &["another_part.parquet"],
+            ),
+        )
+        .unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        let mut kept = vec!["manifest.json".to_string(), own, part];
+        kept.sort();
+        assert_eq!(names(dir.path()), kept);
+    }
+
+    #[test]
+    fn a_running_marker_publishes_nothing_so_its_runs_part_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, dead, part) = dead_run_with_a_part(dir.path(), &plan);
+        let own = crate::manifest::run_unique_manifest_name(&dead);
+        std::fs::write(
+            dir.path().join(&own),
+            manifest(&dead, ManifestStatus::Running, &[&part]),
+        )
+        .unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec![own]);
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_parse_keeps_every_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, _, part) = dead_run_with_a_part(dir.path(), &plan);
+        std::fs::write(dir.path().join("manifest.json"), b"{ not json").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec!["manifest.json".to_string(), part]);
+    }
+
+    #[test]
+    fn a_success_marker_without_its_manifest_keeps_every_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, _, part) = dead_run_with_a_part(dir.path(), &plan);
+        std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec!["_SUCCESS".to_string(), part]);
+    }
+
+    #[test]
+    fn a_row_recorded_before_sources_were_keeps_its_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let state = StateStore::open_in_memory().unwrap();
+        let legacy = "orders_20260101T000000.123_4242";
+        state
+            .begin_run(
+                legacy,
+                &plan.export_name,
+                "file:///out",
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+        state.forget_lease_stop_mark(legacy).unwrap();
+        let part = part_of(legacy, &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&part), b"x").unwrap();
+
+        remove(&state, &plan).unwrap();
+
+        assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    #[test]
+    fn a_run_that_lost_its_lease_removes_the_parts_it_wrote_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        let other = part_of("orders_20260101T000001.123_4343", &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&other), b"x").unwrap();
+
+        plan_own_parts_removal(&plan, &own)
+            .unwrap()
+            .apply(&state, &plan)
+            .unwrap();
+
+        assert_eq!(names(dir.path()), vec![other]);
+        assert!(!dir.path().join(part).exists());
+    }
+
+    #[test]
+    fn a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, _dead, _part) = dead_run_with_a_part(dir.path(), &plan);
+
+        start(&state, &plan, "orders_20260102T000000.123_4343").unwrap();
+
+        let left: Vec<String> = names(dir.path())
+            .into_iter()
+            .filter(|n| n.ends_with(".parquet"))
+            .collect();
+        assert!(
+            left.is_empty(),
+            "the dead run's part survived the begin: {left:?}"
+        );
+        assert_eq!(
+            dead_ids(&state, &plan),
+            vec!["orders_20260102T000000.123_4343".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_lease_this_run_lost_refuses_by_code_and_removes_only_its_own_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, _part) = dead_run_with_a_part(dir.path(), &plan);
+        let other = part_of("orders_20260101T000001.123_4343", &plan, "1a2b3c4d5e6f7a8b");
+        std::fs::write(dir.path().join(&other), b"x").unwrap();
+
+        let err = refuse_a_lost_run_lease(false, &state, &plan, &own).unwrap_err();
+
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
+        );
+        assert_eq!(names(dir.path()), vec![other]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_runs_own_part_that_cannot_be_removed_says_to_delete_it_by_hand() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(dir.path().join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+
+        let err = plan_own_parts_removal(&plan, &own)
+            .and_then(|debris| debris.apply(&state, &plan))
+            .unwrap_err();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(err.to_string().contains(&part), "{err:#}");
+        assert!(
+            err.to_string()
+                .contains("the next run does not look for them again, so delete them by hand"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_settled_run_lease_keeps_an_earlier_failure_and_reports_a_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        let lease = LoadLease::kept_for_test(&state, "orders");
+
+        let held = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
+        assert!(!held.lost() && held.into_result().is_ok());
+        assert_eq!(names(dir.path()), vec![part]);
+
+        lease.lose_for_test();
+        let earlier = settle_run_lease(
+            Err(anyhow::anyhow!("source read failed")),
+            &lease,
+            &state,
+            &plan,
+            &own,
+        );
+        assert!(earlier.lost());
+        assert_eq!(
+            earlier.into_result().unwrap_err().to_string(),
+            "source read failed"
+        );
+        assert!(names(dir.path()).is_empty());
+
+        let clean = settle_run_lease(Ok(()), &lease, &state, &plan, &own);
+        assert!(clean.lost());
+        assert_eq!(
+            crate::error::code_of(&clean.into_result().unwrap_err()).map(|c| c.id),
+            Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
+        );
+    }
+
+    #[test]
+    fn a_lease_lost_after_the_first_check_publishes_nothing_and_removes_the_runs_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, _part) = dead_run_with_a_part(dir.path(), &plan);
+        let lease = LoadLease::kept_for_test(&state, "orders");
+        assert!(!settle_run_lease(Ok(()), &lease, &state, &plan, &own).lost());
+
+        lease.lose_for_test();
+        let mut published = false;
+        let err =
+            publish_under_lease(&lease, &state, &plan, &own, || published = true).unwrap_err();
+
+        assert!(!published, "the manifest was written under a lost lease");
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some(crate::error::codes::STATE_RUN_LEASE_LOST.id)
+        );
+        assert!(names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_lease_the_run_still_holds_publishes_and_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+        let lease = LoadLease::kept_for_test(&state, "orders");
+
+        let published = publish_under_lease(&lease, &state, &plan, &own, || 7).unwrap();
+
+        assert_eq!(published, 7);
+        assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    #[test]
+    fn a_lease_this_run_still_holds_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+
+        refuse_a_lost_run_lease(true, &state, &plan, &own).unwrap();
+
+        assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    /// Each way the evidence can be unreadable reads as its own sentence.
+    #[test]
+    fn unreadable_evidence_reads_as_one_exact_sentence_per_cause() {
+        let key = || "manifest.json".to_string();
+        let cause = || "boom".to_string();
+        assert_eq!(
+            Unreadable::Read {
+                key: key(),
+                cause: cause()
+            }
+            .to_string(),
+            "manifest.json could not be read: boom"
+        );
+        assert_eq!(
+            Unreadable::Parse {
+                key: key(),
+                cause: cause()
+            }
+            .to_string(),
+            "manifest.json does not parse: boom"
+        );
+        assert_eq!(
+            Unreadable::SuccessWithoutManifest.to_string(),
+            "_SUCCESS is published and manifest.json is not listed"
+        );
+    }
+
+    /// The warning lists up to twenty part names and says "and more" only past twenty.
+    #[test]
+    fn the_older_release_warning_names_twenty_parts_and_says_more_only_past_twenty() {
+        let keys =
+            |n: usize| -> Vec<String> { (0..n).map(|i| format!("out/p{i:02}.parquet")).collect() };
+
+        let twenty = kept_beside_an_older_release("orders", "run-1", &keys(20));
+        let twenty_one = kept_beside_an_older_release("orders", "run-1", &keys(21));
+
+        assert!(
+            twenty.contains("kept 20 part(s) of run run-1: p00.parquet, "),
+            "{twenty}"
+        );
+        assert!(twenty.contains("p19.parquet; "), "{twenty}");
+        assert!(!twenty.contains("and more"), "{twenty}");
+        assert!(
+            twenty_one.contains("kept 21 part(s) of run run-1: "),
+            "{twenty_one}"
+        );
+        assert!(
+            twenty_one.contains("p19.parquet, and more; "),
+            "{twenty_one}"
+        );
+        assert!(!twenty_one.contains("p20.parquet"), "{twenty_one}");
+    }
+}

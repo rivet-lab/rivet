@@ -99,7 +99,7 @@ pub(super) fn prepare_chunk_plan(
         cp.chunk_count,
         &plan.export_name,
         cp.by_days,
-        plan.source.source_type,
+        plan.sql_engine()?,
     )?;
     if let Some(st) = state {
         super::schema_drift::check_from_type_mappings(src, st, plan, summary)?;
