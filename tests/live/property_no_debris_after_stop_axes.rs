@@ -90,6 +90,7 @@ pub const ENGINES: [&str; 5] = ["mysql", "pg", "mssql", "oracle", "mongo"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     Commit,
+    Read,
     Single,
     Chunked,
     Keyset,
@@ -233,6 +234,13 @@ impl Family {
                 Shape::Keyset,
                 Shape::MongoFull,
             ],
+            Family::Read => &[
+                Shape::Full,
+                Shape::Incremental,
+                Shape::TimeWindow,
+                Shape::Range,
+                Shape::MongoFull,
+            ],
             Family::Single => &[
                 Shape::Full,
                 Shape::Incremental,
@@ -260,6 +268,7 @@ impl Family {
             Family::PgSource => Some("pg"),
             Family::MysqlCdc => Some("mysql"),
             Family::Commit
+            | Family::Read
             | Family::Single
             | Family::Chunked
             | Family::Keyset
@@ -295,9 +304,9 @@ pub fn family_of(rel: &str) -> Option<Family> {
 /// The product file that defines `UnitPhase` and its hook names.
 pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
 
-/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is `single`'s alone, a commit phase is every committing runner's).
+/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is every runner that reads through the unit driver's, a commit phase is every committing runner's).
 pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
-    ("SourceRead", UNIT_PHASE_FILE, "drive_unit", Family::Single),
+    ("SourceRead", UNIT_PHASE_FILE, "read_unit", Family::Read),
     (
         "FileWrite",
         "src/pipeline/commit.rs",
@@ -424,7 +433,7 @@ pub fn family_at(rel: &str, name: &str) -> Option<Family> {
         .or_else(|| family_of(rel))
 }
 
-/// The families that can reach the phase `site`: its file's, or for a driver fn the files that call it.
+/// The families that can reach the phase `site`: its file's, or for a driver fn the families of the files that call it, directly or through another free driver fn.
 pub fn phase_families_from_code(
     root: &Path,
     site: &(&str, &str, &str, Family),
@@ -432,10 +441,9 @@ pub fn phase_families_from_code(
     if site.1 != UNIT_PHASE_FILE {
         return family_of(site.1).into_iter().collect();
     }
-    let call = format!("{}(", site.2);
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
-    files
+    let texts: Vec<(String, String)> = files
         .iter()
         .filter_map(|f| {
             let rel = f
@@ -443,12 +451,44 @@ pub fn phase_families_from_code(
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let text = blank_literals(&std::fs::read_to_string(f).ok()?);
-            let calls = text
-                .match_indices(&call)
-                .any(|(i, _)| !text[..i].trim_end().ends_with("fn"));
-            (rel != UNIT_PHASE_FILE && calls).then(|| family_of(&rel))?
+            Some((rel, blank_literals(&std::fs::read_to_string(f).ok()?)))
         })
+        .collect();
+    let calls = |text: &str, name: &str| -> Vec<usize> {
+        let call = format!("{name}(");
+        text.match_indices(&call)
+            .map(|(i, _)| i)
+            .filter(|&i| !text[..i].trim_end().ends_with("fn"))
+            .collect()
+    };
+    let fn_head = regex::Regex::new(
+        r"(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)",
+    )
+    .expect("fn pattern");
+    let driver = texts
+        .iter()
+        .find(|(rel, _)| rel == UNIT_PHASE_FILE)
+        .map(|(_, t)| t.as_str())
+        .unwrap_or_default();
+    let mut names: BTreeSet<String> = BTreeSet::from([site.2.to_string()]);
+    loop {
+        let before = names.len();
+        for name in names.clone() {
+            for at in calls(driver, &name) {
+                if let Some(h) = fn_head.captures_iter(&driver[..at]).last() {
+                    names.insert(h[1].to_string());
+                }
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
+    texts
+        .iter()
+        .filter(|(rel, _)| rel != UNIT_PHASE_FILE)
+        .filter(|(_, text)| names.iter().any(|n| !calls(text, n).is_empty()))
+        .filter_map(|(rel, _)| family_of(rel))
         .collect()
 }
 

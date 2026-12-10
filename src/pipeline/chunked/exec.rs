@@ -3,14 +3,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::super::{RunSummary, progress::ChunkProgress, sink::ExportSink};
-use super::math::build_chunk_query_sql;
+use super::super::commit::UnitId;
+use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk};
+use super::super::{RunSummary, progress::ChunkProgress};
 use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
-use crate::source::{self, Source};
+use crate::resource;
+use crate::source::Source;
 use crate::state::StateStore;
-use crate::{format, resource};
 
 pub(crate) fn run_chunked_sequential(
     src: &mut dyn Source,
@@ -30,8 +31,6 @@ pub(crate) fn run_chunked_sequential(
         }
     };
 
-    let is_date = cp.by_days.is_some();
-
     log::info!(
         "export '{}': {} chunks to process sequentially",
         plan.export_name,
@@ -43,87 +42,51 @@ pub(crate) fn run_chunked_sequential(
 
     let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;
 
-    for (i, (start, end)) in chunks.iter().enumerate() {
+    for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
         if !resource::check_memory(plan.tuning.memory_threshold_mb) {
-            log::warn!("memory threshold exceeded, pausing 5s before chunk {}", i);
+            log::warn!(
+                "memory threshold exceeded, pausing 5s before chunk {}",
+                chunk_index
+            );
             std::thread::sleep(Duration::from_secs(5));
         }
 
-        let chunk_query = build_chunk_query_sql(
-            &plan.base_query,
-            &cp.column,
-            *start,
-            *end,
-            is_date,
-            plan.sql_engine()?,
-        );
         log::info!(
             "export '{}': chunk {}/{} ({}..{})",
             plan.export_name,
-            i + 1,
+            chunk_index + 1,
             chunks.len(),
             start,
             end
         );
 
         summary.journal.record(RunEvent::ChunkStarted {
-            chunk_index: i as i64,
+            chunk_index,
             start_key: start.to_string(),
             end_key: end.to_string(),
         });
 
-        let mut sink = ExportSink::new(plan)?
-            .with_row_progress(pb.handle(), std::sync::Arc::clone(&streamed_rows));
-        src.export(
-            &source::ExportRequest::wrapped(
-                &chunk_query,
-                &plan.base_query,
-                &plan.tuning,
-                &plan.column_overrides,
-            )
-            .with_catalog_hint_query(plan.catalog_query.as_deref()),
-            &mut sink,
+        let sealed = drive_chunk(
+            src,
+            plan,
+            cp,
+            ChunkSpec {
+                index: chunk_index,
+                start: *start,
+                end: *end,
+            },
+            ChunkDest::Fresh,
+            (&pb.handle(), &streamed_rows),
+            Fingerprint::Summary(summary),
         )?;
-        sink.finish_writer()?;
-        if let Some(s) = sink.dest_schema.as_deref() {
-            super::super::manifest_writer::record_run_schema_fingerprint(summary, s);
-        }
-
-        pb.inc(summary.total_rows + sink.total_rows as i64);
+        pb.inc(summary.total_rows + sealed.rows() as i64);
         log::info!(
             "export '{}': chunk {} -- {} rows",
             plan.export_name,
-            i + 1,
-            sink.total_rows
+            chunk_index + 1,
+            sealed.rows()
         );
-
-        let (parts, wrote) = if sink.total_rows > 0 {
-            crate::test_hook::maybe_transient_once("chunk_write")?;
-            let frame = crate::pipeline::frame::RunnerFrame::open_unguarded(plan)?;
-            let base = super::chunk_part_filename(&plan.export_name, i, &frame.ext);
-            super::super::commit::write_sink_parts(
-                frame.dest.as_ref(),
-                &mut sink,
-                plan.validate.then_some(plan.format),
-                |idx, count| super::super::commit::part_indexed_name(&base, idx, count),
-            )
-        } else {
-            (Vec::new(), Ok(()))
-        };
-        let shape = sink.take_shape();
-        let checksums = wrote.map(|()| sink.take_checksums());
-        let chunk_index = i as i64;
-        crate::pipeline::fan_in::commit_unit(
-            plan,
-            summary,
-            state,
-            super::super::commit::UnitId::Chunk(chunk_index),
-            parts,
-            |_| super::super::commit::PartKind::Chunk { chunk_index },
-            shape,
-            checksums,
-            |_| Ok(()),
-        )?;
+        sealed.commit_inline(plan, summary, state, chunk_index)?;
     }
 
     pb.finish(summary.total_rows);
@@ -153,8 +116,6 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             ranges
         }
     };
-
-    let is_date = cp.by_days.is_some();
 
     let total_chunks = chunks.len();
     let parallel = cp.parallel.min(total_chunks);
@@ -187,11 +148,14 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             &plan.export_name,
         );
 
-        for (i, (start, end)) in chunks.iter().enumerate() {
+        for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
             semaphore.acquire();
 
             if !resource::check_memory(plan.tuning.memory_threshold_mb) {
-                log::warn!("memory threshold exceeded, waiting before chunk {}", i);
+                log::warn!(
+                    "memory threshold exceeded, waiting before chunk {}",
+                    chunk_index
+                );
                 while !resource::check_memory(plan.tuning.memory_threshold_mb) {
                     std::thread::sleep(Duration::from_secs(2));
                 }
@@ -199,8 +163,6 @@ pub(in crate::pipeline) fn run_chunked_parallel(
 
             let plan_for_worker = plan.clone();
             let export_name = &plan.export_name;
-            let base_query = &plan.base_query;
-            let col = &cp.column;
             let completed = &completed;
             let idle_sources = &idle_sources;
             let fan_r = &fan;
@@ -212,78 +174,44 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             let end = *end;
             let shared_destination = std::sync::Arc::clone(&shared_destination);
 
-            fan.spawn(s, format!("chunk {i}"), move || {
+            fan.spawn(s, format!("chunk {chunk_index}"), move || {
                 let _permit = crate::pipeline::governor::TaskPermit::adopt(semaphore);
-                {
-                    crate::test_hook::maybe_error_at_index("chunk_export", i as i64)?;
+                crate::test_hook::maybe_error_at_index("chunk_export", chunk_index)?;
 
-                    let chunk_query = build_chunk_query_sql(
-                        base_query,
-                        col,
+                let mut thread_src = idle_sources.take(&plan_for_worker.source).map_err(|e| {
+                    crate::pipeline::single::attach_connect_hint(e, &plan_for_worker.source)
+                })?;
+                let sealed = drive_chunk(
+                    &mut *thread_src,
+                    &plan_for_worker,
+                    cp,
+                    ChunkSpec {
+                        index: chunk_index,
                         start,
                         end,
-                        is_date,
-                        plan_for_worker.sql_engine()?,
-                    );
-
-                    let mut thread_src =
-                        idle_sources.take(&plan_for_worker.source).map_err(|e| {
-                            crate::pipeline::single::attach_connect_hint(e, &plan_for_worker.source)
-                        })?;
-                    let mut sink = ExportSink::new(&plan_for_worker)?.with_row_progress(
-                        pb_thread.clone(),
-                        std::sync::Arc::clone(&streamed_rows),
-                    );
-                    thread_src.export(
-                        &source::ExportRequest::wrapped(
-                            &chunk_query,
-                            &plan_for_worker.base_query,
-                            &plan_for_worker.tuning,
-                            &plan_for_worker.column_overrides,
-                        )
-                        .with_catalog_hint_query(plan_for_worker.catalog_query.as_deref()),
-                        &mut sink,
-                    )?;
-                    idle_sources.give(thread_src);
-                    sink.finish_writer()?;
-                    if let Some(s) = sink.dest_schema.as_deref() {
-                        let columns = crate::state::arrow_schema_to_columns(s);
-                        let _ = shared_fingerprint.set(crate::state::schema_fingerprint(&columns));
-                    }
-
-                    if sink.total_rows > 0 {
-                        let fmt = format::create_format(
-                            plan_for_worker.format,
-                            plan_for_worker.compression,
-                            plan_for_worker.compression_level,
-                            None,
-                        );
-                        let base = super::chunk_part_filename(export_name, i, fmt.file_extension());
-                        let (recs, wrote) = super::super::commit::write_sink_parts(
-                            &**shared_destination,
-                            &mut sink,
-                            plan_for_worker.validate.then_some(plan_for_worker.format),
-                            |idx, count| super::super::commit::part_indexed_name(&base, idx, count),
-                        );
-                        let unit = super::super::commit::UnitId::Chunk(i as i64);
-                        for rec in recs {
-                            fan_r.part(unit, rec);
-                        }
-                        wrote?;
-                        fan_r.observe(sink.take_shape());
-                        fan_r.contribute(unit, sink.take_checksums());
-                    }
-                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    pb_thread.inc(streamed_rows.load(Ordering::Relaxed));
-                    log::info!(
-                        "export '{}': chunk {}/{} done ({} rows)",
-                        export_name,
-                        done,
-                        total_chunks,
-                        sink.total_rows
-                    );
-                    Ok(())
+                    },
+                    ChunkDest::Shared(&**shared_destination),
+                    (&pb_thread, &streamed_rows),
+                    Fingerprint::Shared(shared_fingerprint),
+                )?;
+                idle_sources.give(thread_src);
+                let rows = sealed.rows();
+                let mut debris = Vec::new();
+                let landed = sealed.settle(&mut debris);
+                for rec in debris {
+                    fan_r.part(UnitId::Chunk(chunk_index), rec);
                 }
+                landed?.give_to_fan(fan_r, chunk_index);
+                let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                pb_thread.inc(streamed_rows.load(Ordering::Relaxed));
+                log::info!(
+                    "export '{}': chunk {}/{} done ({} rows)",
+                    export_name,
+                    done,
+                    total_chunks,
+                    rows
+                );
+                Ok(())
             });
         }
     });
@@ -297,12 +225,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         summary,
         Some(state),
         Some(governor),
-        |_, unit| match unit {
-            super::super::commit::UnitId::Chunk(chunk_index) => {
-                super::super::commit::PartKind::Chunk { chunk_index }
-            }
-            other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
-        },
+        |_, unit| chunk_part_kind(unit),
         |errs| {
             crate::error::coded(
                 crate::error::codes::RUN_UNITS_FAILED,

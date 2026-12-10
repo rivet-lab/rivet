@@ -11,14 +11,6 @@ mod resume_m8;
 pub(crate) use resume_m8::tests::m8_plan;
 mod sequential_checkpoint;
 
-/// One checkpointed chunk's result: rows, part records, the chunk's Form-B checksums and its shape bytes.
-type ChunkOutcome = (
-    usize,
-    Vec<super::commit::PartRecord>,
-    super::commit::UnitChecksums,
-    super::commit::Observations,
-);
-
 pub(crate) use detect::detect_and_generate_chunks;
 pub(in crate::pipeline) use exec::run_chunked_parallel;
 pub(crate) use exec::run_chunked_sequential;
@@ -33,6 +25,11 @@ pub(crate) use resume_m8::apply_m8_resume_decisions;
 use resume_m8::prune_superseded_attempts;
 pub(crate) use resume_m8::rehydrate_manifest_parts_probed;
 pub(crate) use sequential_checkpoint::run_chunked_sequential_checkpoint;
+
+/// Fire the `chunk_write` transient test hook once before a chunk's parts are written.
+pub(crate) fn arm_chunk_write_fault() -> Result<()> {
+    crate::test_hook::maybe_transient_once("chunk_write")
+}
 
 /// Build a chunk output filename that is **collision-proof**.
 pub(crate) fn chunk_part_filename(

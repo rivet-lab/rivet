@@ -131,10 +131,14 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
         "every UnitPhase is one crash hook of the unit driver, and every hook there is a phase"
     );
     for phase in &PHASE_SITES {
+        let reached: BTreeSet<Shape> = phase_families_from_code(&root(), phase)
+            .into_iter()
+            .flat_map(|f| f.shapes().iter().copied())
+            .collect();
         assert_eq!(
-            phase_families_from_code(&root(), phase),
-            BTreeSet::from([phase.3]),
-            "{}: its row's family is the family of the code that reaches it",
+            reached,
+            phase.3.shapes().iter().copied().collect::<BTreeSet<_>>(),
+            "{}: its row's family runs exactly the shapes of the code that reaches it",
             phase.0
         );
         for h in driven.iter().filter(|h| h.name == phase_hook(phase.0)) {
