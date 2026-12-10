@@ -529,6 +529,17 @@ impl Rig {
         self
     }
 
+    /// Keep this rig's state at `url` (empty pins SQLite beside the config) whatever backend the gate grades: one cell, one state.
+    pub fn on_state(mut self, url: String) -> Self {
+        self.state = Some(url);
+        self
+    }
+
+    /// The reader of the state an invocation of this rig with `envs` uses.
+    pub fn state_db(&self, envs: &[(&str, &str)]) -> crate::common::StateDb {
+        crate::common::StateDb::for_run(&self.config_path(), &self.with_state(envs))
+    }
+
     /// `envs` behind this rig's own state URL, so the child, its grade and the rig's state reads name one backend.
     pub(crate) fn with_state<'a>(&'a self, envs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
         let mut all: Vec<(&str, &str)> = self

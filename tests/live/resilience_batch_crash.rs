@@ -1,6 +1,6 @@
-//! Batch crash-point cells: one shared body per boundary (crate `rivet-scenarios`), one `#[test]` per SourceType.
+//! Batch crash-point cells: one shared body per boundary (crate `rivet-scenarios`), one `#[test]` per SourceType and state backend.
 //!
-//! Module path `resilience_batch_crash::<boundary>::<engine>`; the engine axis is `SourceType`, matched exhaustively in `boundary_cells!`.
+//! Module path `resilience_batch_crash::<boundary>::<backend>::<engine>`; the engine axis is `SourceType` and the backend axis `StateBackend`, both matched exhaustively in `boundary_cells!` (tests/common/cells.rs).
 
 use crate::common::*;
 use mysql::prelude::Queryable;
@@ -357,38 +357,24 @@ fn ledger_na(kind: SourceType, b: Boundary) -> Option<String> {
     row[kind.label()]["na"].as_str().map(str::to_string)
 }
 
-/// Whether two strings are byte-equal, usable in a const assertion.
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 /// One engine's live cell: its seeded table, the rig that exports it and the export's name.
 struct LiveStand<E: BatchEngine> {
     table: Option<SeededTable>,
     rig: Option<Rig>,
     export: String,
+    state: StateCell,
     engine: PhantomData<E>,
 }
 
 impl<E: BatchEngine> LiveStand<E> {
-    /// A cell on a live `E` with nothing seeded yet.
-    fn new() -> Self {
+    /// A cell on a live `E`, on the state `state` owns, with nothing seeded yet.
+    fn new(state: StateCell) -> Self {
         require_alive(E::SERVICE);
         Self {
             table: None,
             rig: None,
             export: unique_name("qa11"),
+            state,
             engine: PhantomData,
         }
     }
@@ -424,7 +410,7 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
     /// Seed the table and build the rig.
     fn seed(&mut self, rows: i64) {
         let table = E::seed(rows);
-        self.rig = Some(E::rig(&table.name, &self.export));
+        self.rig = Some(self.state.rig(E::rig(&table.name, &self.export)));
         self.table = Some(table);
     }
 
@@ -477,17 +463,23 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
 
     /// File-log rows of the export.
     fn manifest_rows(&self) -> i64 {
-        file_log_rows(&self.rig().config_path(), &self.export)
+        self.state
+            .db(&self.rig().config_path())
+            .manifest_count(&self.export)
     }
 
     /// Run statuses of the export.
     fn run_statuses(&self) -> Vec<String> {
-        run_statuses_and_cursor(&self.rig().config_path(), &self.export).0
+        self.state
+            .db(&self.rig().config_path())
+            .run_statuses(&self.export)
     }
 
     /// Stored cursor of the export.
     fn cursor(&self) -> Option<String> {
-        run_statuses_and_cursor(&self.rig().config_path(), &self.export).1
+        self.state
+            .db(&self.rig().config_path())
+            .cursor_value(&self.export)
     }
 
     /// The rig's out dir.
@@ -497,8 +489,8 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
 }
 
 /// A non-applicable cell: the hook must not fire, and the run succeeds.
-fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str) {
-    let mut stand = LiveStand::<E>::new();
+fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str, state: StateCell) {
+    let mut stand = LiveStand::<E>::new(state);
     stand.seed(3);
     let out = stand
         .rig()
@@ -512,65 +504,11 @@ fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str) {
 }
 
 /// One live cell: the silent check where the ledger marks it `na:`, else the scenario's body.
-fn run_cell<E: BatchEngine, S: Scenario>(kind: SourceType) {
+fn run_cell<E: BatchEngine, S: Scenario>(kind: SourceType, state: StateCell) {
     match ledger_na(kind, S::BOUNDARY) {
-        Some(why) => hook_stays_silent::<E>(S::BOUNDARY, &why),
-        None => S::check(&mut LiveStand::<E>::new()),
+        Some(why) => hook_stays_silent::<E>(S::BOUNDARY, &why, state),
+        None => S::check(&mut LiveStand::<E>::new(state)),
     }
-}
-
-/// One `#[test]` per SourceType for a boundary body, which declares the guarantees it holds; the engine list below feeds both the exhaustive match and the tests.
-macro_rules! boundary_cells {
-    ($scenario:ident, $body:ident) => {
-        pub mod $scenario {
-            use super::*;
-
-            /// Guarantees this boundary's body holds, declared on the body itself.
-            pub const HOLDS: &[Guarantee] = <$body as Scenario>::GUARANTEES;
-
-            boundary_cells!(@engines $body;
-                postgres: Postgres, "live: requires docker compose stand";
-                mysql: Mysql, "live: requires docker compose stand";
-                mssql: Mssql, "live: requires docker compose stand";
-                #[cfg(feature = "oracle")]
-                oracle: Oracle, "live: requires docker compose oracle";
-                mongo: Mongo, "live: requires docker compose up -d mongo";
-            );
-        }
-    };
-    (@engines $body:ident; $($(#[cfg($($gate:tt)*)])? $test:ident: $kind:ident, $why:literal;)+) => {
-        fn cell(kind: SourceType) {
-            println!("guarantees at stake in this cell: {HOLDS:?}");
-            match kind {
-                $(
-                    $(#[cfg($($gate)*)])?
-                    SourceType::$kind => run_cell::<$kind, $body>(kind),
-                    $(#[cfg(not($($gate)*))] SourceType::$kind => engine_not_built(),)?
-                )+
-            }
-        }
-
-        $(
-            $(#[cfg($($gate)*)])?
-            const _: () = assert!(
-                same(stringify!($test), SourceType::$kind.label()),
-                "a cell's test name is its engine's label"
-            );
-
-            $(#[cfg($($gate)*)])?
-            #[test]
-            #[ignore = $why]
-            fn $test() {
-                cell(SourceType::$kind)
-            }
-        )+
-    };
-}
-
-/// The cell of an engine this build leaves out; no `#[test]` reaches it, and it is unused when every engine is built.
-#[allow(dead_code)]
-fn engine_not_built() {
-    panic!("this engine's feature is not compiled into the test build");
 }
 
 boundary_cells!(after_source_read, AfterSourceRead);

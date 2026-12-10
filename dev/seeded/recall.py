@@ -110,20 +110,29 @@ def host_platform() -> str:
 
 
 BOUNDARY_INVOCATION = r"\bboundary_cells!\(\s*{boundary}\s*,"
-BOUNDARY_ENGINE = re.compile(r'^\s*(\w+): [A-Z]\w*, "', re.M)
+CELLS_MACRO = Path("tests") / "common" / "cells.rs"
+BACKEND_ROWS = re.compile(r"backend_axis!\(@each \$emit \$args;((?:\s*\w+: [A-Z]\w*;)+)")
+ENGINE_ROWS = re.compile(r"engine_axis!\(\$leaf, \$variant, \$body;((?:\s*(?:#\[[^\]]*\]\s*)?\w+: [A-Z]\w*;)+)")
 
 
-def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
-    """The test id `<scenario>::<boundary>::<engine>` that `boundary_cells!(<boundary>, ..)` generates in tests/live/<scenario>.rs; ValueError when the file, the invocation or the engine's cell is missing."""
+def axis_labels(rows: re.Pattern[str], root: Path) -> list[str]:
+    """The labels of one axis, read from the rows the generator in tests/common/cells.rs lists."""
+    found = rows.search((root / CELLS_MACRO).read_text())
+    if not found:
+        raise ValueError(f"{CELLS_MACRO} lists no rows for {rows.pattern[:24]}")
+    return re.findall(r"^\s*(\w+): [A-Z]", found.group(1), re.M)
+
+
+def generated_cells(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> list[str]:
+    """The test ids `<scenario>::<boundary>::<backend>::<engine>`, one per state backend, that `boundary_cells!(<boundary>, ..)` generates in tests/live/<scenario>.rs; ValueError when the file, the invocation or the engine's cell is missing."""
     path = root / "tests" / "live" / f"{scenario}.rs"
     if not path.is_file():
         raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
-    text = path.read_text()
-    if not re.search(BOUNDARY_INVOCATION.format(boundary=re.escape(boundary)), text):
+    if not re.search(BOUNDARY_INVOCATION.format(boundary=re.escape(boundary)), path.read_text()):
         raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs has no `boundary_cells!({boundary}, ..)` invocation")
-    if engine not in BOUNDARY_ENGINE.findall(text):
-        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs generates no cell for engine {engine!r}")
-    return f"{scenario}::{boundary}::{engine}"
+    if engine not in axis_labels(ENGINE_ROWS, root):
+        raise ValueError(f"selector {scenario}/{boundary}: {CELLS_MACRO} generates no cell for engine {engine!r}")
+    return [f"{scenario}::{boundary}::{backend}::{engine}" for backend in axis_labels(BACKEND_ROWS, root)]
 
 
 def selector_cells(selectors: object, engine: str, scope: tuple[str, ...], where: str, default_engines: object, root: Path = ROOT) -> list[str]:
@@ -143,7 +152,7 @@ def selector_cells(selectors: object, engine: str, scope: tuple[str, ...], where
         if bad:
             raise ValueError(f"{where}: selector engines {bad} are outside the scope")
         if engine in named:
-            out.append(generated_cell(str(sel["scenario"]), str(sel["boundary"]), engine, root))
+            out.extend(generated_cells(str(sel["scenario"]), str(sel["boundary"]), engine, root))
     return out
 
 
@@ -200,9 +209,10 @@ def unknown_cells(rows: list[Row], root: Path = ROOT) -> list[tuple[Row, str]]:
     for r in rows:
         for c in r.cells:
             if "::" in c:
-                scenario, boundary, engine = c.split("::")
+                scenario, boundary, backend, engine = c.split("::")
                 try:
-                    generated_cell(scenario, boundary, engine, root)
+                    if c not in generated_cells(scenario, boundary, engine, root):
+                        raise ValueError(c)
                 except ValueError:
                     out.append((r, c))
                 continue
@@ -975,16 +985,18 @@ def switch_self_test() -> None:
 def selector_self_test() -> None:
     """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
     import tempfile
-    macro = ('macro_rules! boundary_cells {\n    (@engines $body:ident; $($test:ident: $kind:ident, $why:literal;)+) => {};\n}\n'
-             'boundary_cells!(@engines body;\n    postgres: Postgres, "live: x";\n    mongo: Mongo, "live: y";\n);\n'
-             'boundary_cells!(first, body_one, [One]);\nboundary_cells!(\n    second,\n    body_two,\n    [One]\n);\n')
+    cells = ('macro_rules! backend_axis {\n    ($emit:ident ( $($args:tt)* )) => {\n        backend_axis!(@each $emit $args;\n            sqlite: Sqlite;\n            postgres: Postgres;\n        );\n    };\n}\n'
+             'macro_rules! backend_engine_cells {\n    ($label:ident) => {\n        engine_axis!($leaf, $variant, $body;\n            postgres: Postgres;\n            mongo: Mongo;\n        );\n    };\n}\n')
+    host = 'boundary_cells!(first, BodyOne);\nboundary_cells!(\n    second,\n    BodyTwo\n);\n'
     why = "the code path does not exist on this engine"
     sel = {"scenario": "scn", "boundary": "first"}
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "tests" / "live").mkdir(parents=True)
-        (root / "tests" / "live" / "scn.rs").write_text(macro)
-        assert generated_cell("scn", "second", "mongo", root) == "scn::second::mongo"
+        (root / "tests" / "common").mkdir(parents=True)
+        (root / "tests" / "common" / "cells.rs").write_text(cells)
+        (root / "tests" / "live" / "scn.rs").write_text(host)
+        assert generated_cells("scn", "second", "mongo", root) == ["scn::second::sqlite::mongo", "scn::second::postgres::mongo"]
 
         def seed(**kw):
             """A one-seed manifest over the source scope, every engine N/A unless `kw` overrides it."""
@@ -994,15 +1006,15 @@ def selector_self_test() -> None:
 
         rows = {r.engine: r for r in parse_manifest(seed(cells=[{**sel, "engines": ["postgres", "mongo"]}],
                                                          engines={"postgres": {}, "mongo": {}}), root=root)}
-        assert rows["postgres"].cells == ("scn::first::postgres",) and rows["mongo"].cells == ("scn::first::mongo",), rows
+        assert rows["postgres"].cells == ("scn::first::sqlite::postgres", "scn::first::postgres::postgres") and len(rows["mongo"].cells) == 2, rows
         every = parse_manifest(seed(cells=[{**sel, "engines": "all"}], engines={e: {} for e in ("postgres", "mongo")}), root=root)
-        assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::postgres",), "mongo": ("scn::first::mongo",)}
+        assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::sqlite::postgres", "scn::first::postgres::postgres"), "mongo": ("scn::first::sqlite::mongo", "scn::first::postgres::mongo")}
         own = parse_manifest(seed(engines={"postgres": {"cells": ["t1", sel, {**sel, "boundary": "second"}]}}), root=root)
-        assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
+        assert own[0].cells == ("t1", "scn::first::sqlite::postgres", "scn::first::postgres::postgres", "scn::second::sqlite::postgres", "scn::second::postgres::postgres"), "a selector in an engine's own list is for that engine"
         for label, doc, want in (
                 ("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine"),
                 ("a boundary nobody invokes", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `boundary_cells!(third"),
-                ("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
+                ("an engine the generator lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
                 ("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs"),
                 ("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`"),
                 ("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")):
@@ -1012,10 +1024,10 @@ def selector_self_test() -> None:
                 assert want in str(e), (label, str(e))
             else:
                 raise AssertionError(f"{label} was accepted")
-        row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
+        row = Row("s", "postgres", None, ("scn::first::sqlite::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
-        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("boundary_cells!(first,", "other_cells!(first,"))
-        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed invocation leaves its cell unknown"
+        (root / "tests" / "live" / "scn.rs").write_text(host.replace("boundary_cells!(first,", "other_cells!(first,"))
+        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::sqlite::postgres"], "a removed invocation leaves its cell unknown"
     log = "        PASS [   1.0s] (1/2) rivet::live_suite m::first::postgres\n        FAIL [   1.0s] (2/2) rivet::live_suite m::second::postgres\n"
     assert cell_outcomes(log, {}, ("m::first::postgres", "m::second::postgres", "m::third::postgres")) == \
         {"m::first::postgres": "PASS", "m::second::postgres": "FAIL", "m::third::postgres": "ABSENT"}, "the same engine under two boundaries is two cells"
@@ -1027,7 +1039,7 @@ def selector_self_test() -> None:
     drop_skips(gone, "m::first::postgres")
     assert gone == {}
     real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
-    assert any(c == "resilience_batch_crash::after_file_write::postgres" for r in real for c in r.cells), "the standing batch-crash seeds name their generated cells"
+    assert any(c == "resilience_batch_crash::after_file_write::postgres::postgres" for r in real for c in r.cells), "the standing batch-crash seeds name their generated cells"
 
 
 def patch_form_self_test() -> None:
