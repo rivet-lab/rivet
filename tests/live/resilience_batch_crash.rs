@@ -929,18 +929,43 @@ runner_cells! {
     Mongo => "live: requires docker compose up -d mongo" [mongo: MongoKeyset, mongo_single: MongoSingle, mongo_chunked_sequential: MongoChunkedSequential, mongo_chunked_parallel: MongoChunkedParallel];
 }
 
-/// The cells the unfolding generated are every phase by every built runner, and the ledger's `na:` cells are the ones no body grades.
+/// The cells the unfolding generated are every phase of `UnitPhase::ALL` by exactly the runners the axis names.
 #[test]
-fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
+fn the_generated_cells_are_every_phase_by_every_runner() {
     let cells = all_cells();
     let axis: Vec<&str> = KINDS
         .iter()
         .filter(|k| is_built(**k))
         .flat_map(|k| runners_of(*k).iter().copied())
         .collect();
-    assert!(
-        axis.len() >= 15,
-        "the runner axis holds every engine's runners: {axis:?}"
+    let mut expected = vec![
+        "postgres",
+        "postgres_chunked_sequential",
+        "postgres_chunked_parallel",
+        "mysql",
+        "mysql_chunked_sequential",
+        "mysql_chunked_parallel",
+        "mssql",
+        "mssql_chunked_sequential",
+        "mssql_chunked_parallel",
+        "mongo",
+        "mongo_single",
+        "mongo_chunked_sequential",
+        "mongo_chunked_parallel",
+    ];
+    if cfg!(feature = "oracle") {
+        expected.extend([
+            "oracle",
+            "oracle_chunked_sequential",
+            "oracle_chunked_parallel",
+        ]);
+    }
+    let mut sorted = axis.clone();
+    sorted.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(
+        sorted, expected,
+        "the runner axis is exactly these runners; a runner dropped from or added to runner_cells! is a decision"
     );
     for kind in KINDS.iter().filter(|k| is_built(**k)) {
         for runner in BatchRunner::ALL {
@@ -964,17 +989,4 @@ fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
             );
         }
     }
-    let silent = cells
-        .iter()
-        .filter(|(p, r)| ledger_na(r, *p).is_some())
-        .count();
-    let graded = cells
-        .iter()
-        .filter(|(p, r)| ledger_na(r, *p).is_none())
-        .count();
-    assert_eq!(
-        graded,
-        UnitPhase::ALL.len() * axis.len() - silent,
-        "graded cells are the product minus the ledger's na"
-    );
 }
