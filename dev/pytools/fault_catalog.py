@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,24 +30,27 @@ def load(path: Path) -> list[dict]:
     return yaml.safe_load(path.read_text()) or []
 
 
+def detector_pattern(name: str) -> str:
+    """The regex a test id ends in when it is detector `name` or one of the `<runner>` cells a generated body unfolds into."""
+    return rf"::{name}(?:::\w+)?$"
+
+
 def detectors_command(suite: str, names: list[str]) -> list[str]:
     """The cargo invocation that runs exactly `names` in `suite`."""
-    if suite == "lib":
-        return [CARGO, "nextest", "run", "--lib", "--run-ignored", "all", "--no-fail-fast",
-                "-E", " | ".join(f"test(/::{n}$/)" for n in names)]
-    return [CARGO, "nextest", "run", "--test", suite, "--run-ignored", "all", "--no-fail-fast",
-            "-E", " | ".join(f"test(/::{n}$/)" for n in names)]
+    target = ["--lib"] if suite == "lib" else ["--test", suite]
+    return [CARGO, "nextest", "run", *target, "--run-ignored", "all", "--no-fail-fast",
+            "-E", " | ".join(f"test(/{detector_pattern(n)}/)" for n in names)]
 
 
 def verdict(outcomes: dict[str, str], names: list[str], built: bool) -> str:
     """detected / escaped / unviable / not-run for one fault."""
     if not built:
         return "unviable"
-    ran = {k.rsplit("::", 1)[-1]: v for k, v in outcomes.items()}
-    seen = [n for n in names if n in ran]
+    seen = {n: [v for k, v in outcomes.items() if re.search(detector_pattern(n), k)] for n in names}
+    seen = {n: vs for n, vs in seen.items() if vs}
     if not seen:
         return "not-run"
-    return "detected" if any(ran[n].startswith("FAIL") for n in seen) else "escaped"
+    return "detected" if any(v.startswith("FAIL") for vs in seen.values() for v in vs) else "escaped"
 
 
 def run_fault(f: dict) -> tuple[str, str]:
@@ -76,7 +80,7 @@ def run_fault(f: dict) -> tuple[str, str]:
             outcomes.update(nextest_outcomes(out))
         names = [d["test"] for d in f["detectors"]]
         v = verdict(outcomes, names, built)
-        return v, tail or json.dumps({k.rsplit("::", 1)[-1]: v for k, v in outcomes.items()})
+        return v, tail or json.dumps(outcomes)
     finally:
         path.write_bytes(snap)
         os.utime(path, None)
@@ -87,6 +91,8 @@ def self_test() -> int:
     assert verdict({"live_suite::m::t": "FAIL"}, ["t"], True) == "detected"
     assert verdict({"live_suite::m::t": "PASS"}, ["t"], True) == "escaped"
     assert verdict({"live_suite::m::other": "FAIL"}, ["t"], True) == "not-run"
+    assert verdict({"live_suite::m::t::pg": "PASS", "live_suite::m::t::my": "FAIL"}, ["t"], True) == "detected", "a cell of a generated body is its detector"
+    assert verdict({"live_suite::m::t::pg": "PASS"}, ["t"], True) == "escaped" and verdict({"live_suite::m::tt::pg": "FAIL"}, ["t"], True) == "not-run"
     assert verdict({}, ["t"], False) == "unviable"
     assert "--no-fail-fast" in detectors_command("live_suite", ["a"])
     print("fault_catalog self-test: ok")
