@@ -52,7 +52,6 @@ pub fn spill_frame_decode(data: &[u8]) {
 
 /// Query-text recognisers — the operator-authored `query:` every export is read through: the table-form and plain-projection shortcuts, the outer `FROM` relation, the row-set text and the preflight relation scan. Any UTF-8 text is recognised or declined, never a panic.
 pub fn sql_query_text(data: &[u8]) {
-    use crate::config::SourceType::{Mssql, Mysql, Oracle, Postgres};
     let Ok(query) = std::str::from_utf8(data) else {
         return;
     };
@@ -62,7 +61,7 @@ pub fn sql_query_text(data: &[u8]) {
     let _ = crate::sql::single_relation(query, true);
     let _ = crate::sql::single_relation(query, false);
     let _ = crate::preflight::table_from_simple_query(query);
-    for engine in [Postgres, Mysql, Mssql, Oracle] {
+    for engine in crate::sql::dialect::SqlEngine::all() {
         let _ = crate::sql::aggregate_sql(engine, "min", "id", query);
         let _ = crate::sql::null_key_probe_sql(engine, "id", query);
         let _ = crate::sql::select_over(engine, "COUNT(*)", query, "r");

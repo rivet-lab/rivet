@@ -321,6 +321,51 @@ fn one_pass_note(
     })
 }
 
+/// Whether the plan `check` ran already admitted this batch export, its `columns:` first-row probe included.
+fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bool {
+    !type_report::is_stream(export)
+        && seeded!(
+            "check-reprobes-an-admitted-override",
+            false,
+            seeded!(
+                "check-plans-a-name-a-refused-plan-shares",
+                strategies.contains_key(&export.name),
+                export.partition_by.is_none() && strategies.contains_key(&export.name)
+            )
+        )
+}
+
+/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load key that lands inexactly.
+fn refuse_source_decided_exports(
+    config: &Config,
+    exports: &[&ExportConfig],
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+    strategies: &PlannedStrategies,
+) -> Result<()> {
+    for export in exports {
+        let column_overrides =
+            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
+        if !admitted_by_plan(export, strategies) {
+            type_report::refuse_override_wire_mismatch(
+                config,
+                export,
+                &column_overrides,
+                config_dir,
+                params,
+            )?;
+        }
+        type_report::refuse_inexact_load_keys(
+            config,
+            export,
+            &column_overrides,
+            config_dir,
+            params,
+        )?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn check(
     config_path: &str,
@@ -443,24 +488,7 @@ pub fn check(
     let config_dir = std::path::Path::new(config_path)
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    for export in &exports {
-        let column_overrides =
-            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
-        type_report::refuse_override_wire_mismatch(
-            &config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
-        type_report::refuse_inexact_load_keys(
-            &config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
-    }
+    refuse_source_decided_exports(&config, &exports, config_dir, params, strategies)?;
 
     let mut clean = true;
 
@@ -1390,15 +1418,20 @@ mod tests {
 
     #[test]
     fn source_dns_translate_host_is_connectivity() {
-        assert_eq!(
-            src_err("could not translate host name \"db.bad\" to address"),
-            "connectivity error"
+        let seen = crate::connect::describe_connect_error(
+            "postgresql://u:p@db.bad:5432/db",
+            anyhow::anyhow!("could not translate host name \"db.bad\" to address"),
         );
+        assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
 
     #[test]
     fn source_name_not_known_is_connectivity() {
-        assert_eq!(src_err("Name or service not known"), "connectivity error");
+        let seen = crate::connect::describe_connect_error(
+            "postgresql://u:p@db.bad:5432/db",
+            anyhow::anyhow!("Name or service not known"),
+        );
+        assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
 
     #[test]
@@ -1550,7 +1583,10 @@ mod tests {
     #[test]
     fn dest_dns_error_is_connectivity() {
         assert_eq!(
-            dest_err("dns error: failed to lookup address", DestinationType::S3),
+            dest_err(
+                "error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
+                DestinationType::S3
+            ),
             "connectivity error"
         );
     }
@@ -2029,7 +2065,11 @@ mod tests {
 
     #[test]
     fn dest_s3_connectivity_error_warns_about_region_mismatch() {
-        let h = dest_hint("dns error", DestinationType::S3).expect("hint");
+        let h = dest_hint(
+            "send http request, source: error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information",
+            DestinationType::S3,
+        )
+        .expect("hint");
         assert!(h.contains("region") || h.contains("endpoint"), "got: {h}");
     }
 
@@ -2060,6 +2100,92 @@ mod tests {
         .map(|v| v.message)
         .collect();
         assert_eq!(got, vec!["export 'e': m-a", "export 'e' table 't': m-c"]);
+    }
+
+    /// `check` skips its own first-row probe only for a batch export the plan admitted; a CDC export and an unplanned one keep it.
+    #[test]
+    fn check_reprobes_only_what_the_plan_did_not_admit() {
+        use crate::config::ExportMode;
+        use crate::plan::ExtractionStrategy;
+        let strategies: super::PlannedStrategies =
+            [("planned".to_string(), ExtractionStrategy::Snapshot)].into();
+        let planned = crate::config::sample_export("planned");
+        let unplanned = crate::config::sample_export("refused");
+        let mut stream = crate::config::sample_export("planned");
+        stream.mode = ExportMode::Cdc;
+        assert!(super::admitted_by_plan(&planned, &strategies));
+        assert!(!super::admitted_by_plan(&unplanned, &strategies));
+        assert!(!super::admitted_by_plan(&stream, &strategies));
+        let mut partitioned = crate::config::sample_export("planned");
+        partitioned.partition_by = Some("d".to_string());
+        assert!(!super::admitted_by_plan(&partitioned, &strategies));
+    }
+
+    /// The source-decided refusals read the source for an export the plan did not admit and skip it for one the plan admitted.
+    #[test]
+    fn source_decided_refusals_probe_only_what_the_plan_did_not_admit() {
+        let config = crate::config::Config::from_yaml(
+            r#"
+source:
+  type: postgres
+  url: "postgresql://rivet:rivet@127.0.0.1:1/none"
+exports:
+  - name: overridden
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    columns:
+      a: "string"
+    destination:
+      type: local
+      path: /tmp/x
+  - name: plain
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    destination:
+      type: local
+      path: /tmp/x
+  - name: later
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    columns:
+      a: "string"
+    destination:
+      type: local
+      path: /tmp/x
+"#,
+        )
+        .unwrap();
+        let [overridden, plain, later] =
+            [&config.exports[0], &config.exports[1], &config.exports[2]];
+        let dir = std::path::Path::new(".");
+        let run = |exports: &[&ExportConfig], planned: &[&str]| {
+            let strategies: super::PlannedStrategies = planned
+                .iter()
+                .map(|n| (n.to_string(), crate::plan::ExtractionStrategy::Snapshot))
+                .collect();
+            super::refuse_source_decided_exports(&config, exports, dir, None, &strategies)
+        };
+        let unadmitted = run(&[overridden], &[]).unwrap_err();
+        assert!(
+            format!("{unadmitted:#}").contains("127.0.0.1"),
+            "an export the plan did not admit is probed on the source, unreachable here: {unadmitted:#}"
+        );
+        assert!(
+            run(&[overridden], &["overridden"]).is_ok(),
+            "an export the plan admitted is not probed a second time"
+        );
+        assert!(
+            run(&[plain], &[]).is_ok(),
+            "an export with no override reads nothing"
+        );
+        let behind_an_admitted_one = run(&[overridden, later], &["overridden"]).unwrap_err();
+        assert!(
+            format!("{behind_an_admitted_one:#}").contains("127.0.0.1"),
+            "an export behind an admitted one is probed on its own: {behind_an_admitted_one:#}"
+        );
     }
 
     /// `check` describes each export as the planner resolved it, and says when `mode: chunked` runs as one pass.

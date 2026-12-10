@@ -30,7 +30,6 @@ by comparing transcripts rather than by trust.
 from __future__ import annotations
 
 import functools
-
 import os
 import platform
 import re
@@ -43,6 +42,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
+from unittest import mock
 
 try:
     from ..pytools.shell import have, mysql_client, wait_until
@@ -360,11 +360,11 @@ class Ledger:
         except Exception as e:  # noqa: BLE001 — evidence must not fail the gate it describes
             print(f"  evidence: NOT recorded ({e})")
 
-    def close_known_red(self, lane: str = "gate") -> None:
-        """After a FULL run of `lane`: a known-red entry that lane owes and no failure matched is fixed, so it must be removed."""
+    def close_known_red(self, lane: str, island: re.Pattern[str]) -> None:
+        """After a FULL run of `lane`: a known-red entry that lane owes (the island grades what `island` matches) and no failure matched is fixed, so it must be removed."""
         from . import known_red
         for k in known_red.KNOWN_RED:
-            if known_red.owed_by(k, lane) and k.match not in self.known_seen:
+            if known_red.owed_by(k, lane, island) and k.match not in self.known_seen:
                 # Straight to FAIL: the message quotes the entry, so `failed` would match it.
                 passed = k.match in self.known_passed
                 why = ("its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"
@@ -775,8 +775,9 @@ HARNESS_ENV: frozenset[str] = frozenset((
 ))
 #: RIVET_* variables that move a tolerance, what a stage measures or which state DB it runs on: allowed in the shell, recorded in the gate's configuration, and any one set makes the run no full gate.
 GRADING_KNOBS: frozenset[str] = frozenset((
-    "RIVET_GATE_SHARED_STATE", "RIVET_HARM_SLACK", "RIVET_HARM_TOL", "RIVET_PERF_BQ_WALL_TOL", "RIVET_PERF_CPU_TOL",
-    "RIVET_PERF_RSS_TOL", "RIVET_PERF_WALL_TOL", "RIVET_REGRESSION_WALL_TOL", "RIVET_SCALE_CHUNK", "RIVET_SCALE_RSS_TOL",
+    "RIVET_GATE_SHARED_STATE", "RIVET_HARM_SLACK", "RIVET_HARM_TOL", "RIVET_LOSS_RATIO", "RIVET_PERF_BQ_WALL_TOL",
+    "RIVET_PERF_CPU_TOL", "RIVET_PERF_RSS_TOL", "RIVET_PERF_WALL_TOL", "RIVET_REGRESSION_WALL_TOL", "RIVET_SCALE_CHUNK",
+    "RIVET_SCALE_RSS_TOL",
 ))
 #: The per-engine URL families (`RIVET_CDC_<ENGINE>_URL`, `RIVET_ORACLE_<ENGINE>_URL`), read by name.
 HARNESS_ENV_FAMILY = re.compile(r"^RIVET_(CDC|ORACLE)_[A-Z0-9]+_URL$")
@@ -791,6 +792,15 @@ NEXTEST_PIN = {"NEXTEST_RETRIES": "0", "NEXTEST_PROFILE": "default"}
 def is_harness_env(name: str) -> bool:
     """Is `name` a RIVET_* variable the harness itself reads (so the shell may hand it in)?"""
     return name in HARNESS_ENV or name in GRADING_KNOBS or bool(HARNESS_ENV_FAMILY.match(name))
+
+
+@contextmanager
+def cleared_rivet_env():
+    """Run with every RIVET_* variable unset, the inherited environment back afterwards."""
+    with mock.patch.dict(os.environ):
+        for name in [k for k in os.environ if k.startswith("RIVET_")]:
+            del os.environ[name]
+        yield
 
 
 def unlisted_env() -> list[str]:
@@ -992,8 +1002,8 @@ SKIP_ALLOWED: dict[str, str] = {
         "2026-11-02: needs a GCS HMAC key pair (RIVET_TEST_GCS_HMAC_ID / _SECRET) that no gate host holds, "
         "and minting one is an owner action; closes when the keys are provisioned and the gate env exports them (review 2027-02-01)",
     "live_load_key_admission::an_oracle_number_cursor_is_refused_into_clickhouse":
-        "2026-11-13: the refuse-then-remedy copy-back (tests/common/rig/remedy.rs) cannot restore a cloud destination to the refused state; "
-        "0.33 ships it ungraded, 0.34 closes it (review 2027-02-01)",
+        "2026-12-04: the refuse-then-remedy copy-back (tests/common/rig/remedy.rs) cannot restore a cloud destination to the refused state; "
+        "0.34 ships it ungraded, 0.34.1 closes it (review 2027-01-15)",
 }
 
 

@@ -305,9 +305,6 @@ exclude_re = [
     "delete match arm \"mssql\" in scan_tables",
     # 2026-11-05 witness: init_mongo_schema_wide_lists_collections_in_rivets_order.
     "delete match arm \"mongo\" in scan_tables",
-    # 2026-11-25 learn_arrays and load_arrays read the PG catalog over a live slot; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does and live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under each stub (hand run 2026-11-25).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::learn_arrays -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace load_arrays -> Result<Vec<\\(u32, String, String\\)>> with ",
     # 2026-11-05 witness: init_oracle_schema_wide_discovers_seeded_table.
     "delete match arm \"oracle\" in scan_tables",
     # 2026-11-05 witness: init_discover_names_the_oracle_table_scope.
@@ -544,10 +541,34 @@ exclude_re = [
     "replace <impl ChangeStream for PgChangeStream>::ack -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-11-17 text_rows runs a catalog query on a live Client; witness: live_pg_catalog_rows_are_the_servers_text_cells.
     "replace <impl CatalogRows for Client>::text_rows -> Result<Vec<Vec<Option<String>>>> with Ok\\(vec!\\[",
-    # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-11-25).
-    "replace load_domains -> Result<\\(Domains, bool\\)> with ",
-    # 2026-11-25 builtin_names_taken reads the PG catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does (builtin_name_taken_before_the_open) RED under Ok(false) and live_a_session_over_a_table_without_arrays_does_not_scan_the_type_catalog RED under Ok(true) (hand run 2026-11-25).
-    "replace builtin_names_taken -> Result<bool> with ",
+    # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
+    "replace load_domains -> Result<TypeKnowledge> with ",
+    # 2026-12-06 learn_types re-reads the captured columns' types, then the unmet labels by name, on a live Client; witness: live_a_type_created_after_the_open_decodes_as_the_catalog_holds_it and live_a_change_written_under_a_domain_the_column_left_decodes_as_the_whole_map_does, RED under the Ok(()) stub; its decisions are graded offline (unmet_labels, unreached_labels, settle_types).
+    "replace PgChangeStream::learn_types -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-06 the three catalog reads of the narrowed type statement run on a live Client; witness: live_arrays_met_after_open_decode_as_the_whole_catalog_map_does for read_reached_types and run_types_query, live_a_label_is_resolved_by_name_to_the_type_that_bears_it for read_named_types, RED under the Ok(vec![]) stubs.
+    "replace read_reached_types -> Result<Vec<ReachedType>> with ",
+    "replace read_named_types -> Result<Vec<ReachedType>> with ",
+    "replace run_types_query -> Result<Vec<ReachedType>> with ",
+    # 2026-12-06 learn_current_columns reads the changed table's column types on a live Client and read_column_types runs that statement; witness: live_an_array_value_the_column_left_is_read_as_the_column_holds_it, RED under both stubs; the decision to read is graded offline (current_columns_wanted, column_now).
+    "replace PgChangeStream::learn_current_columns -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace read_column_types -> Result<HashMap<String, ColumnNow>> with ",
+    # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
+    "replace search_path_schema -> Result<Option<String>> with ",
+    "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace PgChangeStream::advance_slot -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
+    # 2026-12-10 mssql read_columns reads the grants catalog on a live client; stub run by hand (Ok(None) RED in 10 of 13 live_cdc_column_grants_mssql cells, led by live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql; the Some(.., Default::default()) stubs do not compile).
+    "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
+    # 2026-12-10 mssql read_columns: the empty-columns filter; `delete !` run by hand (RED in the same 10 of 13 cells).
+    "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: delete ! in read_columns$",
+    # 2026-12-05 publication::observe reads pg_publication on a live Client; witness: lib cell live_a_publication_is_created_verified_and_a_drift_is_repaired_by_the_message, CAUGHT under the Ok(None) stub.
+    "^src/source/postgres/publication\\.rs:\\d+:\\d+: replace observe -> Result<Option<ObservedPublication>> with .*$",
+    # 2026-12-06 live catalog reads of the PG reader, in the diff only because #1379 qualifies their casts with pg_catalog; each body stub is MISSED on origin/main under --lib --bins and CAUGHT by a cargo-mutants live run on PG16 over live_suite cells: pg_retention_warnings_on by roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal; nullable_through_views by nullable_cursor_is_refused_postgres, a_view_over_a_nullable_cursor_is_refused_postgres and coalesce_over_a_nullable_cursor_delivers_postgres; introspect_pg_on by a_source_answers_every_method_postgres; pg_fetch_numeric_catalog_hints by chunked_nonsimple_query_resolves_numeric_via_base_catalog_hint and time_window_resolves_numeric_via_base_catalog_hint.
+    "replace pg_retention_warnings_on -> Vec<String> with ",
+    "replace nullable_through_views -> Result<Option<bool>> with ",
+    "replace introspect_pg_on -> Result<crate::source::TableIntrospection> with ",
+    "replace pg_fetch_numeric_catalog_hints -> crate::error::Result<Option<HashMap<String, \\(u8, i8\\)>>> with ",
     # 2026-10-31 #728: `note_statement` only sets `in_transaction` and `grants_pending`, both live-only; the live_cdc_column_grants:: cells kill its stub.
     "replace MysqlChangeStream::note_statement with \\(\\)",
     # 2026-11-18 readable_columns: live catalog read; witness live_cdc_column_grants::a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql (RED in the 2026-11-15 stub run).
@@ -581,6 +602,14 @@ exclude_re = [
     "^src/preflight/postgres\\.rs:\\d+:\\d+: replace grants_projection -> Result<Option<String>> with .*$",
     # check_postgres connects once and diagnoses each export; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres RED on the check output).
     "^src/preflight/postgres\\.rs:\\d+:\\d+: replace check_postgres -> Result<Vec<ExportDiagnostic>> with Ok\\(vec!\\[\\]\\)$",
+    # 2026-12-09 ADR-0042 D5: the incremental-range branch of each live diagnose reads a server; flipping == to != was run by hand on a coalesce export (primary column NULL on one row) against a live stand and `check --json` cursor_min moved from the fallback value 2026-01-01 to 2026-02-01 on postgres, mysql, mssql and oracle.
+    "^src/preflight/postgres\\.rs:\\d+:\\d+: replace == with != in diagnose_pg$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/mysql\\.rs:\\d+:\\d+: replace == with != in diagnose_mysql$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/mssql\\.rs:\\d+:\\d+: replace == with != in diagnose_mssql$",
+    # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
+    "^src/preflight/oracle\\.rs:\\d+:\\d+: replace == with != in diagnose_oracle$",
     # 2026-10-31 #728: pre-existing arm, killed only by live cell a_prepared_xa_branch_is_never_published_by_another_transactions_commit (proven RED 2026-10-31).
     "^src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
 
@@ -630,8 +659,6 @@ exclude_re = [
     # the_recipe_column_types_reach_the_stream_and_the_recorded_spec (Decimal(12,4)
     # from the recipe must land in the spec).
     "replace capture_and_record -> Result<\\(\\)>",
-    # 2026-11-11: `capture_load_units` opens the source at `rivet check`. Live: an_oracle_number_cursor_is_refused_into_clickhouse, stub applied by hand.
-    "replace capture_load_units -> Result<Vec<CapturedUnit>> with Ok\\(vec!\\[\\]\\)",
     # 2026-11-11: the default `Source::finer_than_microsecond_columns` already returns an empty list, so `Ok(vec![])` is the same value; the other stubs are killed offline.
     "replace Source::finer_than_microsecond_columns -> Result<Vec<String>> with Ok\\(vec!\\[\\]\\)",
     # information_schema query; the empty/non-empty decision is `split_key_list`.
@@ -982,6 +1009,8 @@ exclude_re = [
     "replace match guard seeded!\\(.*, true, false\\) with false in text_of$",
     # 2026-11-28: the stream retype arm for a spatial column declared text is guarded by `seeded!(name, false, true)`, true in the shipped build; the stub to true is the code as shipped, and dev/seeded/recall.py grades mysql-spatial-override-raw-bytes; closes never.
     "replace match guard seeded!\\(.*, false, true\\) with true in retype_for_stream$",
+    # 2026-12-09: the unresolved-host arm of classify_marker is guarded by `seeded!(name, false, true)`, true in the shipped build; the stub to true is the code as shipped, and dev/seeded/recall.py grades unresolvable-host-verdict-dropped; closes never.
+    "replace match guard seeded!\\(.*, false, true\\) with true in classify_marker$",
     # 2026-11-20: mssql_catalog_hints_opt and finer_time_sql read sys.* over a live SQL Server connection, unkillable under --lib --bins; live cell mssql_batch_and_cdc_deliver_every_ledger_row_alike is RED under each stub (None and String::new() proven by hand 2026-11-20: the time(7) column loads Decimal(18, 6) where the ledger says Decimal(18, 9)) and seed mssql-time7-lands-at-microseconds CAUGHT; closes with an offline SQL Server fake.
     "replace MssqlSource::mssql_catalog_hints_opt ->",
     "replace finer_time_sql ->",
@@ -1005,4 +1034,13 @@ exclude_re = [
     "replace read_utf8_list ->",
     # 2026-11-25: mask_spans is compiled only with feature `seeded`, so both stubs are the code as shipped in the graded build; with the feature on it runs only under the `registered-anchor-masked` switch, which dev/seeded/recall.py grades (CAUGHT); closes never.
     "replace mask_spans -> String with ",
+    # 2026-12-04: the transaction_event match in grants_re_read_due feeds only `transaction_event && seeded!(column-grants-foreign-event-reconnects, true, false)`, which is `&& false` in the default build, so these two arm deletions are true equivalents there; the seeded build still reads them (seed column-grants-foreign-event-reconnects, cell writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql). Anchored to these two arms, not the function: `&& -> ||` at 2407 is a live mutant. Closes when the seed guard at 2407 is removed and the arms are read by the default build.
+    "delete match arm Some\\(EventData::QueryEvent\\(qe\\)\\) in grants_re_read_due$",
+    "delete match arm Some\\(EventData::TableMapEvent\\(_\\) \\| EventData::RowsEvent\\(_\\) \\| EventData::XidEvent\\(_\\)\\) in grants_re_read_due$",
+    # 2026-12-09: PostgresSource::export and MysqlSource::export open a live connection, unkillable under --lib --bins; the `Ok(())` stub is RED by hand on live_keyset_composite::composite_key_pages_every_row_once_postgres and _mysql (the oracle grade panics, rivet's own verdict was exit 0); closes never.
+    "replace <impl super::Source for PostgresSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "replace <impl super::Source for MysqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
+    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
+    "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
 ]

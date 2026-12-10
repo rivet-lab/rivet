@@ -3,7 +3,7 @@
 
     python3 -m dev.pytools.ab_regression <old-binary> <new-binary>
 
-`governor_ab.py` grades ONE mechanism and asks "is the fix in?". This asks the
+The governor A/B stand grades ONE mechanism and asks "is the fix in?". This asks the
 complementary question the fix rounds cannot answer about themselves — "did we
 break anything that used to work?" — by running both binaries over identical
 fixtures and diffing everything a user can observe.

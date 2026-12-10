@@ -32,14 +32,14 @@ pub(crate) enum Axis {
 
 impl Axis {
     /// The axis a key's text reads on, or `None` for a shape with no integer order or an engine that sorts it differently.
-    pub(crate) fn of(key: &str, st: crate::config::SourceType) -> Option<Axis> {
+    pub(crate) fn of(key: &str, st: crate::sql::dialect::SqlEngine) -> Option<Axis> {
         if key.parse::<i128>().is_ok() {
             return Some(Axis::Int);
         }
         if seeded!(
             "keyset-mssql-uuid-gets-an-axis",
             false,
-            st == crate::config::SourceType::Mssql
+            st == crate::sql::dialect::SqlEngine::Mssql
         ) {
             return None;
         }
@@ -287,7 +287,7 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
 mod tests {
     use super::{Axis, before_year_one, split};
 
-    const ST: crate::config::SourceType = crate::config::SourceType::Postgres;
+    const ST: crate::sql::dialect::SqlEngine = crate::sql::dialect::SqlEngine::Postgres;
 
     /// Owned strings for a comparison.
     fn v(xs: &[&str]) -> Vec<String> {
@@ -440,10 +440,10 @@ mod tests {
     #[test]
     fn a_uuid_key_has_no_axis_on_sql_server_whose_order_differs() {
         let u = "00000000-0000-0000-0000-000000000001";
-        assert!(Axis::of(u, crate::config::SourceType::Mssql).is_none());
-        assert!(Axis::of(u, crate::config::SourceType::Postgres).is_some());
+        assert!(Axis::of(u, crate::sql::dialect::SqlEngine::Mssql).is_none());
+        assert!(Axis::of(u, crate::sql::dialect::SqlEngine::Postgres).is_some());
         assert!(matches!(
-            Axis::of("7", crate::config::SourceType::Mssql),
+            Axis::of("7", crate::sql::dialect::SqlEngine::Mssql),
             Some(Axis::Int)
         ));
     }

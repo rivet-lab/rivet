@@ -20,6 +20,10 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
     let allowed: &[(&str, &str)] = &[
         ("frame.rs", "the frame IS the door"),
         (
+            "prefix_gate.rs",
+            "reads the prefix's marker, manifest and listing for the resume verdict; writes nothing",
+        ),
+        (
             "finalize.rs",
             "verify/rehydrate READ back what a frame-holding writer produced",
         ),
@@ -45,6 +49,11 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
             "round-5 resume probe: rehydrate_keyset_pages_probed LISTS the destination \
              to verify prior committed pages still exist before re-declaring them — a \
              reader; a missing page REFUSES the resume, writes nothing",
+        ),
+        (
+            "dead_parts.rs",
+            "2026-12-08: removes the parts a dead run left before this run writes anything; \
+             a remover of earlier runs' files, it writes nothing and runs before the frame opens",
         ),
         (
             "split.rs",

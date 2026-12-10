@@ -7,7 +7,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{
     ExtractionStrategy, PartitionKind, PartitionResult, ReconcileReport, ReconcileSummary,
-    ResolvedRunPlan, build_plan,
+    ResolvedRunPlan,
 };
 use crate::source;
 use crate::state::{ChunkTaskInfo, StateStore};
@@ -36,7 +36,7 @@ pub fn run_reconcile_command(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
 
-    let plan = build_plan(&config, export, config_dir, false, false, false, params)?;
+    let plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -164,7 +164,7 @@ fn reconcile_chunked_inner(
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
         let count_sql = format!(
             "SELECT COUNT(*) FROM ({chunk_query}) {}",
-            crate::sql::derived(plan.source.source_type, "_rc")
+            crate::sql::derived(plan.sql_engine()?, "_rc")
         );
         let raw = src.query_scalar(&count_sql)?;
         Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
@@ -241,7 +241,7 @@ where
             start,
             end,
             cp.by_days.is_some(),
-            plan.source.source_type,
+            plan.sql_engine()?,
         );
         let source_count = count_source(&chunk_query)?;
 

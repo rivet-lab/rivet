@@ -33,6 +33,7 @@ gate_profiles:
   proxysql:    {services: [proxysql],             url: "mysql://rivet:rivet@127.0.0.1:6033/rivet", profile: pool}
   clickhouse:  {services: [clickhouse],           url: "http://127.0.0.1:8123", profile: ""}
   governor:    {services: [mssql-governor],       url: "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1435/rivet", seed_sql: "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"}
+  pg18-batch:  {services: [pg18-batch],           url: "postgresql://rivet:rivet@127.0.0.1:5518/rivet", profile: batch, project: stand, file: dev/stand/docker-compose.yaml, half: devbox}
   minio:       {services: [minio],                url: "http://127.0.0.1:9000", profile: ""}
   fake-gcs:    {services: [fake-gcs],             url: "http://127.0.0.1:4443", profile: ""}
   azurite:     {services: [azurite],              url: "http://127.0.0.1:10000", profile: ""}

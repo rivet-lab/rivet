@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{Ora as _, OracleSource};
-use crate::config::{SourceType, TlsConfig};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
@@ -39,7 +39,7 @@ fn catalog_sql(configured: &str) -> String {
 
 /// `SELECT` of `columns` from `owner.table`, every name quoted.
 pub(crate) fn projection_sql(owner: &str, table: &str, columns: &[String]) -> String {
-    let quote = |name: &str| quote_ident(SourceType::Oracle, name);
+    let quote = |name: &str| quote_ident(crate::sql::dialect::SqlEngine::Oracle, name);
     let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
     format!(
         "SELECT {} FROM {}.{}",
