@@ -12,7 +12,9 @@ pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
     match config.destination_type {
         crate::config::DestinationType::S3 => super::s3::S3Backend::build_operator(config),
         crate::config::DestinationType::Azure => super::azure::AzureBackend::build_operator(config),
-        _ => GcsBackend::build_operator(config),
+        crate::config::DestinationType::Gcs
+        | crate::config::DestinationType::Local
+        | crate::config::DestinationType::Stdout => GcsBackend::build_operator(config),
     }
 }
 
@@ -28,7 +30,8 @@ fn dir_boundary(path: &str) -> String {
 /// Append one streamed chunk; `Some(len)` once the body has grown past `cap` (stop reading).
 fn push_within(buf: &mut Vec<u8>, chunk: &[u8], cap: u64) -> Option<u64> {
     buf.extend_from_slice(chunk);
-    (buf.len() as u64 > cap).then_some(buf.len() as u64)
+    let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+    (len > cap).then_some(len)
 }
 
 /// A blocking GCS handle for the load layer's one-off object ops.
@@ -122,7 +125,7 @@ impl GcsStore {
                         return Ok(None);
                     };
                     let mut chunks = reader.into_bytes_stream(..).await?;
-                    let mut buf = Vec::with_capacity(size as usize);
+                    let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
                     while let Some(chunk) = chunks.try_next().await? {
                         if let Some(over) = push_within(&mut buf, &chunk, cap) {
                             return parse(p, Err(over)).map(Some);

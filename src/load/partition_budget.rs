@@ -164,7 +164,15 @@ pub(crate) fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData
 /// [`read_footer`] with the size of its first read given.
 fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<ParquetMetaData> {
     let size = store.stat_size(key)?;
-    let tail_len = FOOTER_SIZE as u64;
+    let wide = |n: usize| {
+        u64::try_from(n).map_err(|_| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                format!("{key}: a Parquet footer length {n} does not fit 64 bits"),
+            )
+        })
+    };
+    let tail_len = wide(FOOTER_SIZE)?;
     if size < tail_len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -178,7 +186,7 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         .unwrap_or_default()
         .try_into()
         .context("the Parquet footer tail is not 8 bytes")?;
-    let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
+    let len = wide(FooterTail::try_new(&tail)?.metadata_length())?;
     if size < tail_len + len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -240,7 +248,12 @@ fn column_span_at(meta: &ParquetMetaData, idx: usize) -> ColumnStats {
                 .zip(s.max_opt())
                 .map(|(lo, hi)| (i64::from(*lo), i64::from(*hi))),
             Statistics::Int64(s) => s.min_opt().zip(s.max_opt()).map(|(lo, hi)| (*lo, *hi)),
-            _ => return ColumnStats::Unknown,
+            Statistics::Boolean(_)
+            | Statistics::Int96(_)
+            | Statistics::Float(_)
+            | Statistics::Double(_)
+            | Statistics::ByteArray(_)
+            | Statistics::FixedLenByteArray(_) => return ColumnStats::Unknown,
         };
         let Some((lo, hi)) = bounds else {
             if null_count.is_some_and(|n| i64::try_from(n) == Ok(rg.num_rows())) {
@@ -313,7 +326,7 @@ fn render_end(v: i64, unit: Unit) -> String {
     match unit {
         Unit::Days => DateTime::from_timestamp(to_seconds(v, unit), 0)
             .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d").to_string()),
-        unit => render(v, unit),
+        unit @ (Unit::Millis | Unit::Micros | Unit::Nanos | Unit::Plain) => render(v, unit),
     }
 }
 
@@ -406,8 +419,10 @@ fn months_since_epoch(secs: i64) -> i64 {
 fn render(v: i64, unit: Unit) -> String {
     match unit {
         Unit::Plain => v.to_string(),
-        unit => DateTime::from_timestamp(to_seconds(v, unit), 0)
-            .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string()),
+        unit @ (Unit::Days | Unit::Millis | Unit::Micros | Unit::Nanos) => {
+            DateTime::from_timestamp(to_seconds(v, unit), 0)
+                .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+        }
     }
 }
 

@@ -18,14 +18,14 @@ pub struct ShapeWarning {
 impl StateStore {
     /// Return the stored per-column max byte lengths for `export_name`.
     pub fn get_shape_stats(&self, export_name: &str) -> Result<HashMap<String, u64>> {
-        Ok(self
-            .query(
-                "SELECT column_name, max_byte_len FROM export_shape WHERE export_name = ?1",
-                &[export_name.into()],
-                |r| (r.text(0), r.i64(1) as u64),
-            )?
-            .into_iter()
-            .collect())
+        self.query(
+            "SELECT column_name, max_byte_len FROM export_shape WHERE export_name = ?1",
+            &[export_name.into()],
+            |r| (r.text(0), r.i64(1)),
+        )?
+        .into_iter()
+        .map(|(col, n)| Ok((col, super::row::from_i64(n, "export_shape max_byte_len")?)))
+        .collect()
     }
 
     /// Upsert per-column max byte lengths, keeping the running maximum.
@@ -45,7 +45,7 @@ impl StateStore {
                 &[
                     export_name.into(),
                     col.as_str().into(),
-                    (max_bytes as i64).into(),
+                    super::row::to_i64(max_bytes, "export_shape max_byte_len")?.into(),
                     now.as_str().into(),
                 ],
             )?;
@@ -66,13 +66,13 @@ impl StateStore {
         for (col, &current_max) in current {
             if let Some(&stored_max) = stored.get(col)
                 && stored_max > 0
-                && (current_max as f64) > stored_max as f64 * warn_factor
+                && f64_of(current_max) > f64_of(stored_max) * warn_factor
             {
                 warnings.push(ShapeWarning {
                     column: col.clone(),
                     stored_max_bytes: stored_max,
                     current_max_bytes: current_max,
-                    growth_factor: current_max as f64 / stored_max as f64,
+                    growth_factor: f64_of(current_max) / f64_of(stored_max),
                 });
             }
         }
@@ -80,6 +80,13 @@ impl StateStore {
         self.store_shape_stats(export_name, current)?;
         Ok(warnings)
     }
+}
+
+/// `v` rounded to the nearest `f64`, the value `v as f64` gives: the high half scales exactly, the one addition rounds once.
+fn f64_of(v: u64) -> f64 {
+    let hi = u32::try_from(v >> 32).unwrap_or(u32::MAX);
+    let lo = u32::try_from(v & 0xffff_ffff).unwrap_or(u32::MAX);
+    f64::from(hi) * 4_294_967_296.0 + f64::from(lo)
 }
 
 #[cfg(test)]

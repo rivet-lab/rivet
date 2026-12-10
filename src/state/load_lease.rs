@@ -31,6 +31,7 @@ impl Drop for LoadLease<'_> {
     fn drop(&mut self) {
         for file in [&self._file, &self._legacy].into_iter().flatten() {
             use std::os::unix::io::AsRawFd;
+            // SAFETY: flock on the raw fd of a File this scope owns, so the descriptor is open for the call.
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         }
         if let Some((keeper, id)) = self.kept.take() {
@@ -303,6 +304,7 @@ fn holder_text(holder: &str) -> String {
 /// This host's name, the part of a holder id that says where its pid lives.
 pub(super) fn host_name() -> String {
     let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into a buffer this frame owns.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     if rc == 0 {
@@ -323,6 +325,7 @@ fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     };
     seeded!("foreign-lease-taken-before-expiry", true, h == host)
         && pid > 0
+        // SAFETY: kill with signal 0 sends nothing; it only probes whether pid exists.
         && unsafe { libc::kill(pid, 0) } != 0
         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
@@ -364,6 +367,7 @@ fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::F
     } else {
         std::fs::File::create(path)?
     };
+    // SAFETY: flock on the raw fd of a File this scope owns, so the descriptor is open for the call.
     if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0 {
         return Ok(Some(file));
     }
@@ -407,7 +411,9 @@ pub(super) fn sqlite_lease_held(db: &std::path::Path) -> std::io::Result<Option<
     leases.sort();
     for lease in leases {
         let file = std::fs::File::open(dir.join(&lease))?;
+        // SAFETY: flock on the raw fd of a File this scope owns, so the descriptor is open for the call.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            // SAFETY: flock on the raw fd of a File this scope owns, so the descriptor is open for the call.
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
             continue;
         }
@@ -627,6 +633,7 @@ impl StateStore {
                     Some(old) => match flocked(&old, libc::LOCK_SH)? {
                         Some(f) => Some(f),
                         None => {
+                            // SAFETY: flock on the raw fd of a File this scope owns, so the descriptor is open for the call.
                             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
                             return Ok(None);
                         }

@@ -125,7 +125,8 @@ impl JobJournal {
 
     /// Record the files and runs the load consumed and the rows it landed.
     pub(crate) fn consumed(&self, files: usize, runs: usize, landed: u64) {
-        self.journal().consumed = Some((files as u64, runs as u64, landed));
+        let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        self.journal().consumed = Some((wide(files), wide(runs), landed));
     }
 
     /// The jobs recorded so far.

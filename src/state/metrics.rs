@@ -309,12 +309,12 @@ impl StateStore {
                 &format!(
                     "SELECT {cols} FROM export_metrics WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
-                &[name.into(), (limit as i64).into()],
+                &[name.into(), super::row::limit_param(limit)],
                 extract,
             ),
             None => self.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[super::row::limit_param(limit)],
                 extract,
             ),
         }
@@ -366,6 +366,47 @@ fn metric_from_row(r: &dyn super::row::StateRow) -> ExportMetric {
 
 #[cfg(test)]
 mod tests {
+
+    /// `get_metrics` with a limit past `i64::MAX` returns both of an export's metrics, newest first.
+    fn a_limit_past_i64_max_reads_every_metric(st: &StateStore, export: &str) {
+        for run in ["run_a", "run_b"] {
+            st.record_metric_full(&MetricRow {
+                export_name: export.to_string(),
+                run_id: run.to_string(),
+                status: "success".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let runs: Vec<Option<String>> = st
+            .get_metrics(Some(export), usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.run_id)
+            .collect();
+        assert_eq!(runs, [Some("run_b".to_string()), Some("run_a".to_string())]);
+    }
+
+    /// A `--last` past `i64::MAX` reads every metric on a Postgres state, as on SQLite, instead of binding a negative LIMIT.
+    #[test]
+    #[ignore = "live: requires postgres-state"]
+    fn a_limit_past_i64_max_reads_every_metric_on_postgres_state() {
+        let Some(st) = StateStore::postgres_for_test() else {
+            return;
+        };
+        let export = format!(
+            "l4_limit_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        );
+        a_limit_past_i64_max_reads_every_metric(&st, &export);
+    }
+
+    /// The same limit on SQLite keeps every row, as SQLite's negative LIMIT did.
+    #[test]
+    fn a_limit_past_i64_max_reads_every_metric_on_sqlite_state() {
+        a_limit_past_i64_max_reads_every_metric(&StateStore::open_in_memory().unwrap(), "orders");
+    }
 
     /// The DATABASE must refuse a second in-flight aggregate for one run.
     #[test]

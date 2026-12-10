@@ -559,7 +559,7 @@ impl RunManifest {
             });
         }
         let actual_parts = self.committed_part_count();
-        if actual_parts != self.part_count as usize {
+        if u32::try_from(actual_parts).ok() != Some(self.part_count) {
             return Err(ManifestInconsistency::PartCountMismatch {
                 declared: self.part_count,
                 actual: actual_parts,

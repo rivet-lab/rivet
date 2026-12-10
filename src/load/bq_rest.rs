@@ -581,14 +581,22 @@ impl Auth {
         }
         let adc = gcp_auth::load_adc_credentials()?;
         match choose_token_source(static_token.as_deref(), adc.is_some()) {
-            TokenSourceKind::Static => Ok(Auth::Static(Secret::new(
-                static_token.expect("a Static choice implies a token"),
-            ))),
+            TokenSourceKind::Static => static_token
+                .map(|tok| Auth::Static(Secret::new(tok)))
+                .ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                        "BigQuery auth chose a static token but none is set",
+                    )
+                }),
             TokenSourceKind::Adc => {
-                let src = gcp_auth::shared_blocking_source(
-                    adc.expect("an Adc choice implies credentials"),
-                    http,
-                );
+                let adc = adc.ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                        "BigQuery auth chose ADC but no ADC credentials were found",
+                    )
+                })?;
+                let src = gcp_auth::shared_blocking_source(adc, http);
                 log::info!(
                     "BigQuery: authenticating with ADC {} credentials as {}",
                     src.credential_kind(),
@@ -1002,10 +1010,12 @@ pub(crate) fn parse_scalar_u64(results: &Value) -> Result<u64> {
         Value::Number(n) => n
             .as_u64()
             .context("BigQuery returned a count that is not a non-negative integer"),
-        other => crate::rivet_bail!(
-            crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
-            "BigQuery returned a count of an unexpected JSON type: {other}"
-        ),
+        other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "BigQuery returned a count of an unexpected JSON type: {other}"
+            )
+        }
     }
 }
 

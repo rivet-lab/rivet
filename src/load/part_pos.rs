@@ -26,13 +26,14 @@ pub(super) struct Chunk {
 
 impl Length for Chunk {
     fn len(&self) -> u64 {
-        self.offset + self.bytes.len() as u64
+        self.offset + u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 }
 
 impl Chunk {
     fn holds(&self, start: u64) -> bool {
-        start >= self.offset && start - self.offset < self.bytes.len() as u64
+        start >= self.offset
+            && start - self.offset < u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 
     fn slice(&self, start: u64, len: Option<usize>) -> parquet::errors::Result<Bytes> {

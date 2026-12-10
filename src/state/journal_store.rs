@@ -47,7 +47,7 @@ impl StateStore {
              WHERE export_name = ?1
              ORDER BY finished_at DESC
              LIMIT ?2",
-            &[export_name.into(), (limit as i64).into()],
+            &[export_name.into(), super::row::limit_param(limit)],
             |r| r.text(0),
         )?;
         jsons
