@@ -133,7 +133,8 @@ delete the row.
      boundary: after_file_write, engines: all}`. At the seed level, `cells:` is a list of
      selectors and an engine entry `{}` takes the ones that name it (`engines:` is `all` or a
      list); in an engine's own `cells:` list a selector without `engines:` is for that engine.
-     The manifest resolves it to `<scenario>::<boundary>::<engine>` and refuses a selector
+     The manifest resolves it to one cell per state backend, `<scenario>::<boundary>::<backend>::<engine>`
+     with `<backend>` from the product's `StateRef` (`sqlite`, `postgres`), and refuses a selector
      whose file, invocation or engine cell is missing.
    - `cells: []` where the code path exists but nothing covers it. That row records a
      MISSED, which is the point.

@@ -3,6 +3,8 @@
 //! These tests inject process panics at specific points in the sequential
 //! checkpoint loop and verify that `--resume` produces correct final state.
 //!
+//! Every test is a plain fn over a `StateCell`, expanded by `boundary_cells!(fn ..)` into one cell per state backend (`<name>::sqlite`, `<name>::postgres`).
+//!
 //! ## Fault points
 //!
 //! | Point | When | Post-crash chunk task status |
