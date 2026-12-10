@@ -113,14 +113,23 @@ PHASE_TABLE = "src/pipeline/unit_driver.rs"
 PHASE_HOOK = re.compile(r"^\s*\w+ => (\w+), parks: (?:true|false);", re.M)
 RUNNER_TABLE = re.compile(r'=>\s*"[^"]*"\s*\[([^\]]*)\];')
 RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
+ENGINE_AXIS = "tests/common/cells.rs"
+ENGINE_ROW = re.compile(r"^\s*(\w+): [A-Z]\w*;", re.M)
+STATE_BACKEND = "sqlite"
 
 
 def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
-    """The test id `<scenario>::<hook>::<runner>` that `runner_cells!` generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
+    """The test id a generator unfolds in tests/live/<scenario>.rs: `<scenario>::<hook>::<runner>` for a hook of the `UnitPhase` table, or `<scenario>::<cell>::sqlite::<engine>` for a `state_cells!(<cell>, fn .., per engine)`; ValueError when the file, the cell or the engine's row is missing."""
     path = root / "tests" / "live" / f"{scenario}.rs"
     if not path.is_file():
         raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
     text = path.read_text()
+    if re.search(rf"\bstate_cells!\(\s*{re.escape(boundary)}\s*,\s*fn\s+\w+\s*,\s*per engine\b", text):
+        axis = root / ENGINE_AXIS
+        engines = ENGINE_ROW.findall(axis.read_text().split("engine_axis!($variant, $body;", 1)[-1].split(");", 1)[0]) if axis.is_file() else []
+        if engine not in engines:
+            raise ValueError(f"selector {scenario}/{boundary}: {ENGINE_AXIS} has no engine row {engine!r} (it has {engines})")
+        return f"{scenario}::{boundary}::{STATE_BACKEND}::{engine}"
     if not re.search(r"\bfor_each_unit_phase!\(\s*phase_cells\b", text):
         raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `for_each_unit_phase!(phase_cells, ..)` cells")
     table = root / PHASE_TABLE
@@ -207,9 +216,10 @@ def unknown_cells(rows: list[Row], root: Path = ROOT) -> list[tuple[Row, str]]:
     for r in rows:
         for c in r.cells:
             if "::" in c:
-                scenario, boundary, engine = c.split("::")
+                scenario, boundary, *_, engine = c.split("::")
                 try:
-                    generated_cell(scenario, boundary, engine, root)
+                    if generated_cell(scenario, boundary, engine, root) != c:
+                        out.append((r, c))
                 except ValueError:
                     out.append((r, c))
                 continue
@@ -994,6 +1004,19 @@ def selector_self_test() -> None:
         (root / "tests" / "live" / "scn.rs").write_text(macro)
         (root / PHASE_TABLE).write_text(table)
         assert generated_cell("scn", "second", "mongo_single", root) == "scn::second::mongo_single"
+        (root / "tests" / "common").mkdir(parents=True)
+        (root / ENGINE_AXIS).write_text("engine_axis!($variant, $body;\n    postgres: Postgres;\n    mongo: Mongo;\n);\n")
+        (root / "tests" / "live" / "state_scn.rs").write_text("state_cells!(a_cell, fn body, per engine);\n")
+        assert generated_cell("state_scn", "a_cell", "mongo", root) == "state_scn::a_cell::sqlite::mongo"
+        for bad in (("state_scn", "other_cell", "mongo"), ("state_scn", "a_cell", "mysql")):
+            try:
+                generated_cell(*bad, root)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"{bad} was accepted")
+        assert unknown_cells([Row("s", "mongo", None, ("state_scn::a_cell::sqlite::mongo",), switch="sw")], root) == []
+        assert unknown_cells([Row("s", "mongo", None, ("state_scn::a_cell::postgres::mongo",), switch="sw")], root) != []
 
         def seed(**kw):
             """A one-seed manifest over the source scope, every engine N/A unless `kw` overrides it."""
