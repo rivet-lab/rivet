@@ -8,6 +8,7 @@
 #![allow(unused_macros)]
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::Rig;
 use super::state::ScratchStateSchema;
@@ -17,6 +18,7 @@ use super::state_db::{StateBackend, StateDb};
 pub struct StateCell {
     backend: StateBackend,
     schema: Option<ScratchStateSchema>,
+    refused: AtomicBool,
 }
 
 impl StateCell {
@@ -33,7 +35,16 @@ impl StateCell {
                 Some(schema)
             }
         };
-        Self { backend, schema }
+        Self {
+            backend,
+            schema,
+            refused: AtomicBool::new(false),
+        }
+    }
+
+    /// Marks a cell whose engine is refused before any run, so its state holds none.
+    pub fn refused_before_any_run(&self) {
+        self.refused.store(true, Ordering::Relaxed);
     }
 
     /// The backend this cell runs on.
@@ -64,7 +75,7 @@ impl Drop for StateCell {
     /// A Postgres cell that ends with no run row in its own schema ran on some other state.
     fn drop(&mut self) {
         let Some(schema) = &self.schema else { return };
-        if std::thread::panicking() {
+        if std::thread::panicking() || self.refused.load(Ordering::Relaxed) {
             return;
         }
         let runs: i64 = schema

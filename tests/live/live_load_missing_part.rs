@@ -185,6 +185,7 @@ struct Lost<E: BatchEngine> {
 fn lose_a_part<E: BatchEngine>(state: &StateCell, mode: Mode) -> Option<Lost<E>> {
     let c = Cycle::<E>::begin(state, mode)?;
     if let Some(refusal) = mode_refusal::<E>(mode) {
+        state.refused_before_any_run();
         let out = c.rig.run_args(&["--export", &c.export]);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(
