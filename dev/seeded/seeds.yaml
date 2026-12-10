@@ -2546,7 +2546,7 @@ seeds:
       mssql:
         cells: [a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql]
       mongo:
-        na: "CdcEngine::refuse_unmet_prerequisites asks nothing on MongoDB; doctor's verdict there is mongo_capability_verdicts' own (the replica-set requirement)"
+        na: "SourceType::refuse_unmet_prerequisites asks nothing on MongoDB; doctor's verdict there is mongo_capability_verdicts' own (the replica-set requirement)"
       oracle:
         na: "oracle_checks already reports the same prerequisites (container, table vetting, supplemental logging) through oracle::cdc::prerequisites, so the cell stays red-proof without this check"
 

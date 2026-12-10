@@ -929,7 +929,7 @@ pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
 /// (r5 bughunt: perf/release-gate hand-typed `const ENGINES` was ungoverned by
 /// the generative column check, which only iterates the non-EXEMPT MATRICES).
 pub(crate) fn source_engine_variants() -> HashSet<String> {
-    enum_variants_lowercased("src/config/source.rs", "SourceType")
+    enum_variants_lowercased("src/engine.rs", "SourceType")
 }
 
 fn enum_variants_lowercased(rel: &str, enum_name: &str) -> HashSet<String> {
@@ -952,7 +952,7 @@ fn enum_variants_lowercased(rel: &str, enum_name: &str) -> HashSet<String> {
 /// papered over as a growable gap.
 #[test]
 fn matrix_columns_cover_every_source_and_target_enum_variant() {
-    let sources = enum_variants_lowercased("src/config/source.rs", "SourceType");
+    let sources = enum_variants_lowercased("src/engine.rs", "SourceType");
     let targets = enum_variants_lowercased("src/types/target.rs", "ExportTarget");
     // The THIRD axis. This guard derived two of the six enums a ledger can be
     // keyed on, so `docs/destination-matrix.yaml` — `engines: [local, gcs, s3,

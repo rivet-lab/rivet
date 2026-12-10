@@ -335,7 +335,7 @@ impl MysqlChangeStream {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables)?;
         crate::source::cdc::refuse_a_partial_image(
-            crate::source::cdc::CdcEngine::Mysql,
+            crate::config::SourceType::Mysql,
             Self::row_image_on(&mut conn),
         )?;
         if columns_from_grants {
@@ -734,7 +734,7 @@ impl MysqlChangeStream {
             spooled: None,
             spill_error: None,
             tx: crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 None,
             ),
             file,
@@ -915,7 +915,7 @@ impl MysqlChangeStream {
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
             s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 spill_dir.clone(),
             );
             s.readable = readable;
@@ -1113,7 +1113,7 @@ impl MysqlChangeStream {
                 for cfg in &self.configured_tables {
                     if cfg.contains('.')
                         || !crate::source::cdc::sink::table_matches(
-                            crate::source::cdc::CdcEngine::Mysql,
+                            crate::config::SourceType::Mysql,
                             cfg,
                             &schema,
                             &table,
@@ -1141,7 +1141,7 @@ impl MysqlChangeStream {
                         .iter()
                         .find(|cfg| {
                             crate::source::cdc::sink::table_matches(
-                                crate::source::cdc::CdcEngine::Mysql,
+                                crate::config::SourceType::Mysql,
                                 cfg,
                                 &schema,
                                 &table,
@@ -1372,7 +1372,7 @@ pub(crate) fn undecodable_event_is_ours(
         None => true,
         Some((schema, table)) => configured.iter().any(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 c,
                 schema,
                 table,
@@ -1986,7 +1986,7 @@ fn captured_table(
         .iter()
         .any(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 &c.to_ascii_lowercase(),
                 &schema,
                 &table,
@@ -2410,7 +2410,7 @@ fn grants_re_read_due(
     let captured = |schema: &str, table: &str| {
         configured.iter().any(|cfg| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 cfg,
                 schema,
                 table,
@@ -2685,8 +2685,8 @@ impl ChangeStream for MysqlChangeStream {
         self.readable.as_ref()?.get(configured).cloned()
     }
 
-    fn engine(&self) -> crate::source::cdc::CdcEngine {
-        crate::source::cdc::CdcEngine::Mysql
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Mysql
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {

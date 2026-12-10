@@ -61,6 +61,8 @@ The catalog step is one read: check and run both take the answer from it, so an 
 
 The persisted key bytes are pinned before any move off `Debug`. A golden test holds the current key for every engine and URL shape, and the key is produced by an explicit function (`SourceType::key_name`), so renaming a variant cannot change a key. This is step 2 and is owner-reviewed (the persisted state key, in the blast-radius order below).
 
+Amendment 2026-12-10 (step 2 follow-up): `CdcEngine` and `types::override_table::Engine` are exact one-to-one copies of `SourceType`, so they are deleted rather than derived: CDC code and the override table take `SourceType` itself, and the CDC-only methods are an `impl SourceType` block inside `src/source/cdc/mod.rs`. `SourceType` and its pure methods live in `src/engine.rs`, a leaf module below `types` in the layer guard, so the `types` layer can name it. `load::cdc::SourceEngine` stays: it is a real subset (no Oracle), its `TryFrom<SourceType>` is exhaustive, and the Oracle refusal is the coded error raised in that one conversion.
+
 ### D4 - Capabilities are an exhaustive answer
 
 Each capability (for example CDC, chunked mode, grants, replication slots, a trait method the engine refuses) is answered by a `match` over `SourceType` with no `_` arm, returning `Supported` or `Refused(code, remedy)`. Check and run read the same answer. A new engine fails to compile until every capability is answered for it.

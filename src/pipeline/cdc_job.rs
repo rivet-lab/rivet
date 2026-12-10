@@ -4,9 +4,9 @@ use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
 use super::summary::RunSummary;
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
-use crate::source::cdc::{CdcConfig, CdcEngine, CdcEngineOpts, DrainMode};
+use crate::source::cdc::{CdcConfig, CdcEngineOpts, DrainMode};
 use crate::state::StateStore;
 
 /// The byte-rollover budget one export runs under.
@@ -264,7 +264,7 @@ fn file_anchor_of(
     export: &ExportConfig,
     config_path: &str,
 ) -> Option<(std::path::PathBuf, crate::state::ProgressKey, String)> {
-    if CdcEngine::from(config.source.source_type) == CdcEngine::Postgres {
+    if config.source.source_type == SourceType::Postgres {
         return None;
     }
     let raw = export.cdc.as_ref()?.checkpoint.as_deref()?;
@@ -328,7 +328,7 @@ pub(super) fn refuse_lost_file_anchor(
                 && state.captured_tables(&key, &dest)?.is_some() =>
         {
             Err(crate::source::cdc::checkpoint_identity::lost_file_anchor(
-                CdcEngine::from(config.source.source_type).label(),
+                config.source.source_type.label(),
                 &ckpt,
                 config_path,
                 &export.name,
@@ -450,9 +450,9 @@ fn snapshot_targets(
     let url = config.source.resolve_url()?;
     let tls = config.source.tls.as_ref();
     let cdc = export.cdc.clone().unwrap_or_default();
-    let engine = CdcEngine::from(config.source.source_type);
+    let engine = config.source.source_type;
     let catalog_read: Option<String> = match (engine, &cdc.capture_instance) {
-        (CdcEngine::Mssql, Some(ci)) => {
+        (SourceType::Mssql, Some(ci)) => {
             let Some((schema, table)) =
                 crate::source::mssql::cdc::source_object_of_capture_instance(
                     url.expose(),
@@ -472,7 +472,7 @@ fn snapshot_targets(
                 );
             };
             for t in tables {
-                if crate::source::cdc::sink::table_matches(CdcEngine::Mssql, t, &schema, &table) {
+                if crate::source::cdc::sink::table_matches(SourceType::Mssql, t, &schema, &table) {
                     continue;
                 }
                 return Err(capture_instance_mismatch(
@@ -488,7 +488,7 @@ fn snapshot_targets(
         _ => None,
     };
     let mysql_reads = match engine {
-        CdcEngine::Mysql => {
+        SourceType::Mysql => {
             crate::source::mysql::cdc::MysqlChangeStream::baseline_reads(url.expose(), tls, tables)?
         }
         _ => Default::default(),
@@ -546,7 +546,7 @@ pub(crate) fn refuse_unmet_prerequisites(config: &Config, export: &ExportConfig)
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
     let url = config.source.resolve_url()?;
-    CdcEngine::from(config.source.source_type).refuse_unmet_prerequisites(
+    config.source.source_type.refuse_unmet_prerequisites(
         url.expose(),
         config.source.tls.as_ref(),
         &tables,
@@ -614,7 +614,7 @@ pub(super) fn initial_snapshot_pending(
         .unwrap_or_else(|| crate::config::DEFAULT_PG_SLOT.to_string());
 
     let (tables, multi) = cdc_tables(export)?;
-    let engine = CdcEngine::from(config.source.source_type);
+    let engine = config.source.source_type;
     let targets = snapshot_targets(config, export, &tables, multi)?;
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {

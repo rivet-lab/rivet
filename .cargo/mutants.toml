@@ -527,8 +527,8 @@ exclude_re = [
     # ceiling so a decision cannot quietly move back in.
     "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace CdcEngine::ensure_anchor -> Result<\\(\\)>",
-    "delete match arm .* in CdcEngine::ensure_anchor",
+    "replace SourceType::ensure_anchor -> Result<\\(\\)>",
+    "delete match arm .* in SourceType::ensure_anchor",
     "replace PgChangeStream::fill -> Result",
     "replace MysqlChangeStream::fill -> Result",
     # The two slot-advancing bodies of the same live-only reader: each runs

@@ -137,7 +137,7 @@ pub(crate) fn refuse_override_wire_mismatch_on(
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
             source::cdc::stream_override_refusal(
-                config.source.source_type.into(),
+                config.source.source_type,
                 src,
                 &query,
                 &overrides,

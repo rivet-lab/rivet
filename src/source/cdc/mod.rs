@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 
+use crate::config::SourceType;
 use crate::error::Result;
 use value::RivetValue;
 
@@ -82,7 +83,7 @@ pub(crate) fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> 
 }
 
 /// The refusal of a stream whose image does not carry every column of a captured table, at open and at the end of a drain.
-pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow::Error {
+pub(crate) fn open_partial_image_refusal(engine: SourceType, why: &str) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
@@ -94,7 +95,7 @@ pub(crate) fn open_partial_image_refusal(engine: CdcEngine, why: &str) -> anyhow
 }
 
 /// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
-pub(crate) fn refuse_a_partial_image(engine: CdcEngine, image: RowImage) -> Result<()> {
+pub(crate) fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
     match image {
         RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
         RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
@@ -458,7 +459,7 @@ pub(crate) trait ChangeStream {
     }
 
     /// Which engine this stream speaks — required, never defaulted.
-    fn engine(&self) -> CdcEngine;
+    fn engine(&self) -> SourceType;
 }
 
 /// The first declared key column the table does not have, matched as images match names.
@@ -669,13 +670,13 @@ pub(crate) enum CdcEngineOpts {
 
 impl CdcEngineOpts {
     /// The engine these opts configure — the identity `source.type` chose, never re-read from the URL.
-    pub(crate) fn engine(&self) -> CdcEngine {
+    pub(crate) fn engine(&self) -> SourceType {
         match self {
-            Self::Mysql { .. } => CdcEngine::Mysql,
-            Self::Postgres { .. } => CdcEngine::Postgres,
-            Self::Mssql { .. } => CdcEngine::Mssql,
-            Self::Oracle { .. } => CdcEngine::Oracle,
-            Self::Mongo { .. } => CdcEngine::Mongo,
+            Self::Mysql { .. } => SourceType::Mysql,
+            Self::Postgres { .. } => SourceType::Postgres,
+            Self::Mssql { .. } => SourceType::Mssql,
+            Self::Oracle { .. } => SourceType::Oracle,
+            Self::Mongo { .. } => SourceType::Mongo,
         }
     }
 }
@@ -760,29 +761,6 @@ impl PeekBound {
     }
 }
 
-/// The CDC engine, resolved ONCE — from `source.type` on a config run, from the URL scheme only for `rivet cdc`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CdcEngine {
-    Mysql,
-    Postgres,
-    Mssql,
-    Mongo,
-    Oracle,
-}
-
-impl From<crate::config::SourceType> for CdcEngine {
-    fn from(t: crate::config::SourceType) -> Self {
-        use crate::config::SourceType;
-        match t {
-            SourceType::Mysql => Self::Mysql,
-            SourceType::Postgres => Self::Postgres,
-            SourceType::Mssql => Self::Mssql,
-            SourceType::Mongo => Self::Mongo,
-            SourceType::Oracle => Self::Oracle,
-        }
-    }
-}
-
 /// What image of a row this source can actually supply per change event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowImage {
@@ -804,36 +782,23 @@ pub(crate) fn native_type_for<'a>(
         .map(|(_, ty)| ty.as_str())
 }
 
-impl CdcEngine {
+/// The `source.type` a URL's scheme names — for `rivet cdc`, which has a URL and no `source.type`.
+pub(crate) fn source_type_from_url(url: &str) -> Result<crate::config::SourceType> {
+    let Some(t) = crate::config::SourceType::from_url_scheme(url) else {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+            "rivet cdc: unsupported source url — expected mysql:// / postgresql:// / sqlserver:// / mongodb:// / oracle://"
+        )
+    };
+    Ok(t)
+}
+
+impl SourceType {
     /// Does this engine make the SERVER retain log on the reader's behalf?
     pub(crate) fn pins_log_for_reader(self) -> bool {
         match self {
             Self::Postgres => true,
             Self::Mysql | Self::Mssql | Self::Mongo | Self::Oracle => false,
-        }
-    }
-}
-
-impl CdcEngine {
-    /// The `source.type` a URL's scheme names — for `rivet cdc`, which has a URL and no `source.type`.
-    pub(crate) fn source_type_from_url(url: &str) -> Result<crate::config::SourceType> {
-        let Some(t) = crate::config::SourceType::from_url_scheme(url) else {
-            crate::rivet_bail!(
-                crate::error::codes::CONFIG_SOURCE_URL_INVALID,
-                "rivet cdc: unsupported source url — expected mysql:// / postgresql:// / sqlserver:// / mongodb:// / oracle://"
-            )
-        };
-        Ok(t)
-    }
-
-    /// Stable lowercase label for metrics / run records / hints; spelled as [`crate::config::SourceType::label`].
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Mysql => "mysql",
-            Self::Postgres => "postgres",
-            Self::Mssql => "mssql",
-            Self::Mongo => "mongo",
-            Self::Oracle => "oracle",
         }
     }
 
@@ -1234,7 +1199,7 @@ pub(crate) fn create_change_stream(
 
 /// Resolve CDC tables' column type mappings from the source.
 pub(crate) struct CdcSchemaResolver<'s> {
-    engine: CdcEngine,
+    engine: SourceType,
     src: ResolverSource<'s>,
 }
 
@@ -1246,7 +1211,7 @@ enum ResolverSource<'s> {
 
 impl CdcSchemaResolver<'static> {
     pub(crate) fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<Self> {
-        Self::connect_as(CdcEngine::source_type_from_url(url)?, url, tls)
+        Self::connect_as(source_type_from_url(url)?, url, tls)
     }
 
     /// Open the resolver's own connection to `source_type` (Mongo resolves its fixed `_id` + `document` schema, like batch).
@@ -1257,7 +1222,7 @@ impl CdcSchemaResolver<'static> {
     ) -> Result<Self> {
         let src = crate::source::connect(source_type, url, tls, None)?;
         Ok(Self {
-            engine: source_type.into(),
+            engine: source_type,
             src: ResolverSource::Own(src),
         })
     }
@@ -1266,7 +1231,7 @@ impl CdcSchemaResolver<'static> {
 impl<'s> CdcSchemaResolver<'s> {
     /// Resolve on a connection the run already holds.
     pub(crate) fn lent(
-        engine: CdcEngine,
+        engine: SourceType,
         src: &'s mut (dyn crate::source::Source + 'static),
     ) -> Self {
         Self {
@@ -1379,7 +1344,7 @@ pub(crate) fn retype_for_stream(
 
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
 pub(crate) fn stream_override_refusal(
-    engine: CdcEngine,
+    engine: SourceType,
     src: &mut dyn crate::source::Source,
     query: &str,
     overrides: &crate::types::ColumnOverrides,
@@ -1396,7 +1361,7 @@ pub(crate) fn stream_override_refusal(
 
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
 pub(crate) fn refuse_stream_text_declaration(
-    engine: CdcEngine,
+    engine: SourceType,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -1404,11 +1369,10 @@ pub(crate) fn refuse_stream_text_declaration(
     if seeded!("cdc-stream-text-declaration-admitted", true, false) {
         return Ok(());
     }
-    let engine = match engine {
-        CdcEngine::Postgres => table::Engine::Postgres,
-        CdcEngine::Mssql => table::Engine::Mssql,
-        CdcEngine::Mysql | CdcEngine::Mongo | CdcEngine::Oracle => return Ok(()),
-    };
+    match engine {
+        SourceType::Postgres | SourceType::Mssql => {}
+        SourceType::Mysql | SourceType::Mongo | SourceType::Oracle => return Ok(()),
+    }
     table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
 }
 
@@ -1420,9 +1384,7 @@ pub(crate) fn refuse_by_override_table(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::RivetType as T;
-    let engine = src
-        .source_type()
-        .map(crate::types::override_table::Engine::from);
+    let engine = src.source_type();
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
@@ -1735,7 +1697,7 @@ mod mod_decisions {
         let kept = retype_for_stream(time(), &declared(RivetType::String)).unwrap();
         assert_eq!(kept.arrow_type, Some(arrow::datatypes::DataType::Utf8));
         assert!(!crate::types::override_table::override_is_read(
-            crate::types::override_table::Engine::Mysql,
+            crate::config::SourceType::Mysql,
             "time",
             &RivetType::Time {
                 unit: TimeUnit::Microsecond
@@ -1884,7 +1846,7 @@ mod mod_decisions {
             let overrides: ColumnOverrides =
                 declared.into_iter().map(|t| ("c".to_string(), t)).collect();
             let mut src = Fine(source, finer.iter().map(|c| c.to_string()).collect());
-            CdcSchemaResolver::lent(CdcEngine::Mssql, &mut src)
+            CdcSchemaResolver::lent(SourceType::Mssql, &mut src)
                 .resolve("dbo.t", &overrides, None)
                 .unwrap()[0]
                 .fidelity
@@ -1971,18 +1933,18 @@ mod mod_decisions {
     #[test]
     fn only_postgres_pins_log_for_the_reader() {
         let all = [
-            CdcEngine::Mysql,
-            CdcEngine::Postgres,
-            CdcEngine::Mssql,
-            CdcEngine::Mongo,
-            CdcEngine::Oracle,
+            SourceType::Mysql,
+            SourceType::Postgres,
+            SourceType::Mssql,
+            SourceType::Mongo,
+            SourceType::Oracle,
         ];
-        let pinning: Vec<CdcEngine> = all
+        let pinning: Vec<SourceType> = all
             .iter()
             .copied()
             .filter(|e| e.pins_log_for_reader())
             .collect();
-        assert_eq!(pinning, vec![CdcEngine::Postgres]);
+        assert_eq!(pinning, vec![SourceType::Postgres]);
     }
 
     /// A stream that resolves no catalog identity must say NOTHING, not a name.
@@ -1996,8 +1958,8 @@ mod mod_decisions {
             fn ack(&mut self, _position: &Position) -> Result<()> {
                 Ok(())
             }
-            fn engine(&self) -> CdcEngine {
-                CdcEngine::Mongo
+            fn engine(&self) -> SourceType {
+                SourceType::Mongo
             }
         }
         assert_eq!(
@@ -2451,7 +2413,7 @@ mod setup_hint {
 
 #[cfg(test)]
 mod engine_identity {
-    use super::{CdcEngine, CdcEngineOpts};
+    use super::{CdcEngineOpts, source_type_from_url};
     use crate::config::SourceType;
 
     #[test]
@@ -2505,11 +2467,10 @@ mod engine_identity {
             ),
         ] {
             let engine = opts.engine();
-            assert_eq!(engine, CdcEngine::from(st), "{url}");
-            assert_eq!(CdcEngine::source_type_from_url(url).unwrap(), st, "{url}");
-            assert_eq!(engine.label(), st.label(), "{url}");
+            assert_eq!(engine, st, "{url}");
+            assert_eq!(source_type_from_url(url).unwrap(), st, "{url}");
         }
-        assert!(CdcEngine::source_type_from_url("redis://h").is_err());
+        assert!(source_type_from_url("redis://h").is_err());
     }
 }
 
@@ -2524,8 +2485,8 @@ mod tests {
 
         struct Fake(VecDeque<ChangeEvent>);
         impl ChangeStream for Fake {
-            fn engine(&self) -> CdcEngine {
-                CdcEngine::Postgres
+            fn engine(&self) -> SourceType {
+                SourceType::Postgres
             }
 
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
@@ -2799,10 +2760,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let missing = d.path().join("nonexistent.ckpt");
         for engine in [
-            CdcEngine::Mysql,
-            CdcEngine::Mssql,
-            CdcEngine::Mongo,
-            CdcEngine::Oracle,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Mongo,
+            SourceType::Oracle,
         ] {
             let err = engine
                 .ensure_anchor(
@@ -2931,8 +2892,8 @@ mod tests {
 
     struct OneShot(Option<super::ChangeEvent>);
     impl super::ChangeStream for OneShot {
-        fn engine(&self) -> super::CdcEngine {
-            super::CdcEngine::Postgres
+        fn engine(&self) -> crate::config::SourceType {
+            crate::config::SourceType::Postgres
         }
 
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
@@ -2976,8 +2937,8 @@ mod tests {
     /// A stream of events that records every position it is acked at.
     struct Acked(std::collections::VecDeque<super::ChangeEvent>, Vec<String>);
     impl super::ChangeStream for Acked {
-        fn engine(&self) -> super::CdcEngine {
-            super::CdcEngine::Postgres
+        fn engine(&self) -> crate::config::SourceType {
+            crate::config::SourceType::Postgres
         }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
@@ -3064,8 +3025,8 @@ mod tests {
         super::RowImage,
     );
     impl super::ChangeStream for Imaged {
-        fn engine(&self) -> super::CdcEngine {
-            super::CdcEngine::Mysql
+        fn engine(&self) -> crate::config::SourceType {
+            crate::config::SourceType::Mysql
         }
         fn row_image(&mut self, _tables: &[String]) -> super::RowImage {
             self.1.clone()
@@ -3397,8 +3358,8 @@ mod tests {
 
     struct Forbidden;
     impl super::ChangeStream for Forbidden {
-        fn engine(&self) -> super::CdcEngine {
-            super::CdcEngine::Postgres
+        fn engine(&self) -> crate::config::SourceType {
+            crate::config::SourceType::Postgres
         }
 
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
@@ -3542,7 +3503,7 @@ mod error_code_tests {
     /// The shared CDC seams: an unknown URL scheme, an unsafe table identifier, an unreadable table (the server's words kept), the undecodable seam, and a deferred cell poison.
     #[test]
     fn the_shared_cdc_refusals_carry_their_codes() {
-        let err = super::CdcEngine::source_type_from_url("foo://x").unwrap_err();
+        let err = super::source_type_from_url("foo://x").unwrap_err();
         assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
         let err = super::validate_table_ident("a;b").unwrap_err();
         assert_coded(&err, "RIVET_CONFIG_EXPORT_SOURCE_INVALID", 1);
@@ -3562,7 +3523,7 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod override_table_tests {
-    use super::CdcEngine;
+    use crate::config::SourceType;
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
     struct TableSource(Vec<TypeMapping>);
@@ -3620,7 +3581,7 @@ mod override_table_tests {
                 .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         let err = super::stream_override_refusal(
-            CdcEngine::Mysql,
+            SourceType::Mysql,
             &mut src,
             "q",
             &declared(RivetType::Int64),
@@ -3642,7 +3603,7 @@ mod override_table_tests {
         super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
-    fn stream_text_refused(engine: CdcEngine, m: TypeMapping) -> Option<String> {
+    fn stream_text_refused(engine: SourceType, m: TypeMapping) -> Option<String> {
         let err = super::refuse_stream_text_declaration(engine, &[m], &declared(RivetType::Text))
             .err()?;
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
@@ -3666,24 +3627,24 @@ mod override_table_tests {
         };
         let numeric = |precision, scale| T::Decimal { precision, scale };
         for (engine, native, t) in [
-            (CdcEngine::Postgres, "date", T::Date),
-            (CdcEngine::Postgres, "timestamp", stamp(None)),
-            (CdcEngine::Postgres, "timestamptz", stamp(Some("UTC"))),
-            (CdcEngine::Postgres, "_int4", list(T::Int32)),
-            (CdcEngine::Mssql, "date", T::Date),
-            (CdcEngine::Mssql, "guid", T::Uuid),
-            (CdcEngine::Mssql, "datetime2", stamp(None)),
-            (CdcEngine::Mssql, "datetime2", stamp_ns(None)),
-            (CdcEngine::Mssql, "datetimen", stamp(None)),
-            (CdcEngine::Mssql, "datetime4", stamp(None)),
-            (CdcEngine::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
-            (CdcEngine::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
+            (SourceType::Postgres, "date", T::Date),
+            (SourceType::Postgres, "timestamp", stamp(None)),
+            (SourceType::Postgres, "timestamptz", stamp(Some("UTC"))),
+            (SourceType::Postgres, "_int4", list(T::Int32)),
+            (SourceType::Mssql, "date", T::Date),
+            (SourceType::Mssql, "guid", T::Uuid),
+            (SourceType::Mssql, "datetime2", stamp(None)),
+            (SourceType::Mssql, "datetime2", stamp_ns(None)),
+            (SourceType::Mssql, "datetimen", stamp(None)),
+            (SourceType::Mssql, "datetime4", stamp(None)),
+            (SourceType::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
+            (SourceType::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
         ] {
             let said = stream_text_refused(engine, column(native, t))
                 .unwrap_or_else(|| panic!("{engine:?} {native} was admitted"));
             assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
         }
-        let said = stream_text_refused(CdcEngine::Postgres, column("date", T::Date)).unwrap();
+        let said = stream_text_refused(SourceType::Postgres, column("date", T::Date)).unwrap();
         assert!(
             said.contains("column 'v' is declared text over a `date` column, which a batch export delivers as the server's own text while the change stream renders the same cell in its own form")
                 && said.contains("no row was delivered. Remove `v` from `columns:`"),
@@ -3693,7 +3654,7 @@ mod override_table_tests {
             ("datetime2", stamp_ns(None), "timestamp"),
             ("datetimeoffsetn", stamp_ns(Some("UTC")), "timestamp_tz"),
         ] {
-            let said = stream_text_refused(CdcEngine::Mssql, column(native, t)).unwrap();
+            let said = stream_text_refused(SourceType::Mssql, column(native, t)).unwrap();
             assert!(
                 said.contains("and the baseline and the stream both deliver the `")
                     && said.contains(&format!(
@@ -3702,26 +3663,27 @@ mod override_table_tests {
                 "{said}"
             );
         }
-        let said = stream_text_refused(CdcEngine::Mssql, column("datetimen", stamp(None))).unwrap();
+        let said =
+            stream_text_refused(SourceType::Mssql, column("datetimen", stamp(None))).unwrap();
         assert!(!said.contains("1677-09-21"), "{said}");
         for (engine, native, t) in [
-            (CdcEngine::Postgres, "uuid", T::Uuid),
-            (CdcEngine::Postgres, "varchar", T::String),
-            (CdcEngine::Postgres, "numeric", numeric(10, 2)),
-            (CdcEngine::Postgres, "_numeric", list(numeric(10, 2))),
+            (SourceType::Postgres, "uuid", T::Uuid),
+            (SourceType::Postgres, "varchar", T::String),
+            (SourceType::Postgres, "numeric", numeric(10, 2)),
+            (SourceType::Postgres, "_numeric", list(numeric(10, 2))),
             (
-                CdcEngine::Postgres,
+                SourceType::Postgres,
                 "_numeric",
                 list(T::Unsupported {
                     native_type: "numeric".into(),
                     reason: String::new(),
                 }),
             ),
-            (CdcEngine::Mssql, "nvarchar", T::String),
-            (CdcEngine::Mssql, "intn", T::Int32),
-            (CdcEngine::Mysql, "date", T::Date),
-            (CdcEngine::Oracle, "DATE", stamp(None)),
-            (CdcEngine::Mongo, "date", T::Date),
+            (SourceType::Mssql, "nvarchar", T::String),
+            (SourceType::Mssql, "intn", T::Int32),
+            (SourceType::Mysql, "date", T::Date),
+            (SourceType::Oracle, "DATE", stamp(None)),
+            (SourceType::Mongo, "date", T::Date),
         ] {
             assert_eq!(
                 stream_text_refused(engine, column(native, t)),
@@ -3731,7 +3693,7 @@ mod override_table_tests {
         }
         assert!(
             super::refuse_stream_text_declaration(
-                CdcEngine::Postgres,
+                SourceType::Postgres,
                 &[column("date", T::Date)],
                 &declared(T::Date)
             )
@@ -3847,14 +3809,14 @@ mod override_table_tests {
 
 #[cfg(test)]
 mod grants_prerequisite_tests {
-    use super::{CdcEngine, DrainMode};
+    use super::{DrainMode, SourceType};
 
     /// A MongoDB capture with the policy reads its grants before the anchor and refuses at an unreachable server; without it nothing is read.
     #[test]
     fn a_mongo_capture_reads_the_grants_only_with_the_policy() {
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
         let tables = vec!["orders".to_string()];
-        let said = CdcEngine::Mongo
+        let said = SourceType::Mongo
             .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, true)
             .unwrap_err();
         assert!(
@@ -3863,7 +3825,7 @@ mod grants_prerequisite_tests {
                 .contains("server selection"),
             "{said:#}"
         );
-        CdcEngine::Mongo
+        SourceType::Mongo
             .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, false)
             .unwrap();
     }
@@ -3876,14 +3838,14 @@ mod partial_image_refusal_tests {
     /// Only a partial image is refused, with the engine's label, the cause and the coded prerequisite class.
     #[test]
     fn only_a_partial_image_is_refused_before_the_stream_opens() {
-        refuse_a_partial_image(CdcEngine::Mssql, RowImage::Whole).unwrap();
+        refuse_a_partial_image(SourceType::Mssql, RowImage::Whole).unwrap();
         refuse_a_partial_image(
-            CdcEngine::Mysql,
+            SourceType::Mysql,
             RowImage::KeyOnlyDeletes { why: "k".into() },
         )
         .unwrap();
         let err = refuse_a_partial_image(
-            CdcEngine::Mssql,
+            SourceType::Mssql,
             RowImage::Partial {
                 why: "2 of 3 columns".into(),
             },
@@ -3892,6 +3854,6 @@ mod partial_image_refusal_tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         let said = format!("{err:#}");
         assert!(said.contains("2 of 3 columns"), "{said}");
-        assert!(said.contains(CdcEngine::Mssql.label()), "{said}");
+        assert!(said.contains(SourceType::Mssql.label()), "{said}");
     }
 }

@@ -57,7 +57,7 @@ def enum_variants(rel: str, name: str, root: Path = ROOT) -> tuple[str, ...]:
 
 
 SCOPES = {
-    "source": enum_variants("src/config/source.rs", "SourceType"),
+    "source": enum_variants("src/engine.rs", "SourceType"),
     "target": enum_variants("src/config/load.rs", "LoadTargetKind"),
     "destination": enum_variants("src/config/destination.rs", "DestinationType"),
     "state": ("postgres-state", "sqlite-state"),
@@ -979,7 +979,7 @@ def self_test() -> int:
                 assert f"missing ['{drop}']" in str(e), str(e)
             else:
                 raise AssertionError(f"a {scope} seed that leaves out {drop} was accepted")
-    for scope, rel, name in (("source", "src/config/source.rs", "SourceType"), ("target", "src/config/load.rs", "LoadTargetKind"),
+    for scope, rel, name in (("source", "src/engine.rs", "SourceType"), ("target", "src/config/load.rs", "LoadTargetKind"),
                              ("destination", "src/config/destination.rs", "DestinationType")):
         assert SCOPES[scope] == enum_variants(rel, name), (scope, SCOPES[scope])
     assert {"bigquery", "snowflake", "clickhouse"} <= set(SCOPES["target"]) and {"s3", "gcs", "azure"} <= set(SCOPES["destination"])
