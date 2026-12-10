@@ -1,6 +1,6 @@
 //! CDC export runner — the `mode: cdc` arm of `rivet run`.
 
-use super::cdc::{CdcCapture, run_capture};
+use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
 use super::summary::RunSummary;
@@ -1001,7 +1001,10 @@ fn run_cdc_inner(
             started_at: now,
             state: Some(state),
             schema_gate: Some(&schema_gate),
-            meta,
+            meta: meta.map_or(
+                CaptureMeta::Open(config.source.source_type),
+                CaptureMeta::Lent,
+            ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
         },
         read_bytes,

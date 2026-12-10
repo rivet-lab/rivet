@@ -571,6 +571,23 @@ pub enum SourceType {
     Mongo,
 }
 
+impl From<SourceType> for crate::types::override_table::Engine {
+    fn from(t: SourceType) -> Self {
+        use SourceType as S;
+        match t {
+            S::Postgres => Self::Postgres,
+            S::Mysql => Self::Mysql,
+            S::Mssql => Self::Mssql,
+            S::Oracle => Self::Oracle,
+            S::Mongo => Self::Mongo,
+        }
+    }
+}
+
+const _: () = {
+    let _ = SourceType::ALL;
+};
+
 impl SourceType {
     /// Whether this engine speaks SQL (the relational read seam.
     pub fn is_sql(self) -> bool {
@@ -591,6 +608,48 @@ impl SourceType {
             SourceType::Oracle => "oracle",
             SourceType::Mongo => "mongo",
         }
+    }
+
+    /// Every engine in declaration order; a variant added without a slot here fails to compile.
+    pub const ALL: [SourceType; 5] = {
+        const fn slot(s: SourceType) -> usize {
+            match s {
+                SourceType::Postgres => 0,
+                SourceType::Mysql => 1,
+                SourceType::Mssql => 2,
+                SourceType::Oracle => 3,
+                SourceType::Mongo => 4,
+            }
+        }
+        let all = [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+            SourceType::Mongo,
+        ];
+        let mut i = 0;
+        while i < all.len() {
+            assert!(slot(all[i]) == i);
+            i += 1;
+        }
+        all
+    };
+
+    /// The engine's name inside a persisted source key; fixed forever, whatever a variant or a label is later called.
+    pub(crate) fn key_name(self) -> &'static str {
+        match self {
+            SourceType::Postgres => "postgres",
+            SourceType::Mysql => "mysql",
+            SourceType::Mssql => "mssql",
+            SourceType::Oracle => "oracle",
+            SourceType::Mongo => "mongo",
+        }
+    }
+
+    /// The engine a persisted source key names, or `None` for a name no engine has.
+    pub(crate) fn from_key_name(name: &str) -> Option<SourceType> {
+        Self::ALL.into_iter().find(|e| e.key_name() == name)
     }
 
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
@@ -616,7 +675,12 @@ pub(crate) fn source_state_key(source_type: SourceType, url: &str) -> String {
     );
     let rest = crate::url_text::server_and_path(url);
     let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
-    let key = format!("{source_type:?}://{}", at_host.trim_end_matches('/')).to_lowercase();
+    let key = format!(
+        "{}://{}",
+        source_type.key_name(),
+        at_host.trim_end_matches('/')
+    )
+    .to_lowercase();
     canonical_source_key(&key)
 }
 
@@ -633,16 +697,11 @@ fn default_port(source_type: SourceType) -> u16 {
 
 /// A source key in the one spelling it is stored under.
 pub(crate) fn canonical_source_key(key: &str) -> String {
-    use SourceType::*;
     let key = crate::redact::redact_keyword_passwords(key);
     let Some((engine, rest)) = key.split_once("://") else {
         return key;
     };
-    let Some(port) = [Postgres, Mysql, Mssql, Oracle, Mongo]
-        .into_iter()
-        .find(|t| format!("{t:?}").to_lowercase() == engine)
-        .map(default_port)
-    else {
+    let Some(port) = SourceType::from_key_name(engine).map(default_port) else {
         return key;
     };
     let (hosts, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -754,7 +813,7 @@ mod tests {
                     let path = tail.split(['?', '#']).next().unwrap();
                     assert_eq!(
                         h1,
-                        format!("{engine:?}://h1:1234{path}").to_lowercase(),
+                        format!("{}://h1:1234{path}", engine.key_name()).to_lowercase(),
                         "{scheme} {userinfo} {tail}"
                     );
                 }
@@ -828,6 +887,96 @@ mod tests {
             source_state_key(Mssql, "Server=tcp:h,1433;Database=app"),
             "mssql://server=tcp:h,1433;database=app"
         );
+    }
+
+    #[test]
+    fn an_engine_is_named_in_a_persisted_key_by_its_fixed_spelling() {
+        for (engine, name) in [
+            (SourceType::Postgres, "postgres"),
+            (SourceType::Mysql, "mysql"),
+            (SourceType::Mssql, "mssql"),
+            (SourceType::Oracle, "oracle"),
+            (SourceType::Mongo, "mongo"),
+        ] {
+            assert_eq!(engine.key_name(), name);
+            assert_eq!(SourceType::from_key_name(name), Some(engine));
+        }
+        for not_a_name in [
+            "",
+            "Postgres",
+            "POSTGRES",
+            "postgresql",
+            "sqlserver",
+            "mongodb",
+        ] {
+            assert_eq!(SourceType::from_key_name(not_a_name), None, "{not_a_name}");
+        }
+    }
+
+    fn declared_variant_names(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    match (k.as_str(), x) {
+                        ("const", serde_json::Value::String(n)) => {
+                            out.insert(n.clone());
+                        }
+                        ("enum", serde_json::Value::Array(a)) => {
+                            out.extend(a.iter().filter_map(|n| n.as_str().map(str::to_string)));
+                        }
+                        _ => declared_variant_names(x, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| declared_variant_names(x, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn all_lists_every_variant_the_type_declares_once_each() {
+        let mut declared = std::collections::BTreeSet::new();
+        declared_variant_names(
+            &serde_json::to_value(schemars::schema_for!(SourceType)).unwrap(),
+            &mut declared,
+        );
+        let listed: Vec<String> = SourceType::ALL
+            .iter()
+            .map(|e| {
+                serde_json::to_value(e)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(listed.len(), declared.len(), "{listed:?}");
+        assert_eq!(
+            listed
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            declared
+        );
+        for engine in SourceType::ALL {
+            assert_eq!(SourceType::from_key_name(engine.key_name()), Some(engine));
+        }
+    }
+
+    /// Each source type derives its own override-table engine.
+    #[test]
+    fn a_source_type_derives_its_override_table_engine() {
+        use super::SourceType as S;
+        use crate::types::override_table::Engine;
+        for (t, want) in [
+            (S::Postgres, Engine::Postgres),
+            (S::Mysql, Engine::Mysql),
+            (S::Mssql, Engine::Mssql),
+            (S::Oracle, Engine::Oracle),
+            (S::Mongo, Engine::Mongo),
+        ] {
+            assert_eq!(Engine::from(t), want, "{t:?}");
+        }
     }
 
     #[test]

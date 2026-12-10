@@ -44,16 +44,16 @@ pub enum SourceEngine {
     Oracle,
 }
 
-impl SourceEngine {
-    /// The source type this change log came from.
-    pub fn source_type(self) -> crate::config::SourceType {
+impl From<crate::config::SourceType> for SourceEngine {
+    /// The change log an engine's stream loads from.
+    fn from(t: crate::config::SourceType) -> Self {
         use crate::config::SourceType;
-        match self {
-            Self::MySql => SourceType::Mysql,
-            Self::Postgres => SourceType::Postgres,
-            Self::SqlServer => SourceType::Mssql,
-            Self::Mongo => SourceType::Mongo,
-            Self::Oracle => SourceType::Oracle,
+        match t {
+            SourceType::Postgres => Self::Postgres,
+            SourceType::Mysql => Self::MySql,
+            SourceType::Mssql => Self::SqlServer,
+            SourceType::Mongo => Self::Mongo,
+            SourceType::Oracle => Self::Oracle,
         }
     }
 }
@@ -795,6 +795,21 @@ fn unreadable_range(base: &str, col: &str, lo: &str, hi: &str) -> anyhow::Error 
 }
 #[cfg(test)]
 mod tests {
+    /// Every source type derives the change log it loads from, Oracle included.
+    #[test]
+    fn a_source_type_derives_its_change_log() {
+        use crate::config::SourceType as S;
+        for (t, want) in [
+            (S::Postgres, super::SourceEngine::Postgres),
+            (S::Mysql, super::SourceEngine::MySql),
+            (S::Mssql, super::SourceEngine::SqlServer),
+            (S::Mongo, super::SourceEngine::Mongo),
+            (S::Oracle, super::SourceEngine::Oracle),
+        ] {
+            assert_eq!(super::SourceEngine::from(t), want, "{t:?}");
+        }
+    }
+
     /// The re-baseline's tombstones: each live base row with no buffer row for its key, under its last values.
     #[test]
     fn the_rebaseline_tombstones_are_the_live_base_rows_the_buffer_does_not_hold() {
