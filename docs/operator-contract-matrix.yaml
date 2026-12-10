@@ -754,8 +754,8 @@ scenarios:
 
   - id: cdc_stream_final_success_marker_missing
     what: "#1437: a CDC run whose final `_SUCCESS` write failed has already acked its changes, so every change stays declared by a success manifest: a second client reads every row once after the run that marks the prefix"
-    postgres: { test: pg_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
-    mysql:    { test: mysql_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
-    mssql:    { test: mssql_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
-    mongo:    { test: mongo_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
-    oracle:   { test: oracle_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
+    postgres: { test: pg_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
+    mysql:    { test: mysql_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
+    mssql:    { test: mssql_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
+    mongo:    { test: mongo_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
+    oracle:   { test: oracle_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }

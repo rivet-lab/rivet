@@ -3174,7 +3174,7 @@ fn mssql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn mssql_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing() {
+fn mssql_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_cdc_ms_final");
     let ci = format!("dbo_{table}");
@@ -3188,7 +3188,7 @@ fn mssql_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing()
         ci: ci.clone(),
     };
     let mut changes = 0;
-    crate::live_operator_contract::a_stream_whose_final_success_marker_cannot_be_written_loses_nothing(
+    crate::live_operator_contract::a_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once(
         Rig::mssql_cdc(&table, &ci),
         "id",
         &mut |op| {

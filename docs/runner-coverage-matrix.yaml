@@ -408,7 +408,7 @@ scenarios:
     chunked_checkpoint: { na: "the manifest write and its delivery verdict are the shared tail after the runner returns, so the cell on `single` drives the one path every runner reaches (ADR-0028); no checkpoint loop writes `_SUCCESS`" }
     keyset:         { na: "the manifest write and its delivery verdict are the shared tail after the runner returns, so the cell on `single` drives the one path every runner reaches (ADR-0028); the keyset anchor reads the same verdict (keyset_anchor_survives, graded by its lib cell)" }
     mongo_parallel: { test: a_missing_success_marker_is_a_delivery_mongo }
-    cdc:            { test: pg_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
+    cdc:            { test: pg_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
 
   - id: cursor_ownership_guard
     what: "a persisted cursor records its column/key on write (export_state.cursor_column, v26) and a run on another column refuses it instead of matching nothing"

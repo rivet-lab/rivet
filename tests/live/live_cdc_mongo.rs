@@ -1357,14 +1357,14 @@ fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing() {
+fn mongo_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once() {
     let db = unique_name("cdc_final");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
         port: mongo_rs_port(),
         db: db.clone(),
     };
-    crate::live_operator_contract::a_stream_whose_final_success_marker_cannot_be_written_loses_nothing(
+    crate::live_operator_contract::a_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once(
         Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
         "_id",
         &mut |op| mongo_churn(&m, "a", op),

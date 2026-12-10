@@ -360,7 +360,7 @@ fn a_stream_that_flushed_before_its_marker_failed(rig: Rig) -> Rig {
 }
 
 /// A stream whose final `_SUCCESS` cannot be written has already acked its changes: every one stays declared by a success manifest, and the run after marks the prefix without a second copy.
-pub(crate) fn a_stream_whose_final_success_marker_cannot_be_written_loses_nothing(
+pub(crate) fn a_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once(
     rig: Rig,
     key: &str,
     exec: &mut dyn FnMut(Churn),
