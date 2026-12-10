@@ -2573,7 +2573,7 @@ mod tests {
     /// The families a code may name (`RIVET_<FAMILY>_<NAME>`).
     const FAMILIES: &[&str] = &[
         "CONFIG", "CLI", "SOURCE", "CDC", "SPILL", "TYPE", "STATE", "DEST", "PLAN", "LOAD",
-        "VALIDATE", "INIT", "INTERNAL", "RUN", "MCP",
+        "VALIDATE", "INIT", "INTERNAL", "RUN", "MCP", "REPAIR",
     ];
 
     #[test]
