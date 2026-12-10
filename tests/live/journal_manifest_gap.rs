@@ -27,11 +27,11 @@ struct Fixture {
 
 /// A full export of a seeded table (or collection) of `target` writing into `out`, its manifest write declared failing.
 fn fixture(target: Target, tag: &str, out: &Path) -> Fixture {
-    fixture_shaped(target, tag, out, declare_the_manifest_gap)
+    fixture_shaped(target, tag, out, &declare_the_manifest_gap)
 }
 
 /// [`fixture`] with `shape` applied to the rig in place of the declared manifest gap.
-fn fixture_shaped(target: Target, tag: &str, out: &Path, shape: fn(Rig) -> Rig) -> Fixture {
+fn fixture_shaped(target: Target, tag: &str, out: &Path, shape: &dyn Fn(Rig) -> Rig) -> Fixture {
     let (rig, table, envs, guard): (Rig, String, Envs, Box<dyn Any>) = match target {
         Target::Sql(engine) => {
             let (table, guard) = seeded(engine, tag);
@@ -334,11 +334,16 @@ enum Reads {
 /// A run whose `_SUCCESS` write failed after its manifest landed delivered its data: it exits non-zero naming the missing marker, advances its cursor, and the rerun marks the prefix without a second copy of the rows.
 fn a_delivery_whose_success_marker_is_missing_is_delivered(target: Target, reads: Reads) {
     let out_dir = tempfile::tempdir().unwrap();
-    let shape = match reads {
-        Reads::Full => |rig: Rig| rig,
-        Reads::Incremental => |rig: Rig| rig.mode("incremental").export_line("cursor_column: id"),
+    let shape = |rig: Rig| match (reads, target) {
+        (Reads::Full, _) => rig,
+        (Reads::Incremental, Target::Sql(engine)) => {
+            engine.staged(rig, "incremental", &["cursor_column: id"])
+        }
+        (Reads::Incremental, Target::Mongo) => {
+            rig.mode("incremental").export_line("cursor_column: id")
+        }
     };
-    let f = fixture_shaped(target, "gap_marker", out_dir.path(), shape);
+    let f = fixture_shaped(target, "gap_marker", out_dir.path(), &shape);
     let rig = &f.rig;
     let cfg = rig.config_path();
     let export = rig.export_name().to_string();

@@ -424,31 +424,26 @@ pub(super) fn release_held_marker(
     };
     let dest = crate::destination::create_destination(&plan.destination);
     let released = delivery.release_marker(pass, &dest);
-    match (&released, &dest) {
-        (
-            Delivery::Delivered {
-                marker: Marker::Written,
-            },
-            Ok(d),
-        ) => {
-            let read_back = d
-                .read(crate::manifest::SUCCESS_FILENAME)
-                .is_ok_and(|b| b == body.as_bytes());
-            if let Some(v) = summary.manifest_verification.as_mut() {
-                v.success_marker_consistent = read_back;
-            }
-            log::info!(
-                "{kind} '{}': --validate passed, _SUCCESS written",
-                summary.export_name
-            );
+    if let (
+        Delivery::Delivered {
+            marker: Marker::Written,
+        },
+        Ok(d),
+    ) = (&released, &dest)
+    {
+        let read_back = d
+            .read(crate::manifest::SUCCESS_FILENAME)
+            .is_ok_and(|b| b == body.as_bytes());
+        if let Some(v) = summary.manifest_verification.as_mut() {
+            v.success_marker_consistent = read_back;
         }
-        (
-            Delivery::Delivered {
-                marker: Marker::Missing(why),
-            },
-            _,
-        ) => log::error!("{kind} '{}': {why}", summary.export_name),
-        _ => {}
+        log::info!(
+            "{kind} '{}': --validate passed, _SUCCESS written",
+            summary.export_name
+        );
+    }
+    if let Some(why) = released.marker_missing() {
+        log::error!("{kind} '{}': {why}", summary.export_name);
     }
     released
 }
