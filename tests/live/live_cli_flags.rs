@@ -549,6 +549,12 @@ fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
         !out.path().join("_SUCCESS").exists(),
         "a run that failed `--reconcile` leaves no _SUCCESS"
     );
+    let body = std::fs::read(out.path().join("manifest.json")).expect("the run's manifest");
+    let manifest: serde_json::Value = serde_json::from_slice(&body).expect("a JSON manifest");
+    assert_eq!(
+        manifest["status"], "failed",
+        "a run that failed `--reconcile` is recorded failed"
+    );
 }
 
 #[test]

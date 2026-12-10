@@ -655,20 +655,28 @@ fn resolve_final_result(
     gates.into_iter().collect()
 }
 
-/// Run `--validate`, then publish the held `_SUCCESS` unless it or `--reconcile` did not pass; `Some(why)` when it could not be written.
+/// Run `--validate`, then publish the held `_SUCCESS`, or record the run `failed` when `--reconcile` refused it; `Some(why)` when that write failed.
 fn validate_then_publish_marker(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    held: Option<String>,
+    finalized: &super::finalize::Finalized,
     kind: &str,
 ) -> Option<String> {
+    let reconcile_refused = summary.verdict_failed;
     if !plan.validate {
         return None;
     }
     finalize_validate_manifest(plan, summary, kind);
     summary.verdict_failed |= validate_run_gate(summary).is_err();
-    let body = held.filter(|_| !summary.verdict_failed)?;
-    super::finalize::publish_success_marker(plan, summary, &body, kind)
+    if reconcile_refused {
+        let written = finalized.written.as_ref();
+        return super::finalize::record_refused_run(plan, summary, written, kind);
+    }
+    let body = finalized.held_marker.as_ref()?;
+    if summary.verdict_failed {
+        return None;
+    }
+    super::finalize::publish_success_marker(plan, summary, body, kind)
 }
 
 /// [`reconcile_run_gate`], recording on the summary a verdict that did not pass.
@@ -1514,8 +1522,7 @@ fn execute_resolved_plan(
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         super::finalize::retire_running_marker(plan, &ledger_run_id);
     }
-    let marker_gap =
-        validate_then_publish_marker(plan, &mut summary, finalized.held_marker, tail.kind);
+    let marker_gap = validate_then_publish_marker(plan, &mut summary, &finalized, tail.kind);
     let manifest_gap = finalized.gap.or(marker_gap);
     let early_gap: &Option<String> = seeded!("journal-manifest-gap", &None, &manifest_gap);
     if let Some(why) = early_gap {
@@ -2269,8 +2276,7 @@ mod tests {
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let gap =
-            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
+        let gap = super::validate_then_publish_marker(&plan, &mut summary, &done, "export");
         assert_eq!(gap, None);
         assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
         assert!(
@@ -2809,13 +2815,15 @@ mod tests {
         for failed in [true, false] {
             std::fs::write(dir.path().join("part-000001.parquet"), b"1234567").unwrap();
             let mut s = crate::pipeline::finalize::tests::fin_summary(&plan, "success");
-            let held =
-                crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &s, "export")
-                    .held_marker;
-            assert!(held.is_some(), "a --validate run holds its marker");
+            let finalized =
+                crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &s, "export");
+            assert!(
+                finalized.held_marker.is_some(),
+                "a --validate run holds its marker"
+            );
             s.verdict_failed = failed;
             assert_eq!(
-                validate_then_publish_marker(&plan, &mut s, held, "export"),
+                validate_then_publish_marker(&plan, &mut s, &finalized, "export"),
                 None
             );
             assert_eq!(
@@ -2825,6 +2833,122 @@ mod tests {
                 s.manifest_verification
             );
         }
+    }
+
+    /// A run `--reconcile` refused records a `failed` manifest in both copies, so no load mode selects it; a passing run stays selected.
+    #[test]
+    fn a_run_that_failed_reconcile_is_selected_by_no_load() {
+        use crate::load::plan::LoadMode;
+        use crate::manifest::{ManifestStatus, RunManifest};
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        for (source, could_not_verify, status, selected) in [
+            (4, None, ManifestStatus::Failed, 0),
+            (0, Some("no connection"), ManifestStatus::Failed, 0),
+            (5, None, ManifestStatus::Success, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.destination.path = Some(dir.path().to_str().unwrap().into());
+            plan.validate = true;
+            std::fs::write(dir.path().join("part-000001.parquet"), b"1234567").unwrap();
+            let mut s = crate::pipeline::finalize::tests::fin_summary(&plan, "success");
+            if could_not_verify.is_none() {
+                s.source_count = Some(source);
+                s.reconciled = Some(source == 5);
+            }
+            let _ = judge_reconcile(&mut s, could_not_verify);
+            let finalized =
+                crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &s, "export");
+            validate_then_publish_marker(&plan, &mut s, &finalized, "export");
+            for name in ["manifest.json", "manifest-finrun.json"] {
+                let body = std::fs::read(dir.path().join(name)).unwrap();
+                let m: RunManifest = serde_json::from_slice(&body).unwrap();
+                assert_eq!(m.status, status, "{name}");
+                for mode in [LoadMode::Full, LoadMode::Incremental, LoadMode::Cdc] {
+                    let keyed = vec![(name.to_string(), m.clone())];
+                    let got = crate::load::reconcile::select_runs(keyed, &Default::default(), mode);
+                    assert_eq!(got.unwrap().len(), selected, "{name} {mode:?}");
+                }
+            }
+            assert_eq!(dir.path().join("_SUCCESS").exists(), selected == 1);
+            let dest = crate::destination::local::LocalDestination::new(&plan.destination).unwrap();
+            let depth = crate::pipeline::validate_manifest::ValidateDepth::Full;
+            let checked =
+                crate::pipeline::validate_manifest::verify_at_destination(&dest, "", depth);
+            assert_eq!(checked.unwrap().passed, selected == 1, "{status:?}");
+        }
+    }
+
+    /// A `--validate`-only failure keeps its `success` manifest, and a refused split unit is rewritten as failed with no `_SUCCESS`.
+    #[test]
+    fn only_a_reconcile_refusal_rewrites_the_manifest_and_a_split_unit_keeps_its_shape() {
+        use crate::manifest::{ManifestStatus, RunManifest};
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        for (split, refused, part, copy, canonical) in [
+            (false, false, false, ManifestStatus::Success, true),
+            (true, true, true, ManifestStatus::Failed, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.destination.path = Some(dir.path().to_str().unwrap().into());
+            plan.validate = true;
+            plan.is_split_unit = split;
+            if part {
+                std::fs::write(dir.path().join("part-000001.parquet"), b"1234567").unwrap();
+            }
+            let mut s = crate::pipeline::finalize::tests::fin_summary(&plan, "success");
+            s.verdict_failed = refused;
+            s.validated = Some(true);
+            let finalized =
+                crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &s, "export");
+            let gap = validate_then_publish_marker(&plan, &mut s, &finalized, "export");
+            let body = std::fs::read(dir.path().join("manifest-finrun.json")).unwrap();
+            let m: RunManifest = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                (
+                    gap,
+                    m.status,
+                    dir.path().join("manifest.json").exists(),
+                    dir.path().join("_SUCCESS").exists(),
+                    s.verdict_failed
+                ),
+                (None, copy, canonical, false, true),
+                "split {split} refused {refused}: {:?}",
+                s.manifest_verification
+            );
+        }
+    }
+
+    /// A refused run whose manifest cannot be rewritten says it stays selectable; a run that wrote none has nothing to rewrite.
+    #[test]
+    fn a_refused_run_whose_manifest_cannot_be_rewritten_is_reported() {
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.destination.path = Some(dir.path().to_str().unwrap().into());
+        std::fs::write(dir.path().join("part-000001.parquet"), b"1234567").unwrap();
+        let s = crate::pipeline::finalize::tests::fin_summary(&plan, "success");
+        let finalized =
+            crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &s, "export");
+        let rewrite = |plan: &_, written| {
+            crate::pipeline::finalize::record_refused_run(plan, &s, written, "export")
+        };
+        assert_eq!(rewrite(&plan, None), None);
+        plan.destination.path = Some(
+            dir.path()
+                .join("part-000001.parquet")
+                .to_str()
+                .unwrap()
+                .into(),
+        );
+        let why = rewrite(&plan, finalized.written.as_ref()).expect("a file is no directory");
+        assert!(
+            why.starts_with(
+                "the run failed `--reconcile` and its manifest could not be rewritten as failed, \
+                 so `rivet load` still selects it: "
+            ),
+            "{why}"
+        );
     }
 
     #[test]

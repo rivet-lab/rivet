@@ -475,6 +475,13 @@ guarantees:
     held_by:
       all: { test: run_reconcile_reports_mismatch_when_source_grows_after_snapshot, asserts: "a run that failed `--reconcile` leaves no _SUCCESS" }
 
+  - id: a_run_that_failed_reconcile_is_loaded_by_no_load
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "its manifest is rewritten as `status: failed`, so `rivet load` selects it in no mode"
+    held_by:
+      all: { test: run_reconcile_reports_mismatch_when_source_grows_after_snapshot, asserts: "a run that failed `--reconcile` is recorded failed" }
+
   - id: an_unmeetable_content_verify_is_refused_before_extraction
     stated:
       - file: docs/reference/cli.md

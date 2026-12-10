@@ -644,7 +644,7 @@ fn no_success_note(
     (manifests_seen > 0 && success_runs == 0).then(|| {
         format!(
             "  load [{table}]: {manifests_seen} manifest(s) under {prefix} and NOT ONE is Success — \
-             every run there aborted or is still writing, so nothing has been loaded. \
+             every run there aborted, failed `--reconcile` or is still writing, so nothing has been loaded. \
              This is not 'up to date': re-run the export, then load. A crashed run's \
              parts are deliberately left unread; the retry returns them under a new \
              run id."
@@ -5107,7 +5107,10 @@ mod live_only_decisions {
     fn the_no_success_note_is_for_manifests_without_one_success() {
         let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok);
         let said = note(3, 0).expect("three aborted runs");
-        assert!(said.contains("3 manifest(s) under gs://b/p and NOT ONE is Success"));
+        assert!(said.contains(
+            "3 manifest(s) under gs://b/p and NOT ONE is Success — every run there aborted, \
+             failed `--reconcile` or is still writing, so nothing has been loaded."
+        ));
         assert!(said.starts_with("  load [orders]:"));
         assert!(note(1, 0).is_some());
         assert_eq!(note(0, 0), None, "an empty prefix has its own note");
