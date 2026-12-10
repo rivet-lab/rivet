@@ -157,11 +157,12 @@ fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str) -> String {
         .collect();
     format!(
         "{} are no longer under {gcs_prefix}; nothing was written to the target, which keeps what it \
-         held. Loading the rest would deliver an incomplete table. Export again so the prefix holds \
-         every part its manifest names, then load: `rivet run` re-exports a full or chunked export; \
-         an incremental or keyset export reads only rows past its stored cursor, so run \
-         `rivet state reset` first (the whole table is then delivered again and lands beside the \
-         rows already loaded)",
+         held. Loading the rest would deliver an incomplete table. Remedy by export mode: a full or \
+         chunked export: run `rivet run` again, then load; an incremental or keyset export: run \
+         `rivet state reset -c <config> --export <name>`, then `rivet run`, then load (the whole table \
+         is delivered again and, for an append load, lands beside the rows already loaded); a cdc \
+         export: its lost change events cannot be read again from the source, so start a fresh \
+         snapshot into a new destination prefix and load that",
         runs.join("; ")
     )
 }
@@ -1156,7 +1157,15 @@ mod tests {
         );
         assert!(!said.contains("r1-000.parquet"), "{said}");
         assert!(said.contains("nothing was written to the target"), "{said}");
-        assert!(said.contains("rivet state reset"), "{said}");
+        assert!(said.contains("`rivet run` again, then load"), "{said}");
+        assert!(
+            said.contains("`rivet state reset -c <config> --export <name>`"),
+            "{said}"
+        );
+        assert!(
+            said.contains("fresh snapshot into a new destination prefix"),
+            "{said}"
+        );
     }
 
     /// Past the shown cap the refusal counts the rest instead of printing every key.
