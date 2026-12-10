@@ -135,7 +135,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
     let url = ledger.url();
     let envs = [("RIVET_STATE_URL", url.as_str())];
 
-    let a = a.dest_path(a_host.clone());
+    let a = a.source_url(&a_url).dest_path(a_host.clone());
     let export = a.export_name().to_string();
     let cfg = a.config_path();
 
@@ -212,7 +212,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
 
     let applied = run_rivet_env(
         &["apply", cfg.to_str().unwrap(), "--resume"],
-        &[("RIVET_STATE_URL", url.as_str())],
+        &[("RIVET_STATE_URL", url.as_str()), ("RUST_LOG", "info")],
     );
     let said = format!(
         "{}{}",
