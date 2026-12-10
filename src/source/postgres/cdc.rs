@@ -2347,7 +2347,11 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         return val.parse::<i64>().ok().map(RivetValue::Int);
     }
     if t == "boolean" {
-        return Some(RivetValue::Bool(val == "t" || val == "true"));
+        return seeded!(
+            "cdc-boolean-text-defaults-to-false",
+            Some(RivetValue::Bool(val == "t" || val == "true")),
+            pg_bool_text(val).map(RivetValue::Bool)
+        );
     }
     if t == "double precision" || t == "real" {
         return val.parse::<f64>().ok().map(RivetValue::Float);
@@ -2392,14 +2396,25 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         .map(|bits| RivetValue::Bytes(bits.as_bytes().to_vec()));
     }
     if t == "bytea" {
-        if let Some(hex) = val.strip_prefix("\\x")
-            && let Some(b) = decode_hex(hex)
-        {
-            return Some(RivetValue::Bytes(b));
-        }
-        return Some(RivetValue::Bytes(val.as_bytes().to_vec()));
+        let hex = val.strip_prefix("\\x").and_then(decode_hex);
+        return seeded!(
+            "cdc-bytea-non-hex-delivered-as-text",
+            Some(RivetValue::Bytes(
+                hex.unwrap_or_else(|| val.as_bytes().to_vec())
+            )),
+            hex.map(RivetValue::Bytes)
+        );
     }
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
+}
+
+/// The boolean a `test_decoding` boolean cell spells: the decoder's `true`/`false` or the server's `t`/`f`; any other text is not a boolean.
+fn pg_bool_text(val: &str) -> Option<bool> {
+    match val {
+        "t" | "true" => Some(true),
+        "f" | "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// True when an array of `inner` becomes a CDC list column; a `numeric` array travels as the server's own literal text.
@@ -2819,6 +2834,89 @@ mod tests {
             !cols[1].unrepresentable,
             "an unchanged-TOAST marker is recovered elsewhere, not refused as unreadable"
         );
+    }
+
+    /// A boolean cell is the server's boolean text; any other text is unrepresentable, never `false`, under the label itself and under a domain over it.
+    #[test]
+    fn a_boolean_cell_is_the_servers_boolean_text_and_no_other_text_is_false() {
+        for (val, want) in [("t", true), ("true", true), ("f", false), ("false", false)] {
+            for quoted in [false, true] {
+                assert_eq!(
+                    map_pg_value("boolean", val, quoted),
+                    Some(RivetValue::Bool(want)),
+                    "{val}"
+                );
+            }
+        }
+        for val in [
+            "2024-01-02",
+            "42",
+            "hello",
+            "",
+            "T",
+            "TRUE",
+            "F",
+            "0",
+            "1",
+            "yes",
+            "tru",
+            "trueish",
+            "\u{1F600}",
+        ] {
+            for quoted in [false, true] {
+                assert_eq!(map_pg_value("boolean", val, quoted), None, "{val:?}");
+            }
+        }
+        assert_eq!(
+            map_pg_value("boolean", "null", false),
+            Some(RivetValue::Null)
+        );
+        let shadow: Domains = [("d".to_string(), "boolean".to_string())].into();
+        let cols = map_columns(
+            td_line::columns("v[d]:'2024-01-02' w[d]:42 x[d]:true y[d]:null").0,
+            &shadow,
+            None,
+        );
+        assert!(cols[0].unrepresentable && cols[0].value == RivetValue::Null);
+        assert!(cols[1].unrepresentable && cols[1].value == RivetValue::Null);
+        assert!(!cols[2].unrepresentable && cols[2].value == RivetValue::Bool(true));
+        assert!(!cols[3].unrepresentable && cols[3].value == RivetValue::Null);
+    }
+
+    /// A bytea cell is the server's hex text; any other text is unrepresentable, never the text's own bytes.
+    #[test]
+    fn a_bytea_cell_is_the_servers_hex_text_and_no_other_text_is_its_bytes() {
+        for (val, want) in [
+            ("\\x0102ff", vec![1, 2, 255]),
+            ("\\x", vec![]),
+            ("\\xAB", vec![0xab]),
+        ] {
+            assert_eq!(
+                map_pg_value("bytea", val, true),
+                Some(RivetValue::Bytes(want)),
+                "{val}"
+            );
+        }
+        for val in [
+            "42",
+            "hello",
+            "",
+            "\\x0",
+            "\\xzz",
+            "x0102",
+            "\\\\x01",
+            "2024-01-02",
+        ] {
+            assert_eq!(map_pg_value("bytea", val, true), None, "{val:?}");
+        }
+        let shadow: Domains = [("d".to_string(), "bytea".to_string())].into();
+        let cols = map_columns(
+            td_line::columns("v[d]:'hello' w[d]:'\\x0102ff'").0,
+            &shadow,
+            None,
+        );
+        assert!(cols[0].unrepresentable && cols[0].value == RivetValue::Null);
+        assert!(!cols[1].unrepresentable && cols[1].value == RivetValue::Bytes(vec![1, 2, 255]));
     }
 
     #[test]
@@ -5924,6 +6022,78 @@ mod tests {
             );
         }
         assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: a value written under a type label that a boolean or bytea domain of the same name now bears is refused, never `false` or the text's bytes; a real boolean column and a real bytea column are delivered as before.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_value_under_a_label_a_boolean_or_bytea_domain_now_bears_is_refused_not_false() {
+        let shadow = |base: &str, value: &str, shadow_base: &str| -> (String, String) {
+            (
+                format!(
+                    "CREATE DOMAIN d AS {base}; CREATE TABLE t (id int PRIMARY KEY, b d); {RF}"
+                ),
+                format!(
+                    "INSERT INTO t VALUES (1, {value}); ALTER TABLE t ALTER COLUMN b TYPE text; ALTER DOMAIN d RENAME TO d_old; CREATE DOMAIN d AS {shadow_base}; INSERT INTO t VALUES (2, 'x')"
+                ),
+            )
+        };
+        let scenarios = [
+            ("date_under_bool", shadow("date", "'2024-01-02'", "boolean")),
+            ("int_under_bool", shadow("int", "42", "boolean")),
+            ("text_under_bool", shadow("text", "'hello'", "boolean")),
+            ("text_under_bytea", shadow("text", "'hello'", "bytea")),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, (setup, after)) in &scenarios {
+            let got = events_after(tag, "", setup, after);
+            let first = got.first().map(|e| (e.poison.clone(), last_cell(e)));
+            let ok = got.len() == 2
+                && matches!(&first, Some((Some(why), RivetValue::Null))
+                    if why.contains("public.t: column(s) [b] hold a value rivet cannot decode faithfully"))
+                && got[1].poison.is_none();
+            if !ok {
+                diverged.push(format!("{tag}: got {first:?} of {} events", got.len()));
+            }
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+
+        let real_bool = events_after(
+            "bool_real",
+            "",
+            &format!("CREATE TABLE t (id int PRIMARY KEY, b boolean); {RF}"),
+            "INSERT INTO t VALUES (1, true), (2, false), (3, NULL)",
+        );
+        let cells: Vec<_> = real_bool
+            .iter()
+            .map(|e| (e.poison.is_none(), last_cell(e)))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![
+                (true, RivetValue::Bool(true)),
+                (true, RivetValue::Bool(false)),
+                (true, RivetValue::Null)
+            ]
+        );
+        let real_bytea = events_after(
+            "bytea_real",
+            "",
+            &format!("CREATE TABLE t (id int PRIMARY KEY, b bytea); {RF}"),
+            "INSERT INTO t VALUES (1, '\\x0102ff'), (2, '\\x'), (3, NULL)",
+        );
+        let cells: Vec<_> = real_bytea
+            .iter()
+            .map(|e| (e.poison.is_none(), last_cell(e)))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![
+                (true, RivetValue::Bytes(vec![1, 2, 255])),
+                (true, RivetValue::Bytes(vec![])),
+                (true, RivetValue::Null)
+            ]
+        );
     }
 
     /// Live: a value under a label no catalog type bears, whose column now holds text, is delivered as the server's text, as before.
