@@ -5,8 +5,6 @@
 //! [`StateDb`]: one SQL text per question, `$n` placeholders, the same typed cells from SQLite and
 //! Postgres. A query the backend refuses panics here; nothing a test reads is swallowed into "no rows".
 
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 

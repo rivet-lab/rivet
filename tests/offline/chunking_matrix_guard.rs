@@ -627,7 +627,18 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
             }
             armed = false;
         }
+        out.extend(generated_cell_bodies(&text));
     }
+}
+
+/// The plain fns a `boundary_cells!(.. fn <body> ..)` invocation expands into `#[test]` cells.
+fn generated_cell_bodies(text: &str) -> Vec<String> {
+    let invocation = regex::Regex::new(r"\bboundary_cells!\(\s*(?:\w+\s*,\s*)?fn\s+(\w+)")
+        .expect("a valid pattern");
+    invocation
+        .captures_iter(text)
+        .map(|c| c[1].to_string())
+        .collect()
 }
 
 fn collect_fn_names(dir: &Path, out: &mut HashSet<String>) {

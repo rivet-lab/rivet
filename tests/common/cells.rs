@@ -7,7 +7,7 @@
 //! - `boundary_cells!(name, fn body);` a plain `fn(&StateCell)`, graded per backend: `name::<backend>`; `boundary_cells!(fn body);` names the cell after its body.
 //! - `boundary_cells!(name, fn body, per engine);` a plain `fn<E>(&StateCell)`, graded per engine and per backend.
 
-#![allow(dead_code, unused_macros, unused_imports)]
+#![allow(unused_macros)]
 
 use std::path::Path;
 

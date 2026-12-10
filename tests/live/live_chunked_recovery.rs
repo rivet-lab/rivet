@@ -1055,7 +1055,7 @@ fn a_failed_chunk_must_fail_the_parallel_run_not_ship_a_short_export(state: &Sta
     // exactly what `gc_orphans` is for, not a loss. The ledger is what a
     // downstream reader would trust, so the ledger is what this asserts.
     let committed = {
-        let db = StateDb::next_to_config(&cfg);
+        let db = state.db(&cfg);
         let run_id = db.latest_run_id(&export);
         db.metrics_row(&run_id).files_committed.unwrap_or(0)
     };
@@ -1162,7 +1162,7 @@ fn a_failed_chunk_must_fail_the_plain_parallel_run_not_ship_a_short_export(state
     let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
 
     let committed = {
-        let db = StateDb::next_to_config(&cfg);
+        let db = state.db(&cfg);
         let run_id = db.latest_run_id(&export);
         db.metrics_row(&run_id).files_committed.unwrap_or(0)
     };
@@ -1739,7 +1739,7 @@ fn a_failed_runs_durable_parts_are_counted(
                 .is_some_and(|x| x == "parquet")
         })
         .count() as i64;
-    let db = StateDb::next_to_config(&cfg);
+    let db = state.db(&cfg);
     let committed = db
         .metrics_row(&db.latest_run_id(table.name()))
         .files_committed
