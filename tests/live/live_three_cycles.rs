@@ -305,51 +305,12 @@ fn three_cdc_cycles(
 }
 
 #[cfg(feature = "oracle")]
-/// Until ADR-0037 lands its loader, `load:` over an Oracle CDC stream is refused when the config is read: by code, on every attempt, before a run anchors anything, with the state and the warehouse untouched. The cell becomes the three cycles the moment the refusal goes.
-fn oracle_cdc_into_a_warehouse_is_refused(kind: WarehouseKind) {
-    let Some(mut w) = Warehouse::of(kind, "cyc_cdc") else {
-        return;
-    };
-    let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
-    let scn = seeded(CdcScenario::oracle_with("cyc_cdc", |r, _| shape(r, "id")));
-    let table = scn.table.clone();
-    w.adopt(&table);
-    let cfg = scn.rig.config_path();
-    let before = w.fingerprint(&scn.rig, &table);
-    for attempt in 1..=2 {
-        let out = scn.rig.run_args(&[]);
-        assert_refused(
-            &out,
-            Refused::by_code("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1),
-        );
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            said.contains("loading an Oracle CDC stream is not supported yet")
-                && said.contains("ADR-0037"),
-            "attempt {attempt}: the refusal names the preview and its ADR:\n{said}"
-        );
-    }
-    assert!(
-        files_with_extension(&scn.rig.out_dir(), "parquet").is_empty(),
-        "a config refused at load writes no part"
-    );
-    match state_url_under_test() {
-        Some(_) => assert!(
-            run_statuses_and_cursor(&cfg, scn.rig.export_name())
-                .0
-                .is_empty(),
-            "a config refused at load records no run"
-        ),
-        None => assert!(
-            !cfg.with_file_name(".rivet_state.db").exists(),
-            "a config refused at load opens no state"
-        ),
-    }
-    assert_eq!(
-        w.fingerprint(&scn.rig, &table),
-        before,
-        "a config refused at load touches no warehouse object"
-    );
+/// Oracle's CDC stream, three cycles into `kind`.
+fn three_oracle_cdc_cycles(kind: WarehouseKind) {
+    let _serial = cross_process_serial("oracle_cdc");
+    three_cdc_cycles(kind, |shape| {
+        seeded(CdcScenario::oracle_with("cyc_cdc", |r, _| shape(r, "id")))
+    });
 }
 
 // ── the cells, one per ledger row and engine (docs/cycle-matrix.yaml) ──────────
@@ -823,10 +784,7 @@ fn cdc_into_duckdb_three_cycles_mongo() {
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + the duckdb validator"]
 fn cdc_into_duckdb_three_cycles_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
-    three_cdc_cycles(WarehouseKind::DuckDb, |shape| {
-        seeded(CdcScenario::oracle_with("cyc_cdc", |r, _| shape(r, "id")))
-    });
+    three_oracle_cdc_cycles(WarehouseKind::DuckDb);
 }
 
 #[test]
@@ -956,19 +914,19 @@ fn cdc_into_snowflake_three_cycles_mongo() {
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + clickhouse + fake-gcs"]
 fn cdc_into_clickhouse_three_cycles_oracle() {
-    oracle_cdc_into_a_warehouse_is_refused(WarehouseKind::ClickHouse);
+    three_oracle_cdc_cycles(WarehouseKind::ClickHouse);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_oracle() {
-    oracle_cdc_into_a_warehouse_is_refused(WarehouseKind::BigQuery);
+    three_oracle_cdc_cycles(WarehouseKind::BigQuery);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_oracle() {
-    oracle_cdc_into_a_warehouse_is_refused(WarehouseKind::Snowflake);
+    three_oracle_cdc_cycles(WarehouseKind::Snowflake);
 }
