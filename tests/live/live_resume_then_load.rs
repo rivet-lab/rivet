@@ -4,7 +4,7 @@ use crate::common::*;
 use mysql::prelude::Queryable;
 
 /// Rows at the source.
-const ROWS: i64 = 20_000;
+pub(super) const ROWS: i64 = 20_000;
 
 /// Which `load:` options the cell runs with.
 #[derive(Clone, Copy, Debug)]
@@ -26,10 +26,10 @@ impl Load {
 }
 
 /// A seeded source table and the guard that drops it.
-type Seeded = (String, Box<dyn std::any::Any>);
+pub(super) type Seeded = (String, Box<dyn std::any::Any>);
 
 /// `(id, v = id * 10, p)` for ids `1..=ROWS` on Postgres, `p` poorly compressible text.
-fn seed_postgres() -> Seeded {
+pub(super) fn seed_postgres() -> Seeded {
     let name = unique_name("rtl");
     pg_connect()
         .batch_execute(&format!(
@@ -42,7 +42,7 @@ fn seed_postgres() -> Seeded {
 }
 
 /// The same table on MySQL.
-fn seed_mysql() -> Seeded {
+pub(super) fn seed_mysql() -> Seeded {
     let name = unique_name("rtl");
     let mut c = mysql_connect();
     c.query_drop(format!(
@@ -60,7 +60,7 @@ fn seed_mysql() -> Seeded {
 }
 
 /// The `.parquet` objects under the rig's fake-gcs destination.
-fn parquet_objects(rig: &Rig) -> Vec<String> {
+pub(super) fn parquet_objects(rig: &Rig) -> Vec<String> {
     let (bucket, prefix) = rig.fake_gcs_destination();
     fake_gcs_names(&bucket, &prefix)
         .into_iter()

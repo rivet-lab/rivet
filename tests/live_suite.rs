@@ -204,6 +204,8 @@ mod live_keyset_parallel;
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
 mod live_load_lease_keeper;
+#[path = "live/live_load_missing_part.rs"]
+mod live_load_missing_part;
 #[path = "live/live_load_partition_batches.rs"]
 mod live_load_partition_batches;
 #[path = "live/live_load_spec.rs"]

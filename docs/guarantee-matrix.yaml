@@ -905,6 +905,15 @@ guarantees:
       mongo: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
       oracle: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
 
+  - id: load_refuses_a_run_with_a_missing_part
+    stated:
+      - file: docs/cheat-sheet.md
+        sentence: "**A missing part refuses the load.** A load whose `Success` manifest names a part the prefix no longer holds stops before it writes (`RIVET_LOAD_RUN_NOT_LOADABLE`, exit 5) and the target keeps what it held."
+    held_by:
+      postgres: { test: a_full_load_over_a_missing_part_refuses_and_keeps_the_table_postgres, asserts: "refusal code and exit 5 naming the lost part; ClickHouse fingerprint and rows unchanged; a re-export then a load equals the source" }
+      mysql: { test: a_full_load_over_a_missing_part_refuses_and_keeps_the_table_mysql, asserts: "refusal code and exit 5 naming the lost part; ClickHouse fingerprint and rows unchanged; a re-export then a load equals the source" }
+      all: { test: select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy, asserts: "one declared part gone: coded refusal naming it and that nothing was written" }
+
   - id: the_load_takes_only_the_manifests_parts
     stated:
       - file: docs/cheat-sheet.md
