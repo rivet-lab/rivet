@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use mysql::prelude::Queryable as _;
 
-use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::column_grants::{KeyCatalog, NamesMatch, projection_sql, require_readable_keys};
@@ -53,7 +52,7 @@ pub(crate) fn readable_columns(
     let mut readable = Vec::with_capacity(names.len());
     for name in names {
         let sql = projection_sql(
-            SourceType::Mysql,
+            crate::sql::dialect::SqlEngine::Mysql,
             Some(db),
             table,
             std::slice::from_ref(&name),
@@ -108,7 +107,12 @@ pub(crate) fn readable_columns_of(
     for cfg in configured {
         let (db, table) = relation_of(cfg, own_db, bare_db)?;
         let columns = readable_columns(conn, &db, &table)?;
-        let select = projection_sql(SourceType::Mysql, Some(&db), &table, &columns);
+        let select = projection_sql(
+            crate::sql::dialect::SqlEngine::Mysql,
+            Some(&db),
+            &table,
+            &columns,
+        );
         out.insert(cfg.clone(), ReadableColumns { columns, select });
     }
     Ok(out)
@@ -144,7 +148,7 @@ impl KeyCatalog for MysqlKeys<'_> {
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {
         let (db, table) = relation_of(configured, self.own_db, self.bare_db)?;
         let sql = projection_sql(
-            SourceType::Mysql,
+            crate::sql::dialect::SqlEngine::Mysql,
             Some(&db),
             &table,
             std::slice::from_ref(&column.to_string()),

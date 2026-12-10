@@ -36,6 +36,18 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lint_tools  # type: ignore[no-redef]
 
+if __package__:
+    from . import dev_reach
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import dev_reach  # type: ignore[no-redef]
+
+if __package__:
+    from . import rust_rules
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rust_rules  # type: ignore[no-redef]
+
 ROOT = Path(__file__).resolve().parents[2]
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
@@ -555,6 +567,12 @@ def secrets_tree() -> tuple[str, str]:
     return ("PASS", "no findings in the tracked tree") if rc.returncode == 0 else ("FAIL", "gitleaks found a secret: python3 dev/pytools/secrets_scan.py tree")
 
 
+def dev_reach_verdict() -> tuple[str, str]:
+    """(verdict, line) of the dev/ reachability check over the working tree."""
+    bad, counted = dev_reach.problems(ROOT, dt.date.today())
+    return ("FAIL", "; ".join(bad[:5])) if bad else ("PASS", counted)
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -565,6 +583,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("rust rules census", lambda: rust_rules.run_check(args.base)),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -575,6 +594,7 @@ def run_local(args: argparse.Namespace) -> int:
         rows.append(("mutants in-diff", *mutants(out, args.base, args.jobs)))
     rows += [(name, *lint_tools.run(name)) for name in lint_tools.tools("pr")]
     rows.append(("secrets scan", *secrets_tree()))
+    rows.append(("dev reachability", *dev_reach_verdict()))
     rows += branch_rows(args.base, body, expiry=True)
     sha = git("rev-parse", "--short", "HEAD").strip()
     print_rows(f"make pr-ready @ {sha} (base {args.base}){' --fast' if args.fast else ''}; logs {out}", rows)
@@ -766,6 +786,7 @@ def self_test() -> int:
     graded = []
     stubs = dict(
         offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
+        rust_rules=mock.Mock(run_check=lambda base: ("PASS", "stub")),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry: graded.append(expiry) or [],
     )

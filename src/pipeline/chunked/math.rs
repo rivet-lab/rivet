@@ -90,10 +90,10 @@ pub(crate) fn build_chunk_query_sql(
     start: i64,
     end: i64,
     chunk_by_days: bool,
-    source_type: crate::config::SourceType,
+    engine: crate::sql::dialect::SqlEngine,
 ) -> String {
-    let quoted_col = crate::sql::quote_ident(source_type, order_column);
-    let date_fmt = crate::plan::partition::date_literal_format(source_type);
+    let quoted_col = crate::sql::quote_ident(engine, order_column);
+    let date_fmt = crate::plan::partition::date_literal_format(engine);
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
@@ -124,7 +124,7 @@ pub(crate) fn build_chunk_query_sql(
         return format!(
             "SELECT * FROM ({base}) {d} WHERE {col} >= '{start}' AND {col} < '{end}'",
             base = base_query,
-            d = crate::sql::derived(source_type, "_rivet"),
+            d = crate::sql::derived(engine, "_rivet"),
             col = quoted_col,
             start = start_date.format(date_fmt),
             end = end_date.format(date_fmt),
@@ -134,7 +134,7 @@ pub(crate) fn build_chunk_query_sql(
     format!(
         "SELECT * FROM ({base}) {d} WHERE {col} BETWEEN {start} AND {end}",
         base = base_query,
-        d = crate::sql::derived(source_type, "_rivet"),
+        d = crate::sql::derived(engine, "_rivet"),
         col = quoted_col,
         start = start,
         end = end,
@@ -219,8 +219,8 @@ mod tests {
 
     #[test]
     fn chunk_by_days_windows_use_exclusive_upper_bound() {
-        use crate::config::SourceType;
-        let q = build_chunk_query_sql("SELECT * FROM t", "d", 0, 0, true, SourceType::Postgres);
+        use crate::sql::dialect::SqlEngine;
+        let q = build_chunk_query_sql("SELECT * FROM t", "d", 0, 0, true, SqlEngine::Postgres);
         assert!(
             q.contains(">= '1970-01-01'") && q.contains("< '1970-01-02'"),
             "single-day window must be [day, day+1): {q}"
@@ -231,7 +231,7 @@ mod tests {
             19000,
             19001,
             true,
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert!(
             q.contains(">= '2022-01-08'") && q.contains("< '2022-01-10'"),
@@ -270,7 +270,7 @@ mod tests {
             1,
             100,
             false,
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         );
         assert!(q.contains("WHERE \"id\" BETWEEN 1 AND 100"), "got: {}", q);
     }
@@ -283,7 +283,7 @@ mod tests {
             1,
             100,
             false,
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         );
         assert_eq!(
             q,
@@ -299,7 +299,7 @@ mod tests {
             1,
             10,
             false,
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         );
         assert_eq!(q, "SELECT * FROM orders WHERE \"id\" BETWEEN 1 AND 10");
     }
@@ -319,7 +319,7 @@ mod tests {
                 1,
                 10,
                 false,
-                crate::config::SourceType::Postgres,
+                crate::sql::dialect::SqlEngine::Postgres,
             );
             assert!(
                 q.starts_with("SELECT * FROM ("),
@@ -336,7 +336,7 @@ mod tests {
             18000,
             18001,
             true,
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         );
         assert!(
             q.starts_with("SELECT * FROM public.events WHERE \"created_at\" >= '"),
@@ -356,7 +356,7 @@ mod tests {
             1,
             100,
             false,
-            crate::config::SourceType::Mysql,
+            crate::sql::dialect::SqlEngine::Mysql,
         );
         assert!(q.contains("WHERE `id` BETWEEN 1 AND 100"), "got: {}", q);
     }
@@ -372,7 +372,7 @@ mod tests {
             start,
             end,
             true,
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         );
         assert!(q.contains(">= '2023-01-01'"), "got: {q}");
         assert!(q.contains("< '2023-01-08'"), "got: {q}");
@@ -389,7 +389,7 @@ mod tests {
             day,
             day,
             true,
-            crate::config::SourceType::Postgres,
+            crate::sql::dialect::SqlEngine::Postgres,
         );
         assert!(q.contains(">= '2024-03-15'"), "got: {q}");
         assert!(q.contains("< '2024-03-16'"), "got: {q}");

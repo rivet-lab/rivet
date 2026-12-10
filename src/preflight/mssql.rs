@@ -4,7 +4,7 @@ use super::ExportDiagnostic;
 use super::analysis::*;
 use super::cursor_expr::incremental_key_expr;
 use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, SourceType, TlsConfig};
+use crate::config::{ExportConfig, ExportMode, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::mssql::MssqlSource;
@@ -89,12 +89,12 @@ fn diagnose_mssql(
     let avg_row_bytes = unfiltered_table.and_then(|table| avg_row_bytes_mssql(conn, table));
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
-        match incremental_key_expr(export, SourceType::Mssql) {
+        match incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mssql) {
             Some(expr) => range_min_max_mssql(conn, base_query, unfiltered_table, &expr),
             None => (None, None),
         }
     } else if let Some(col) = range_col {
-        let expr = crate::sql::quote_ident(SourceType::Mssql, col);
+        let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, col);
         range_min_max_mssql(conn, base_query, unfiltered_table, &expr)
     } else {
         (None, None)

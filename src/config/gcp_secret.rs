@@ -117,6 +117,13 @@ fn fetch(
     }
     let resp = req
         .send()
+        .map_err(|e| {
+            crate::unreachable::describe_http_error(
+                endpoint,
+                crate::unreachable::Surface::SecretManager,
+                e,
+            )
+        })
         .with_context(|| format!("Secret Manager request for '{name}' failed"))?;
     let status = resp.status();
     if !status.is_success() {
@@ -183,6 +190,31 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// A Secret Manager host that does not resolve is a reconnect retry, by the seam's marker.
+    #[test]
+    fn a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry() {
+        use crate::error::retry::{TRANSIENT_RECONNECT, classify_error};
+        let err = fetch(
+            &reqwest::blocking::Client::new(),
+            "http://rivet-no-such-host.invalid",
+            "projects/p/secrets/s/versions/latest",
+            "tok",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(classify_error(&err), TRANSIENT_RECONNECT, "{err:#}");
+        assert!(
+            format!("{err:#}").contains("cannot resolve host `rivet-no-such-host.invalid`"),
+            "{err:#}"
+        );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_GCP_SECRET_UNREADABLE"),
+            "a Secret Manager failure never carries the source's code: {err:#}"
+        );
+        assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
 
     #[test]

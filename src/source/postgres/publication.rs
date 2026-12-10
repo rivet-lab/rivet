@@ -56,7 +56,7 @@ const COLUMN_LISTS_FROM: i32 = 150_000;
 
 /// The quoted `"schema"."table" ("a","b")` member list of a publication.
 fn table_clause(tables: &[PubTable]) -> String {
-    use crate::config::SourceType::Postgres;
+    use crate::sql::dialect::SqlEngine::Postgres;
     use crate::sql::quote_ident;
     tables
         .iter()
@@ -80,14 +80,14 @@ fn table_clause(tables: &[PubTable]) -> String {
 pub(crate) fn create_statement(name: &str, tables: &[PubTable]) -> String {
     format!(
         "CREATE PUBLICATION {} FOR TABLE {}",
-        crate::sql::quote_ident(crate::config::SourceType::Postgres, name),
+        crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name),
         table_clause(tables)
     )
 }
 
 /// The statements that bring a drifted publication to `tables`.
 pub(crate) fn repair_statements(name: &str, tables: &[PubTable]) -> Vec<String> {
-    let q = crate::sql::quote_ident(crate::config::SourceType::Postgres, name);
+    let q = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name);
     vec![
         format!("ALTER PUBLICATION {q} SET TABLE {}", table_clause(tables)),
         format!("ALTER PUBLICATION {q} SET (publish = 'insert, update, delete, truncate')"),
@@ -196,16 +196,16 @@ fn observe(client: &mut Client, name: &str, version: i32) -> Result<Option<Obser
     };
     let (columns_sql, schemas_sql) = if version >= COLUMN_LISTS_FROM {
         (
-            "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::text FROM pg_attribute a \
-              WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::int2[]) ORDER BY a.attnum) END",
-            "(SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::int4",
+            "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::pg_catalog.text FROM pg_attribute a \
+              WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::pg_catalog.int2[]) ORDER BY a.attnum) END",
+            "(SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::pg_catalog.int4",
         )
     } else {
-        ("NULL::text[]", "0::int4")
+        ("NULL::pg_catalog.text[]", "0::pg_catalog.int4")
     };
     let rows = client.query(
         &format!(
-            "SELECT n.nspname::text, c.relname::text, {columns_sql} \
+            "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, {columns_sql} \
                FROM pg_publication_rel r \
                JOIN pg_publication p ON p.oid = r.prpubid \
                JOIN pg_class c ON c.oid = r.prrelid \

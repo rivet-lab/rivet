@@ -306,7 +306,17 @@ impl Rig {
         envs: &[(&str, &str)],
         ready: impl Fn(&Rig) -> bool,
     ) -> Spawned<'_> {
-        let mut live = self.spawn_args_env(&[], envs);
+        self.spawn_mid_run_args(&[], envs, ready)
+    }
+
+    /// [`Rig::spawn_mid_run`] with `extra` arguments on the command line.
+    pub fn spawn_mid_run_args(
+        &self,
+        extra: &[&str],
+        envs: &[(&str, &str)],
+        ready: impl Fn(&Rig) -> bool,
+    ) -> Spawned<'_> {
+        let mut live = self.spawn_args_env(extra, envs);
         let mut exited = false;
         let seen = wait_mid_run(
             || ready(self),
@@ -335,7 +345,44 @@ impl Rig {
         ready: impl Fn(&Rig) -> bool,
         act: impl FnOnce(&Rig) -> T,
     ) -> Met<T> {
-        self.beside(envs, ready, act, |_| false, |_, _| {})
+        self.beside(envs, ready, |r, _| act(r), |_| false, |_, _| {})
+    }
+
+    /// [`Rig::beside_a_live_run`] with the run held still while `act` runs, so the run cannot end or move before `act` has.
+    pub fn beside_a_held_run<T>(
+        &self,
+        ready: impl Fn(&Rig) -> bool,
+        act: impl FnOnce(&Rig) -> T,
+    ) -> Met<T> {
+        let held = |r: &Rig, pid| {
+            let _held = r.held_between_state_writes(pid);
+            act(r)
+        };
+        self.beside(&[], ready, held, |_| false, |_, _| {})
+    }
+
+    /// Hold the run `pid` at a moment it holds no write lock on the SQLite state beside this config.
+    fn held_between_state_writes(&self, pid: u32) -> Held {
+        let db = self.config_path().with_file_name(".rivet_state.db");
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+        let t0 = std::time::Instant::now();
+        loop {
+            let held = Held::stop(pid);
+            let free = rusqlite::Connection::open_with_flags(&db, flags).is_ok_and(|c| {
+                c.busy_timeout(std::time::Duration::ZERO).is_ok()
+                    && c.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_ok()
+            });
+            if free {
+                return held;
+            }
+            drop(held);
+            assert!(
+                t0.elapsed() < CEILING,
+                "fixture: the run's state {} was never free to write while it was held",
+                db.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// [`Rig::beside_a_live_run`] for an action that may take the run's lease first: a run that did not exit 0 while `took_over(&acted)` is logged ungraded, as in [`Rig::runs_at_once`] (a snapshot cannot tell what the action removed from what the refused run left).
@@ -346,7 +393,7 @@ impl Rig {
         act: impl FnOnce(&Rig) -> T,
         took_over: impl Fn(&T) -> bool,
     ) -> Met<T> {
-        self.beside(envs, ready, act, took_over, |_, _| {})
+        self.beside(envs, ready, |r, _| act(r), took_over, |_, _| {})
     }
 
     /// [`Rig::beside_a_live_run`] for an action that takes the SOURCE away: a run that still ends with exit 0 is graded against the source, so `restore` puts it back after the run has exited and before it is graded.
@@ -357,7 +404,7 @@ impl Rig {
         act: impl FnOnce(&Rig) -> T,
         restore: impl FnOnce(&Rig, &T),
     ) -> Met<T> {
-        self.beside(envs, ready, act, |_| false, restore)
+        self.beside(envs, ready, |r, _| act(r), |_| false, restore)
     }
 
     /// The one bracket behind the `beside_a_live_run*` family: `restore` runs only for a run that exited 0, before the reaping that grades it.
@@ -365,12 +412,12 @@ impl Rig {
         &self,
         envs: &[(&str, &str)],
         ready: impl Fn(&Rig) -> bool,
-        act: impl FnOnce(&Rig) -> T,
+        act: impl FnOnce(&Rig, u32) -> T,
         took_over: impl Fn(&T) -> bool,
         restore: impl FnOnce(&Rig, &T),
     ) -> Met<T> {
         let mut live = self.spawn_mid_run(envs, ready);
-        let acted = act(self);
+        let acted = act(self, live.id());
         // Polled on the child itself: `Spawned::try_wait` grades a run the moment it exits, before
         // `took_over` can say the action took its lease first.
         let outlived = std::process::Child::try_wait(&mut live)

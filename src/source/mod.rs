@@ -422,24 +422,7 @@ pub(crate) fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::TYPE_UNSAFE_MAPPING, message)
 }
 
-/// Whether `err` is an engine's typed verdict that a relation the export reads does not exist.
-pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
-    if seeded!("dropped-source-table-uncoded", true, false) {
-        return false;
-    }
-    if let Some(db) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<::postgres::Error>())
-        .and_then(::postgres::Error::as_db_error)
-    {
-        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
-    }
-    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
-        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
-    }
-    let text = format!("{err:#}");
-    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
-}
+pub(crate) use crate::plan::build::names_a_missing_relation;
 
 /// `err` as `RIVET_SOURCE_TABLE_NOT_FOUND` when [`names_a_missing_relation`], naming what `export` reads (its `table:`, or the one relation of a simple `query:`).
 pub(crate) fn code_a_missing_relation(
@@ -452,24 +435,7 @@ pub(crate) fn code_a_missing_relation(
     if crate::error::code_of(&err) == Some(code) || !names_a_missing_relation(&err) {
         return err;
     }
-    let from_query = || {
-        let parts = crate::sql::first_relation(query?)?;
-        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
-        Some(names.join("."))
-    };
-    let reads = match (table, from_query()) {
-        (Some(t), _) => format!("`table: {t}`"),
-        (None, Some(t)) => format!("`{t}`, read by its `query:`"),
-        (None, None) => "a relation in its `query:`".to_string(),
-    };
-    err.context(crate::error::CodedError::new(
-        code,
-        format!(
-            "export '{export}': the table it reads does not exist ({reads}). Correct the export's \
-             `table:` or `query:`, or remove the export from `exports:` if the table was dropped \
-             on purpose"
-        ),
-    ))
+    crate::plan::build::missing_relation_refusal(err, export, table, query)
 }
 
 /// What `columns_from: grants` guarantees on `engine`, said to the operator at `rivet check` and at the start of a change-stream run.
@@ -667,7 +633,10 @@ pub(crate) fn refuse_override_wire_mismatch(
     if source_type == crate::config::SourceType::Mongo {
         return Ok(());
     }
-    let probe = query::first_row_probe_sql(source_type, base_query);
+    let probe = query::first_row_probe_sql(
+        crate::sql::dialect::SqlEngine::try_from(source_type)?,
+        base_query,
+    );
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {
@@ -1255,7 +1224,7 @@ mod override_probe_tests {
         assert_eq!(
             src.seen,
             vec![(
-                query::first_row_probe_sql(SourceType::Postgres, "SELECT 1"),
+                query::first_row_probe_sql(crate::sql::dialect::SqlEngine::Postgres, "SELECT 1"),
                 Some("SELECT 1".to_string())
             )]
         );

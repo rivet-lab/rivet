@@ -2,7 +2,8 @@
 
 use chrono::{Datelike, Months, NaiveDate};
 
-use crate::config::{PartitionGranularity, SourceType};
+use crate::config::PartitionGranularity;
+use crate::sql::dialect::SqlEngine;
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
 pub(crate) const HIVE_NULL_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
@@ -79,15 +80,15 @@ pub(crate) fn build_range_query(
     base_query: &str,
     col: &str,
     (lo, hi): (NaiveDate, NaiveDate),
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> String {
-    let q = crate::sql::quote_ident(source_type, col);
+    let q = crate::sql::quote_ident(engine, col);
     format!(
         "SELECT * FROM ({base}) {d} WHERE {q} >= {lo} AND {q} < {hi}",
         base = base_query,
-        d = crate::sql::derived(source_type, "_rivet_part"),
-        lo = date_literal(source_type, lo),
-        hi = date_literal(source_type, hi),
+        d = crate::sql::derived(engine, "_rivet_part"),
+        lo = date_literal(engine, lo),
+        hi = date_literal(engine, hi),
     )
 }
 
@@ -95,46 +96,42 @@ pub(crate) fn build_range_query(
 pub(crate) fn apply_bucket(
     base_query: &str,
     window: &crate::config::PartitionSynth,
-    source_type: SourceType,
+    engine: SqlEngine,
 ) -> String {
     match window.range {
-        Some(bounds) => build_range_query(base_query, &window.column, bounds, source_type),
-        None => build_null_query(base_query, &window.column, source_type),
+        Some(bounds) => build_range_query(base_query, &window.column, bounds, engine),
+        None => build_null_query(base_query, &window.column, engine),
     }
 }
 
 /// A date bound as a SQL literal this engine parses regardless of session settings.
-pub(crate) fn date_literal(source_type: SourceType, date: NaiveDate) -> String {
-    let text = date.format(date_literal_format(source_type));
-    match source_type {
-        SourceType::Oracle => format!("DATE '{text}'"),
-        _ => format!("'{text}'"),
+pub(crate) fn date_literal(engine: SqlEngine, date: NaiveDate) -> String {
+    let text = date.format(date_literal_format(engine));
+    match engine {
+        SqlEngine::Oracle => format!("DATE '{text}'"),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => format!("'{text}'"),
     }
 }
 
 /// The date-literal spelling that this engine parses unambiguously regardless of session `DATEFORMAT` / `LANGUAGE` settings.
-pub(crate) fn date_literal_format(source_type: SourceType) -> &'static str {
-    match source_type {
-        SourceType::Mssql => "%Y%m%d",
-        _ => "%Y-%m-%d",
+pub(crate) fn date_literal_format(engine: SqlEngine) -> &'static str {
+    match engine {
+        SqlEngine::Mssql => "%Y%m%d",
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => "%Y-%m-%d",
     }
 }
 
 /// Wrap `base_query` for the NULL bucket — rows whose partition column is NULL, which a range predicate can never match.
-pub(crate) fn build_null_query(base_query: &str, col: &str, source_type: SourceType) -> String {
-    let q = crate::sql::quote_ident(source_type, col);
-    let d = crate::sql::derived(source_type, "_rivet_part");
+pub(crate) fn build_null_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
+    let q = crate::sql::quote_ident(engine, col);
+    let d = crate::sql::derived(engine, "_rivet_part");
     format!("SELECT * FROM ({base_query}) {d} WHERE {q} IS NULL")
 }
 
 /// `SELECT count(*) … WHERE {col} IS NULL` — non-zero ⇒ emit a NULL bucket.
-pub(crate) fn build_null_count_query(
-    base_query: &str,
-    col: &str,
-    source_type: SourceType,
-) -> String {
-    let q = crate::sql::quote_ident(source_type, col);
-    let d = crate::sql::derived(source_type, "_rivet_nc");
+pub(crate) fn build_null_count_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
+    let q = crate::sql::quote_ident(engine, col);
+    let d = crate::sql::derived(engine, "_rivet_nc");
     format!("SELECT count(*) FROM ({base_query}) {d} WHERE {q} IS NULL")
 }
 
@@ -358,7 +355,7 @@ mod tests {
             "SELECT * FROM events",
             "created_at",
             one_day("2023-01-03").bounds(),
-            SourceType::Postgres,
+            SqlEngine::Postgres,
         );
         assert_eq!(
             q,
@@ -373,14 +370,14 @@ mod tests {
             "SELECT * FROM events",
             "created_at",
             one_day("2023-01-03").bounds(),
-            SourceType::Mysql,
+            SqlEngine::Mysql,
         );
         assert!(q.contains("WHERE `created_at` >= '2023-01-03' AND `created_at` < '2023-01-04'"));
     }
 
     #[test]
     fn null_query_filters_is_null() {
-        let q = build_null_query("SELECT * FROM events", "created_at", SourceType::Postgres);
+        let q = build_null_query("SELECT * FROM events", "created_at", SqlEngine::Postgres);
         assert_eq!(
             q,
             "SELECT * FROM (SELECT * FROM events) AS _rivet_part WHERE \"created_at\" IS NULL"
@@ -390,7 +387,7 @@ mod tests {
     #[test]
     fn null_count_query_filters_is_null() {
         assert!(
-            build_null_count_query("SELECT * FROM events", "created_at", SourceType::Postgres)
+            build_null_count_query("SELECT * FROM events", "created_at", SqlEngine::Postgres)
                 .contains("WHERE \"created_at\" IS NULL")
         );
     }
@@ -399,7 +396,7 @@ mod tests {
 #[cfg(test)]
 mod date_literal_dialect_tests {
     use super::{PartitionRange, build_range_query, date_literal, date_literal_format};
-    use crate::config::SourceType;
+    use crate::sql::dialect::SqlEngine;
     use chrono::NaiveDate;
 
     fn day(s: &str) -> NaiveDate {
@@ -419,7 +416,7 @@ mod date_literal_dialect_tests {
             "SELECT * FROM t",
             "created_at",
             range.bounds(),
-            SourceType::Mssql,
+            SqlEngine::Mssql,
         );
         assert!(
             mssql.contains("'20240305'") && mssql.contains("'20240401'"),
@@ -430,7 +427,7 @@ mod date_literal_dialect_tests {
             "the separated form is exactly what a non-us_english server misreads: {mssql}"
         );
 
-        for engine in [SourceType::Postgres, SourceType::Mysql] {
+        for engine in [SqlEngine::Postgres, SqlEngine::Mysql] {
             let q = build_range_query("SELECT * FROM t", "created_at", range.bounds(), engine);
             assert!(
                 q.contains("'2024-03-05'") && q.contains("'2024-04-01'"),
@@ -442,12 +439,12 @@ mod date_literal_dialect_tests {
     /// The helper the date-CHUNK emitter shares.
     #[test]
     fn the_dialect_helper_is_engine_specific() {
-        assert_eq!(date_literal_format(SourceType::Mssql), "%Y%m%d");
-        assert_eq!(date_literal_format(SourceType::Postgres), "%Y-%m-%d");
-        assert_eq!(date_literal_format(SourceType::Mysql), "%Y-%m-%d");
+        assert_eq!(date_literal_format(SqlEngine::Mssql), "%Y%m%d");
+        assert_eq!(date_literal_format(SqlEngine::Postgres), "%Y-%m-%d");
+        assert_eq!(date_literal_format(SqlEngine::Mysql), "%Y-%m-%d");
         let d = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
-        assert_eq!(date_literal(SourceType::Oracle, d), "DATE '2024-02-29'");
-        assert_eq!(date_literal(SourceType::Postgres, d), "'2024-02-29'");
-        assert_eq!(date_literal(SourceType::Mssql, d), "'20240229'");
+        assert_eq!(date_literal(SqlEngine::Oracle, d), "DATE '2024-02-29'");
+        assert_eq!(date_literal(SqlEngine::Postgres, d), "'2024-02-29'");
+        assert_eq!(date_literal(SqlEngine::Mssql, d), "'20240229'");
     }
 }

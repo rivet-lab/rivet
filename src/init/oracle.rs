@@ -87,7 +87,7 @@ pub(super) fn introspect(
         );
     }
     let probe = conn.type_mappings(
-        &super::select_all(SourceType::Oracle, &[&schema, &table]),
+        &super::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
         &ColumnOverrides::default(),
     );
     let unreadable = super::probe_keyset_refusals(SourceType::Oracle, &mut columns, probe, || {

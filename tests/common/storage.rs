@@ -755,3 +755,24 @@ pub fn remove_azure_container(container: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Plant under `prefix` a success manifest of a split unit of `family` declaring a part nobody holds, so verifying the prefix fails; returns the file.
+pub fn plant_lost_split_part(prefix: &std::path::Path, family: &str) -> std::path::PathBuf {
+    let nothing = "xxh3:0000000000000000";
+    let manifest = serde_json::json!({
+        "manifest_version": 1, "run_id": "planted-lost-part",
+        "export_name": format!("{family}-unit"), "export_family": family,
+        "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z", "status": "success",
+        "source": {"engine": "postgres", "schema": null, "table": null},
+        "destination": {"kind": "local", "uri": prefix.display().to_string()},
+        "format": "parquet", "compression": "none", "schema_fingerprint": nothing,
+        "row_count": 1, "part_count": 1,
+        "parts": [{"part_id": 0, "path": "planted-lost-part.parquet", "rows": 1, "size_bytes": 1,
+                   "content_fingerprint": nothing, "status": "committed"}],
+        "split_window": {"key_column": "id", "hi": "0"},
+    });
+    std::fs::create_dir_all(prefix).expect("the prefix");
+    let path = prefix.join("manifest-planted-lost-part.json");
+    std::fs::write(&path, manifest.to_string()).expect("plant the manifest");
+    path
+}

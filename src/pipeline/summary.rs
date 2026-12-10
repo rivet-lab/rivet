@@ -65,6 +65,8 @@ pub struct RunSummary {
     pub chunks_precomputed: bool,
     /// True once this run entered `run_export` — the shared batch-runner dispatch choke point, which always has a `StateStore`.
     pub state_backed: bool,
+    /// Whether no `--validate` of this export could meet its `verify:` mode on its destination.
+    pub content_unmeetable: bool,
     pub validated: Option<bool>,
     pub schema_changed: Option<bool>,
     pub quality_passed: Option<bool>,
@@ -162,17 +164,30 @@ pub(crate) fn run_scoped_tag(run_id: &str, export_name: &str) -> String {
     tag.strip_prefix(&prefix).unwrap_or(&tag).to_string()
 }
 
-/// The run-unique stamp of a single-runner or Mongo-parallel part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
-pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
-    use rand::RngExt;
+/// The run-unique head of a part-name stamp, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>`.
+fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     let tag = run_scoped_tag(run_id, export_name);
-    let stamp = match tag.split_once('T') {
+    match tag.split_once('T') {
         Some((date, rest)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
             format!("{date}_{rest}")
         }
         _ => tag,
-    };
-    format!("{stamp}_{:016x}", rand::rng().random::<u64>())
+    }
+}
+
+/// The run-unique stamp of a single-runner or Mongo-parallel part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
+pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
+    use rand::RngExt;
+    format!(
+        "{}_{:016x}",
+        run_stamp_head(run_id, export_name),
+        rand::rng().random::<u64>()
+    )
+}
+
+/// What every part file name a single-runner or Mongo-parallel run wrote starts with: `<export>_<stamp head>_`.
+pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
+    format!("{export_name}_{}_", run_stamp_head(run_id, export_name))
 }
 
 impl RunSummary {
@@ -212,6 +227,7 @@ impl RunSummary {
             resumed: false,
             chunks_precomputed: false,
             state_backed: false,
+            content_unmeetable: plan.verify.unmeetable_on(plan.destination.destination_type),
             validated: None,
             schema_changed: None,
             quality_passed: None,
@@ -280,6 +296,7 @@ impl RunSummary {
             resumed: false,
             chunks_precomputed: false,
             state_backed: false,
+            content_unmeetable: false,
             validated: None,
             schema_changed: None,
             quality_passed: None,
@@ -646,11 +663,12 @@ impl RunSummary {
             && self.validated.is_none()
             && self.reconciled.is_none()
         {
-            rows.push((
-                "verify",
+            let nudge = if self.content_unmeetable {
+                "not run — `rivet validate --depth light` (manifest); `verify: content` cannot be met here, set `verify: size` for `--validate` / `--reconcile`"
+            } else {
                 "not run — add `--reconcile` (count vs source) or `rivet validate` (re-read outputs)"
-                    .into(),
-            ));
+            };
+            rows.push(("verify", nudge.into()));
         }
         rows
     }

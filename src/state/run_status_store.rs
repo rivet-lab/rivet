@@ -25,6 +25,40 @@ pub enum FinishOutcome {
     NotFound,
 }
 
+/// The `run_status.stops_on_lost_lease` value of a run that stops with `RIVET_STATE_RUN_LEASE_LOST` when its export lease is taken over.
+const STOPS_ON_LOST_LEASE: i64 = 1;
+
+/// How a run ends when another run takes its export lease, as its ledger row records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnLeaseLoss {
+    /// The run stops with `RIVET_STATE_RUN_LEASE_LOST` and publishes nothing.
+    Stops,
+    /// The row carries no mark: a release without the stop wrote it, and it can still publish a manifest.
+    NotRecorded,
+}
+
+impl OnLeaseLoss {
+    /// The mark read from `run_status.stops_on_lost_lease`; an absent or unknown value is no record.
+    fn from_column(value: Option<i64>) -> Self {
+        if value == Some(STOPS_ON_LOST_LEASE) {
+            Self::Stops
+        } else {
+            Self::NotRecorded
+        }
+    }
+}
+
+/// A run the state records as `running`, with how it ends when its lease is lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordedRun {
+    pub(crate) run_id: String,
+    pub(crate) on_lease_loss: OnLeaseLoss,
+}
+
+/// The `run_status` rows of `?1` (export) reading `?2` (source) that are still `running`, or were recorded before sources were.
+const DEAD_RUN_ROWS: &str =
+    "export_name = ?1 AND status = 'running' AND (source = ?2 OR source IS NULL)";
+
 impl StateStore {
     /// Record an export run as `running` at its START.
     pub fn begin_run(
@@ -53,14 +87,15 @@ impl StateStore {
         self.execute(
             &format!(
                 "INSERT INTO run_status
-                   (run_id, export_name, prefix, status, started_at, finished_at)
-                 VALUES (?1, ?2, ?3, 'running', {stamp}, NULL)
+                   (run_id, export_name, prefix, status, started_at, finished_at, stops_on_lost_lease)
+                 VALUES (?1, ?2, ?3, 'running', {stamp}, NULL, {STOPS_ON_LOST_LEASE})
                  ON CONFLICT(run_id) DO UPDATE SET
                      export_name = excluded.export_name,
                      prefix      = excluded.prefix,
                      status      = 'running',
                      started_at  = excluded.started_at,
-                     finished_at = NULL"
+                     finished_at = NULL,
+                     stops_on_lost_lease = excluded.stops_on_lost_lease"
             ),
             &params,
         )?;
@@ -92,6 +127,67 @@ impl StateStore {
             .query(sql, &[run_id.into()], |r| r.text(0))?
             .into_iter()
             .next())
+    }
+
+    /// The newest journaled run of `export_name` and its status, or `None` when the ledger holds none.
+    pub fn newest_run(&self, export_name: &str) -> Result<Option<(String, String)>> {
+        self.query_opt(
+            "SELECT run_id, status FROM run_status WHERE export_name = ?1 \
+             ORDER BY started_at DESC LIMIT 1",
+            &[export_name.into()],
+            |r| (r.text(0), r.text(1)),
+        )
+    }
+
+    /// The newest run of `export` that finished `success` at the destination `uri`.
+    pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(export, uri, "")
+    }
+
+    /// The newest run of `export` that finished `success` at `uri` and logged at least one part.
+    pub fn newest_delivering_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(
+            export,
+            uri,
+            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
+        )
+    }
+
+    /// The newest `success` run of `export` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
+    fn newest_success_run_where(
+        &self,
+        export: &str,
+        uri: &str,
+        extra: &str,
+    ) -> Result<Option<String>> {
+        let recorded = self.query(
+            &format!(
+                "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 \
+                 AND status = 'success' {extra} ORDER BY started_at DESC"
+            ),
+            &[export.into()],
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let want = uri.trim_end_matches('/');
+        let newest = recorded.into_iter().find_map(|(run, p)| {
+            let p = p.trim_end_matches('/');
+            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
+        });
+        match newest {
+            Some(run) if self.was_loaded(&run)? => Ok(None),
+            other => Ok(other),
+        }
+    }
+
+    /// Whether `rivet load` recorded `run_id` as a source run it loaded.
+    fn was_loaded(&self, run_id: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1 LIMIT 1",
+                &[run_id.into()],
+                |_| (),
+            )?
+            .is_some())
     }
 
     /// Whether a run of `export` finished `success` at the destination `uri`.
@@ -218,6 +314,18 @@ impl StateStore {
         Ok(())
     }
 
+    /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
+    pub(crate) fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
+        self.query(
+            &format!("SELECT run_id, stops_on_lost_lease FROM run_status WHERE {DEAD_RUN_ROWS}"),
+            &[export_name.into(), source.into()],
+            |r| RecordedRun {
+                run_id: r.text(0),
+                on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+            },
+        )
+    }
+
     /// Stamp `interrupted` on every `running` row of `export_name` reading `source` or recorded before sources were (run status, and the metrics of those runs or of runs with no status row).
     pub fn interrupt_dead_runs(
         &self,
@@ -227,17 +335,19 @@ impl StateStore {
     ) -> Result<usize> {
         self.transaction(|| {
             self.execute(
-                "UPDATE export_metrics SET status = 'interrupted' \
-                 WHERE export_name = ?1 AND status = 'running' AND ( \
-                     run_id IN (SELECT run_id FROM run_status WHERE export_name = ?1 \
-                                AND status = 'running' AND (source = ?2 OR source IS NULL)) \
-                     OR run_id IS NULL \
-                     OR run_id NOT IN (SELECT run_id FROM run_status))",
+                &format!(
+                    "UPDATE export_metrics SET status = 'interrupted' \
+                     WHERE export_name = ?1 AND status = 'running' AND ( \
+                         run_id IN (SELECT run_id FROM run_status WHERE {DEAD_RUN_ROWS}) \
+                         OR run_id IS NULL \
+                         OR run_id NOT IN (SELECT run_id FROM run_status))"
+                ),
                 &[export_name.into(), source.into()],
             )?;
             self.execute(
-                "UPDATE run_status SET status = 'interrupted', finished_at = ?3 \
-                 WHERE export_name = ?1 AND status = 'running' AND (source = ?2 OR source IS NULL)",
+                &format!(
+                    "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {DEAD_RUN_ROWS}"
+                ),
                 &[export_name.into(), source.into(), finished_at.into()],
             )
         })
@@ -336,6 +446,15 @@ fn live_on_prefix(alias: &str, param: &str) -> String {
 
 #[cfg(test)]
 impl StateStore {
+    /// Strip the lease-stop mark of `run_id`, so its row reads as one an older release wrote.
+    pub(crate) fn forget_lease_stop_mark(&self, run_id: &str) -> Result<()> {
+        self.execute(
+            "UPDATE run_status SET stops_on_lost_lease = NULL WHERE run_id = ?1",
+            &[run_id.into()],
+        )?;
+        Ok(())
+    }
+
     /// The Postgres state named by `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
     pub(crate) fn postgres_for_test() -> Option<Self> {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
@@ -356,6 +475,71 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
+    #[test]
+    fn a_run_records_that_it_stops_on_a_lost_lease_and_an_old_row_reads_as_no_record() {
+        let s = StateStore::open_in_memory().unwrap();
+        for run in ["new", "old"] {
+            s.begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
+                .unwrap();
+            s.record_run_source(run, "pg://a/db").unwrap();
+        }
+        s.forget_lease_stop_mark("old").unwrap();
+        let mut dead = s.dead_runs("orders", "pg://a/db").unwrap();
+        dead.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+        assert_eq!(
+            dead,
+            [
+                RecordedRun {
+                    run_id: "new".into(),
+                    on_lease_loss: OnLeaseLoss::Stops
+                },
+                RecordedRun {
+                    run_id: "old".into(),
+                    on_lease_loss: OnLeaseLoss::NotRecorded
+                },
+            ]
+        );
+        s.begin_run("old", "orders", "file:///out", "2026-01-02T00:00:00Z")
+            .unwrap();
+        let again = s.dead_runs("orders", "pg://a/db").unwrap();
+        assert!(
+            again.iter().all(|r| r.on_lease_loss == OnLeaseLoss::Stops),
+            "{again:?}"
+        );
+    }
+
+    /// The runs `dead_runs` names are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
+    #[test]
+    fn the_dead_runs_named_are_the_dead_runs_closed() {
+        let s = StateStore::open_in_memory().unwrap();
+        for (run, source) in [
+            ("a", Some("pg://a/db")),
+            ("legacy", None),
+            ("b", Some("pg://b/db")),
+        ] {
+            s.begin_run(run, "orders", "file:///out", "2026-01-01T00:00:00Z")
+                .unwrap();
+            if let Some(source) = source {
+                s.record_run_source(run, source).unwrap();
+            }
+        }
+        let mut named: Vec<String> = s
+            .dead_runs("orders", "pg://a/db")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.run_id)
+            .collect();
+        named.sort();
+        assert_eq!(named, ["a", "legacy"]);
+        assert_eq!(
+            s.interrupt_dead_runs("orders", "pg://a/db", "2026-01-02T00:00:00Z")
+                .unwrap(),
+            named.len()
+        );
+        assert!(s.dead_runs("orders", "pg://a/db").unwrap().is_empty());
+    }
 
     /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, and leaves finished rows, another source's live run and other exports alone.
     #[test]
