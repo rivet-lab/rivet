@@ -9353,25 +9353,19 @@ seeds:
     history: "2026-12-10 owner-approved defect: prefix_gate read newest_run, last_run_failed and the newest success by export name while run leases and run records are keyed by export and source since state v36; RED on release/0.34.1 d0895282 (PostgreSQL, four cells: exit 0 on a snapshot, exit 1 on a checkpointed export)"
     scope: source
     switch: prefix-verdict-keyed-by-export
-    cells:
-    - scenario: live_run_history_two_sources
-      boundary: metrics
-      engines: all
-    - scenario: live_run_history_two_sources
-      boundary: state_files
-      engines: all
-    - scenario: live_run_history_two_sources
-      boundary: journal
-      engines: all
-    - scenario: live_run_history_two_sources
-      boundary: check_overlay
-      engines: all
-    - scenario: live_run_history_two_sources
-      boundary: a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor
-      engines: [postgres, mysql, mssql, oracle]
     engines:
       postgres:
         cells:
+          - scenario: live_run_history_two_sources
+            boundary: metrics
+          - scenario: live_run_history_two_sources
+            boundary: state_files
+          - scenario: live_run_history_two_sources
+            boundary: journal
+          - scenario: live_run_history_two_sources
+            boundary: check_overlay
+          - scenario: live_run_history_two_sources
+            boundary: a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor
           - snapshot_b_killed_sqlite_state_postgres
           - snapshot_b_failed_postgres_state_postgres
           - checkpointed_b_killed_postgres_state_postgres
@@ -9383,6 +9377,16 @@ seeds:
           - "lib:a_prediction_reads_only_its_own_sources_history"
       mysql:
         cells:
+          - scenario: live_run_history_two_sources
+            boundary: metrics
+          - scenario: live_run_history_two_sources
+            boundary: state_files
+          - scenario: live_run_history_two_sources
+            boundary: journal
+          - scenario: live_run_history_two_sources
+            boundary: check_overlay
+          - scenario: live_run_history_two_sources
+            boundary: a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor
           - snapshot_b_killed_sqlite_state_mysql
           - checkpointed_b_failed_postgres_state_mysql
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
@@ -9391,6 +9395,16 @@ seeds:
           - "lib:a_prediction_reads_only_its_own_sources_history"
       mssql:
         cells:
+          - scenario: live_run_history_two_sources
+            boundary: metrics
+          - scenario: live_run_history_two_sources
+            boundary: state_files
+          - scenario: live_run_history_two_sources
+            boundary: journal
+          - scenario: live_run_history_two_sources
+            boundary: check_overlay
+          - scenario: live_run_history_two_sources
+            boundary: a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor
           - snapshot_b_killed_sqlite_state_mssql
           - checkpointed_b_failed_postgres_state_mssql
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
@@ -9399,6 +9413,16 @@ seeds:
           - "lib:a_prediction_reads_only_its_own_sources_history"
       oracle:
         cells:
+          - scenario: live_run_history_two_sources
+            boundary: metrics
+          - scenario: live_run_history_two_sources
+            boundary: state_files
+          - scenario: live_run_history_two_sources
+            boundary: journal
+          - scenario: live_run_history_two_sources
+            boundary: check_overlay
+          - scenario: live_run_history_two_sources
+            boundary: a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor
           - snapshot_b_killed_sqlite_state_oracle
           - checkpointed_b_failed_postgres_state_oracle
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
@@ -9407,6 +9431,14 @@ seeds:
           - "lib:a_prediction_reads_only_its_own_sources_history"
       mongo:
         cells:
+          - scenario: live_run_history_two_sources
+            boundary: metrics
+          - scenario: live_run_history_two_sources
+            boundary: state_files
+          - scenario: live_run_history_two_sources
+            boundary: journal
+          - scenario: live_run_history_two_sources
+            boundary: check_overlay
           - snapshot_b_killed_sqlite_state_mongo
           - snapshot_b_failed_postgres_state_mongo
           - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
