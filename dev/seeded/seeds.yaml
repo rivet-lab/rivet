@@ -9208,3 +9208,19 @@ seeds:
       clickhouse:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: load-takes-the-prefix-listing
+    class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
+    history: "2026-12-10 - the whole-prefix fallback of select_load_keys closed with the missing-part refusal: a manifest that declared parts and resolved none returned the whole listing"
+    scope: target
+    switch: load-takes-the-prefix-listing
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
