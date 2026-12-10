@@ -1190,6 +1190,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Every gate script's own self-test (found, not listed)
         run: python3 .github/scripts/gate_self_tests.py
       - name: No live test grades rivet by rivet's own report alone (shrink-only)
