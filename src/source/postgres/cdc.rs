@@ -2410,11 +2410,10 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
 
 /// The boolean a `test_decoding` boolean cell spells: the decoder's `true`/`false` or the server's `t`/`f`; any other text is not a boolean.
 fn pg_bool_text(val: &str) -> Option<bool> {
-    match val {
-        "t" | "true" => Some(true),
-        "f" | "false" => Some(false),
-        _ => None,
-    }
+    ["t", "true"]
+        .contains(&val)
+        .then_some(true)
+        .or_else(|| ["f", "false"].contains(&val).then_some(false))
 }
 
 /// True when an array of `inner` becomes a CDC list column; a `numeric` array travels as the server's own literal text.
