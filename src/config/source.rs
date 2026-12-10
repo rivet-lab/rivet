@@ -593,6 +593,31 @@ impl SourceType {
         }
     }
 
+    /// The engine's name inside a persisted source key; fixed forever, whatever a variant or a label is later called.
+    pub(crate) fn key_name(self) -> &'static str {
+        match self {
+            SourceType::Postgres => "postgres",
+            SourceType::Mysql => "mysql",
+            SourceType::Mssql => "mssql",
+            SourceType::Oracle => "oracle",
+            SourceType::Mongo => "mongo",
+        }
+    }
+
+    /// Every engine, in declaration order.
+    pub(crate) const ALL: [SourceType; 5] = [
+        SourceType::Postgres,
+        SourceType::Mysql,
+        SourceType::Mssql,
+        SourceType::Oracle,
+        SourceType::Mongo,
+    ];
+
+    /// The engine a persisted source key names, or `None` for a name no engine has.
+    pub(crate) fn from_key_name(name: &str) -> Option<SourceType> {
+        Self::ALL.into_iter().find(|t| t.key_name() == name)
+    }
+
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     pub fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
@@ -616,7 +641,12 @@ pub(crate) fn source_state_key(source_type: SourceType, url: &str) -> String {
     );
     let rest = crate::url_text::server_and_path(url);
     let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
-    let key = format!("{source_type:?}://{}", at_host.trim_end_matches('/')).to_lowercase();
+    let key = format!(
+        "{}://{}",
+        source_type.key_name(),
+        at_host.trim_end_matches('/')
+    )
+    .to_lowercase();
     canonical_source_key(&key)
 }
 
@@ -633,16 +663,11 @@ fn default_port(source_type: SourceType) -> u16 {
 
 /// A source key in the one spelling it is stored under.
 pub(crate) fn canonical_source_key(key: &str) -> String {
-    use SourceType::*;
     let key = crate::redact::redact_keyword_passwords(key);
     let Some((engine, rest)) = key.split_once("://") else {
         return key;
     };
-    let Some(port) = [Postgres, Mysql, Mssql, Oracle, Mongo]
-        .into_iter()
-        .find(|t| format!("{t:?}").to_lowercase() == engine)
-        .map(default_port)
-    else {
+    let Some(port) = SourceType::from_key_name(engine).map(default_port) else {
         return key;
     };
     let (hosts, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -754,7 +779,7 @@ mod tests {
                     let path = tail.split(['?', '#']).next().unwrap();
                     assert_eq!(
                         h1,
-                        format!("{engine:?}://h1:1234{path}").to_lowercase(),
+                        format!("{}://h1:1234{path}", engine.key_name()).to_lowercase(),
                         "{scheme} {userinfo} {tail}"
                     );
                 }
@@ -828,6 +853,32 @@ mod tests {
             source_state_key(Mssql, "Server=tcp:h,1433;Database=app"),
             "mssql://server=tcp:h,1433;database=app"
         );
+    }
+
+    #[test]
+    fn an_engine_is_named_in_a_persisted_key_by_its_fixed_spelling() {
+        for (engine, name) in [
+            (SourceType::Postgres, "postgres"),
+            (SourceType::Mysql, "mysql"),
+            (SourceType::Mssql, "mssql"),
+            (SourceType::Oracle, "oracle"),
+            (SourceType::Mongo, "mongo"),
+        ] {
+            assert_eq!(engine.key_name(), name);
+            assert_eq!(SourceType::from_key_name(name), Some(engine));
+            assert!(SourceType::ALL.contains(&engine), "{name}");
+        }
+        assert_eq!(SourceType::ALL.len(), 5);
+        for not_a_name in [
+            "",
+            "Postgres",
+            "POSTGRES",
+            "postgresql",
+            "sqlserver",
+            "mongodb",
+        ] {
+            assert_eq!(SourceType::from_key_name(not_a_name), None, "{not_a_name}");
+        }
     }
 
     #[test]

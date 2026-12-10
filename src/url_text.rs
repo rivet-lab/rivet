@@ -245,7 +245,8 @@ mod authority_tests {
         let rest = legacy_after_userinfo(&url);
         let rest = rest.split_once("://").map_or(rest, |_| rest);
         let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
-        let key = format!("{engine:?}://{}", at_host.trim_end_matches('/')).to_lowercase();
+        let key =
+            format!("{}://{}", engine.key_name(), at_host.trim_end_matches('/')).to_lowercase();
         crate::config::canonical_source_key(&key)
     }
 
