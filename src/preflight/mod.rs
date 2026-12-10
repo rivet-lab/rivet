@@ -321,6 +321,51 @@ fn one_pass_note(
     })
 }
 
+/// Whether the plan `check` ran already admitted this batch export, its `columns:` first-row probe included.
+fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bool {
+    !type_report::is_stream(export)
+        && seeded!(
+            "check-reprobes-an-admitted-override",
+            false,
+            seeded!(
+                "check-plans-a-name-a-refused-plan-shares",
+                strategies.contains_key(&export.name),
+                export.partition_by.is_none() && strategies.contains_key(&export.name)
+            )
+        )
+}
+
+/// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load key that lands inexactly.
+fn refuse_source_decided_exports(
+    config: &Config,
+    exports: &[&ExportConfig],
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+    strategies: &PlannedStrategies,
+) -> Result<()> {
+    for export in exports {
+        let column_overrides =
+            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
+        if !admitted_by_plan(export, strategies) {
+            type_report::refuse_override_wire_mismatch(
+                config,
+                export,
+                &column_overrides,
+                config_dir,
+                params,
+            )?;
+        }
+        type_report::refuse_inexact_load_keys(
+            config,
+            export,
+            &column_overrides,
+            config_dir,
+            params,
+        )?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn check(
     config_path: &str,
@@ -443,24 +488,7 @@ pub fn check(
     let config_dir = std::path::Path::new(config_path)
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    for export in &exports {
-        let column_overrides =
-            crate::plan::parse_column_overrides_pub(&export.columns, &export.name)?;
-        type_report::refuse_override_wire_mismatch(
-            &config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
-        type_report::refuse_inexact_load_keys(
-            &config,
-            export,
-            &column_overrides,
-            config_dir,
-            params,
-        )?;
-    }
+    refuse_source_decided_exports(&config, &exports, config_dir, params, strategies)?;
 
     let mut clean = true;
 
@@ -510,14 +538,8 @@ pub fn check(
                     }
                 }
                 Err(e) => {
-                    log::warn!("type report for '{}' failed: {:#}", export.name, e);
+                    warn_unbuilt_report(e, &export.name, &diag_by_export, &mut reports_failed)?;
                     clean = false;
-                    reports_failed += 1;
-                    if json_output
-                        && let Some(diag) = diag_by_export.get(export.name.as_str()).copied()
-                    {
-                        println!("{}", serde_json::to_string(diag)?);
-                    }
                 }
             }
         }
@@ -592,6 +614,38 @@ fn refuse_unknown_target(export_name: &str, target: Option<&str>) -> Result<()> 
         );
     }
     Ok(())
+}
+
+/// Write the JSON diagnostic of an export whose type report could not be built, when the run prints JSON.
+fn write_unbuilt_diagnostic(
+    out: &mut dyn std::io::Write,
+    by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+    name: &str,
+) -> Result<()> {
+    if let Some(diag) = by_export.get(name) {
+        writeln!(out, "{}", serde_json::to_string(diag)?)?;
+    }
+    Ok(())
+}
+
+/// A type report that could not be built is a counted warning with its JSON diagnostic; the stream-table refusal is the check's own stop.
+fn warn_unbuilt_report(
+    err: anyhow::Error,
+    name: &str,
+    by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
+    failed: &mut usize,
+) -> Result<()> {
+    if stream_table_refused(&err) {
+        return Err(err);
+    }
+    log::warn!("type report for '{name}' failed: {err:#}");
+    *failed += 1;
+    write_unbuilt_diagnostic(&mut std::io::stdout(), by_export, name)
+}
+
+/// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
+fn stream_table_refused(err: &anyhow::Error) -> bool {
+    crate::error::code_of(err) == Some(crate::error::codes::SOURCE_CDC_TABLE_UNSUPPORTED)
 }
 
 /// `--strict` fails when any export's type report could not be built.
@@ -756,6 +810,46 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Only the stream-table refusal stops check; any other type-report failure, coded usage included, warns and is counted.
+    #[test]
+    fn a_type_report_failure_stops_check_only_for_the_stream_table_refusal() {
+        use crate::error::{coded, codes};
+        let by_export = std::collections::HashMap::new();
+        let mut failed = 0usize;
+        let mut settle =
+            |e: anyhow::Error| super::warn_unbuilt_report(e, "x", &by_export, &mut failed);
+        let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&stopped),
+            Some(codes::SOURCE_CDC_TABLE_UNSUPPORTED)
+        );
+        for other in [
+            codes::SOURCE_COLUMNS_UNREADABLE,
+            codes::SOURCE_CONNECT_FAILED,
+        ] {
+            assert!(settle(coded(other, "other")).is_ok(), "{}", other.id);
+        }
+        assert!(settle(anyhow::anyhow!("plain")).is_ok());
+        assert_eq!(failed, 3, "the refusal is not counted, each warning is");
+    }
+
+    /// An unbuilt report's diagnostic is one JSON line of its export, and nothing for an export without one.
+    #[test]
+    fn an_unbuilt_report_writes_its_exports_diagnostic_json() {
+        let diag = sample_diagnostic("orders");
+        let by_export = std::collections::HashMap::from([("orders", &diag)]);
+        let mut out = Vec::new();
+        write_unbuilt_diagnostic(&mut out, &by_export, "orders").unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.ends_with('\n'), "{text:?}");
+        let line: Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(line["export_name"], "orders", "{text}");
+
+        let mut silent = Vec::new();
+        write_unbuilt_diagnostic(&mut silent, &by_export, "other").unwrap();
+        assert!(silent.is_empty(), "{silent:?}");
+    }
 
     #[test]
     fn strict_fails_on_unbuilt_reports_only_under_strict() {
@@ -1324,15 +1418,20 @@ mod tests {
 
     #[test]
     fn source_dns_translate_host_is_connectivity() {
-        assert_eq!(
-            src_err("could not translate host name \"db.bad\" to address"),
-            "connectivity error"
+        let seen = crate::connect::describe_connect_error(
+            "postgresql://u:p@db.bad:5432/db",
+            anyhow::anyhow!("could not translate host name \"db.bad\" to address"),
         );
+        assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
 
     #[test]
     fn source_name_not_known_is_connectivity() {
-        assert_eq!(src_err("Name or service not known"), "connectivity error");
+        let seen = crate::connect::describe_connect_error(
+            "postgresql://u:p@db.bad:5432/db",
+            anyhow::anyhow!("Name or service not known"),
+        );
+        assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
 
     #[test]
@@ -1484,7 +1583,10 @@ mod tests {
     #[test]
     fn dest_dns_error_is_connectivity() {
         assert_eq!(
-            dest_err("dns error: failed to lookup address", DestinationType::S3),
+            dest_err(
+                "error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
+                DestinationType::S3
+            ),
             "connectivity error"
         );
     }
@@ -1963,7 +2065,11 @@ mod tests {
 
     #[test]
     fn dest_s3_connectivity_error_warns_about_region_mismatch() {
-        let h = dest_hint("dns error", DestinationType::S3).expect("hint");
+        let h = dest_hint(
+            "send http request, source: error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information",
+            DestinationType::S3,
+        )
+        .expect("hint");
         assert!(h.contains("region") || h.contains("endpoint"), "got: {h}");
     }
 
@@ -1994,6 +2100,92 @@ mod tests {
         .map(|v| v.message)
         .collect();
         assert_eq!(got, vec!["export 'e': m-a", "export 'e' table 't': m-c"]);
+    }
+
+    /// `check` skips its own first-row probe only for a batch export the plan admitted; a CDC export and an unplanned one keep it.
+    #[test]
+    fn check_reprobes_only_what_the_plan_did_not_admit() {
+        use crate::config::ExportMode;
+        use crate::plan::ExtractionStrategy;
+        let strategies: super::PlannedStrategies =
+            [("planned".to_string(), ExtractionStrategy::Snapshot)].into();
+        let planned = crate::config::sample_export("planned");
+        let unplanned = crate::config::sample_export("refused");
+        let mut stream = crate::config::sample_export("planned");
+        stream.mode = ExportMode::Cdc;
+        assert!(super::admitted_by_plan(&planned, &strategies));
+        assert!(!super::admitted_by_plan(&unplanned, &strategies));
+        assert!(!super::admitted_by_plan(&stream, &strategies));
+        let mut partitioned = crate::config::sample_export("planned");
+        partitioned.partition_by = Some("d".to_string());
+        assert!(!super::admitted_by_plan(&partitioned, &strategies));
+    }
+
+    /// The source-decided refusals read the source for an export the plan did not admit and skip it for one the plan admitted.
+    #[test]
+    fn source_decided_refusals_probe_only_what_the_plan_did_not_admit() {
+        let config = crate::config::Config::from_yaml(
+            r#"
+source:
+  type: postgres
+  url: "postgresql://rivet:rivet@127.0.0.1:1/none"
+exports:
+  - name: overridden
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    columns:
+      a: "string"
+    destination:
+      type: local
+      path: /tmp/x
+  - name: plain
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    destination:
+      type: local
+      path: /tmp/x
+  - name: later
+    query: "SELECT 1 AS a"
+    mode: full
+    format: parquet
+    columns:
+      a: "string"
+    destination:
+      type: local
+      path: /tmp/x
+"#,
+        )
+        .unwrap();
+        let [overridden, plain, later] =
+            [&config.exports[0], &config.exports[1], &config.exports[2]];
+        let dir = std::path::Path::new(".");
+        let run = |exports: &[&ExportConfig], planned: &[&str]| {
+            let strategies: super::PlannedStrategies = planned
+                .iter()
+                .map(|n| (n.to_string(), crate::plan::ExtractionStrategy::Snapshot))
+                .collect();
+            super::refuse_source_decided_exports(&config, exports, dir, None, &strategies)
+        };
+        let unadmitted = run(&[overridden], &[]).unwrap_err();
+        assert!(
+            format!("{unadmitted:#}").contains("127.0.0.1"),
+            "an export the plan did not admit is probed on the source, unreachable here: {unadmitted:#}"
+        );
+        assert!(
+            run(&[overridden], &["overridden"]).is_ok(),
+            "an export the plan admitted is not probed a second time"
+        );
+        assert!(
+            run(&[plain], &[]).is_ok(),
+            "an export with no override reads nothing"
+        );
+        let behind_an_admitted_one = run(&[overridden, later], &["overridden"]).unwrap_err();
+        assert!(
+            format!("{behind_an_admitted_one:#}").contains("127.0.0.1"),
+            "an export behind an admitted one is probed on its own: {behind_an_admitted_one:#}"
+        );
     }
 
     /// `check` describes each export as the planner resolved it, and says when `mode: chunked` runs as one pass.

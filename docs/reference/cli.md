@@ -16,7 +16,7 @@
 ## Global
 
 ```
-rivet [--json-errors] [COMMAND] [OPTIONS]
+rivet [--json-errors] [--no-notify] [--lock-wait <SECONDS>] [COMMAND] [OPTIONS]
 ```
 
 ```bash
@@ -27,6 +27,8 @@ rivet --help          # show help
 | Flag | Description |
 |------|-------------|
 | `--json-errors` | Output errors as `{"error":"..."}` JSON to stderr instead of plain text. Applies to all subcommands. Useful for machine-readable orchestration and CI pipelines. |
+| `--no-notify` | Send no notification (`notifications:`) from this process or the processes it starts; a scheduler alerts from the error object instead. |
+| `--lock-wait <SECONDS>` | Wait up to SECONDS for an export's run lease or a table's load lease another live rivet process holds, then stop with `RIVET_STATE_LOCK_TIMEOUT` (exit 2); `0` stops at once. Default `600`; env `RIVET_LOCK_WAIT`. |
 
 ```bash
 rivet --json-errors run --config rivet.yaml
@@ -47,15 +49,16 @@ rivet run --config <PATH> [OPTIONS]
 |------|-------|------|-------------|
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
 | `--export` | `-e` | string | Run only a specific export by name |
-| `--validate` | | bool | Validate output file row count after writing, then verify the manifest and every part at the destination. A failed verification fails the run's exit as `rivet validate` would on that prefix: `RIVET_VALIDATE_FAILED` (exit 3) when a check found the destination wrong, `RIVET_VALIDATE_UNVERIFIED` (exit 1) when it could not be read back. The export itself completed: its parts, manifest and `_SUCCESS` stay |
+| `--validate` | | bool | Validate output file row count after writing, then verify the manifest and every part at the destination. A failed verification fails the run's exit as `rivet validate` would on that prefix: `RIVET_VALIDATE_FAILED` (exit 3) when a check found the destination wrong, `RIVET_VALIDATE_UNVERIFIED` (exit 1) when it could not be read back. The export's parts and manifest stay, but `_SUCCESS` is written only after the verification passes: a run that does not pass leaves none, an earlier run's included, so `--resume` does not refuse the prefix as complete (what `--resume` then does follows the prefix verdict, see `--resume`; a run without `--validate` writes `_SUCCESS` with nothing verified), and a CDC table's snapshot is not recorded as done and the next run takes it again. A run that does not pass leaves the incremental, `keyset_incremental` or MongoDB resume cursor where it was, so the next run reads the same window again. An export with `verify: content` on a local or S3 destination is refused before anything is extracted (`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE`, exit 1); `--reconcile` implies `--validate` and is refused the same way |
 | `--reconcile` | | bool | Run `COUNT(*)` on source query and compare with exported rows |
-| `--resume` | | bool | Resume an in-progress chunked export. Exits non-zero with an actionable message if no in-progress checkpoint exists — run without `--resume` to start fresh, or `rivet state reset-chunks` to clear a stuck run |
-| `--force` | | bool | Override safety gates that would otherwise refuse the run. Today: with `--resume`, goes past the refusal to resume into a destination prefix whose `_SUCCESS` marker is already present (`RIVET_DEST_ALREADY_COMPLETE`, exit 5, ADR-0012 M8): the run continues an interrupted run of the export if one is recorded, else it runs as a plain run does. New parts land beside the old ones, nothing is overwritten, and `manifest.json` then describes only the new run |
+| `--resume` | | bool | Resume an in-progress range-chunked export with `chunk_checkpoint: true`. Such an export with no in-progress checkpoint exits non-zero with an actionable message — run without `--resume` to start fresh, or `rivet state reset-chunks` to clear a stuck run. A `mode: chunked` export without `chunk_checkpoint` (range or keyset) is refused with `RIVET_CLI_OPTION_UNSUPPORTED` (exit 1): it has nothing to continue. Over a prefix a finished run left, what `--resume` does follows the prefix verdict (ADR-0041): a cursor export (`incremental`, `keyset_incremental`, Mongo `resume: true`) delivers its delta; a finished export whose last delivered manifest names a part that is gone, or whose delivery the state records but the prefix no longer holds, is refused with `RIVET_DEST_COMMITTED_PART_GONE`; a prefix holding another export's manifest is refused with `RIVET_DEST_PREFIX_FOREIGN_EXPORT`; a prefix that cannot be read is refused with `RIVET_DEST_PREFIX_UNLISTABLE` |
+| `--force` | | bool | Override safety gates that would otherwise refuse the run. Today: with `--resume`, goes past the refusal to resume into a destination prefix whose `_SUCCESS` marker is already present (`RIVET_DEST_ALREADY_COMPLETE`, exit 5, ADR-0012 M8): the run continues an interrupted run of the export if one is recorded, else it runs as a plain run does. New parts land beside the old ones, nothing is overwritten, and `manifest.json` then describes only the new run. `--force` never goes past a gone part, a lost delivery, another export's prefix or an unreadable prefix |
 | `--parallel-exports` | | bool | Run the config's exports concurrently, at most 16 at once; a CDC export run alone also takes its pending baseline snapshots at most 16 at once |
 | `--parallel-export-processes` | | bool | Run each export as a separate child process |
 | `--summary-output` | | PATH | Write run aggregate to this file as JSON |
 | `--json` | | bool | Print run aggregate to stdout as JSON after the run |
 | `--param` | `-p` | KEY=VALUE | Query parameter (repeatable). Substitutes `${key}` in queries |
+| `--strict` | | bool | Refuse the run before any data is read if a column's type mapping is lossy or unsupported (default: warn and continue) — the verdict `rivet check --type-report --strict` gives |
 
 ### Examples
 
@@ -147,7 +150,7 @@ Generate a sealed execution plan artifact — no data is exported.
 
 `rivet plan` also stops with the stored-progress refusals `rivet run` meets (`RIVET_STATE_CURSOR_OWNER_MISMATCH`, `RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5) and writes no plan file for any export.
 
-`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects, a table or MongoDB collection that does not exist), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection).
+`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection). An export whose table does not exist ends with `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1) and writes no plan file, as `rivet run`, `reconcile` and `state accept` do.
 
 ```bash
 rivet plan --config <PATH> [OPTIONS]
@@ -160,6 +163,7 @@ rivet plan --config <PATH> [OPTIONS]
 | `--param` | `-p` | KEY=VALUE | — | Query parameter (repeatable) |
 | `--output` | `-o` | string | stdout | Write plan JSON to this file |
 | `--format` | | `pretty`\|`json` | `pretty` | `pretty` prints a human summary; `json` writes the full artifact |
+| `--annotate-waves` | | bool | off | Write the schedule's `wave:` / `parallel_safe:` into the config, overwriting every export. Without it `rivet plan` never touches the config — see [Wave-ordered execution](#wave-ordered-execution-yaml-config) |
 | `--date` | | YYYY-MM-DD | — | Freeze `{date}` in the destination to this day. Without it the sealed plan keeps `{date}` as written and `rivet apply` resolves it to the UTC day it runs on, as `rivet run` does |
 
 ### Examples
@@ -278,9 +282,11 @@ rivet apply <PLAN_FILE | CONFIG> [OPTIONS]
 | Argument/Flag | Type | Description |
 |---|---|---|
 | `PLAN_FILE` / `CONFIG` | string | Path to a plan JSON artifact, or a YAML config for wave-ordered execution **(required)** |
-| `--force` | bool | Overrides whichever safety gate refuses the run (ADR-0013). JSON-artifact mode: bypasses the staleness check of a full, chunked or keyset plan (> 24 h), extracts such a plan again after it already applied, **and** bypasses the incremental cursor-drift check (each logged and recorded in the run's `apply_context`). YAML config mode: meaningful only with `--resume`, where it goes past the refusal to resume into a destination whose `_SUCCESS` marker is already present (the export then continues an interrupted run, else runs as a plain run does, beside the complete one); without `--resume` it is a warned no-op |
+| `--force` | bool | Overrides whichever safety gate refuses the run (ADR-0013). JSON-artifact mode: bypasses the staleness check of a full, chunked or keyset plan (> 24 h), extracts such a plan again after it already applied, **and** bypasses the incremental cursor-drift check (each logged and recorded in the run's `apply_context`). YAML config mode: meaningful only with `--resume`, where it goes past the refusal to resume into a destination whose `_SUCCESS` marker is already present (the export then continues an interrupted run, else runs as a plain run does, beside the complete one), and never past a gone part, a lost delivery, another export's prefix or an unreadable prefix; without `--resume` it is a warned no-op |
 | `--summary-output` | PATH | Write the run summary as JSON to this file (the document `rivet run --summary-output` writes); a replay of a sealed plan that already applied writes the answering run's entry (see below) |
 | `--json` | bool | Print the run summary as JSON to stdout at the end of the run |
+| `--pool <N>` | integer | Config mode only: run the whole config as one bounded work-stealing pool of N export slots, longest export first, with no wave barriers (`wave:` tiers are not honored). Exports that are not `parallel_safe` never run concurrently with each other |
+| `--split` | bool | With `--pool`: when one export dominates the pool floor, split it into N range sub-exports over its key span so the giant stops being the makespan floor. Only full, chunked and keyset exports with a `chunk_by_key:` / `chunk_column:` are split; ignored without `--pool` |
 
 ### Staleness rules
 
@@ -376,7 +382,7 @@ rivet apply rivet.yaml
 
 A failing export does not stop its wave-mates: failures are collected and the run exits non-zero with the most stop-worthy error (data-integrity > internal > refusal > schema-drift > retryable > generic).
 
-**Resuming after a partial failure.** Re-run with `rivet apply <config>.yaml --resume`: exports a prior run already completed (their destination carries a `_SUCCESS` marker and their last journaled run did not fail) are **skipped**, and an incomplete chunked export continues from its checkpoint — so recovering a run that failed mid-way does not redo the tables that already succeeded. Without `--resume`, a re-run re-exports everything.
+**Resuming after a partial failure.** Re-run with `rivet apply <config>.yaml --resume`: snapshot and checkpointed exports a prior run already completed (their destination carries `_SUCCESS` and a success `manifest.json` whose every part is in place, and their last journaled run did not fail) are **skipped**, cursor and CDC exports run and deliver their delta, a finished export with a gone part is refused (`RIVET_DEST_COMMITTED_PART_GONE`), and an incomplete chunked export continues from its checkpoint — so recovering a run that failed mid-way does not redo the tables that already succeeded. Without `--resume`, a re-run re-exports everything.
 
 `partition_by` exports are not expanded in this path yet — use `rivet run` for those.
 
@@ -399,11 +405,13 @@ By default `validate` resolves the destination prefix the same way `run` does (`
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
 | `--export` | `-e` | string | Validate only a specific export by name |
 | `--format` | | `pretty`\|`json` | Output format: `pretty` (human summary) or `json` (machine-readable) |
-| `--depth` | | `light`\|`sample`\|`full` | Verification depth: `light` (manifest + `_SUCCESS`), `sample` (+ part reconcile + untracked surplus), `full` (+ value-checksum re-read of every part; **default**). CSV parts carry no value checksum: at `full` each CSV part's rows are re-counted against the manifest and a `RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE` warning says no cell values were re-read |
+| `--depth` | | `light`\|`sample`\|`full`\|`source` | Verification depth: `light` (manifest + `_SUCCESS`), `sample` (+ part reconcile + untracked surplus), `full` (+ value-checksum re-read of every part; **default**). CSV parts carry no value checksum: at `full` each CSV part's rows are re-counted against the manifest and a `RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE` warning says no cell values were re-read. `source` (opt-in, not the default) is `full` plus a read-back of the delivered Parquet against counts the source server computes over the export's query: the row count and each column's non-NULL count, up to 100 counts in one statement; a disagreement is `RIVET_VERIFY_SOURCE_READBACK` (exit 3), and cells the run recorded as written NULL are subtracted. It runs for a SQL source's `mode: full` export in Parquet without `partition_by`; any other export (a partition directory named by `--prefix` included), or one with no passing delivery to read, gets a `RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE` failure naming why and the run exits `RIVET_VALIDATE_UNVERIFIED`; a `stdout` destination keeps nothing to read back, so such an export is listed under errors with the same exit, as is a `partition_by` export whose query returns no rows (no partition to validate, whatever the destination still holds): an empty partitioned source exits `RIVET_VALIDATE_UNVERIFIED` at `source` depth until rows arrive, unlike an unpartitioned export; it never exits 0 over an export it did not read back, and a warning on that verdict does not turn the exit into 3. The columns `meta_columns` appends are not counted at the source, and a re-run split export is read from its latest generation. Columns the server will not `COUNT` (SQL Server `ntext`/`text`/`image`, Oracle large objects and `LONG`) are counted through a `CASE`, and a SQL Server query with a top-level `ORDER BY` gets `OFFSET 0 ROWS` appended. A SQL Server `query:` that starts with `WITH` or carries `OPTION (...)` cannot be wrapped in a count: it is not read back and the run exits 1. It counts rather than compares values, so a changed non-NULL value is not seen, and a source that changed since the run reads as a disagreement. `full` grades the files alone and is unchanged |
 | `--output` | `-o` | PATH | Write the JSON report to this file (only with `--format json`) |
 | `--date` | | YYYY-MM-DD | Resolve `{date}` to this date instead of today (UTC) |
 | `--run-id` | | string | Substitute `{run_id}` in the destination prefix template (composes with `--date`). No run lookup is performed — if the template has no `{run_id}` placeholder this has no effect; use `--prefix` for an arbitrary path |
 | `--prefix` | | string | Point at an explicit destination prefix |
+
+An export with `verify: content` on a local or S3 destination is refused at `--depth sample` and `full` before anything is verified (`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE`, exit 1), including a never-run prefix; the whole command is refused, so use `--export` to validate the others. `--depth light` still runs.
 
 Exits non-zero when the manifest references a part that is missing or whose size does not match, and when the manifest records its last run as anything but `success` (`RIVET_VERIFY_RUN_NOT_SUCCESSFUL`, exit 1: a failed, interrupted or still-running export is not a completed dataset). A run that failed before its first write did not touch the prefix, so `validate` still reads the export that was complete before it. A prefix with no manifest and no `_SUCCESS` that the state has no successful run of the export at (never delivered, or delivered before manifests) falls back to the M6 reduced-guarantee path, is labelled `legacy_run: true` and exits 0; when `run_status` records a `success` run of that export at that destination, the delivery is gone and `validate` exits 3 with `RIVET_VERIFY_DELIVERY_ABSENT` (a batch export; the check reads the state only for such a prefix, creates none, and an unreadable state is refused with `RIVET_STATE_FILE_CORRUPT` rather than read as never delivered). A `_SUCCESS` without a manifest fails with `RIVET_VERIFY_MANIFEST_MISSING` (exit 3). A bucket or container that does not exist is not a legacy prefix: the export's verdict carries `RIVET_VERIFY_MANIFEST_READ_ERROR` naming the bucket, and `validate` exits 1. A run that wrote MySQL zero or partial dates as NULL records the per-column count in its manifest, and `validate` prints it as a `warning` (`RIVET_VERIFY_CELLS_WRITTEN_AS_NULL`, never a failure, exit unchanged): `d=2, dt=2` names each column and how many cells it lost.
 
@@ -474,7 +482,7 @@ Rivet has three verification mechanisms at different cost/precision tradeoffs:
 | Mechanism | What it checks | Cost | When to use |
 |---|---|---|---|
 | `rivet run --reconcile` | `COUNT(*)` source vs exported rows for the whole export | 1 extra query | Snapshot / incremental exports; cheap sanity check after every run |
-| `rivet reconcile` | Per-chunk `COUNT(*)` source vs stored chunk row counts | 1 query per chunk | Chunked exports with `chunk_checkpoint: true`; catches partial writes in individual chunks |
+| `rivet reconcile` | Per-chunk `COUNT(*)` source vs the per-chunk row counts recorded in the state DB (parts are not read) | 1 query per chunk | Chunked exports with `chunk_checkpoint: true`; catches a chunk whose recorded count differs from the source; does not see a removed or altered part (use `rivet validate --depth full`) |
 | `rivet check --type-report` | Column type fidelity + warehouse compatibility | 1 LIMIT-0 probe | Before first export of a new table; after source schema changes |
 
 **Rule of thumb:**
@@ -497,7 +505,7 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
 | `--export` | `-e` | string | Export name to repair (must be `mode: chunked`) **(required)** |
 | `--report` | | path | Path to a reconcile JSON report (from `rivet reconcile --format json`). Omit to run reconcile in-process against the latest chunk run |
-| `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2) |
+| `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2); a plan with chunks to repair, with or without `--execute`, is refused when the export's latest chunk run is unfinished (`RIVET_STATE_CHUNK_RUN_UNFINISHED`, exit 5: `rivet run … --resume` continues it, `rivet state reset-chunks` abandons it) and then, when the prefix has no `manifest.json`, with `RIVET_DEST_MANIFEST_MISSING` (exit 1), so the dry run reads the destination (the head of `manifest.json`) and needs destination access; an empty plan prints "nothing to repair" in both modes without either check |
 | `--format` | | `pretty` \| `json` | Output format for the plan / post-execute report (default `pretty`) |
 | `--output` | `-o` | string | Write plan / report JSON to this file (with `--format json`) |
 | `--param` | `-p` | KEY=VALUE | Query parameter (repeatable) |
@@ -505,10 +513,10 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 ### Examples
 
 ```bash
-# Dry run from the latest reconcile — prints the plan, nothing executes
+# Dry run from the latest reconcile — prints the plan, nothing executes (refused when the latest chunk run is unfinished, or with RIVET_DEST_MANIFEST_MISSING when the prefix has no manifest.json)
 rivet repair -c my_export.yaml -e orders
 
-# Dry run from a saved reconcile report
+# Dry run from a saved reconcile report (reads the destination: needs destination access)
 rivet repair -c my_export.yaml -e orders --report reconcile.json
 
 # Execute — re-runs only the flagged chunks
@@ -519,6 +527,8 @@ rivet repair -c my_export.yaml -e orders --report reconcile.json --execute
 
 - Re-runs only the flagged chunk ranges via `ChunkSource::Precomputed` — same SQL shape as extraction and reconcile (RR3).
 - Writes **new** files alongside originals named `<export>_<ts>_chunk<idx>_<nonce>.<ext>`, where `<nonce>` is a random 16-hex-digit value (RR5) — the nonce, not the second-granularity timestamp, is what guarantees a repair landing in the same second as the original can never clobber it. Rivet does **not** delete or overwrite prior files. Downstream deduplication (or a versioned output prefix) is the operator's responsibility.
+- Refuses an export whose latest chunk run is unfinished (a crashed or interrupted run, `RIVET_STATE_CHUNK_RUN_UNFINISHED`, exit 5), as a plain run does: an older run's `manifest.json` still at the prefix would otherwise take the repair parts of the unfinished run and report a total no run wrote. Finish it with `rivet run … --resume`, or abandon it with `rivet state reset-chunks`, then repair. A finished latest run whose `manifest.json` belongs to another run is not refused: that chunk stays additive (RR5) and repair warns.
+- When the repaired parts are written but `manifest.json` cannot be updated (an unparseable manifest, a refused write), the command ends with a coded error (`RIVET_DEST_CONTROL_ARTIFACT_INVALID`, or `RIVET_DEST_MANIFEST_NOT_WRITTEN` when the failure carries no code of its own or a retryable one) and never exits 2: the parts are on disk but not named in the manifest, and running repair again with the default in-process reconcile finds nothing to repair (a rerun with an old `--report <file>` would export those chunks again). Restore write access to the prefix and run the export again; `rivet validate` (default depth) lists them as an `untracked_object` warning and still exits 0.
 - Leaves `last_committed_*` untouched (RR4) — repair is corrective, not commitment. `last_verified_*` re-advances only if a subsequent clean `rivet reconcile` runs.
 
 ---
@@ -613,6 +623,7 @@ rivet doctor --config <PATH>
 | Flag | Short | Type | Description |
 |------|-------|------|-------------|
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
+| `--json` | | bool | Print the probe results as one JSON object, `{config_path, all_ok, checks: [{name, ok, detail?, hint?}]}`, instead of the text report |
 
 ### Example
 
@@ -640,11 +651,12 @@ When `tls:` is omitted from `source:` and the host is **loopback**, nothing is p
 
 ## `rivet init`
 
-Generate a YAML config scaffold (or a machine-readable discovery artifact) by connecting to PostgreSQL, MySQL, SQL Server, or MongoDB and introspecting tables/collections (read-only). Does **not** run an export. YAML scaffolds include **`meta_columns`** (`exported_at` / `row_hash` **on** by default); scaffolds with heuristic **`mode: chunked`** also include **`chunk_checkpoint: true`** — see [init.md](init.md).
+Generate a YAML config scaffold (or a machine-readable discovery artifact) by connecting to PostgreSQL, MySQL, SQL Server, MongoDB, or Oracle and introspecting tables/collections (read-only). Does **not** run an export. YAML scaffolds include **`meta_columns`** (`exported_at` / `row_hash` **on** by default); scaffolds with heuristic **`mode: chunked`** also include **`chunk_checkpoint: true`** — see [init.md](init.md).
 
 ```bash
 rivet init (--source <URL> | --source-env <ENV_VAR> | --source-file <PATH>)
-           [--table <NAME>] [--schema <NAME>] [-o <PATH>] [--discover]
+           [--table <NAME>] [--schema <NAME>] [--include <GLOB>...] [--exclude <GLOB>...]
+           [--mode <MODE>] [--tls <MODE> [--tls-ca <PATH>]] [-o <PATH>] [--discover]
 ```
 
 Exactly one of `--source`, `--source-env`, `--source-file` must be provided (enforced by the argument group).
@@ -653,11 +665,16 @@ With `-o` and `RIVET_STATE_URL` set, `init` first asks that state whether it ans
 
 | Flag | Short | Type | Description |
 |------|-------|------|-------------|
-| `--source` | | string | Connection URL: `postgresql://` \| `mysql://` \| `sqlserver://` \| `mongodb://`. **Visible in shell history / `ps`** — avoid in production |
+| `--source` | | string | Connection URL: `postgresql://` \| `mysql://` \| `sqlserver://` \| `mongodb://` \| `oracle://`. **Visible in shell history / `ps`** — avoid in production |
 | `--source-env` | | env var name | Name of an env var that holds the URL (e.g. `DATABASE_URL`). URL never hits the command line. **Recommended.** |
 | `--source-file` | | path | Path to a file containing just the URL on one line. Credentials stay on disk |
 | `--table` | | string | Single table; optionally schema-qualified (`public.orders` on PostgreSQL, `dbo.orders` on SQL Server). Omit to scaffold **all** tables/views in a Postgres/SQL Server schema or MySQL database |
 | `--schema` | | string | **PostgreSQL:** schema to list (default `public`). **MySQL:** database name when the URL omits one; a `--schema` naming a *different* database than the URL's is refused — put the database in the URL instead |
+| `--include` | | glob list | Whole-schema only: keep only tables/views matching these globs (`*`, `?`); several after one flag or the flag repeated; a table is kept if it matches any |
+| `--exclude` | | glob list | Whole-schema only: drop tables/views matching these globs; wins over `--include` |
+| `--mode` | | string | Override the suggested extraction mode for every scaffolded export. `cdc` scaffolds a CDC export (`mode: cdc` + a `cdc:` block) — see [reference/cdc.md](cdc.md); `full` / `incremental` / `chunked` / `time_window` override the auto-suggested mode |
+| `--tls` | | `disable`\|`require`\|`verify-ca`\|`verify-full` | TLS posture for the introspection connection **and** the `source.tls:` block written into the scaffold. Required (or `disable`, explicitly) for a non-loopback host |
+| `--tls-ca` | | path | PEM CA certificate for `--tls verify-ca` / `verify-full` against a private CA; written as `ca_file:`. Refused with `disable` / `require` |
 | `--output` | `-o` | string | Write output to file (default: print to stdout) |
 | `--discover` | | bool | Emit a machine-readable JSON discovery artifact instead of YAML — includes ranked cursor/chunk candidates, row estimates, on-disk sizes, and coalesce-fallback hints |
 
@@ -677,6 +694,8 @@ rivet init --source-file /run/secrets/mysql_url -o all_mydb.yaml
 rivet init --source-env DATABASE_URL --schema public --discover -o discovery.json
 ```
 
+The destination and warehouse flag groups (`--gcs-*`, `--s3-*`, `--azure-*`, `--bigquery-*`, `--clickhouse-*`, `--snowflake-*`) scaffold the `destination:` and `load:` blocks; they are listed in [cli-reference.md](cli-reference.md#rivet-init) and described in [init.md](init.md) and [cloud-destinations.md](../cloud-destinations.md).
+
 Narrative guide, heuristics, and Docker Compose examples: **[init.md](init.md)**.
 
 ---
@@ -694,6 +713,7 @@ rivet metrics --config <PATH> [OPTIONS]
 | `--config` | `-c` | string | — | Config file **(required)** |
 | `--export` | `-e` | string | all | Filter by export name |
 | `--last` | `-l` | integer | 20 | Number of recent runs to show |
+| `--json` | | bool | — | Print the metrics as a JSON array to stdout (an empty history prints `[]`) |
 
 ### Example
 
@@ -701,6 +721,52 @@ rivet metrics --config <PATH> [OPTIONS]
 rivet metrics -c my_export.yaml --last 10
 rivet metrics -c my_export.yaml -e orders_daily
 ```
+
+---
+
+## `rivet load`
+
+Load an export's Parquet into a warehouse (BigQuery, Snowflake or ClickHouse). The target, partition and source URIs come from the config's top-level `load:` block; the column types come from the state recorded by each export's last successful `rivet run`, and the load never connects to the source. Walkthrough: [cheat-sheet.md § 3](../cheat-sheet.md#3-load-bigquery--snowflake--clickhouse); the destination the Parquet is read from: [cloud-destinations.md](../cloud-destinations.md).
+
+```bash
+rivet load --config <PATH> [OPTIONS]
+```
+
+| Flag | Short | Type | Default | Description |
+|------|-------|------|---------|-------------|
+| `--config` | `-c` | string | — | Path to YAML config file **(required)** |
+| `--export` | `-e` | string | all | Take only this export's tables |
+| `--table` | | string | all | Take only this warehouse table |
+| `--pool` | | integer | 16 | Load the config's tables on N worker threads, capped at the number of tables; `--pool 1` is the sequential pass. A failing table isolates to itself; N is also N connections to the state backend |
+| `--run-id` | | string | generated | Correlation id stamped on every warehouse job of this load (BigQuery `rivet_run` label / Snowflake `QUERY_TAG`); env `RIVET_RUN_ID` |
+| `--rebuild-changelog` | | bool | off | Rebuild a `<table>__changes` whose partitioning differs from `load.partition` (a billed query copying every row); without it such a load is refused naming the difference |
+| `--json` | | bool | off | Print the per-table result as JSON to stdout (the result lines go to stderr) |
+| `--summary-output` | | PATH | — | Write the per-table result as JSON to this file |
+
+```bash
+rivet load -c my_export.yaml
+rivet load -c my_export.yaml --table orders --json
+```
+
+---
+
+## `rivet compact`
+
+Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer. It is the billed step of the cycle `rivet run` → `rivet load` → `rivet compact`; the table's lease is shared with `rivet load`, so one that `rivet load` holds is refused. See [cloud-destinations.md](../cloud-destinations.md).
+
+```bash
+rivet compact --config <PATH> [OPTIONS]
+```
+
+| Flag | Short | Type | Default | Description |
+|------|-------|------|---------|-------------|
+| `--config` | `-c` | string | — | The config `rivet load` reads **(required)** |
+| `--export` | `-e` | string | all | Take only this export's tables |
+| `--table` | | string | all | Take only this warehouse table |
+| `--pool` | | integer | 16 | Merge the config's tables on N worker threads, capped at the number of tables; `--pool 1` is the sequential pass |
+| `--run-id` | | string | generated | Correlation id stamped on every warehouse job of this compaction (BigQuery `rivet_run` label); env `RIVET_RUN_ID` |
+| `--json` | | bool | off | Print the per-table result as JSON to stdout (the result lines go to stderr) |
+| `--summary-output` | | PATH | — | Write the per-table result as JSON to this file |
 
 ---
 
@@ -758,8 +824,10 @@ Manage export state (cursors, file manifests, chunk checkpoints).
 Show current cursor state for all incremental exports.
 
 ```bash
-rivet state show --config <PATH>
+rivet state show --config <PATH> [--json]
 ```
+
+`--json` prints the incremental-cursor state as a JSON array to stdout (empty: `[]`).
 
 ### `rivet state reset`
 
@@ -797,26 +865,71 @@ A run refuses stored progress that was written reading another table, another sc
 - While a run of that export is alive in another rivet process the command is refused with `RIVET_STATE_RUN_IN_PROGRESS` (exit 2, retryable).
 - Each acceptance that changed the row is recorded in the run journal: `rivet journal --config <PATH> --export <NAME>` lists it with status `accepted` and a line naming what the progress was written reading and what it is kept for.
 
+### `rivet state runs`
+
+Show the run-status ledger: the extraction-run lifecycle rows that gc and cleanup read. Layout of the ledger: [state.md](state.md).
+
+```bash
+rivet state runs --config <PATH> [--running] [--last <N>] [--json]
+```
+
+| Flag | Short | Default | Description |
+|------|-------|---------|-------------|
+| `--running` | | off | Show only `running` rows, the ones that can freeze a prefix |
+| `--last` | `-l` | 50 | Number of recent rows to show |
+| `--json` | | off | Print the rows as a JSON array to stdout (empty: `[]`) |
+
+### `rivet state finish-run`
+
+Terminal-stamp a run-status row you **know** is dead (a hard crash with no successful successor) — the escape hatch for a prefix frozen by a stale `running` row. Find the id with `rivet state runs -c <config> --running`.
+
+```bash
+rivet state finish-run --config <PATH> --run-id <RUN_ID>
+```
+
+### `rivet state copy`
+
+Copy this config's SQLite state into an empty PostgreSQL state: every table, in one transaction, each table's row count checked; the SQLite file is only read. See [State backend](#state-backend) and [state.md](state.md).
+
+```bash
+rivet state copy --config <PATH> [--to <URL>]
+```
+
+`--to` names the PostgreSQL state to copy into; it defaults to `RIVET_STATE_URL`.
+
+### `rivet state loads`
+
+Show the load ledger: the `rivet load` runs recorded in the state DB. See [cloud-destinations.md](../cloud-destinations.md).
+
+```bash
+rivet state loads --config <PATH> [--target <proj.ds.table>] [--last <N>]
+```
+
+`--target` (`-t`) shows only loads into that fully-qualified target; `--last` (`-l`, default 50) bounds the rows.
+
 ### `rivet state files`
 
 List files produced by exports.
 
 ```bash
-rivet state files --config <PATH> [--export <NAME>] [--last <N>]
+rivet state files --config <PATH> [--export <NAME>] [--last <N>] [--json]
 ```
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--export` | `-e` | all | Filter by export name |
 | `--last` | `-l` | 50 | Number of recent files |
+| `--json` | | off | Print the file list as a JSON array to stdout (empty: `[]`) |
 
 ### `rivet state chunks`
 
 Show chunk checkpoint status for a chunked export.
 
 ```bash
-rivet state chunks --config <PATH> --export <NAME>
+rivet state chunks --config <PATH> --export <NAME> [--json]
 ```
+
+`--json` prints the checkpoint (run header and per-chunk tasks) as one JSON object to stdout; no checkpoint prints `null`.
 
 ### `rivet state reset-chunks`
 
@@ -936,6 +1049,7 @@ rivet run --config pilot.yaml
 ### Security
 
 - Passwords are **redacted** from all log and error messages, whether written as `user:password@`, as a `password=` query pair (any case, any percent-encoding of the key) or as a keyword/value pair: `postgresql://REDACTED@host/db`.
+- A credential rivet reads from an environment variable (an Azure account key or SAS token, an S3 secret key) is masked **by value** as `***` in every log line and error text, wherever the object store's own error puts it (a SAS spelled without `sig=` included). A value shorter than 8 bytes is not masked, so ordinary text is not blanked. `rivet validate` and the `--validate` gate mask the same way in the detail of a failed `manifest read error`, `_SUCCESS read error` or `destination listing error`, in the terminal and in the `--output` file.
 - A state URL for a non-loopback host must say how to connect. `?sslmode=require` (or
   `verify-ca` / `verify-full`) negotiates TLS and needs TLS enabled on the state server;
   `?sslmode=disable` connects in plaintext, the operator's choice for a private network, with

@@ -1,37 +1,4 @@
-//! ROAST-RED live-metric-ordering: `record_metric` persists `validated`
-//! BEFORE `finalize_validate_manifest` can downgrade it.
-//!
-//! In `run_export_job` (src/pipeline/job.rs:383) the metrics row is written
-//! with `summary.validated` as it stands after the per-file row check — but
-//! the manifest-aware `--validate` pass (`finalize_validate_manifest`,
-//! src/pipeline/finalize.rs:276-278) runs LATER (job.rs:415) and may flip
-//! `summary.validated` from `Some(true)` to `Some(false)`.  The run report
-//! (`summary.json`), the console summary, and the notification all carry the
-//! downgraded verdict; `export_metrics` (what `rivet metrics` reads) is stuck
-//! at `validated = pass` forever.  Same ordering bug exists at the apply-path
-//! call site (job.rs:510 vs job.rs:537).
-//!
-//! ## Deterministic staging — no tampering, no fault hooks
-//!
-//! `verify: content` (ADR-0013, review D) makes parts that are only
-//! size-verified a FATAL manifest-verification failure
-//! (`Failure::ContentVerificationUnmet` — fatal per `Failure::is_fatal`,
-//! enforced via `ManifestVerification::enforce_content_policy`).  A local
-//! destination never exposes a store checksum (`src/destination/local.rs`:
-//! `content_md5: None` — "local FS exposes no checksum in metadata"), so every
-//! part degrades to size-only (`PartPresence::Present { md5_verified: false }`
-//! in `manifest_reconcile.rs`).  Therefore a clean PG → local-parquet run with
-//! `--validate` and `verify: content`:
-//!
-//!   1. per-file row check passes → `summary.validated = Some(true)`
-//!   2. `record_metric` persists `validated = true`        ← too early (BUG)
-//!   3. `finalize_manifest` writes `manifest.json` + `_SUCCESS`
-//!   4. `finalize_validate_manifest` → fatal `ContentVerificationUnmet`
-//!      → `summary.validated = Some(false)`
-//!   5. `finalize_run_report` writes `summary.json` with
-//!      `validation.passed = false`
-//!
-//! The metrics row and the run's own final report now disagree, permanently.
+//! `export_metrics.validated` carries the final verdict of a `--validate` run, not the mid-run one.
 
 use crate::common::*;
 
@@ -69,31 +36,20 @@ fn roast_metric_validated_matches_final_summary_verdict() {
     let table = seed_pg_numeric_table(50);
     let export = unique_name("roast_metric_order");
     let out = tempfile::tempdir().unwrap();
-    // `verify: content` + local destination (no store checksum) is the
-    // deterministic stage: per-file row validation passes mid-run, then the
-    // end-of-run manifest pass fails fatally (ContentVerificationUnmet).
     let rig = Rig::pg_batch(&export)
         .query(&format!("SELECT id, name FROM {}", table.name()))
-        .export_line("verify: content")
         .dest_path(out.path().to_path_buf())
         .a_failed_run_may_leave(
             &[Leftover::DeliveredRun],
             "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
         );
     let cfg = rig.config_path();
-
-    // The manifest-verification failure fails the run's exit, not the export.
+    plant_lost_split_part(out.path(), rig.export_name());
     let run = rig.run_args(&["--export", &export, "--validate"]);
     assert_refused(&run, Refused::by_code("RIVET_VALIDATE_FAILED", 3));
 
     let (run_id, metric_validated) = latest_metric_row(&cfg, &export);
 
-    // ── Staging precondition (passes both before and after the fix) ────────
-    //
-    // The run's own final report must say validation FAILED — `verify:
-    // content` on a checksum-less local destination guarantees the fatal
-    // ContentVerificationUnmet downgrade.  If THIS fires, the staging broke
-    // (e.g. local destinations started exposing checksums), not the ordering.
     let report_path = cfg
         .parent()
         .unwrap()
@@ -111,18 +67,9 @@ fn roast_metric_validated_matches_final_summary_verdict() {
         .expect("summary.json validation.passed must be present for a --validate run");
     assert!(
         !report_passed,
-        "staging precondition broke: summary.json says validation passed, but \
-         `verify: content` against a local destination (no store checksum) must \
-         fail manifest verification with ContentVerificationUnmet"
+        "staging precondition broke: summary.json says validation passed over a prefix declaring a lost part"
     );
 
-    // ── The ordering bug ────────────────────────────────────────────────────
-    //
-    // CORRECT behavior: the persisted metric carries the run's FINAL verdict —
-    // the same one summary.json, the console card, and the notification show.
-    // Current code wrote `validated = true` at job.rs:383, before
-    // finalize_validate_manifest downgraded it, so this assert fails with
-    // metric_validated = Some(true).
     assert_eq!(
         metric_validated,
         Some(report_passed),

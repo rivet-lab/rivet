@@ -324,7 +324,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
     let mut flags = Vec::new();
     let mut empty_flags = vec![None; cols.len()];
     for (i, (name, k)) in cols.iter().enumerate() {
-        let quoted = crate::sql::quote_ident(crate::config::SourceType::Oracle, name);
+        let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Oracle, name);
         match k.projection(&quoted) {
             Some(expr) => {
                 rewritten = true;
@@ -627,7 +627,7 @@ impl OracleSource {
             query: &projection.sql,
             ..*request
         };
-        let built = build_export_query(&reprojected, crate::config::SourceType::Oracle)?;
+        let built = build_export_query(&reprojected, crate::sql::dialect::SqlEngine::Oracle)?;
         let mut ctl =
             AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         let stmt_timeout = (request.tuning.statement_timeout_s > 0)
@@ -958,6 +958,10 @@ impl Source for OracleSource {
             })
             .to_string(),
         )
+    }
+
+    fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
+        cdc::refuse_unmineable_by(table, |sql| self.query_rows(sql))
     }
 
     fn readable_columns(

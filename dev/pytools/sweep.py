@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -401,9 +402,16 @@ def _ora_cruft(source: str, container: str) -> None:
     _report(source, "tables", dropped, failed)
 
 
+def _ms_query(container: str, db: str):
+    """A runner of one SQL Server statement in `db` whose SQL error is a failed result, not an exit 0."""
+    return lambda sql: shell.docker_exec(
+        container, *cdc_stand.sqlcmd_argv(sql, db=db, wide=True, nocount=True, fail_on_error=True), timeout=300
+    )
+
+
 def _ms_cruft(source: str, container: str, db: str) -> None:
-    """Orphaned tables on one SQL Server database — CDC disabled BEFORE the drop, or the change table is orphaned."""
-    q = lambda sql: shell.docker_exec(container, *cdc_stand.sqlcmd_argv(sql, db=db, wide=True, nocount=True), timeout=300)  # noqa: E731
+    """Orphaned tables and users on one SQL Server database — CDC disabled BEFORE the drop, or the change table is orphaned."""
+    q = _ms_query(container, db)
     listed = q("SELECT s.name+'|'+t.name+'|'+CAST(t.is_tracked_by_cdc AS varchar) FROM sys.tables t "
                "JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name <> 'cdc' AND t.is_ms_shipped=0")
     if not listed.ok:
@@ -420,6 +428,29 @@ def _ms_cruft(source: str, container: str, db: str) -> None:
         ident = "[" + schema.replace("]", "]]") + "].[" + name.replace("]", "]]") + "]"
         (dropped if q(f"{disable}DROP TABLE IF EXISTS {ident}").ok else failed).append(f"{schema}.{name}")
     _report(f"{source}/{db}", "tables", dropped, failed)
+    _ms_orphans(q, f"{source}/{db}", "users", "SELECT name FROM sys.database_principals WHERE type = 'S'", "DROP USER")
+
+
+def _ms_orphans(q, source: str, what: str, listing: str, drop: str) -> None:
+    """Drop each name `listing` returns that this machine's dead process created with `drop <name>`, reporting only when one was found."""
+    listed = q(listing)
+    if not listed.ok:
+        return
+    dropped, failed = [], []
+    for name in _lines(listed):
+        if registry.orphaned_here(name):
+            ident = "[" + name.replace("]", "]]") + "]"
+            on_server = " ON SERVER" if drop.startswith("DROP EVENT SESSION") else ""
+            (dropped if q(f"{drop} {ident}{on_server}").ok else failed).append(name)
+    if dropped or failed:
+        _report(source, what, dropped, failed)
+
+
+def _ms_server_cruft(source: str, container: str) -> None:
+    """Orphaned Extended Events sessions and logins of one SQL Server instance, after its users are dropped."""
+    q = _ms_query(container, "master")
+    _ms_orphans(q, source, "event sessions", "SELECT name FROM sys.server_event_sessions", "DROP EVENT SESSION")
+    _ms_orphans(q, source, "logins", "SELECT name FROM sys.server_principals WHERE type = 'S'", "DROP LOGIN")
 
 
 _MONGO_SWEEP_JS = """
@@ -630,6 +661,8 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
             continue
         for db in registry.load()["databases"]:
             arms[source.split("_")[0]](source, container, db)
+        if source.split("_")[0] == "mssql":
+            _ms_server_cruft(source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
             _pg_slots(container, container)
@@ -721,6 +754,19 @@ if "sqlplus" in argv:
     elif "DROP TABLE" in body:
         with open(pathlib.Path(__file__).with_name("ora_drops.txt"), "a") as f:
             f.write(body.splitlines()[2] + "\\n")
+elif any(a.endswith("sqlcmd") for a in argv):
+    here = pathlib.Path(__file__).parent
+    if "DROP " in query:
+        with open(here / "ms_drops.txt", "a") as f:
+            f.write(query.split("; ", 1)[-1] + "\\n")
+        if "[" + os.environ["FAKE_MS_HELD"] + "]" in query and "-b" in argv:
+            print("Msg 15434, Level 16: Could not drop login as the user is currently logged in.", file=sys.stderr)
+            sys.exit(1)
+    else:
+        for needle, var in (("sys.server_event_sessions", "FAKE_MS_SESSIONS"), ("sys.server_principals", "FAKE_MS_LOGINS"),
+                            ("sys.database_principals", "FAKE_MS_USERS")):
+            if needle in query:
+                print(os.environ[var])
 elif query == "SHOW TABLES":
     raw = "sweep_selftest_\\u00e8_4217305_1\\n".encode("utf-8" if "--default-character-set=utf8mb4" in argv else "latin-1")
     sys.stdout.buffer.write(raw)
@@ -728,6 +774,36 @@ elif query.startswith("DROP TABLE"):
     with open(pathlib.Path(__file__).with_name("drops.bin"), "ab") as f:
         f.write(query.encode("utf-8") + b"\\n")
 """
+
+
+def _ms_fixture(env: dict) -> dict:
+    """Publish the fake SQL Server's users, logins and sessions in `env`; return the names the sweep must drop and the one the server refuses."""
+    here = registry.host_tag_of(socket.gethostname().encode())
+    other = registry.host_tag_of(b"another-host")
+    dead, live = 4217305, os.getpid()
+    user, held, session = f"hints_denied_h{here}_{dead}_0", f"hints_held_h{here}_{dead}_5", f"hints_xe_h{here}_{dead}_2"
+    spared = [f"hints_denied_h{other}_{dead}_1", f"hints_denied_h{here}_{live}_2", f"hints_denied_{dead}_3"]
+    env["FAKE_MS_USERS"] = "\n".join(["dbo", user, *spared])
+    env["FAKE_MS_LOGINS"] = "\n".join(["sa", user, held, *spared])
+    env["FAKE_MS_SESSIONS"] = "\n".join(["system_health", session, f"hints_xe_h{other}_{dead}_9", f"hints_xe_h{here}_{live}_3"])
+    env["FAKE_MS_HELD"] = held
+    return {"user": user, "held": held, "session": session}
+
+
+def _ms_sweep_through_entry() -> str:
+    """Run `test_cruft` over a registry that holds only the fake SQL Server; return what it printed."""
+    import contextlib
+    import io
+    from unittest import mock
+
+    narrow = {"sources": {"mssql": {}}, "databases": ["rivet"], "test_object_suffix": registry.load()["test_object_suffix"]}
+    out = io.StringIO()
+    with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "source", lambda _name: {"container": "fake-container"}), \
+            mock.patch.object(registry, "gate_profiles", lambda: {"fake-gcs": {"url": ""}}), \
+            mock.patch.object(sys.modules[__name__], "_fake_gcs_cruft", lambda _url: None), \
+            mock.patch.object(sys.modules[__name__], "_sweep_live_tmp", lambda: None), contextlib.redirect_stdout(out):
+        test_cruft()
+    return out.getvalue()
 
 
 def _self_test() -> int:
@@ -746,20 +822,28 @@ def _self_test() -> int:
         old_path = os.environ["PATH"]
         os.environ["PATH"] = f"{tmp}{os.pathsep}{old_path}"
         os.environ["FAKE_ORA_TABLES"] = f"SAB_STATEFUL_4217305_0\nNSN_T\nUSERS\nLIVE_{os.getpid()}_1"
+        ms = _ms_fixture(os.environ)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 _my_cruft("mysql_cdc", "fake-container", "rivet")
                 _ora_cruft("oracle", "fake-container")
+            ms_report = _ms_sweep_through_entry()
         finally:
             os.environ["PATH"] = old_path
-            del os.environ["FAKE_ORA_TABLES"]
+            for var in ("FAKE_ORA_TABLES", "FAKE_MS_USERS", "FAKE_MS_LOGINS", "FAKE_MS_SESSIONS", "FAKE_MS_HELD"):
+                del os.environ[var]
         drops = (Path(tmp) / "drops.bin").read_bytes().decode("utf-8").splitlines()
         ora_drops = (Path(tmp) / "ora_drops.txt").read_text().splitlines()
+        ms_drops = (Path(tmp) / "ms_drops.txt").read_text().splitlines()
     assert drops == [want], f"the sweep dropped {drops}, expected [{want!r}]"
     assert ora_drops == ['DROP TABLE "SAB_STATEFUL_4217305_0" PURGE;'], f"the Oracle sweep dropped {ora_drops}"
+    assert ms_drops == [f"DROP USER [{ms['user']}]", f"DROP EVENT SESSION [{ms['session']}] ON SERVER",
+                        f"DROP LOGIN [{ms['user']}]", f"DROP LOGIN [{ms['held']}]"], f"the SQL Server sweep dropped {ms_drops}"
+    assert f"mssql: 1 orphaned logins dropped, 1 FAILED: ['{ms['held']}']" in ms_report, \
+        f"a login the server refused to drop must be reported as not dropped, the sweep said: {ms_report}"
     _fake_gcs_self_test()
     _cloud_sweep_self_test()
-    print("sweep self-test ok: a non-ASCII table is dropped as itself, the Oracle arm drops only the dead pid's table, "
+    print("sweep self-test ok: a non-ASCII table is dropped as itself, the Oracle and SQL Server arms drop only a dead pid's objects, "
           "the fake-gcs arm drops only a dead pid's prefix, and the cloud sweep runs only in the gate or when named")
     return 0
 

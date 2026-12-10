@@ -254,42 +254,99 @@ impl std::fmt::Display for StatementDurationTimeout {
 
 impl std::error::Error for StatementDurationTimeout {}
 
-/// A connect that failed in the TLS handshake — a configuration fault no retry fixes (the classifier keys on the TYPE).
+/// A connect that failed in the TLS handshake: a configuration fault no retry fixes (the classifier keys on the TYPE), coded by the surface that dialled.
 #[derive(Debug)]
-pub struct TlsHandshakeFailed(String);
+pub struct TlsHandshakeFailed {
+    text: String,
+    code: Code,
+}
 
 impl std::fmt::Display for TlsHandshakeFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl TlsHandshakeFailed {
-    /// Put the TLS verdict (and its fix) in front of a driver error; `at` names the endpoint when known.
-    pub(crate) fn wrap(err: anyhow::Error, at: Option<&str>) -> anyhow::Error {
-        let with = at.map(|a| format!(" with {a}")).unwrap_or_default();
-        err.context(Self(format!(
-            "TLS handshake{with} failed — the server does not speak TLS or its certificate \
-             is not trusted: set `tls.ca_file` for a private CA, or `tls.mode: disable` if the \
-             server has no TLS (trusted networks only); retrying will not help"
-        )))
+    /// The marker over the verdict and its remedy, carrying the code of the surface that dialled.
+    pub(crate) fn new(text: String, code: Code) -> Self {
+        Self { text, code }
+    }
+
+    /// The code the dialling surface reports this failure under.
+    pub(crate) fn code(&self) -> Code {
+        self.code
     }
 }
 
-/// A connect that never reached the server, named by host:port; rivet's own verdict, so no setup hint goes in front.
+/// Why a connect never reached the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnreachableKind {
+    /// The host name did not resolve.
+    Unresolvable,
+    /// Nothing listens on the port.
+    Refused,
+    /// The server did not answer in time.
+    NoAnswer,
+}
+
+/// A connect that never reached the server, named by host:port and coded by the surface that dialled; rivet's own verdict, so no setup hint goes in front.
 #[derive(Debug)]
-pub struct UnreachableTarget(String);
+pub struct UnreachableTarget {
+    text: String,
+    kind: UnreachableKind,
+    code: Code,
+}
 
 impl UnreachableTarget {
-    /// The marker over the words that name the endpoint.
-    pub(crate) fn new(text: String) -> Self {
-        Self(text)
+    /// The marker over the words that name the endpoint, why it was not reached, and the code of the surface that dialled.
+    pub(crate) fn new(text: String, kind: UnreachableKind, code: Code) -> Self {
+        Self { text, kind, code }
+    }
+
+    /// The code the dialling surface reports this failure under.
+    pub(crate) fn code(&self) -> Code {
+        self.code
+    }
+
+    /// Why the endpoint was not reached.
+    pub(crate) fn kind(&self) -> UnreachableKind {
+        self.kind
     }
 }
 
 impl std::fmt::Display for UnreachableTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
+    }
+}
+
+/// Whether lowercase driver text says the host name did not resolve, by any resolver's words.
+pub(crate) fn names_unresolved_host(text: &str) -> bool {
+    [
+        "failed to lookup address",
+        "nodename nor servname",
+        "name or service not known",
+        "could not translate host",
+        "no such host",
+        "name resolution",
+        "dns resolution",
+        "dns error",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+
+/// Why the lowercase driver text of a failed connect says the server was never reached, if it does.
+pub(crate) fn unreachable_kind(text: &str) -> Option<UnreachableKind> {
+    if names_unresolved_host(text) {
+        Some(UnreachableKind::Unresolvable)
+    } else if text.contains("connection refused") {
+        Some(UnreachableKind::Refused)
+    } else if text.contains("timed out") || text.contains("timeout") {
+        Some(UnreachableKind::NoAnswer)
+    } else {
+        None
     }
 }
 
@@ -568,12 +625,17 @@ pub fn error_code(err: &anyhow::Error) -> Option<&'static str> {
     if err.downcast_ref::<StatementDurationTimeout>().is_some() {
         return Some(codes::SOURCE_STATEMENT_TIMEOUT.id);
     }
-    if err.downcast_ref::<TlsHandshakeFailed>().is_some()
-        || err.downcast_ref::<UnreachableTarget>().is_some()
-    {
-        return Some(codes::SOURCE_CONNECT_FAILED.id);
+    if let Some(tls) = err.downcast_ref::<TlsHandshakeFailed>() {
+        return Some(tls.code().id);
     }
-    None
+    err.downcast_ref::<UnreachableTarget>()
+        .map(|target| target.code().id)
+}
+
+/// Why the connect seam marked the failed connect in `err` as never having reached the server, if it did.
+pub(crate) fn unreachable_marker_kind(err: &anyhow::Error) -> Option<UnreachableKind> {
+    err.downcast_ref::<UnreachableTarget>()
+        .map(UnreachableTarget::kind)
 }
 
 /// The registered [`Code`] a failure carries through [`CodedError`], if any.
@@ -1164,6 +1226,11 @@ pub mod codes {
         "RIVET_STATE_LEASE_LOST",
         "wait for the other `rivet load` or `rivet compact` of that table to end, then run again; nothing was written to the warehouse",
     );
+    /// A batch run's export lease stopped being its own while it ran, so it publishes no manifest and no `_SUCCESS`.
+    pub const STATE_RUN_LEASE_LOST: Code = busy(
+        "RIVET_STATE_RUN_LEASE_LOST",
+        "run the export again: another run took over its lease while this one was stalled, and this run published no manifest and no `_SUCCESS`",
+    );
     /// `rivet plan` could not read the source it plans over (no connection, a refused login, a missing table or collection).
     pub const PLAN_SOURCE_UNREADABLE: Code = environment(
         "RIVET_PLAN_SOURCE_UNREADABLE",
@@ -1309,6 +1376,11 @@ pub mod codes {
         "RIVET_LOAD_COLUMN_RESPELLED",
         "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
     );
+    /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+    pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
+        "RIVET_LOAD_COLUMN_UNIT_CHANGED",
+        "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+    );
     /// The warehouse object at the target name is not what this load writes.
     pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
         "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
@@ -1419,7 +1491,7 @@ pub mod codes {
     pub const VALIDATE_UNVERIFIED: Code = environment(
         "RIVET_VALIDATE_UNVERIFIED",
         Retry::ByCause,
-        "restore read access to the destination and run `rivet validate`; if the export completed, its parts are already written",
+        "fix the cause the message names (read access to the destination, a destination rivet can read back, or rows in the source), then run `rivet validate`; if the export completed, its parts are already written",
     );
     pub const INTERNAL_VALUE_CONVERTER: Code = internal(
         "RIVET_INTERNAL_VALUE_CONVERTER",
@@ -1543,6 +1615,11 @@ pub mod codes {
         "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL",
         "point `settle.column` at a date or timestamp column, or omit it to settle on the cursor",
     );
+    /// A validation asked of an export whose `verify: content` its destination can never meet.
+    pub const CONFIG_VERIFY_CONTENT_UNAVAILABLE: Code = usage(
+        "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE",
+        "set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`)",
+    );
     /// A `--pool --split` export whose destination holds a run-varying placeholder, so a split resume could not find its prior partition.
     pub const CONFIG_SPLIT_PREFIX_UNSTABLE: Code = usage(
         "RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE",
@@ -1612,10 +1689,16 @@ pub mod codes {
         Retry::ByCause,
         "restore list access to the destination prefix and retry the resume",
     );
+    /// A part a dead run left in the destination could not be listed or removed, so this run would deliver its rows twice.
+    pub const DEST_DEAD_RUN_PART_UNREMOVABLE: Code = environment(
+        "RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE",
+        Retry::ByCause,
+        "restore list access to the destination and run again; if the message names parts that could not be removed, delete those files by hand before the next run, which does not look for them again",
+    );
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
-        "`rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix",
+        "`rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; or export into a fresh prefix",
     );
     /// A manifest at the prefix that does not parse, or is far larger than one rivet writes.
     pub const DEST_CONTROL_ARTIFACT_INVALID: Code = refusal(
@@ -1807,6 +1890,11 @@ pub mod codes {
     pub const DEST_PREFIX_MODE_MISMATCH: Code = refusal(
         "RIVET_DEST_PREFIX_MODE_MISMATCH",
         "give the export its own destination prefix; a batch and a CDC export must not share one",
+    );
+    /// The destination prefix holds the manifest of another export (or another split window).
+    pub const DEST_PREFIX_FOREIGN_EXPORT: Code = refusal(
+        "RIVET_DEST_PREFIX_FOREIGN_EXPORT",
+        "give the export its own destination prefix",
     );
     /// The object-store I/O runtime could not start: the OS refused a thread or a file descriptor.
     pub const DEST_IO_RUNTIME_UNAVAILABLE: Code = environment(
@@ -2008,6 +2096,7 @@ pub mod codes {
         STATE_CHUNK_WINDOWS_BROKEN,
         STATE_LEASE_KEEPER_UNAVAILABLE,
         STATE_LEASE_LOST,
+        STATE_RUN_LEASE_LOST,
         PLAN_SOURCE_UNREADABLE,
         SOURCE_COLLECTION_NOT_FOUND,
         SOURCE_TABLE_NOT_FOUND,
@@ -2037,6 +2126,7 @@ pub mod codes {
         LOAD_STAGING_OBJECT_UNSAFE,
         LOAD_SOURCES_SHARED,
         LOAD_COLUMN_RESPELLED,
+        LOAD_COLUMN_UNIT_CHANGED,
         LOAD_TARGET_OBJECT_CONFLICT,
         LOAD_COMPACT_BASE_MISSING,
         LOAD_CHANGELOG_PARTITION_CHANGED,
@@ -2082,6 +2172,7 @@ pub mod codes {
         PLAN_CURSOR_NULLABLE,
         PLAN_CURSOR_TYPE_UNSUPPORTED,
         CONFIG_SETTLE_COLUMN_NOT_TEMPORAL,
+        CONFIG_VERIFY_CONTENT_UNAVAILABLE,
         CONFIG_SPLIT_PREFIX_UNSTABLE,
         CONFIG_EXPORT_NAME_RESERVED,
         CONFIG_BATCH_MEMORY_EXCEEDED,
@@ -2095,6 +2186,7 @@ pub mod codes {
         DEST_OBJECT_NOT_FOUND,
         DEST_UPLOAD_CORRUPTED,
         DEST_PREFIX_UNLISTABLE,
+        DEST_DEAD_RUN_PART_UNREMOVABLE,
         DEST_COMMITTED_PART_GONE,
         DEST_CONTROL_ARTIFACT_INVALID,
         DEST_PART_ROWS_MISMATCH,
@@ -2132,6 +2224,7 @@ pub mod codes {
         CONFIG_DESTINATION_SETTING_MISSING,
         DEST_CREDENTIALS_INVALID,
         DEST_PREFIX_MODE_MISMATCH,
+        DEST_PREFIX_FOREIGN_EXPORT,
         DEST_IO_RUNTIME_UNAVAILABLE,
         DEST_TOKEN_ENDPOINT_UNAVAILABLE,
         INIT_CDC_NAME_TAKEN,
@@ -2663,6 +2756,7 @@ mod tests {
                 "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN",
                 "RIVET_STATE_LOCK_TIMEOUT",
                 "RIVET_STATE_LEASE_LOST",
+                "RIVET_STATE_RUN_LEASE_LOST",
                 "RIVET_LOAD_TABLE_BUSY"
             ]
         );

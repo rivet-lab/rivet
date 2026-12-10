@@ -378,7 +378,7 @@ impl Drop for ConfigGcsPrefixes {
 }
 
 /// Every object name under `gs://bucket/prefix/`.
-pub(super) fn gcs_list(bucket: &str, prefix: &str) -> Vec<String> {
+pub fn gcs_list(bucket: &str, prefix: &str) -> Vec<String> {
     let list = format!("https://storage.googleapis.com/storage/v1/b/{bucket}/o");
     let mut names = Vec::new();
     let mut page_token: Option<String> = None;

@@ -169,7 +169,7 @@ guarantees:
   - id: resume_without_a_checkpoint_exits_non_zero
     stated:
       - file: docs/reference/cli.md
-        sentence: "Resume an in-progress chunked export. Exits non-zero with an actionable message if no in-progress checkpoint exists"
+        sentence: "Such an export with no in-progress checkpoint exits non-zero with an actionable message"
     held_by:
       all: { gap: "the cells that pass --resume to an export with no checkpoint assert the warning text (`resume-no-checkpoint`); none asserts the exit status" }
   - id: force_overrides_the_success_gate_on_resume
@@ -257,7 +257,7 @@ guarantees:
       - file: docs/cloud-destinations.md
         sentence: "is not refused by `rivet run --resume`, even though an earlier run's `_SUCCESS` is still at its prefix."
     held_by:
-      all: { test: a_resume_over_a_marker_an_earlier_run_left_redoes_the_run_that_failed, asserts: "the marker is r1's; r2 failed before it wrote and is to be done again" }
+      all: { test: the_resume_gate_and_needs_run_follow_the_prefix_verdict, asserts: "Partial continues" }
 
   - id: a_resume_keeps_the_prior_success_marker_until_it_writes
     stated:
@@ -445,6 +445,39 @@ guarantees:
       mssql: { test: run_validate_fails_the_run_over_a_failed_validation_mssql, asserts: "gives the same prefix the same exit class" }
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "gives the same prefix the same exit class" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "gives the same prefix the same exit class" }
+
+  - id: a_run_that_failed_validate_holds_the_cursor
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "A run that does not pass leaves the incremental, `keyset_incremental` or MongoDB resume cursor where it was, so the next run reads the same window again"
+    held_by:
+      postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres, asserts: "the next run delivers the rows of the run that failed" }
+      mysql: { test: run_validate_failure_holds_the_incremental_cursor_mysql, asserts: "the next run delivers the rows of the run that failed" }
+      mssql: { test: run_validate_failure_holds_the_incremental_cursor_mssql, asserts: "the next run delivers the rows of the run that failed" }
+      mongo: { test: run_validate_failure_holds_the_resume_cursor_mongo, asserts: "the next run delivers the rows of the run that failed" }
+      oracle: { test: run_validate_failure_holds_the_incremental_cursor_oracle, asserts: "the next run delivers the rows of the run that failed" }
+
+  - id: success_marker_follows_the_validate_verdict
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "`_SUCCESS` is written only after the verification passes: a run that does not pass leaves none, an earlier run's included"
+    held_by:
+      postgres: { test: run_validate_fails_the_run_over_a_failed_validation_postgres, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      mysql: { test: run_validate_fails_the_run_over_a_failed_validation_mysql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      mssql: { test: run_validate_fails_the_run_over_a_failed_validation_mssql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+
+  - id: an_unmeetable_content_verify_is_refused_before_extraction
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "An export with `verify: content` on a local or S3 destination is refused before anything is extracted (`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE`, exit 1)"
+    held_by:
+      postgres: { test: an_unmeetable_content_verify_is_refused_before_the_run_postgres, asserts: "`check` warns and does not suggest the refused command" }
+      mysql: { test: an_unmeetable_content_verify_is_refused_before_the_run_mysql, asserts: "`check` warns and does not suggest the refused command" }
+      mssql: { test: an_unmeetable_content_verify_is_refused_before_the_run_mssql, asserts: "`check` warns and does not suggest the refused command" }
+      mongo: { test: an_unmeetable_content_verify_is_refused_before_the_run_mongo, asserts: "`check` warns and does not suggest the refused command" }
+      oracle: { test: an_unmeetable_content_verify_is_refused_before_the_run_oracle, asserts: "`check` warns and does not suggest the refused command" }
 
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:

@@ -19,7 +19,7 @@ const CREDENTIAL_WORDS: &[&str] = &[
 ];
 
 /// `path` relative to the crate root, for a failure line.
-fn rel(path: &std::path::Path) -> String {
+pub(crate) fn rel(path: &std::path::Path) -> String {
     path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
         .unwrap_or(path)
         .display()
@@ -413,9 +413,11 @@ fn redaction_needles_are_each_listed() {
 
 #[test]
 fn retry_text_needles_are_each_listed() {
+    let mut needles = needles_in("src/error/retry.rs");
+    needles.extend(needles_in("src/error.rs"));
     hold(
         "retry-text-needles",
-        &needles_in("src/error/retry.rs"),
+        &needles,
         "a new retry or exit verdict is decided by the error's type or code before its text, not by one more `msg.contains` (ADR 0040 I4)",
     );
 }

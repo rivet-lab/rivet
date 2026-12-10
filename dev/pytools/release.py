@@ -40,6 +40,8 @@ Preconditions the script enforces, in order (1-5 unchanged from the bash):
    green run of `gate-hosted.yml` on main of this repository, each built from HEAD by its own binary, together running every
    stage of the gate once. 7-9 are unchanged; `--graded-sha` is refused beside it.
 
+12. Every docs/gifs GIF shows the release binary's output (`dev/release_oracle/gifs.py`); a stale or unrecorded one refuses the tag with the re-render command.
+
 WHAT THIS SCRIPT DOES **NOT** CHECK (reported, not invented):
 
 * The `cargo chef prepare` strict-TOML parse that broke 0.16.0's Docker images
@@ -86,6 +88,7 @@ ROOT = shell.ROOT
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from dev.pytools import release_halves, satellite  # noqa: E402
+from dev.release_oracle import gifs  # noqa: E402
 from dev.release_oracle.core import FULL_GATE, ISLAND_GATE, TAG_GATES, file_sha256, rivet_bin  # noqa: E402
 
 CARGO_TOML = ROOT / "Cargo.toml"
@@ -493,6 +496,78 @@ def graded_refusal(sha: str, graded: str, changed: list[str] | None, built: str,
     return tag_refusal(graded, gate, recall, island, satellite_dir, halves)
 
 
+def built_stamp(binary: Path) -> str:
+    """The commit `binary --version` prints, or "" when it prints none or cannot run."""
+    try:
+        out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"\(([0-9a-f]{7,40})\)", out)
+    return m.group(1) if m else ""
+
+
+def gif_refusal(shas: Sequence[str], binary: Path, stamp: str, survey: gifs.Survey | None = None) -> tuple[str, str] | None:
+    """Why a tag is refused on the GIFs, as (why, hint): `binary` is not built from one of `shas`, or a GIF does not show it (a tape it rejects, a stale or an unrecorded GIF); None when every GIF is current."""
+    if not any(binary_is_tree(stamp, sha) for sha in shas):
+        return (f"the binary {binary} is stamped {stamp!r}, not built from the commit being tagged, so the GIFs' currency cannot be read",
+                "build it: cargo build --release --bin rivet")
+    return gifs.stale_refusal(binary, survey)
+
+
+def gif_self_test() -> int:
+    """A tag is refused on a stale, unrecorded or rejected GIF and on a binary of another commit; only current GIFs pass."""
+    sha, other = "a" * 40, "b" * 40
+    binary = Path(__file__)
+    base = {"tapes": (), "fresh": {}, "lock": {}, "stale": (), "broken": (), "unlocked": ()}
+    cases = [
+        ({}, sha[:9], None),
+        ({"stale": ("basic", "cdc")}, sha[:9], f"{gifs.RENDER} basic cdc && {gifs.BLESS} basic cdc"),
+        ({"unlocked": ("new-tape",)}, sha[:9], f"{gifs.RENDER} new-tape && {gifs.BLESS} new-tape"),
+        ({"stale": ("basic",), "unlocked": ("x",)}, sha[:9], f"{gifs.RENDER} basic x && {gifs.BLESS} basic x"),
+        ({"broken": ("inspect(unknown subcommand `x`)",)}, sha[:9], "edit the tapes"),
+        ({"stale": ("basic",)}, other[:9], "not built from the commit being tagged"),
+        ({}, "", "not built from the commit being tagged"),
+        ({"bad_lock": True}, sha[:9], "restore docs/gifs/surface.lock.json"),
+    ]
+    for over, stamp, want in cases:
+        got = gif_refusal([sha], binary, stamp, gifs.Survey(**{**base, **over}))
+        assert (got is None) if want is None else (got is not None and want in got[0] + " " + got[1]), (over, stamp, want, got)
+    assert gif_refusal([other, sha], binary, sha[:9], gifs.Survey(**base)) is None, "the graded commit's stamp is as good as HEAD's"
+    return len(cases)
+
+
+def gif_main_self_test() -> None:
+    """`main_cli` refuses a tag on a stale GIF through `gif_refusal` and tags (dry run) on a current one."""
+    import contextlib
+    import io
+    import tempfile
+    from unittest import mock
+
+    sha = "a" * 40
+    stale = gifs.Survey(tapes=(), fresh={}, lock={}, stale=("basic",), broken=(), unlocked=())
+    current = gifs.Survey(tapes=(), fresh={}, lock={}, stale=(), broken=(), unlocked=())
+    proc = lambda out: shell.Proc(argv=(), returncode=0, stdout=out, stderr="")  # noqa: E731
+    with tempfile.TemporaryDirectory() as d:
+        binary = Path(d) / "rivet"
+        binary.write_text(f"#!{sys.executable}\nprint('rivet 9.9.9 ({sha[:9]})')\n")
+        binary.chmod(0o755)
+        pins = dict(cargo_version=lambda: "9.9.9", changelog_has_section=lambda v: True, tag_exists=lambda t: False,
+                    worktree_dirty=lambda: False, graded_refusal=lambda *a, **k: None, _git=lambda *a: proc(sha + "\n"))
+
+        def run_main(found: gifs.Survey) -> tuple[int | None, str]:
+            out = io.StringIO()
+            with mock.patch.multiple(sys.modules[__name__], **pins), mock.patch.object(gifs, "survey", lambda b=None: found), contextlib.redirect_stdout(out):
+                try:
+                    return main_cli(["--dry-run", "--tag", "v9.9.9", "--binary", str(binary)]), out.getvalue()
+                except shell.Fail as e:
+                    return None, e.message + " | " + (e.hint or "")
+
+        code, said = run_main(stale)
+        assert code is None and f"{gifs.RENDER} basic && {gifs.BLESS} basic" in said, (code, said)
+        code, said = run_main(current)
+        assert code == 0 and "every docs/gifs GIF shows this binary's output" in said, (code, said)
+
+
 def reuse_self_test(sha: str, rec, run, write_satellites) -> int:  # noqa: ANN001
     """The reuse of a graded commit's gates on a real scratch repository and on fixture records: each guard refuses its own mutant."""
     import tempfile
@@ -824,12 +899,14 @@ def self_test() -> int:
     assert (parsed.graded_sha, parsed.binary) == ("abc", "bin")
     reuse_self_test(sha, rec, run, write_satellites)
     halves_self_test(sha, rec, run, write_satellites)
+    gif_cases = gif_self_test()
+    gif_main_self_test()
     declared = set(re.findall(r'Run\("(\w+)", args\.sha', Path(satellite.__file__).read_text()))
     assert declared == set(SATELLITE_PROFILES), f"satellite.py runs profiles {sorted(declared)}, release.py requires {SATELLITE_PROFILES}"
     print(f"self-test ok: release gate record — {len(cases)} cases, only a clean green full-gate run of this commit tags; "
           f"{len(recall_cases)} recall cases, only a complete green recall of it; {len(island_cases)} island cases; "
           f"{len(satellite_cases)} satellite cases, only a blocking-free verdict of each profile for this commit; "
-          "--halves replaces the gate-record check alone")
+          f"--halves replaces the gate-record check alone; {gif_cases} GIF cases, only current GIFs on a binary of this commit tag")
     return 0
 
 
@@ -920,6 +997,10 @@ def main_cli(argv: list[str] | None = None) -> int:
                              (lambda: release_halves.tag_refusal(sha, record, Path(args.hosted_record) if args.hosted_record else None)) if args.halves else None)
     if refused:
         raise shell.Fail(f"error: {refused[0]}", hint=refused[1])
+    binary = Path(args.binary) if args.binary else rivet_bin()
+    refused = gif_refusal([sha, graded], binary, built_stamp(binary))
+    if refused:
+        raise shell.Fail(f"error: {refused[0]}", hint=refused[1])
     head = sha[:8]
     branch = (
         _git("rev-parse", "--abbrev-ref", "HEAD")
@@ -941,6 +1022,7 @@ def main_cli(argv: list[str] | None = None) -> int:
   recall:  complete green seeded recall of this commit
   island:  {ISLAND_GATE} RELEASE-READY
   satellites: {", ".join(SATELLITE_PROFILES)} verdicts of this commit, nothing blocking
+  gifs:    every docs/gifs GIF shows this binary's output
   message: {message}
   push:    {"yes" if args.push else "no"}
   CI:      .github/workflows/release.yml (on tag push)"""

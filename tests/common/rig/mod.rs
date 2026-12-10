@@ -31,7 +31,7 @@ pub use remedy::{Refused, Remedy, Then, Walk, assert_refused};
 mod sabotage;
 pub use sabotage::{Damage, Stopped, Survived};
 mod stop;
-pub use stop::{Parked, Stop, StoppedRun, graceful_is_worse};
+pub use stop::{Held, Parked, Stop, StoppedRun, graceful_is_worse};
 mod render;
 mod verify;
 
@@ -156,6 +156,7 @@ struct SecondaryExport {
     cdc_lines: Vec<String>,
     mode: String,
     lines: Vec<String>,
+    dest_suffix: Option<String>,
 }
 
 /// `table` as an export name no other test process shares: a name without this process's id gets it appended.
@@ -632,6 +633,7 @@ impl Rig {
             cdc_lines: Vec::new(),
             mode: "full".to_string(),
             lines: Vec::new(),
+            dest_suffix: None,
         });
         self
     }
@@ -654,6 +656,7 @@ impl Rig {
             cdc_lines: Vec::new(),
             mode: mode.to_string(),
             lines: Vec::new(),
+            dest_suffix: None,
         });
         self
     }
@@ -683,7 +686,17 @@ impl Rig {
             cdc_lines,
             mode: "cdc".to_string(),
             lines: Vec::new(),
+            dest_suffix: None,
         });
+        self
+    }
+
+    /// The most recently added secondary's local destination ends in `suffix` (the `{partition}` token a `partition_by` export needs).
+    pub fn also_export_dest_suffix(mut self, suffix: &str) -> Self {
+        self.extra_exports
+            .last_mut()
+            .expect("also_export_dest_suffix needs a preceding also_export")
+            .dest_suffix = Some(suffix.to_string());
         self
     }
 

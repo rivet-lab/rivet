@@ -129,7 +129,7 @@ Each entry in the `exports` list defines one export job.
 | `compression_level` | integer | no | codec default | Compression level (low-level; prefer `compression_profile`) |
 | `compression_profile` | `none` \| `fast` \| `balanced` \| `compact` | no | — | High-level preset — overrides `compression` and `compression_level`. See [Compression profiles](#compression-profiles) below. |
 | `destination` | object | **yes** | — | Where to write output (see below) |
-| `verify` | `size` \| `content` | no | `size` | Integrity depth required of `--validate`. `content` checks every part's MD5 against the store's listing (no download) and **fails** validation for any part only size-verified — e.g. a part too large to upload as a single PUT (lower `max_file_size` so it fits) or a backend that exposes no checksum (local FS, streamed multipart). See [Verification depth](#verification-depth) below. |
+| `verify` | `size` \| `content` | no | `size` | Integrity depth required of `--validate`. `content` checks every part's MD5 against the store's listing (no download) and **fails** validation for any part only size-verified — e.g. a GCS or Azure part too large to upload in one request (see [Verification depth](#verification-depth) for the way out). On a local or S3 destination `--validate`, `--reconcile` and `rivet validate` refuse it (`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE`). See [Verification depth](#verification-depth) below. |
 | `skip_empty` | boolean | no | `false` | Record a 0-row batch run as `skipped` instead of `success` (no file is written for 0 rows either way; a full load then keeps the previous data). Not read by `mode: cdc` |
 | `max_file_size` | string | no | — | Split output: `"256MB"`, `"1GB"`, etc. |
 | `wave` | integer | no | — | Advisory execution wave (1 = highest priority, runs first). Written by `rivet plan` from the source-aware prioritization score ([ADR-0006](../adr/0006-source-aware-prioritization.md)); consumed by `rivet apply <config>`, which runs exports wave-by-wave in ascending order (no `wave:` runs last). Hand-editable; a later `rivet plan` refreshes it. |
@@ -178,7 +178,7 @@ part at the destination:
   one is accepted as size-only.
 - **`content`** — require every part's content MD5 to match the store's listing
   checksum (no download). Any part that could only be size-verified **fails**
-  validation with an actionable message.
+  validation with an actionable message. Refused up front on local and S3 (below).
 
 How content verification works: Rivet computes each part's MD5 before upload and
 records it in the manifest; GCS and Azure compute their own for a part uploaded
@@ -188,7 +188,27 @@ no checksum, and neither does S3 (its ETag is not an MD5 under SSE-KMS / SSE-C, 
 rivet does not trust it) or local FS. Under `verify: content` on GCS / Azure, set
 `destination.oneshot_budget_mb` (default 64 MB) comfortably above your part size:
 the budget is shared by concurrent uploads, so a part one-shots only if it fits
-what is free at that moment. S3 cannot meet `verify: content`.
+what is free at that moment.
+
+**Limitation: a part that does not fit that budget has no MD5 in the listing**, so
+`verify: content` cannot pass for it. `rivet run --validate` writes the data and
+then fails with `RIVET_VERIFY_CONTENT_UNMET` (exit 3), an incremental cursor stays
+where it was, and `rivet validate` fails the same way. This is not refused up
+front, because the part size is known only once the part is written. The way out,
+any one of:
+
+- raise `destination.oneshot_budget_mb` above the size of the parts uploading at
+  once, and run the export again;
+- lower the export's `max_file_size` so each part fits the budget, and run the
+  export again;
+- set `verify: size`; `rivet validate` then passes on the parts already there.
+
+A local or S3 destination can never meet `verify: content`. There `rivet run
+--validate` / `--reconcile` is refused before anything is extracted, and `rivet
+validate` (`--depth sample` or `full`) before anything is verified, with
+`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE` (exit 1). `rivet check` warns about the
+export. A run without `--validate` / `--reconcile` and `rivet validate --depth
+light` are unaffected. Set `verify: size` to validate such an export.
 
 The run report and `rivet validate` show coverage explicitly, e.g.
 `3 verified (2 md5, 1 size-only)`.
@@ -249,9 +269,11 @@ Controls what Rivet does when it detects a structural change in the output schem
 
 | Value | Behavior |
 |---|---|
-| `warn` | **(default)** Log a warning, store the new schema fingerprint, and continue the run. |
-| `continue` | Silently accept — store the new schema, no log output. |
+| `warn` | **(default)** Log a warning, store the new schema fingerprint when the run ends clean, and continue the run. |
+| `continue` | Silently accept — store the new schema when the run ends clean, no log output. |
 | `fail` | Abort the run with exit code 4 (the schema-drift exit class). The schema store is **not** updated, so the next run will detect the same change again. |
+
+Under `warn` and `continue` the observed schema is held and stored only when the run ends clean (batch and CDC alike): a run refused after the drift check, by a coded stop or any later failure, leaves the stored schema as it found it, so the retry warns about the same drift again and stores it once it succeeds.
 
 `fail` is useful in CI pipelines where schema changes must be reviewed before the new shape is exported downstream.
 
@@ -351,7 +373,7 @@ MySQL spatial columns (`GEOMETRY`, `POINT`, `LINESTRING`, `POLYGON`, `MULTIPOINT
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `cursor_column` | string | **yes** | — | Primary progression column. Must be **strictly per-row-distinct and monotonically increasing** — resume uses `WHERE cursor > last_value`, so rows that *tie* on the high-watermark value and become visible after it is passed are skipped. A low-resolution `updated_at` (second granularity) can tie; prefer a sequence/identity id or a sub-value-unique timestamp. See [semantics.md → Known non-guarantees](../semantics.md#known-non-guarantees). |
+| `cursor_column` | string | **yes** | — | Primary progression column. Must be **strictly per-row-distinct and monotonically increasing** — resume uses `WHERE cursor > last_value`, so rows that *tie* on the high-watermark value and become visible after it is passed are skipped. A low-resolution `updated_at` (second granularity) can tie; prefer a sequence/identity id or a sub-value-unique timestamp. See [semantics.md → Known non-guarantees](../semantics.md#known-non-guarantees). With a date/time cursor and no `settle`, a re-update with an equal timestamp and a late commit are lost (the run exits 0); `settle` is the remedy, and `rivet check` and `rivet run` warn when it is missing. |
 | `cursor_fallback_column` | string | when `coalesce` | — | Fallback column used when primary is `NULL`. Only valid with `incremental_cursor_mode: coalesce` |
 | `incremental_cursor_mode` | `single_column` \| `coalesce` | no | `single_column` | `coalesce` progresses on `COALESCE(primary, fallback)`. See [modes/incremental-coalesce.md](../modes/incremental-coalesce.md) and [ADR-0007](../adr/0007-cursor-policy-contracts.md). |
 | `settle` | object | no | — | Hold rows back until they stop changing: `{ after: 1h }` ages the cursor itself, `{ after: 1h, column: server_time }` ages another date/timestamp column. A row exports only once it is older than `after` (`s`/`m`/`h`/`d`) by the source clock. See [modes/incremental.md § Settle window](../modes/incremental.md#settle-window). |

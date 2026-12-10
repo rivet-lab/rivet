@@ -54,7 +54,7 @@ impl<'a> RunStore<'a> {
             self.state
                 .update_with_column(&self.plan.progress_key(), cursor_val)?;
 
-            crate::test_hook::maybe_panic_at("after_cursor_commit");
+            super::unit_driver::UnitPhase::CursorCommit.reach();
 
             log::info!(
                 "export '{}': cursor updated to '{}'",

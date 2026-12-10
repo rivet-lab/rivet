@@ -170,6 +170,14 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
     );
 }
 
+/// Declares what a run failed by its `--validate` verdict leaves behind: the delivered export.
+fn delivered_run_may_stay(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::DeliveredRun],
+        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
+    )
+}
+
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
 fn run_validate_flag(engine: SqlEngine) {
     let (table, _guard) = id_v_table(engine, "oc_validate", ROWS);
@@ -183,16 +191,14 @@ fn run_validate_flag_on(rig: Rig) {
         "fixture: `run --validate` passes while the destination meets the policy\n{}",
         text(&passing)
     );
-    let mut rig = rig.export_line("verify: content").a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
-    );
-    let unchecked = rig.run();
+    let marker = rig.out_dir().join("_SUCCESS");
     assert!(
-        unchecked.status.success(),
-        "fixture: without `--validate` nothing verifies the policy\n{}",
-        text(&unchecked)
+        marker.exists(),
+        "a passing `run --validate` writes _SUCCESS"
     );
+    let family = rig.export_name().to_string();
+    let mut rig = delivered_run_may_stay(rig);
+    let planted = plant_lost_split_part(&rig.out_dir(), &family);
     let said = rig.refuses_twice_then(
         &["run", "--validate"],
         &[],
@@ -206,12 +212,409 @@ fn run_validate_flag_on(rig: Rig) {
             .contains("validated: FAIL"),
         "the summary of a run that failed `--validate` says `validated: FAIL`\n{said}"
     );
+    assert!(
+        !marker.exists(),
+        "a run that failed `--validate` leaves no _SUCCESS, its own or an earlier run's"
+    );
     let standalone = rig.cli(&["validate"]);
     assert_eq!(
         standalone.status.code(),
         Some(3),
         "`rivet validate`, which the failure names, gives the same prefix the same exit class\n{}",
         text(&standalone)
+    );
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(
+        resumed.status.success(),
+        "`--resume` does not take a prefix whose run failed `--validate` as complete\n{}",
+        text(&resumed)
+    );
+    std::fs::remove_file(planted).expect("unplant");
+}
+
+/// The refusal of a validation that `verify: content` can never pass.
+const UNMEETABLE: Refused<'static> = Refused::by_code("RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+
+/// The remedy of that refusal which edits the export.
+fn verify_size<'a>() -> Remedy<'a> {
+    Remedy::new(
+        "set `verify: size` on the export",
+        Then::DeliversTheSource,
+        |r| {
+            r.replace_export_line("verify:", "verify: size");
+        },
+    )
+}
+
+/// `verify: content` on a destination that lists no part MD5: `check` warns, `rivet validate` and `run --validate` / `--reconcile` are refused before anything runs, the plain run is unchanged and both remedies deliver.
+fn unmeetable_content_verify(rig: Rig, kind: &str, envs: &[(&str, &str)], grow: &dyn Fn()) {
+    let mut rig = rig.export_line("verify: content");
+    let name = rig.export_name().to_string();
+    let plain = rig.run_with_envs(envs);
+    assert!(
+        plain.status.success(),
+        "a run without `--validate` is unchanged\n{}",
+        text(&plain)
+    );
+    grow();
+    let checked = rig.cli_env(&["check"], envs);
+    let said = text(&checked);
+    let warning = format!(
+        "export '{name}': `verify: content` can never be met on a `{kind}` destination, so `rivet run --validate` / `--reconcile` and `rivet validate` refuse it (RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE); set `verify: size` to validate it"
+    );
+    assert!(
+        checked.status.success()
+            && said.contains(&warning)
+            && !said.contains("--validate # export"),
+        "`check` warns and does not suggest the refused command\n{said}"
+    );
+    let refused = rig.cli_env(&["validate"], envs);
+    assert_refused(&refused, UNMEETABLE);
+    assert!(
+        text(&refused).contains("pass `--depth light`"),
+        "{}",
+        text(&refused)
+    );
+    let light = rig.cli_env(&["validate", "--depth", "light"], envs);
+    assert!(light.status.success(), "{}", text(&light));
+    assert_refused(&rig.cli_env(&["run", "--reconcile"], envs), UNMEETABLE);
+    let without = Remedy::new(
+        "run without `--validate` / `--reconcile`",
+        Then::DeliversTheSource,
+        |_| {},
+    )
+    .rerun_as(&["run"]);
+    let mut remedies = vec![verify_size()];
+    if kind == "local" {
+        remedies.push(without);
+    }
+    rig.refuses_twice_then(&["run", "--validate"], envs, UNMEETABLE, remedies);
+}
+
+/// [`unmeetable_content_verify`] over an incremental export of `engine` on a local destination.
+fn unmeetable_content_verify_sql(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_unmeet", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    unmeetable_content_verify(rig, "local", &[], &|| insert_ids(engine, &table, 41..=45));
+}
+
+/// `run --validate` of a stream whose first snapshot could never pass `verify: content` is refused before the stream anchors, and delivers once the policy is met.
+fn unmeetable_content_verify_baseline(mut s: CdcScenario) {
+    s.insert(1);
+    s.settle();
+    s.rig
+        .refuses_twice_then(&["run", "--validate"], &[], UNMEETABLE, vec![verify_size()]);
+}
+
+/// The first-snapshot stream shape of [`unmeetable_content_verify_baseline`].
+fn unmeetable_baseline(r: Rig, _table: &str) -> Rig {
+    r.cdc("initial: snapshot").export_line("verify: content")
+}
+
+/// A first snapshot that fails `--validate` is not recorded as done: with its parts lost, the next run takes the table again.
+pub(crate) fn failed_validate_first_snapshot_is_taken_again(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    exec(Churn::Insert(1));
+    exec(Churn::Insert(3));
+    let rig = delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(
+        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
+        "a first run keeps the anchor it created and the stream's own state row",
+    );
+    let out = rig.out_dir();
+    let snap = out.join("snapshot");
+    let failed = lose_the_failed_validate_snapshot(&rig, &snap);
+    exec(Churn::Delete(1));
+    exec(Churn::Insert(5));
+    rig.run_ok();
+    exec(Churn::Insert(7));
+    rig.run_ok();
+    let mut got = delivered_keys(&out, key);
+    got.dedup();
+    assert_eq!(
+        got,
+        ["1", "3", "5", "7"],
+        "every row and the delete made after the failed snapshot reach the destination\n{failed}"
+    );
+    assert!(
+        snap.join("_SUCCESS").exists(),
+        "the run that took the snapshot again marks it"
+    );
+}
+
+/// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
+pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
+    rig: Rig,
+    [ta, tc, tb]: [&str; 3],
+    key: &str,
+    exec: &mut dyn FnMut(&str, Churn),
+) {
+    for t in [ta, tc, tb] {
+        exec(t, Churn::Insert(1));
+        exec(t, Churn::Insert(3));
+    }
+    let rig = rig.tables(&[ta, tc]).cdc_line("initial: snapshot");
+    rig.run_ok();
+    let rig = delivered_run_may_stay(rig.tables(&[ta, tc, tb])).a_failed_run_may_leave(
+        &[Leftover::ResumePoint],
+        "the stream's state row records the new table list before its baseline runs",
+    );
+    let out = rig.out_dir().join(tb);
+    let snap = out.join("snapshot");
+    exec(ta, Churn::Insert(5));
+    let failed = lose_the_failed_validate_snapshot(&rig, &snap);
+    rig.run_ok();
+    let mut streamed = delivered_keys(&rig.out_dir().join(ta), key);
+    streamed.dedup();
+    assert_eq!(
+        streamed,
+        ["1", "3", "5"],
+        "the change the stream had pending when the baseline failed reaches the destination\n{failed}"
+    );
+    let mut got = delivered_keys(&out, key);
+    got.dedup();
+    assert_eq!(
+        got,
+        ["1", "3"],
+        "the added table's rows reach the destination after its failed snapshot\n{failed}"
+    );
+    assert!(
+        snap.join("_SUCCESS").exists(),
+        "the run that took the snapshot again marks it"
+    );
+}
+
+/// Run `--validate` into a verification failure and remove the parts its snapshot wrote.
+fn lose_the_failed_validate_snapshot(rig: &Rig, snap: &std::path::Path) -> String {
+    let planted = plant_lost_split_part(snap, rig.export_name());
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the snapshot leg fails `--validate`\n{}",
+        text(&failed)
+    );
+    let lost = parts_below(snap);
+    assert!(
+        !lost.is_empty(),
+        "fixture: the failed snapshot wrote a part"
+    );
+    for part in &lost {
+        std::fs::remove_file(part).expect("lose a part of the failed snapshot");
+    }
+    std::fs::remove_file(planted).expect("unplant");
+    text(&failed)
+}
+
+/// Sorted values of column `key` in every part anywhere under `out`, as text.
+fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
+    use arrow::array::{Array, StringArray};
+    let mut keys = Vec::new();
+    let dirs: std::collections::BTreeSet<_> = parts_below(out)
+        .iter()
+        .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    for b in dirs.iter().flat_map(|d| read_all_parts(d)) {
+        let col = b.column_by_name(key).expect("the key column");
+        let col = arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8).expect("text");
+        let col = col.as_any().downcast_ref::<StringArray>().expect("Utf8");
+        keys.extend((0..col.len()).map(|i| col.value(i).to_string()));
+    }
+    keys.sort_unstable();
+    keys
+}
+
+/// Every parquet part under `out`.
+fn parts_below(out: &std::path::Path) -> Vec<std::path::PathBuf> {
+    files_below(out)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .collect()
+}
+
+/// A run that fails `--validate` leaves stored progress where it was: with that run's parts lost, the next run delivers its rows again.
+fn failed_validate_holds_progress(
+    rig: Rig,
+    key: &str,
+    source: &dyn Fn() -> Vec<String>,
+    grow: &dyn Fn(std::ops::RangeInclusive<i64>),
+) {
+    let sorted = || {
+        let mut keys = source();
+        keys.sort_unstable();
+        keys
+    };
+    rig.run_ok();
+    grow(41..=45);
+    let passed = rig.run_args(&["--validate"]);
+    assert!(
+        passed.status.success() && text(&passed).contains("validated: pass"),
+        "fixture: a passing `--validate` run\n{}",
+        text(&passed)
+    );
+    let out = rig.out_dir();
+    let family = rig.export_name().to_string();
+    let rig = delivered_run_may_stay(rig);
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, key),
+        sorted(),
+        "a passing `--validate` run advances stored progress: nothing is delivered twice"
+    );
+    grow(46..=50);
+    let kept = parts_below(&out);
+    let planted = plant_lost_split_part(&out, &family);
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the run fails `--validate`\n{}",
+        text(&failed)
+    );
+    let lost: Vec<_> = parts_below(&out)
+        .into_iter()
+        .filter(|p| !kept.contains(p))
+        .collect();
+    assert!(!lost.is_empty(), "fixture: the failed run wrote a part");
+    std::fs::remove_file(planted).expect("unplant");
+    for part in &lost {
+        std::fs::remove_file(part).expect("lose a part of the failed run");
+    }
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, key),
+        sorted(),
+        "the next run delivers the rows of the run that failed `--validate`\n{}",
+        text(&failed)
+    );
+    assert!(
+        text(&failed).contains(HELD_CURSOR),
+        "the failed run says its cursor was held\n{}",
+        text(&failed)
+    );
+}
+
+/// What a run that holds its cursor logs.
+const HELD_CURSOR: &str = "incremental cursor NOT advanced — the run failed, has no manifest or did not pass `--validate`, so the next run re-exports this window rather than skip past it";
+
+const KEYSET_INCREMENTAL: &[&str] = &[
+    "chunk_by_key: id",
+    "chunk_size: 7",
+    "chunk_checkpoint: true",
+    "keyset_incremental: true",
+];
+
+/// [`failed_validate_holds_progress`] on a SQL engine, `mode` shaped by `lines`.
+fn sql_failed_validate_holds_progress(engine: SqlEngine, mode: &str, lines: &[&str]) {
+    let (table, _guard) = id_v_table(engine, "oc_vprogress", ROWS);
+    let rig = lines
+        .iter()
+        .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+    failed_validate_holds_progress(
+        rig,
+        "id",
+        &|| {
+            engine
+                .id_v_pairs(&table)
+                .into_iter()
+                .map(|(id, _)| id.to_string())
+                .collect()
+        },
+        &|ids| insert_ids(engine, &table, ids),
+    );
+}
+
+/// `mode: incremental` under [`failed_validate_holds_progress`].
+fn incremental_failed_validate(engine: SqlEngine) {
+    sql_failed_validate_holds_progress(engine, "incremental", &["cursor_column: id"]);
+}
+
+/// Sequential `keyset_incremental` under [`failed_validate_holds_progress`].
+fn keyset_failed_validate(engine: SqlEngine) {
+    sql_failed_validate_holds_progress(engine, "chunked", KEYSET_INCREMENTAL);
+}
+
+/// Parallel `keyset_incremental` under [`failed_validate_holds_progress`].
+fn parallel_keyset_failed_validate(engine: SqlEngine) {
+    let parallel = [KEYSET_INCREMENTAL, &["parallel: 4"]].concat();
+    sql_failed_validate_holds_progress(engine, "chunked", &parallel);
+}
+
+/// A `--validate` that could not verify (an unlistable directory under the prefix, exit 1) holds the cursor too.
+fn unverified_validate_holds_progress(engine: SqlEngine) {
+    use std::os::unix::fs::PermissionsExt;
+    let (table, _guard) = id_v_table(engine, "oc_vunverified", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    let rig = delivered_run_may_stay(rig);
+    rig.run_ok();
+    insert_ids(engine, &table, 41..=45);
+    let out = rig.out_dir();
+    let kept = parts_below(&out);
+    let sealed = out.join("sealed");
+    std::fs::create_dir(&sealed).expect("a directory under the prefix");
+    let mode = |m| std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(m));
+    mode(0o000).expect("seal it");
+    let failed = rig.run_args(&["--validate"]);
+    mode(0o755).expect("unseal it");
+    std::fs::remove_dir(&sealed).expect("drop it");
+    let said = text(&failed);
+    assert!(
+        failed.status.code() == Some(1) && said.contains("RIVET_VALIDATE_UNVERIFIED"),
+        "fixture: the verdict is `could not verify`\n{said}"
+    );
+    for part in parts_below(&out).iter().filter(|p| !kept.contains(p)) {
+        std::fs::remove_file(part).expect("lose a part of the failed run");
+    }
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, "id").len(),
+        45,
+        "the next run delivers the rows of the run that could not be verified\n{said}"
+    );
+    assert!(
+        said.contains(HELD_CURSOR),
+        "the failed run says its cursor was held\n{said}"
+    );
+}
+
+/// A strategy that keeps no cursor between runs: after a failed `--validate` the next run delivers the whole table, as before.
+fn failed_validate_rereads_the_whole_table(engine: SqlEngine, mode: &str, lines: &[&str]) {
+    let (table, _guard) = range_table(engine, "oc_vwhole", ROWS);
+    let rig = lines
+        .iter()
+        .fold(engine.rig(&table).mode(mode), |r, l| r.export_line(l));
+    rig.run_ok();
+    insert_ids(engine, &table, 41..=45);
+    let family = rig.export_name().to_string();
+    let rig = delivered_run_may_stay(rig);
+    let out = rig.out_dir();
+    let kept = parts_below(&out);
+    let planted = plant_lost_split_part(&out, &family);
+    let failed = rig.run_args(&["--validate"]);
+    assert_eq!(
+        failed.status.code(),
+        Some(3),
+        "fixture: the run fails `--validate`\n{}",
+        text(&failed)
+    );
+    std::fs::remove_file(planted).expect("unplant");
+    for part in parts_below(&out).iter().filter(|p| !kept.contains(p)) {
+        std::fs::remove_file(part).expect("lose a part of the failed run");
+    }
+    let before = delivered_keys(&out, "id").len();
+    rig.run_ok();
+    assert_eq!(
+        delivered_keys(&out, "id").len() - before,
+        45,
+        "{mode} {lines:?}: the next run reads every row again"
     );
 }
 
@@ -1429,15 +1832,19 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     );
 }
 
-/// Move the slot named in the rig's config to the server's current WAL position.
-fn advance_the_slot(rig: &mut Rig) {
+/// The slot the rig's config names.
+fn slot_of(rig: &Rig) -> String {
     let yaml = std::fs::read_to_string(rig.config_path()).expect("the rendered config");
-    let slot = yaml
-        .split("slot: ")
+    yaml.split("slot: ")
         .nth(1)
         .and_then(|rest| rest.split([',', '}', '\n', ' ']).next())
         .expect("fixture: the config names its slot")
-        .to_string();
+        .to_string()
+}
+
+/// Move the slot named in the rig's config to the server's current WAL position.
+fn advance_the_slot(rig: &mut Rig) {
+    let slot = slot_of(rig);
     postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
@@ -1571,13 +1978,13 @@ fn mongo_second_run_beside_a_live_resumable_one() {
     second_run_beside(rig, MONGO_SLOW as usize);
 }
 
-/// RESULTS 12 on MongoDB: `--resume` over a complete resumable export names `--force`, and `--resume --force` runs as a plain run does: past the stored `_id`, where nothing is new.
+/// RESULTS 12 on MongoDB: `--resume` over a complete paged snapshot names `--force`, and `--resume --force` runs as a plain run does; `resume: true` makes the export a cursor (ADR-0041 owner decision 7).
 fn mongo_resume_force() {
     let (url, _m, _guard) = mongo_db("oc_resume", ROWS);
     resume_force_on(
         Rig::mongo_batch("t")
             .source_url(&url)
-            .mongo("page_size: 10, resume: true"),
+            .mongo("page_size: 10"),
     );
 }
 
@@ -2183,6 +2590,97 @@ fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mssql() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_postgres() {
+    unmeetable_content_verify_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_mysql() {
+    unmeetable_content_verify_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_mssql() {
+    unmeetable_content_verify_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_oracle() {
+    unmeetable_content_verify_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_unmeet", ROWS);
+    unmeetable_content_verify(Rig::mongo_batch("t").source_url(&url), "local", &[], &|| {});
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres minio"]
+fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
+    ensure_minio_bucket(NOCONN_BUCKET);
+    let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_unmeet_s3", ROWS);
+    let prefix = unique_name("oc_unmeet");
+    let rig = SqlEngine::Pg
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id")
+        .dest_s3(NOCONN_BUCKET, &prefix, MINIO_ENDPOINT);
+    unmeetable_content_verify(rig, "s3", MINIO_ENV, &|| {
+        insert_ids(SqlEngine::Pg, &table, 41..=45)
+    });
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres() {
+    unmeetable_content_verify_baseline(CdcScenario::pg_with(
+        "oc_unmeet",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        unmeetable_baseline,
+    ));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql() {
+    unmeetable_content_verify_baseline(CdcScenario::mysql_with(
+        "oc_unmeet",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        unmeetable_baseline,
+    ));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql() {
+    unmeetable_content_verify_baseline(CdcScenario::mssql_with(
+        "oc_unmeet",
+        "id BIGINT PRIMARY KEY, v BIGINT",
+        unmeetable_baseline,
+    ));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo() {
+    unmeetable_content_verify_baseline(CdcScenario::mongo_with("oc_unmeet", unmeetable_baseline));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle() {
+    unmeetable_content_verify_baseline(CdcScenario::oracle_with("oc_unmeet", unmeetable_baseline));
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
 fn run_validate_fails_the_run_over_a_failed_validation_postgres() {
     run_validate_flag(SqlEngine::Pg);
 }
@@ -2204,6 +2702,118 @@ fn run_validate_fails_the_run_over_a_failed_validation_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn run_validate_fails_the_run_over_a_failed_validation_oracle() {
     run_validate_flag(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_holds_the_incremental_cursor_postgres() {
+    incremental_failed_validate(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_holds_the_keyset_cursor_postgres() {
+    keyset_failed_validate(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn run_validate_failure_holds_the_incremental_cursor_mysql() {
+    incremental_failed_validate(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn run_validate_failure_holds_the_keyset_cursor_mysql() {
+    keyset_failed_validate(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn run_validate_failure_holds_the_incremental_cursor_mssql() {
+    incremental_failed_validate(SqlEngine::Mssql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn run_validate_failure_holds_the_keyset_cursor_mssql() {
+    keyset_failed_validate(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn run_validate_failure_holds_the_incremental_cursor_oracle() {
+    incremental_failed_validate(SqlEngine::Oracle);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn run_validate_failure_holds_the_keyset_cursor_oracle() {
+    keyset_failed_validate(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn run_validate_failure_holds_the_resume_cursor_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vprogress", ROWS);
+    failed_validate_holds_progress(
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 7, resume: true"),
+        "_id",
+        &|| m.ids("t"),
+        &|ids| {
+            let docs = ids
+                .map(|i| mongodb::bson::doc! { "_id": i, "v": format!("row{i}") })
+                .collect();
+            m.insert_many("t", docs)
+        },
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_postgres() {
+    parallel_keyset_failed_validate(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_mysql() {
+    parallel_keyset_failed_validate(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_mssql() {
+    parallel_keyset_failed_validate(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn run_validate_failure_holds_the_parallel_keyset_cursor_oracle() {
+    parallel_keyset_failed_validate(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_unverified_holds_the_incremental_cursor_postgres() {
+    unverified_validate_holds_progress(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn run_validate_failure_leaves_a_whole_table_reread_unchanged_postgres() {
+    let pg = SqlEngine::Pg;
+    failed_validate_rereads_the_whole_table(pg, "full", &[]);
+    failed_validate_rereads_the_whole_table(pg, "chunked", RANGE_CHECKPOINT);
+    let keyset = ["chunk_by_key: id", "chunk_size: 7"];
+    failed_validate_rereads_the_whole_table(pg, "chunked", &keyset);
+    let checkpoint = [&keyset[..], &["chunk_checkpoint: true"]].concat();
+    failed_validate_rereads_the_whole_table(pg, "chunked", &checkpoint);
 }
 
 #[test]
@@ -3782,6 +4392,130 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
     );
 }
 
+/// Drops the domains a PostgreSQL cell created, under either name.
+struct PgDomains(Vec<String>);
+
+impl Drop for PgDomains {
+    fn drop(&mut self) {
+        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+            let _ = c.batch_execute(&format!(
+                "DROP DOMAIN IF EXISTS {} CASCADE",
+                self.0.join(", ")
+            ));
+        }
+    }
+}
+
+/// The destination's files moved out and the export's `cdc_snapshot` rows deleted, as the printed text says; returns how many rows went.
+fn move_the_destination_out_and_clear_the_snapshot_rows(rig: &Rig, tag: &str) -> u64 {
+    let out = rig.out_dir();
+    std::fs::rename(&out, out.with_extension(tag)).expect("move the destination's files aside");
+    std::fs::create_dir_all(&out).expect("recreate the destination");
+    clear_cdc_snapshot(
+        &rig.config_path(),
+        rig.export_name(),
+        &out.to_string_lossy(),
+    )
+}
+
+fn drop_the_slot(slot: &str) {
+    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        .expect("connect postgres-cdc")
+        .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+        .expect("drop the cell's own slot");
+}
+
+/// A renamed bytea domain with one change written under its old name, refused on the next read: the scenario, its domains' guard and the slot.
+fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String) {
+    let dom = unique_name("oc_dom");
+    let renamed = format!("{dom}_r");
+    let domains = PgDomains(vec![dom.clone(), renamed.clone()]);
+    let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+        r.cdc("initial: snapshot")
+    });
+    let table = s.table.clone();
+    s.sql(&format!(
+        "CREATE DOMAIN {dom} AS bytea; ALTER TABLE {table} ADD COLUMN b {dom}"
+    ));
+    s.insert(1);
+    s.rig.run_ok();
+    s.sql(&format!(
+        "INSERT INTO {table} VALUES (2, 2, '\\x0102ff'); ALTER DOMAIN {dom} RENAME TO {renamed}; INSERT INTO {table} VALUES (3, 3, '\\x03')"
+    ));
+    let slot = slot_of(&s.rig);
+    (s, domains, slot)
+}
+
+/// A value under a bytea domain renamed after it was written is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence =
+        format!("first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source)");
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(&sentence, Then::DeliversTheSource, move |r| {
+                drop_the_slot(&slot);
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+            }),
+        ],
+    );
+}
+
+/// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
+    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let sentence = "If a re-baseline already ran before the slot was dropped";
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            deletes_only_the_checkpoint(Then::Refuses(refused)),
+            Remedy::new(sentence, Then::DeliversTheSource, move |r| {
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
+                assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
+                let config = r.config_path().display().to_string();
+                let early = rivet_command(&["run", "--config", &config], &[])
+                    .output()
+                    .expect("run the early re-baseline");
+                assert_eq!(
+                    early.status.code(),
+                    Some(5),
+                    "the early re-baseline is refused"
+                );
+                drop_the_slot(&slot);
+                let gap = rivet_command(&["run", "--config", &config], &[])
+                    .output()
+                    .expect("run after the slot drop");
+                let said = String::from_utf8_lossy(&gap.stderr).into_owned();
+                assert!(
+                    gap.status.code() == Some(5) && said.contains("RIVET_SOURCE_CDC_LOG_GAP"),
+                    "the slot dropped after the early run is a log gap:\n{said}"
+                );
+                let cleared =
+                    move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-recovery");
+                assert!(
+                    cleared > 0,
+                    "the early run wrote `cdc_snapshot` rows to delete"
+                );
+            }),
+        ],
+    );
+}
+
 /// MySQL: a `BIT(64)` with bit 63 set is delivered by a stream as the UInt64 the source holds, and the rig oracle grades the delivered rows against the source.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
@@ -4664,4 +5398,1132 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
 #[ignore = "live: requires docker compose mongo-rs"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
     cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::mongo_with("oc_hdw1", |r, _| r));
+}
+
+const PART_GONE: Refused = Refused::by_code("RIVET_DEST_COMMITTED_PART_GONE", 5);
+const FOREIGN_EXPORT: Refused = Refused::by_code("RIVET_DEST_PREFIX_FOREIGN_EXPORT", 5);
+
+/// An incremental rig and a `keyset_incremental` rig over `table`.
+fn cursor_rigs(engine: SqlEngine, table: &str) -> [Rig; 2] {
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+    ];
+    [
+        engine
+            .rig(table)
+            .mode("incremental")
+            .export_line("cursor_column: id"),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+    ]
+}
+
+/// A range-chunked and a keyset rig over `table`, both checkpointed, and a `mode: full` rig.
+fn finished_rigs(engine: SqlEngine, table: &str) -> [Rig; 3] {
+    let keyset = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+    ];
+    [
+        range_checkpoint_rig(engine, table),
+        keyset
+            .iter()
+            .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l)),
+        engine.rig(table),
+    ]
+}
+
+/// The first part the prefix's current `manifest.json` names.
+fn a_declared_part(out: &std::path::Path) -> String {
+    let m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).expect("a manifest"))
+            .unwrap();
+    m["parts"][0]["path"]
+        .as_str()
+        .expect("fixture: a declared part")
+        .to_string()
+}
+
+/// Class C x Complete is Delta: `apply --resume` and `run --resume` over a finished cursor export deliver the rows appended since, graded after each by the rig oracle against the source (#1342 A).
+fn resume_cursor_delivers_the_delta(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_vdelta", ROWS);
+        let rig = cursor_rigs(engine, &table).into_iter().nth(i).unwrap();
+        rig.run_ok();
+        let mut high = ROWS;
+        for entry in ["apply", "run"] {
+            insert_ids(engine, &table, high + 1..=high + 5);
+            high += 5;
+            let out = match entry {
+                "apply" => rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+                _ => rig.run_args(&["--resume"]),
+            };
+            assert!(
+                out.status.success(),
+                "rig {i}, {entry} --resume: {}",
+                text(&out)
+            );
+        }
+    }
+}
+
+/// Class S and P x CompleteGone: a finished export whose manifest lost a part is refused under `apply --resume` and `run --resume`, naming the part, and the printed remedy delivers the source (#1342 B).
+fn resume_refuses_a_gone_part(mut rig: Rig, range: &str) {
+    rig.run_ok();
+    let intact = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(
+        intact.status.success(),
+        "an intact finished export is skipped: {}",
+        text(&intact)
+    );
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the part");
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert_refused(&applied, PART_GONE);
+    assert!(
+        text(&applied).contains(&part),
+        "the refusal names '{part}': {}",
+        text(&applied)
+    );
+    assert!(
+        text(&applied).contains(range),
+        "the refusal names the part's range ({range}): {}",
+        text(&applied)
+    );
+    assert_refused(&rig.run_args(&["--resume", "--force"]), PART_GONE);
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "Run `rivet state reset -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
+        ],
+    );
+}
+
+/// Class C x CompleteGone: a part the last run delivered and the current manifest names is gone, so `--resume` is refused naming the run's cursor range (#1359, #1364; owner decision 2).
+fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vlast", ROWS);
+    let mut rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    rig.run_ok();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    for argv in [&["--resume"][..], &["--resume", "--force"][..]] {
+        let out = rig.run_args(argv);
+        assert_refused(&out, PART_GONE);
+        let said = text(&out);
+        assert!(
+            said.contains(&part) && said.contains("cursor"),
+            "{argv:?}: names the part and its range: {said}"
+        );
+    }
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert_refused(&applied, PART_GONE);
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "point the export at a different destination prefix first",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                    r.resume_into_fresh_dest();
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
+        ],
+    );
+}
+
+/// A finished export whose `_SUCCESS` alone was removed keeps its delivery: `--resume` runs as base did, not refused as lost.
+fn resume_after_a_removed_marker(rig: Rig) {
+    rig.run_ok();
+    std::fs::remove_file(rig.out_dir().join("_SUCCESS")).expect("remove the marker");
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+/// Foreign export: `--resume` over a prefix holding another export's manifest is refused by its own code (owner decision 6).
+fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
+    owner.run_ok();
+    let mut intruder = intruder.dest_path(owner.out_dir());
+    let applied = intruder.apply_env(&intruder.config_path(), &["--resume"], &[]);
+    assert_refused(&applied, FOREIGN_EXPORT);
+    let export = intruder.export_name().to_string();
+    intruder.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        FOREIGN_EXPORT,
+        vec![
+            Remedy::new(
+                "Give the export its own destination prefix",
+                Then::DeliversTheSource,
+                |r| {
+                    r.resume_into_fresh_dest();
+                },
+            ),
+            Remedy::wrong(
+                "resets the export's state and keeps the prefix",
+                Then::Refuses(FOREIGN_EXPORT),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &export]);
+                },
+            ),
+        ],
+    );
+}
+
+const NO_CHECKPOINT: Refused = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
+
+/// R1 (owner decision 1): `--resume` of a keyset export that keeps no checkpoint is refused under `run` and `apply`, before and after a finished run.
+fn resume_without_a_checkpoint_is_refused(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vnockpt", ROWS);
+    let mut rig = engine
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_by_key: id")
+        .export_line("chunk_size: 10");
+    assert_refused(&rig.run_args(&["--resume"]), NO_CHECKPOINT);
+    rig.run_ok();
+    assert_refused(
+        &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+        NO_CHECKPOINT,
+    );
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        NO_CHECKPOINT,
+        vec![
+            Remedy::new(
+                "without --resume for a full pass",
+                Then::DeliversTheSource,
+                |_| {},
+            )
+            .rerun_as(&["run"]),
+            Remedy::new(
+                "set chunk_checkpoint: true",
+                Then::Refuses(ALREADY_COMPLETE),
+                |r| {
+                    r.amend_export_lines(&["chunk_checkpoint: true"]);
+                },
+            ),
+            Remedy::wrong("passes --force", Then::Refuses(NO_CHECKPOINT), |_| {})
+                .rerun_as(&["run", "--resume", "--force"]),
+        ],
+    );
+}
+
+/// `table` under the name `to` in the same schema, so a run of it fails before it writes.
+fn rename_table(engine: SqlEngine, from: &str, to: &str) {
+    let target = to.rsplit('.').next().unwrap_or(to);
+    match engine {
+        SqlEngine::Mssql => engine.exec(&format!("EXEC sp_rename '{from}', '{target}'")),
+        SqlEngine::Mysql => engine.exec(&format!("RENAME TABLE {from} TO {to}")),
+        _ => engine.exec(&format!("ALTER TABLE {from} RENAME TO {target}")),
+    }
+}
+
+/// A run that fails between the gone part and the next `--resume` lifts nothing: the refusal holds under `run --resume` and `apply --resume`, twice.
+fn resume_refuses_a_gone_part_after_a_failed_run(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vfailed", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    rig.run_ok();
+    insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+    let away = format!("{table}_away");
+    rename_table(engine, &table, &away);
+    let failed = rig.run_args(&[]);
+    rename_table(engine, &away, &table);
+    assert!(
+        !failed.status.success(),
+        "fixture: the run over a missing table fails: {}",
+        text(&failed)
+    );
+    insert_ids(engine, &table, ROWS + 6..=ROWS + 10);
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+/// `Lost`: the state records a delivery at the prefix and the prefix holds no manifest, so `--resume` is refused, also with `--force` and after a later run died; the printed remedy delivers the source.
+fn resume_refuses_a_lost_delivery(mut rig: Rig) {
+    rig.run_ok();
+    for control in ["manifest.json", "_SUCCESS"] {
+        std::fs::remove_file(rig.out_dir().join(control)).expect("remove a control object");
+    }
+    assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_source_read")]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies: {}",
+        text(&killed)
+    );
+    assert_refused(&rig.run_args(&["--resume", "--force"]), PART_GONE);
+    assert_refused(
+        &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+        PART_GONE,
+    );
+    let export = rig.export_name().to_string();
+    let kept = export.clone();
+    rig.refuses_twice_and_walks_out(
+        &["run", "--resume"],
+        &[],
+        PART_GONE,
+        vec![
+            Remedy::new(
+                "Run `rivet state reset -c <config> --export",
+                Then::DeliversTheSource,
+                move |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &export]);
+                    assert!(reset.status.success(), "{}", text(&reset));
+                },
+            )
+            .rerun_as(&["run"]),
+            Remedy::wrong(
+                "resets the export's state and keeps `--resume`",
+                Then::Refuses(PART_GONE),
+                move |r| {
+                    r.cli(&["state", "reset", "--export", &kept]);
+                },
+            ),
+        ],
+    );
+}
+
+fn resume_lost_sql(engine: SqlEngine) {
+    for i in 0..2 {
+        let (table, _guard) = range_table(engine, "oc_vlost", ROWS);
+        let rig = match i {
+            0 => engine.rig(&table),
+            _ => engine
+                .rig(&table)
+                .mode("incremental")
+                .export_line("cursor_column: id"),
+        };
+        resume_refuses_a_lost_delivery(rig);
+    }
+    let (table, _guard) = range_table(engine, "oc_vmarker", ROWS);
+    resume_after_a_removed_marker(engine.rig(&table));
+}
+
+fn resume_lost_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_vlost", ROWS);
+    resume_refuses_a_lost_delivery(Rig::mongo_batch("t").source_url(&url));
+    let (url, _m, _guard) = mongo_db("oc_vmarker", ROWS);
+    resume_after_a_removed_marker(Rig::mongo_batch("t").source_url(&url));
+}
+
+/// Owner decision 7: MongoDB `full` with `resume: true` and `page_size` is a cursor, so `apply --resume` and `run --resume` deliver the documents appended since, graded by the rig oracle.
+fn resume_mongo_cursor_delivers_the_delta() {
+    let (url, m, _guard) = mongo_db("oc_vmdelta", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    rig.run_ok();
+    for entry in ["apply", "run"] {
+        m.append_objectid("t", 5);
+        let out = match entry {
+            "apply" => rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            _ => rig.run_args(&["--resume"]),
+        };
+        assert!(out.status.success(), "{entry} --resume: {}", text(&out));
+    }
+}
+
+/// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
+fn resume_refuses_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(), point: &str) {
+    rig.run_ok();
+    grow();
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies at {point}: {}",
+        text(&killed)
+    );
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+fn resume_killed_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vkilled", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_refuses_a_gone_part_after_a_killed_run(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        "after_source_read",
+    );
+}
+
+fn resume_killed_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vkilled", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_refuses_a_gone_part_after_a_killed_run(
+        rig,
+        || m.append_objectid("t", 5),
+        "keyset_after_open_before_first_page",
+    );
+}
+
+/// What a cell removes from the last delivery before a later run writes and fails.
+#[derive(Clone, Copy, Debug)]
+enum Removed {
+    Nothing,
+    APart,
+    Everything,
+}
+
+/// A later run that writes parts, then fails its quality gate, leaves a failed `manifest.json` and no `_SUCCESS`: over an intact delivery `--resume` continues and delivers the source; over a gone part or a lost delivery it stays refused under `run --resume` and `apply --resume`, twice.
+fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), removed: Removed) {
+    let mut rig = rig
+        .export_line("quality:")
+        .export_line("  row_count_max: 60")
+        .a_failed_run_may_leave(
+            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
+            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
+        );
+    rig.run_ok();
+    match removed {
+        Removed::Nothing => {}
+        Removed::APart => {
+            let part = a_declared_part(&rig.out_dir());
+            std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivered part");
+        }
+        Removed::Everything => {
+            for f in std::fs::read_dir(rig.out_dir())
+                .expect("the prefix")
+                .flatten()
+            {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+    grow();
+    let failed = rig.run_args(&[]);
+    assert!(
+        !failed.status.success(),
+        "fixture: the later run fails its gate: {}",
+        text(&failed)
+    );
+    assert!(
+        rig.out_dir().join("manifest.json").exists(),
+        "fixture: the failed run wrote its manifest"
+    );
+    if let Removed::Nothing = removed {
+        rig.replace_export_line("  row_count_max:", "  row_count_max: 100000");
+        let resumed = rig.run_args(&["--resume"]);
+        assert!(
+            resumed.status.success(),
+            "an intact delivery continues: {}",
+            text(&resumed)
+        );
+        return;
+    }
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+fn resume_wrote_and_failed_sql(engine: SqlEngine) {
+    for removed in [Removed::Nothing, Removed::APart, Removed::Everything] {
+        let (table, _guard) = range_table(engine, "oc_vwrote", ROWS);
+        let rig = engine
+            .rig(&table)
+            .mode("incremental")
+            .export_line("cursor_column: id");
+        resume_after_a_run_that_wrote_and_failed(
+            rig,
+            || insert_ids(engine, &table, ROWS + 1..=ROWS + 100),
+            removed,
+        );
+    }
+}
+
+fn resume_wrote_and_failed_mongo() {
+    for removed in [Removed::Nothing, Removed::APart, Removed::Everything] {
+        let (url, m, _guard) = mongo_db("oc_vwrote", 1);
+        m.seed_objectid("t", ROWS);
+        let rig = Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true");
+        resume_after_a_run_that_wrote_and_failed(rig, || m.append_objectid("t", 100), removed);
+    }
+}
+
+/// Amendment to owner decision 8: a cursor run that delivered no row does not hide the last run that did; its gone part stays refused under `run --resume` and `apply --resume`.
+fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(), copy_too: bool) {
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    let copies: Vec<_> = std::fs::read_dir(rig.out_dir())
+        .expect("the prefix")
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("manifest-") && n.ends_with(".json"))
+        })
+        .collect();
+    assert_eq!(
+        copies.len(),
+        1,
+        "fixture: the delivering run wrote one copy"
+    );
+    let empty = rig.run_args(&[]);
+    assert!(
+        empty.status.success(),
+        "fixture: the empty run succeeds: {}",
+        text(&empty)
+    );
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivering run's part");
+    if copy_too {
+        std::fs::remove_file(&copies[0]).expect("remove the delivering run's manifest copy");
+    }
+    grow();
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+/// A cursor run that delivered no row, then a run that wrote a part and failed, do not hide the last run that delivered: its gone part stays refused under `run --resume` and `apply --resume`.
+fn resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig: Rig, grow: impl FnOnce()) {
+    let mut rig = rig
+        .export_line("quality:")
+        .export_line("  row_count_max: 60")
+        .a_failed_run_may_leave(
+            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint],
+            "the quality gate judges the parts after they are written; a paged run keeps its checkpoint to resume",
+        );
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    let empty = rig.run_args(&[]);
+    assert!(
+        empty.status.success(),
+        "fixture: the empty run succeeds: {}",
+        text(&empty)
+    );
+    grow();
+    let failed = rig.run_args(&[]);
+    assert!(
+        !failed.status.success(),
+        "fixture: the later run fails its gate: {}",
+        text(&failed)
+    );
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivering run's part");
+    rig.replace_export_line("  row_count_max:", "  row_count_max: 100000");
+    for _ in 0..2 {
+        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
+        assert_refused(
+            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
+            PART_GONE,
+        );
+    }
+}
+
+fn resume_empty_then_failed_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vemptyf", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 100)
+    });
+}
+
+fn resume_empty_then_failed_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vemptyf", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig, || {
+        m.append_objectid("t", 100)
+    });
+}
+
+/// A delivery `rivet load` recorded and `cleanup_source` removed (parts, manifests, marker) was consumed on purpose: `run --resume` and `apply --resume` deliver the rows past the cursor instead of refusing it as lost.
+fn resume_after_a_load_cleaned_the_delivery(rig: Rig, grow: impl FnOnce(), new_rows: i64) {
+    let rig = rig
+        .no_oracle("rivet load consumed the first delivery; the destination holds only the delta");
+    rig.run_ok();
+    rig.edit_state(
+        "INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at) \
+         SELECT 'w.d.t', run_id, 'load-1', '2026-12-05T00:00:00Z' FROM run_status \
+         WHERE export_name = '{export}'",
+        1,
+    );
+    for f in std::fs::read_dir(rig.out_dir())
+        .expect("the prefix")
+        .flatten()
+    {
+        std::fs::remove_file(f.path()).expect("the load's cleanup");
+    }
+    grow();
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(
+        resumed.status.success(),
+        "a consumed delivery is not lost: {}",
+        text(&resumed)
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(rig.out_dir().join("manifest.json")).expect("the delta's manifest"),
+    )
+    .expect("a manifest");
+    assert_eq!(
+        manifest["row_count"], new_rows,
+        "the delta is delivered: {manifest}"
+    );
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(
+        applied.status.success(),
+        "apply --resume over a consumed delivery runs: {}",
+        text(&applied)
+    );
+}
+
+fn resume_after_load_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vloaded", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_after_a_load_cleaned_the_delivery(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        5,
+    );
+}
+
+fn resume_after_load_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vloaded", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_after_a_load_cleaned_the_delivery(rig, || m.append_objectid("t", 5), 5);
+}
+
+fn resume_empty_run_sql(engine: SqlEngine, copy_too: bool) {
+    let (table, _guard) = range_table(engine, "oc_vempty", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_refuses_a_gone_part_behind_an_empty_run(
+        rig,
+        || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
+        copy_too,
+    );
+}
+
+fn resume_empty_run_mongo(copy_too: bool) {
+    let (url, m, _guard) = mongo_db("oc_vempty", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_refuses_a_gone_part_behind_an_empty_run(rig, || m.append_objectid("t", 5), copy_too);
+}
+
+fn resume_gone_part_sql(engine: SqlEngine) {
+    for (i, range) in ["key range", "key range", "range not recorded"]
+        .into_iter()
+        .enumerate()
+    {
+        let (table, _guard) = range_table(engine, "oc_vgone", ROWS);
+        resume_refuses_a_gone_part(
+            finished_rigs(engine, &table).into_iter().nth(i).unwrap(),
+            range,
+        );
+    }
+}
+
+fn resume_foreign_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vforeign", ROWS);
+    resume_refuses_a_foreign_export(
+        engine.rig(&table),
+        engine.rig(&table).export_named("oc_vforeign_other"),
+    );
+}
+
+fn resume_gone_part_mongo() {
+    for (options, range) in [
+        (None, "range not recorded"),
+        (Some("page_size: 10"), "key range"),
+    ] {
+        let (url, _m, _guard) = mongo_db("oc_vgone", ROWS);
+        let rig = Rig::mongo_batch("t").source_url(&url);
+        let rig = match options {
+            Some(o) => rig.mongo(o),
+            None => rig,
+        };
+        resume_refuses_a_gone_part(rig, range);
+    }
+}
+
+fn resume_foreign_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_vforeign", ROWS);
+    resume_refuses_a_foreign_export(
+        Rig::mongo_batch("t").source_url(&url),
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .export_named("oc_vforeign_other"),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_postgres() {
+    resume_cursor_delivers_the_delta(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_mysql() {
+    resume_cursor_delivers_the_delta(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_mssql() {
+    resume_cursor_delivers_the_delta(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_oracle() {
+    resume_cursor_delivers_the_delta(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_postgres() {
+    resume_gone_part_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_mysql() {
+    resume_gone_part_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_mssql() {
+    resume_gone_part_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_oracle() {
+    resume_gone_part_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_the_last_runs_gone_part_is_refused_postgres() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_the_last_runs_gone_part_is_refused_mysql() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_the_last_runs_gone_part_is_refused_mssql() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_the_last_runs_gone_part_is_refused_oracle() {
+    resume_refuses_the_last_runs_gone_part(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_another_exports_prefix_is_refused_postgres() {
+    resume_foreign_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_another_exports_prefix_is_refused_mysql() {
+    resume_foreign_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_another_exports_prefix_is_refused_mssql() {
+    resume_foreign_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_another_exports_prefix_is_refused_oracle() {
+    resume_foreign_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_finished_export_with_a_gone_part_is_refused_mongo() {
+    resume_gone_part_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_another_exports_prefix_is_refused_mongo() {
+    resume_foreign_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_postgres() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_mysql() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_mssql() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_oracle() {
+    resume_without_a_checkpoint_is_refused(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_stays_refused_after_a_failed_run_postgres() {
+    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_lost_delivery_is_refused_postgres() {
+    resume_lost_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_stays_refused_after_a_failed_run_mysql() {
+    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_lost_delivery_is_refused_mysql() {
+    resume_lost_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_stays_refused_after_a_failed_run_mssql() {
+    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Mssql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_lost_delivery_is_refused_mssql() {
+    resume_lost_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_stays_refused_after_a_failed_run_oracle() {
+    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Oracle);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_lost_delivery_is_refused_oracle() {
+    resume_lost_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_lost_delivery_is_refused_mongo() {
+    resume_lost_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_finished_cursor_export_delivers_the_delta_mongo() {
+    resume_mongo_cursor_delivers_the_delta();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_postgres() {
+    resume_killed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mysql() {
+    resume_killed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mssql() {
+    resume_killed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_oracle() {
+    resume_killed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mongo() {
+    resume_killed_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_postgres() {
+    resume_wrote_and_failed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mysql() {
+    resume_wrote_and_failed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mssql() {
+    resume_wrote_and_failed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_oracle() {
+    resume_wrote_and_failed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mongo() {
+    resume_wrote_and_failed_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_behind_an_empty_run_is_refused_postgres() {
+    resume_empty_run_sql(SqlEngine::Pg, false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_postgres() {
+    resume_empty_run_sql(SqlEngine::Pg, true);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mysql() {
+    resume_empty_run_sql(SqlEngine::Mysql, false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mysql() {
+    resume_empty_run_sql(SqlEngine::Mysql, true);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mssql() {
+    resume_empty_run_sql(SqlEngine::Mssql, false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mssql() {
+    resume_empty_run_sql(SqlEngine::Mssql, true);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_behind_an_empty_run_is_refused_oracle() {
+    resume_empty_run_sql(SqlEngine::Oracle, false);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_oracle() {
+    resume_empty_run_sql(SqlEngine::Oracle, true);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mongo() {
+    resume_empty_run_mongo(false);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mongo() {
+    resume_empty_run_mongo(true);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_postgres() {
+    resume_empty_then_failed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mysql() {
+    resume_empty_then_failed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mssql() {
+    resume_empty_then_failed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_oracle() {
+    resume_empty_then_failed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mongo() {
+    resume_empty_then_failed_mongo();
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_postgres() {
+    resume_after_load_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mysql() {
+    resume_after_load_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mssql() {
+    resume_after_load_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_oracle() {
+    resume_after_load_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
+    resume_after_load_mongo();
 }

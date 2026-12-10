@@ -143,6 +143,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -152,6 +153,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings
+      - name: The Rust rules census (shrink-only, per lint and file)
+        run: python3 dev/pytools/rust_rules.py check
 
   # Mutation PR gate (docs/mutation-plan.md): mutate ONLY the lines this PR
   # changed and run the lib suite against each mutant. A missed mutant in your
@@ -246,7 +249,7 @@ jobs:
           key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
       # Prebuilt binaries: `cargo install` compiled cargo-mutants from source
       # on every cold cache (68s on PR #314).
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         if: steps.scope.outputs.code == 'true'
         with:
           tool: cargo-mutants,cargo-llvm-cov
@@ -486,7 +489,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: mutants
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-mutants,cargo-nextest@0.9.138
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -743,7 +746,7 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         with:
           key: mutants
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         if: steps.scope.outputs.code == 'true'
         with:
           tool: cargo-mutants
@@ -1193,10 +1196,12 @@ jobs:
         run: python3 dev/pytools/self_oracle_lint.py
       - name: Every connection the Python harness opens is held by a `with`
         run: python3 dev/pytools/connection_lint.py
+      - name: No dev/ module or def is left that no entry point reaches (ledger rows only shrink)
+        run: python3 dev/pytools/dev_reach.py --no-expiry
       - name: The release oracle's env-flag grammar is one grammar
         run: python3 -m dev.release_oracle --self-test
       # uv: the rig oracle's self-test writes and reads parquet through the pinned duckdb/pyarrow.
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: uv
       - name: The value canon and the rig oracle's graders self-test
@@ -1247,7 +1252,7 @@ jobs:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/free-disk
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.138,uv
       - name: Offline suite, one hash partition
@@ -1275,7 +1280,7 @@ jobs:
       - name: Cargo.lock is in sync with Cargo.toml (release uses --locked)
         run: cargo metadata --locked --format-version 1 > /dev/null
       - uses: ./.github/actions/free-disk
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: uv
       - name: Invariant tests (semantic gate)
@@ -1369,7 +1374,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: zizmor@1.31.1
       - name: Install actionlint

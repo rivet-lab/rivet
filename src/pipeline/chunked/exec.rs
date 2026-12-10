@@ -55,7 +55,7 @@ pub(crate) fn run_chunked_sequential(
             *start,
             *end,
             is_date,
-            plan.source.source_type,
+            plan.sql_engine()?,
         );
         log::info!(
             "export '{}': chunk {}/{} ({}..{})",
@@ -223,7 +223,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                         start,
                         end,
                         is_date,
-                        plan_for_worker.source.source_type,
+                        plan_for_worker.sql_engine()?,
                     );
 
                     let mut thread_src =

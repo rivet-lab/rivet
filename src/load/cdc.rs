@@ -42,15 +42,22 @@ pub enum SourceEngine {
     Mongo,
 }
 
-impl SourceEngine {
-    /// The source type this change log came from.
-    pub fn source_type(self) -> crate::config::SourceType {
+impl TryFrom<crate::config::SourceType> for SourceEngine {
+    type Error = anyhow::Error;
+
+    /// The change log an engine's stream loads from; Oracle's preview stream is refused, coded.
+    fn try_from(t: crate::config::SourceType) -> anyhow::Result<Self> {
         use crate::config::SourceType;
-        match self {
-            Self::MySql => SourceType::Mysql,
-            Self::Postgres => SourceType::Postgres,
-            Self::SqlServer => SourceType::Mssql,
-            Self::Mongo => SourceType::Mongo,
+        match t {
+            SourceType::Postgres => Ok(Self::Postgres),
+            SourceType::Mysql => Ok(Self::MySql),
+            SourceType::Mssql => Ok(Self::SqlServer),
+            SourceType::Mongo => Ok(Self::Mongo),
+            SourceType::Oracle => crate::rivet_bail!(
+                crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+                "{}",
+                crate::config::load::ORACLE_CDC_NOT_LOADABLE
+            ),
         }
     }
 }
@@ -791,6 +798,26 @@ fn unreadable_range(base: &str, col: &str, lo: &str, hi: &str) -> anyhow::Error 
 }
 #[cfg(test)]
 mod tests {
+    /// Every engine loads from its own change log, and Oracle's preview stream is refused with its coded message.
+    #[test]
+    fn a_source_type_derives_its_change_log_and_oracle_is_refused_coded() {
+        use crate::config::SourceType as S;
+        for (t, want) in [
+            (S::Postgres, super::SourceEngine::Postgres),
+            (S::Mysql, super::SourceEngine::MySql),
+            (S::Mssql, super::SourceEngine::SqlServer),
+            (S::Mongo, super::SourceEngine::Mongo),
+        ] {
+            assert_eq!(super::SourceEngine::try_from(t).unwrap(), want, "{t:?}");
+        }
+        let err = super::SourceEngine::try_from(S::Oracle).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
+        assert_eq!(
+            err.to_string(),
+            crate::config::load::ORACLE_CDC_NOT_LOADABLE
+        );
+    }
+
     /// The re-baseline's tombstones: each live base row with no buffer row for its key, under its last values.
     #[test]
     fn the_rebaseline_tombstones_are_the_live_base_rows_the_buffer_does_not_hold() {

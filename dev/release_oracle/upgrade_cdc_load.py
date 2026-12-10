@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 
 from .core import Ledger, SkipCause, Proc, mysql_client, rivet_bin, run, run_lanes, server_of
+from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
 
 SCEN = "upgrade_continuity"
 CDC_TABLES = 3
@@ -48,6 +49,7 @@ class Src:
     init_args: tuple[str, ...] = ("--tls", "disable")
     bq_id = "id"
     bq_v = "CAST(v AS BIGINT)"
+    bq_epoch_this = ""
     bq_epoch = "epoch(created_at)"
     tz_note = ""
 
@@ -182,6 +184,7 @@ class Postgres(Src):
 
 
 class MSSQL(Src):
+    bq_epoch_this = "created_at // 1000000000"
     CT_OP = {"ins": "insert", "set_v": "update", "set_ts": "update", "neg": "update", "del": "delete"}
     ts_type = "DATETIMEOFFSET"
     anchor_first = True
@@ -438,6 +441,7 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
     # 0.30.0's init writes no baseline for a per-table stream; this tree's always does.
     anchor_first = CDC_LOAD_ENGINES[engine][0].anchor_first and not init_this
     src = CDC_LOAD_ENGINES[engine][0](url, tz, tag)
+    src.bq_epoch = (init_this and src.bq_epoch_this) or src.bq_epoch
     tables = [src.name(k) for k in range(CDC_TABLES)]
     dset = bq_tmp(f"upgcdc_{tag}")
     pfx = f"upgrade-cdc/{tag}"
@@ -460,8 +464,14 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
         with src:
             env = {"RIVET_UPG_URL": src.rivet_url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", **src.env}
 
+            unit = UNIT_REMEDY["stream"] if engine in UNIT_ENGINES and not init_this else None
+            declared: dict[str, str] = {}
+
             def step(binary: Path, *args: str) -> Proc:
-                return run([str(binary), *args], env=env, cwd=d, timeout=None)
+                p, got = settle_unit(lambda: run([str(binary), *args], env=env, cwd=d, timeout=None), d / "c.yaml",
+                                     unit if binary != prev else None)
+                declared.update(got)
+                return p
 
             for t in tables:
                 if not src.create(t):
@@ -503,6 +513,9 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
                     if not chk.ok:
                         return fail("check", f"this binary refuses the previous init's config: "
                                              f"{chk.why}")
+                    if unit and not declared:
+                        return fail("check", f"this binary checked the previous release's recorded {engine} config without "
+                                             "RIVET_LOAD_COLUMN_UNIT_CHANGED: the unit refusal this cell grades is gone")
                 for s in ("run", "load", "compact"):
                     if s == "compact" and n > 1 and not all(retry(buffers)):
                         # The positive control: a buffer check that never sees a buffer proves nothing.
@@ -547,6 +560,8 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
             elif empty:
                 how += ("; the last table was empty at the baseline, and the previous release's own compacts "
                         "built its base once rows arrived")
+            if declared:
+                how += f"; after RIVET_LOAD_COLUMN_UNIT_CHANGED and its `columns:` {declared} on every stream"
             led.passed(engine, "-", SCEN, "cdc-load", f"{name}: {how}; after every compact each of {CDC_TABLES} bases "
                        f"equals the source instant by value, deletes flagged, no duplicate key, no buffer left "
                        f"(partition column: {part or 'none'}{f'; zone: {src.tz_note}' if tz else ''})", "cdc-load")

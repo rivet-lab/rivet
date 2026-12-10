@@ -49,6 +49,12 @@ pub fn parse_type_str(s: &str) -> Result<RivetType> {
         "text" | "varchar" | "string" | "char" | "bpchar" | "name" => Ok(RivetType::String),
         "binary" | "bytea" | "blob" | "varbinary" => Ok(RivetType::Binary),
         "date" => Ok(RivetType::Date),
+        "time" => Ok(RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        }),
+        "time_ns" => Ok(RivetType::Time {
+            unit: TimeUnit::Nanosecond,
+        }),
         "json" | "jsonb" => Ok(RivetType::Json),
         "uuid" => Ok(RivetType::Uuid),
         "timestamp" | "timestamp without time zone" => Ok(RivetType::Timestamp {
@@ -73,7 +79,7 @@ pub fn parse_type_str(s: &str) -> Result<RivetType> {
             crate::error::codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
             "column override: unrecognised type '{}'. \
              Supported: bool, int2/int4/int8, float4/float8, decimal(p,s), \
-             date, timestamp, timestamp_ns, timestamp_tz, timestamp_tz_ns, \
+             date, time, time_ns, timestamp, timestamp_ns, timestamp_tz, timestamp_tz_ns, \
              text, binary, json, uuid",
             s
         ),
@@ -210,6 +216,17 @@ pub(crate) fn refuse_cursor_case_miss(cursor: &str, names: &[&str]) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `time` is a microsecond time of day and `time_ns` a nanosecond one.
+    #[test]
+    fn time_keywords_name_the_unit() {
+        for (word, unit) in [
+            ("time", TimeUnit::Microsecond),
+            ("time_ns", TimeUnit::Nanosecond),
+        ] {
+            assert_eq!(parse_type_str(word).unwrap(), RivetType::Time { unit });
+        }
+    }
 
     #[test]
     fn a_cursor_named_only_in_another_case_is_refused_by_code_and_names_the_spelling() {

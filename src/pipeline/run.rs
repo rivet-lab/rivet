@@ -640,7 +640,7 @@ pub(crate) fn run_waves(
         let pending: Vec<&ExportConfig> = exports
             .iter()
             .copied()
-            .filter(|e| finalize::needs_run(e, resume, "apply", &state))
+            .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
             .collect();
         if pending.is_empty() {
             continue;
@@ -1339,7 +1339,7 @@ fn select_pool_exports(
         if split {
             return true;
         }
-        finalize::needs_run(e, resume, "apply --pool", state)
+        finalize::needs_run(config, e, resume, "apply --pool", state)
     })
     .collect();
     if effective.is_empty() {
@@ -1421,7 +1421,7 @@ pub(crate) fn run_pool(
     )?;
 
     if per_unit_skip_applies(split, resume) {
-        super::split::skip_completed(realized.as_ref(), &mut effective, &state);
+        super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
                 finalize::repair_missing_split_marker(&r.dest, &r.family);
@@ -3046,9 +3046,9 @@ pub(crate) mod run_tail_tests {
         let exempt: &[(&str, &str, &str)] = &[
             (
                 "job.rs",
-                "run_export_job_inner",
-                "a PER-EXPORT job, not a run tail: it calls itself only to dispatch a \
-                 CDC initial-snapshot child. The orchestrator that drives it (run / \
+                "run_snapshot_legs",
+                "a PER-EXPORT job's legs, not a run tail: it runs a CDC export's \
+                 initial-snapshot children. The orchestrator that drives it (run / \
                  run_waves / run_pool) owns the run's self-check, and emitting one \
                  here too would report every export twice.",
             ),

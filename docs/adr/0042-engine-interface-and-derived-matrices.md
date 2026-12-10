@@ -1,0 +1,172 @@
+# ADR-0042: Engine Interface and Matrices Derived from Code
+
+- **Status:** Proposed. Nothing in this ADR is implemented at its date; the steps in *Migration order* are the target state.
+- Amended 2026-12-10 (owner)
+- **Date:** 2026-12-08
+- **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
+  - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
+  - **Four enums name the engines.** `SourceType` (`src/config/source.rs:558`), `CdcEngine` (`src/source/cdc/mod.rs:765`), `types::override_table::Engine` (`src/types/override_table.rs:9`) and `load::cdc::SourceEngine` (`src/load/cdc.rs:34`). `SourceEngine` has no Oracle variant; the Oracle arm is refused with a coded error at `src/load/plan.rs:1250`.
+  - **A persisted key is built from `Debug`.** `source_state_key` (`src/config/source.rs:611-619`) formats `{source_type:?}://…` and lowercases it at `:617`. Renaming a variant or changing its `Debug` output changes the key of every existing state.
+  - **The `Source` trait has 18 methods** (`src/source/mod.rs:303-398`). Three are required: `export` (`:310`), `query_scalar` (`:315`) and `type_mappings` (`:353`). Fifteen have a default body. Twelve of the defaults answer "nothing" (`None`, `Ok(())`, `Ok(None)` or `Ok(Vec::new())`): `source_type`, `pin_incarnation`, `refuse_unstreamable`, `readable_columns`, `column_nullable`, `sample_governor_pressure`, `harm_counters`, `server_context`, `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `primary_key`, `native_column_types`. The other three are not "nothing": `query_scalar_within` delegates and ignores its timeout argument, `replication_slot_exists` and `introspect_for_chunking` refuse. Five defaults are overridden by all five engines (`source_type`, `readable_columns`, `harm_counters`, `server_context`, `primary_key`). `native_column_types` is overridden only by MySQL; `refuse_unstreamable` only by Oracle.
+  - **The read sequence is repeated per runner.** `Source::export` is called at 7 sites: `src/pipeline/single.rs:379` and `:385`, `src/pipeline/keyset.rs:165`, `src/pipeline/chunked/exec.rs:77` and `:237`, `src/pipeline/chunked/parallel_checkpoint.rs:178`, `src/pipeline/chunked/sequential_checkpoint.rs:48`. The schema fingerprint is recorded three ways: in `finalize.rs:17-18` (the drift schema, also `:117`), by a direct `record_run_schema_fingerprint` call at `src/pipeline/chunked/exec.rs:89` and `sequential_checkpoint.rs:60`, and through a `OnceLock` at `exec.rs:172/251/291` and `parallel_checkpoint.rs:76/191/326`. Each runner names its crash points differently (`src/test_hook.rs:22-26`). This is duplication with no demonstrated wrong answer.
+  - **Identifier quoting is spelled at four sites:** `src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`. The `load/plan.rs` one does not escape the quote character; no input reaches it today.
+  - **Shared SQL functions carry `Mongo => unreachable!` arms.** Ten such arms sit in shared code outside `src/source/mongo/` (three in `src/sql.rs:40`, `:275`, `:311`). The count is by grep and includes a few arms inside test modules.
+  - **Over `SourceType`, 20 matches use a `_` arm.** The count is verified. A 21st match has a binding arm `other =>` at `src/source/query.rs:435`.
+  - **Real behaviour drifts that come from this shape:**
+    - The memory-cap batch floor differs per engine: Oracle `.max(1)` (`src/source/oracle/mod.rs:723`), MSSQL and MySQL `.max(PROBE_BATCH_SIZE)`, which is 500 (`src/source/mssql/mod.rs:654`, `src/source/mysql/mod.rs:771`), and Postgres `.max(100)` in `work_mem_fetch_cap` (`src/source/postgres/mod.rs:902`). Each floor is written in the engine's own cap formula, not in the shared pacer.
+    - Mongo with `columns_from: grants`: check answers empty (`src/preflight/type_report.rs:320`, `_ => Ok(HashMap::new())`), while run resolves the grants through `resolve_column_grants` (`src/source/mod.rs:487-508`).
+    - MySQL row count: the row-estimate SQL returns `None` for MySQL (`src/sql.rs:344`), while the keyset sampler reads `information_schema.TABLES.TABLE_ROWS` directly (`src/pipeline/keyset.rs:396-412`).
+    - The first two drifts are tracked. The MySQL row-count drift is not.
+  - **Found while writing this ADR:**
+    - Mongo `columns_from: grants` makes `check --strict` exit 1, because the type report probes the base collection through the `_` arm at `src/preflight/type_report.rs:320`, while `run --strict` exits 0. Verified live on devbox by the coordinator; not re-run for this ADR (offline scope).
+    - The memory budget is exceeded on wide rows by the first 500-row probe batch on MySQL, MSSQL and Postgres. Verified live by the coordinator on devbox: about 1 GB peak against a 32 MB budget. Oracle stays at about 125 MB because its LOB probe is 16 rows. The owner decided on 2026-12-08 to keep the probe and the floors; the bound this leaves is documented and graded (D6).
+  - **Earlier spot fixes of the same class:** #186 (keyset did not record what chunked recorded), #419 (one home for the quality gate, at the finalize seam) and #424 (one home for committing a unit, for every runner).
+  - **Load side already has the target shape:** a warehouse-neutral driver over a coarse adapter, `TargetLoader` (`src/load/mod.rs:109`; `CONTEXT.md:76-95`).
+  - **A shared pacer already exists.** `AdaptiveBatchController` (`src/source/batch_controller.rs`) holds the batch-size state machine for the engine export loops. The memory-cap rule is not in it: each engine computes its own `safe` value before calling `apply_memory_cap`, and the first probe is fixed at `PROBE_BATCH_SIZE` rather than sized from the row width.
+  - **Wildcard-enum linting is off** at the crate level (`Cargo.toml:229`, `wildcard_enum_match_arm = "allow"`).
+
+---
+
+## Decision
+
+The product gets one template for reading a unit of data, one engine identity, one SQL dialect, one batch pacer and one capability answer. Each engine keeps its driver, its row loop, its decoders, its CDC reader and its catalog SQL text. Matrices take their axes from these types, not from hand lists.
+
+Rejected for this class: per-site spot fixes (the class recurs at the next runner or engine), a full rewrite (the engine code is correct where it is exercised, and the change is in its seams), and keeping the defaults with a review checklist (prompt trust, not structure).
+
+### D1 - One source driver owns the per-unit order
+
+A single pipeline module owns the order in which one unit is read: plan the unit, make the request, open the sink, read through the engine, finish the writer, record the fingerprint under one rule, handle the empty result, reach the hook point, emit the parts, commit, and advance the cursor. Each runner (single, keyset, chunked sequential, chunked parallel, sequential checkpoint, parallel checkpoint) becomes a unit planner: it says which units there are and what each one's request is. It does not repeat the order.
+
+The fingerprint is recorded in one place, by one rule, for every runner. The crash points are named by the driver's phase (for example `after_unit_read` and `after_unit_commit`), not by the runner, so one hook list covers every runner.
+
+### D2 - Required engine steps are small and typed; nothing is silent
+
+The engine implements these steps. None has a default body.
+
+| Step | Answer | Replaces |
+|---|---|---|
+| connect and session | the connection and its session settings | `export` setup inside each engine |
+| read one unit into `BatchSink` | the rows of one request, streamed | `Source::export` |
+| catalog | `Known(value)`, `Unknown(reason)` or `Refused(code)`, read by check and by run | `type_mappings`, `primary_key`, `readable_columns`, `column_nullable`, `finer_than_microsecond_*`, `native_column_types` |
+| sample key ranges | the key range sample for chunking | `introspect_for_chunking` |
+| typed error verdict | the error's exit class, decided by its type | message-text classification (see ADR-0040 D1, I4) |
+| harm counters and server context | a snapshot the engine can give or refuses to give | `harm_counters`, `server_context`, `sample_governor_pressure` |
+
+"Nothing" is said by the engine, as `Unknown(reason)` or `Refused(code)`. A default in the trait cannot say it, so the trait has none. `query_scalar_within` becomes a required method that honours its timeout on every engine.
+
+The catalog step is one read: check and run both take the answer from it, so an answer is read once and judged the same way by both (ADR-0040 I3).
+
+### D3 - One engine identity, with derived views
+
+`SourceType` is the one engine identity. `CdcEngine`, `types::override_table::Engine` and `load::cdc::SourceEngine` become exhaustive views derived from it, with no reverse conversion. The view of an engine that does not exist for a leg (Oracle in `load::cdc`) is a coded refusal produced where the view is derived, not a `_` arm.
+
+The persisted key bytes are pinned before any move off `Debug`. A golden test holds the current key for every engine and URL shape, and the key is produced by an explicit function (`SourceType::key_name`), so renaming a variant cannot change a key. This is step 2 and is owner-reviewed (the persisted state key, in the blast-radius order below).
+
+### D4 - Capabilities are an exhaustive answer
+
+Each capability (for example CDC, chunked mode, grants, replication slots, a trait method the engine refuses) is answered by a `match` over `SourceType` with no `_` arm, returning `Supported` or `Refused(code, remedy)`. Check and run read the same answer. A new engine fails to compile until every capability is answered for it.
+
+### D5 - One SQL dialect module, keyed by a SQL-only engine type
+
+One module holds the dialect facts shared by SQL engines: identifier quoting, the "first N rows" spelling, row-estimate shape, and the placeholder style. It is keyed by a four-variant type (`SqlEngine`: Postgres, Mysql, Mssql, Oracle), so the Mongo arms are not in it and the `unreachable!` arms go away. Catalog SQL text stays per engine, because the catalogs differ.
+
+The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
+
+### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
+
+`AdaptiveBatchController` (`src/source/batch_controller.rs`) stays the one place of the batch-size state machine. The first read call is `PROBE_BATCH_SIZE` (500) rows, and the per-engine floors stay as they are: Oracle `.max(1)`, MySQL and MSSQL `.max(PROBE_BATCH_SIZE)`, Postgres `.max(100)`. The owner decided this on 2026-12-08, and step 5 does not change it.
+
+What this leaves is a bound, not a defect to close. On wide rows the peak RSS of MySQL, MSSQL and Postgres is about `min(batch_size, 500) x row width + overhead`, whatever `batch_size_memory_mb` is: the budget cannot hold rows wider than about budget / 500. Oracle (LOB probe of 16 rows) and MongoDB (`max_batch_memory_mb`) honour the budget. The operator remedy is an explicit `tuning.batch_size`, which switches adaptive sizing off (`docs/reference/tuning.md`, "Wide rows and the memory budget"). The `memory_within_budget` cell grades the bound for every engine as the engine's flat-memory ceiling plus three copies of the rows one batch holds (`min(table rows, PROBE_BATCH_SIZE)` on the three SQL engines' budget leg, the rows the budget holds on Oracle and MongoDB), computed from the seed's row width and `PROBE_BATCH_SIZE` read from the source. It requires a run at four times the budget to peak between one and three copies of the extra rows above the budget run on Oracle and MongoDB, so a budget they ignore or overshoot fails, and grades the remedy on the three SQL engines with `batch_size: 16`.
+
+### D7 - What stays per engine
+
+- the driver and the session (connection, TLS, statement timeouts);
+- the row loop and the value decoders (ADR-0038: decoders stay per engine, and no cell is routed through a shared enum);
+- the CDC reader and its refill loop (ADR-0025: the paged refill loop is inlined per adapter);
+- engine-only type tables (`CommonKind` in ADR-0038 decides the common types; the engine-only types stay in that engine's own table);
+- the catalog SQL text.
+
+### D8 - Matrices are derived from the code, and a refactor step pairs with its axis
+
+Every matrix axis comes from a type in the code, never from a hand list (ADR-0040 D2). Three axes are derived:
+
+- guarantee × crash point × runner × engine: from the driver (D1), its phases and the runner list;
+- engine × capability: from `SourceType` (D3) and the capability answers (D4);
+- type matrix: from the classification of ADR-0038.
+
+A refactor step and the generation of the axis it gives are one delivery: the step lands with the axis that reads it, and the axis fails when the step is undone. An axis without a code type waits for its step; a hand list does not stand in for it.
+
+Generation catches a forgotten engine, a forgotten boundary or a forgotten type pair, because the type is exhaustive. It does not catch an unstated property, nor a scenario missing from the enum. Those stay review items, and no matrix claims them.
+
+### D9 - Enforcement
+
+- The two default-hiding ledgers are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. They are `tests/offline/ledgers/engine-branches.txt` (422 lines) and `tests/offline/ledgers/source-trait-defaults.txt` (17 lines: 15 `Source` defaults and 2 `BatchSink` defaults). Both come from the step-0 PR #1438 (`harness/engine-interface-ledgers`), which holds them in `tests/offline/engine_interface_ratchets.rs`.
+- Clippy's `wildcard_enum_match_arm` is enabled per shared module once that module's matches are exhaustive (`Cargo.toml:229` keeps it `allow` until then).
+
+### Amendment 2026-12-10 - Axis enums, one runner vocabulary, no test-side capability tables
+
+Facts at `origin/main` 944b680c. Line numbers are that commit's unless marked.
+
+1. **Every matrix axis enum carries a compiler-checked `ALL`.** The `ALL` is an exhaustive match, as `SourceType::ALL` is in PR #1455: a missing variant is E0004, a duplicate is E0080. The enums are `SourceType` (PR #1455), `ExportTarget` (`src/types/target.rs:39`), `DestinationType` (`src/config/destination.rs:70`), `ExportMode` (`src/config/export.rs:856`), `RivetType` (`src/types/rivet_type.rs:73`), `LoadTargetKind` (`src/config/load.rs:143`), `UnitPhase` (`src/pipeline/unit_driver.rs:13`) and `BatchRunner` (PR #1459).
+   - `SqlEngine::all()` (`src/sql/dialect.rs:43`) is a hand-written `[SqlEngine; 4]` today. It becomes compiler-checked.
+   - `CommonKind`'s `ALL` (`src/types/kind_doc.rs:9`) is a hand-written `[CommonKind; 16]` today. It becomes compiler-checked.
+   - `tests/offline/chunking_matrix_guard.rs` stops parsing enum bodies as text (`enum_variants`, `:892`). It stops checking a one-way superset (`:955` onward). It compares the matrix columns for set equality with the `ALL` it reads from the code, as the `load_targets` branch already does at `:991-997`.
+   - Each enum's `ALL` lands with the step that reads its axis. `ExportMode`, `ExportTarget`, `DestinationType` and `RivetType` have no step yet, so they get one harness step after step 4.
+2. **One runner vocabulary.** `BatchRunner::ALL`, plus CDC, is the only runner axis. The hand runner columns of `docs/runner-coverage-matrix.yaml` (single, chunked, chunked_checkpoint, keyset, mongo_parallel, cdc) and of `docs/durability-ordering-matrix.yaml` (incremental, chunked, keyset, cdc) become that axis. The guard's `COMMIT_LOOP_COLUMN` (`tests/offline/chunking_matrix_guard.rs:1322`) and `RUNNER_CELL_CLAIMS` (`:1676`) are deleted. This lands with the step-4 keyset PR, the last runner. `time_window` runs through the single runner (`run_export`, `src/pipeline/single.rs:186`, reaches `run_single_export` at `:230`) and needs no column.
+3. **No test-side capability table.** Whether an engine has a runner or a capability is read from the product's own answer, such as the refusal in `validate_non_sql_source_modes` (`src/config/mod.rs:672`), never from a hand table in a test. PR #1459 applies this to `engine_has_runner`. Step 7 extends it to every `na:` cell whose reason is a capability.
+4. **Measured basis** (measured at 4f3d3849 (coordinator inventory, 2026-12-10)):
+   - Step 4 grows src: #1445 net +195 lines, #1459 net +370 lines. #1444 removed 1266 lines of per-engine crash tests.
+   - Copied per-engine test bodies: 2,538 lines beyond one copy at ≥0.8 token similarity, 1,022 of them crash/resume. By test-name sibling alone the count is 7,127.
+   - 26 guarded matrices hold 4032 cells: 2426 test, 122 gap, 1484 na.
+   - No axis enum on main has a compiler-checked `ALL`. `UnitPhase` (`src/pipeline/unit_driver.rs:13`) has none. `SourceType` (PR #1455) and `BatchRunner` (PR #1459) are not on main at 944b680c.
+5. **Queued after step 4, outside the original steps.** Each item names the axis it derives.
+   - init and yaml_scaffold dispatch on engine strings: 20 arms in `src/init/mod.rs`, 23 sites in `src/init/yaml_scaffold.rs`, and 0 rows in `tests/offline/ledgers/engine-branches.txt`. Axis: `SourceType`. `tests/offline/engine_interface_ratchets.rs` also counts engine string literals in product match arms.
+   - One harness engine list read from the binary, with one spelling. Axis: `SourceType`.
+   - Generated CDC and type test bodies. Axis: CDC engine × property, and `SourceType` × `CommonKind`.
+   - An offline server fake behind live-only adapters. Axis: engine × driver call.
+   - A `LONG_FUNCTIONS` sum pin (`tests/offline/sprawl_ratchets.rs:58`).
+   - A guard for `docs/bench/matrix.yaml`.
+   - `KNOWN_RED` keyed by a typed tuple (`dev/release_oracle/known_red.py:111`).
+
+---
+
+## Migration order
+
+Steps are numbered as first written and **delivered in the order 0, 1, 4, 2, 3, 5, 6, 7** (amended 2026-12-08, owner). Step 4 comes before steps 2 and 3 because D8's crash-point axis is the phase type that step 4 introduces: a refactor step lands with the axis that reads it, and the crash-point axis has no code type to read until the driver exists. The first step-4 PR migrates `single` and keeps today's four point names (`after_source_read`, `after_file_write`, `after_manifest_update`, `after_cursor_commit`) as the hooks of the four `UnitPhase` variants (`SourceRead`, `FileWrite`, `ManifestUpdate`, `CursorCommit`; hook `after_<variant>`) in `src/pipeline/unit_driver.rs`; the later runners join the same enum.
+
+Each step is one PR. A step is behaviour-preserving and proven by a byte-identical old-versus-new oracle unless it is marked as a behaviour PR. The oracle compares what the product writes: the manifest, the parts and the state, for every engine the step touches.
+
+| Step | Scope | Proof | Review |
+|---|---|---|---|
+| 0 | ledgers from PR #1438: `engine-branches.txt` (422 lines) and `source-trait-defaults.txt` (17 lines), shrink-only through `hold` | the ledgers hold the current sites | rivet-verifier |
+| 1 | dialect (D5). The `load/plan.rs` quote escape goes in its own PR; it is not reachable today | byte-identical oracle per SQL engine | rivet-verifier |
+| 2 | identity (D3), with the golden key pinned first | golden key test; byte-identical state | owner review |
+| 3 | catalog step (D2): the test fakes move onto one scriptable fake; the five universally overridden defaults become required; one catalog read for check and run | check-equals-run per engine | rivet-verifier. **The MySQL row-estimate decision is the owner's** |
+| 4 | read-unit template (D1), one PR per runner | manifest byte-identical oracle per runner | owner review |
+| 5 | pacer, probe and floors kept, bound graded (D6) | byte-identical manifest; the probe and the floors unchanged; the `memory_within_budget` cell holds its documented bound and its `batch_size` leg on MySQL, MSSQL and PG | rivet-verifier |
+| 6 | Mongo parallel onto `run_keyset_parallel`. Mongo resume becomes accepted | this is a **behaviour change** and is not byte-identical; it is proven by the Mongo cells RED before and GREEN after | owner review. **Mongo resume acceptance is the owner's** |
+| 7 | capability answers (D4) | engine × capability matrix generated from the answers | rivet-verifier |
+
+Blast-radius order, as the owner ranked the steps (highest first): Mongo parallel resume (step 6) > persisted state key (step 2) > check/run catalog (step 3) > read-unit template (step 4) > SQL dialect (step 1) > pacer (step 5).
+
+## Relation to other ADRs
+
+- **ADR-0040** (invariants by construction): this ADR extends it. D1 is the seam where I3 (check equals run) is held for the unit read; D3 and D4 give the enum-driven axes of its D2; D9 uses its D5 ledgers.
+- **ADR-0038** (column plan): the decoders stay per engine (ADR-0038 *Decoders per engine*), and ADR-0038 lines 74-75 reject a capability predicate beside the decoders and routing batch through `RivetValue`. D2's catalog answers and D4's capabilities are not such predicates: they answer per engine and decide nothing about a cell. The type matrix of D8 is ADR-0038's classification.
+- **ADR-0025** (CDC refill loop inlined per adapter): the CDC reader and refill loop stay per engine (D7).
+- **ADR-0011** (`Source: Send`): the trait keeps `Send`; the template takes `&mut self` as now.
+- **ADR-0026** (first-party extension seam): the `Source` trait is not a public extension seam, so it may change shape; no external crate implements it.
+- **Load side:** the load driver over `TargetLoader` (`CONTEXT.md:76-95`) is the precedent for a driver over a coarse adapter.
+
+## Left to the owner
+
+- **The MySQL row-count decision** (step 3). `src/sql.rs:344` refuses the estimate on MySQL; `src/pipeline/keyset.rs:396-412` reads `TABLE_ROWS`. The owner decides whether MySQL keeps the estimate in the keyset sampler or loses it everywhere.
+- **Mongo resume acceptance** (step 6). Mongo parallel moves onto `run_keyset_parallel`, and resume becomes accepted for it. That is a behaviour change and needs the owner's approval before the PR.
+
+## Consequences
+
+- One template means a change to the order of a unit is made once; the matrix for the crash points is generated from the same phases.
+- The persisted key is pinned before it moves; a key written before the change still resolves after it.
+- The `columns_from: grants` drift on Mongo closes by construction when its step lands, not by a spot fix at each site. The memory-cap floors and the probe size stay by the owner's decision of 2026-12-08 (D6).
+- Cost: a template change touches every runner once. The alternative, per-site fixes, costs one new instance per audit per class.
+- Not covered: state, lease and checkpoint identity, which ADR-0040 lists as its own candidate.

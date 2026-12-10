@@ -52,7 +52,9 @@ fn mongo_rig_of(tag: &str, docs: i64) -> (Rig, MongoDbGuard) {
     };
     MongoTest::connect(MONGO_PORT, &db).seed_int_id("t", docs);
     (
-        Rig::mongo_batch("t").source_url(&MongoTest::url(MONGO_PORT, &db)),
+        Rig::mongo_batch("t")
+            .export_named(&db)
+            .source_url(&MongoTest::url(MONGO_PORT, &db)),
         guard,
     )
 }
@@ -574,7 +576,7 @@ fn continued_after(engine: SqlEngine, argv: &[&str], sabotage: impl FnOnce(&Rig)
     continued_after_with(engine, &[], argv, sabotage);
 }
 
-/// [`continued_after`] with `extra` settings beside the range checkpoint; under `verify: content` the local destination cannot pass `validate` (no checksum, docs/reference/config.md), so the oracle and the declared ids grade it.
+/// [`continued_after`] with `extra` settings beside the range checkpoint; under `verify: content` `validate` is refused on the local destination, so the oracle and the declared ids grade it.
 fn continued_after_with(
     engine: SqlEngine,
     extra: &[&str],
@@ -1377,16 +1379,17 @@ fn lease_file_removed(live_rig: impl FnOnce() -> (String, Rig, Box<dyn std::any:
     recovers(&rig, &[]);
 }
 
-/// A second `rivet run` 700 ms into a live one of the same export (runs started together are `runs_at_one_instant`, docs/sabotage-matrix.yaml beside_run_same_instant): each delivers or refuses by code, and a run then delivers the source.
+/// A second `rivet run` of the export 700 ms after the first, either of which may take the lease (docs/sabotage-matrix.yaml beside_run_same_instant): each delivers or refuses by code, and a run then delivers the source.
 fn second_run_beside(engine: SqlEngine, shape: Shape) {
     let (_table, rig, _guard) = live(engine, "sab_two", shape);
-    let met = rig.beside_a_live_run(
+    let met = rig.beside_a_live_run_it_may_refuse(
         &[],
         |r| shape.mid_run(r),
         |r| {
             std::thread::sleep(std::time::Duration::from_millis(700));
             r.run()
         },
+        |second| second.status.success(),
     );
     rig.delivered_or_refused("the second run beside a live one", &met.acted);
     rig.delivered_or_refused("the live run a second one met", &met.run);
@@ -1526,6 +1529,23 @@ fn command_beside(engine: SqlEngine, tag: &str, command: &[&str]) {
     let met = rig.beside_a_live_run(&[], Rig::has_a_part, |r| r.cli(&argv));
     let what = format!("`rivet {}` beside a live run", command.join(" "));
     rig.delivered_or_failed_loudly(&what, &met.acted);
+    rig.delivered_or_refused("the live run a command met", &met.run);
+    recovers(&rig, &[]);
+}
+
+/// `rivet repair --execute` beside a live checkpointed run held mid-export: refused by the run's lease; the run delivers or refuses by code; a run then delivers the source.
+fn repair_beside_a_live_run(engine: SqlEngine) {
+    let (table, rig, _guard) = live(engine, "sab_repair", Shape::RangeCheckpoint);
+    let argv = ["repair", "--export", table.as_str(), "--execute"];
+    let met = rig.beside_a_held_run(Rig::has_a_part, |r| r.cli(&argv));
+    let what = "`rivet repair --execute` beside a live run";
+    rig.delivered_or_failed_loudly(what, &met.acted);
+    let said = String::from_utf8_lossy(&met.acted.stderr);
+    assert!(
+        said.contains("RIVET_STATE_RUN_IN_PROGRESS"),
+        "{what} was not refused by the run's lease (exit {:?})\n{said}",
+        met.acted.status.code()
+    );
     rig.delivered_or_refused("the live run a command met", &met.run);
     recovers(&rig, &[]);
 }
@@ -4446,31 +4466,19 @@ fn reconcile_beside_a_live_run_delivers_or_fails_loudly_oracle() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn repair_beside_a_live_run_delivers_or_fails_loudly_postgres() {
-    command_beside(
-        SqlEngine::Pg,
-        "sab_repair",
-        &["repair", "--export", "{export}", "--execute"],
-    );
+    repair_beside_a_live_run(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn repair_beside_a_live_run_delivers_or_fails_loudly_mysql() {
-    command_beside(
-        SqlEngine::Mysql,
-        "sab_repair",
-        &["repair", "--export", "{export}", "--execute"],
-    );
+    repair_beside_a_live_run(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn repair_beside_a_live_run_delivers_or_fails_loudly_mssql() {
-    command_beside(
-        SqlEngine::Mssql,
-        "sab_repair",
-        &["repair", "--export", "{export}", "--execute"],
-    );
+    repair_beside_a_live_run(SqlEngine::Mssql);
 }
 
 #[test]

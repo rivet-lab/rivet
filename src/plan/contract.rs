@@ -6,6 +6,7 @@ use crate::config::{
     CompressionType, DestinationConfig, FormatType, IncrementalCursorMode, MetaColumns,
     ParquetConfig, QualityConfig, SchemaDriftPolicy, SourceConfig, TimeColumnType,
 };
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 
 /// Run-wide count, per column, of source cells written as NULL because the target type cannot hold them.
@@ -245,6 +246,13 @@ pub enum ExtractionStrategy {
 }
 
 impl ResolvedRunPlan {
+    /// The SQL dialect of the source this plan reads, refused for a source that speaks no SQL.
+    pub(crate) fn sql_engine(
+        &self,
+    ) -> Result<crate::sql::dialect::SqlEngine, crate::sql::dialect::NotSql> {
+        crate::sql::dialect::SqlEngine::try_from(self.source.source_type)
+    }
+
     /// The stream stored progress belongs to: the relation the query's outermost `FROM` names.
     fn stream(&self) -> String {
         crate::sql::outer_from_relation(&self.base_query).unwrap_or_default()
@@ -405,25 +413,43 @@ impl ExtractionStrategy {
                 column,
                 column_type,
                 days_window,
-            } => Some(build_time_window_query(
+            } => Some(time_window_query(
                 base_query,
                 column,
                 *column_type,
                 *days_window,
-                source_type,
+                crate::sql::dialect::SqlEngine::try_from(source_type).ok()?,
             )),
             ExtractionStrategy::Chunked(_) | ExtractionStrategy::Keyset(_) => None,
         }
     }
 }
 
-/// Wrap `base_query` with a trailing time-range predicate for `TimeWindow` exports.
+/// Wrap `base_query` with a trailing time-range predicate for `TimeWindow` exports; a source with no SQL dialect is refused.
 pub fn build_time_window_query(
     base_query: &str,
     time_column: &str,
     time_type: TimeColumnType,
     days_window: u32,
     source_type: crate::config::SourceType,
+) -> crate::error::Result<String> {
+    let engine = crate::sql::dialect::SqlEngine::try_from(source_type)?;
+    Ok(time_window_query(
+        base_query,
+        time_column,
+        time_type,
+        days_window,
+        engine,
+    ))
+}
+
+/// The time-window wrap of `base_query` in `engine`'s dialect.
+fn time_window_query(
+    base_query: &str,
+    time_column: &str,
+    time_type: TimeColumnType,
+    days_window: u32,
+    source_type: crate::sql::dialect::SqlEngine,
 ) -> String {
     let quoted_col = crate::sql::quote_ident(source_type, time_column);
 
@@ -439,13 +465,13 @@ pub fn build_time_window_query(
     let condition = match time_type {
         TimeColumnType::Timestamp => {
             let lit = match source_type {
-                crate::config::SourceType::Mssql => {
-                    format!("'{}'", truncated.format("%Y-%m-%dT%H:%M:%S"))
-                }
-                crate::config::SourceType::Oracle => {
+                SqlEngine::Mssql => format!("'{}'", truncated.format("%Y-%m-%dT%H:%M:%S")),
+                SqlEngine::Oracle => {
                     format!("TIMESTAMP '{}'", truncated.format("%Y-%m-%d %H:%M:%S"))
                 }
-                _ => format!("'{}'", truncated.format("%Y-%m-%d %H:%M:%S")),
+                SqlEngine::Postgres | SqlEngine::Mysql => {
+                    format!("'{}'", truncated.format("%Y-%m-%d %H:%M:%S"))
+                }
             };
             format!("{quoted_col} >= {lit}")
         }
@@ -636,7 +662,8 @@ mod tests {
             TimeColumnType::Timestamp,
             7,
             SourceType::Postgres,
-        );
+        )
+        .unwrap();
         assert!(q.contains("\"created_at\" >= '"), "got: {}", q);
         assert!(q.contains("_rivet WHERE"));
     }
@@ -649,7 +676,8 @@ mod tests {
             TimeColumnType::Timestamp,
             7,
             SourceType::Mssql,
-        );
+        )
+        .unwrap();
         assert!(
             q.contains("] >= '") && q.contains("T00:00:00'"),
             "MSSQL literal must be ISO-8601 with a 'T' separator: {q}"
@@ -668,7 +696,8 @@ mod tests {
             TimeColumnType::Timestamp,
             7,
             SourceType::Oracle,
-        );
+        )
+        .unwrap();
         assert!(q.contains("\"CREATED_AT\" >= TIMESTAMP '"), "got: {q}");
         assert!(q.ends_with(" 00:00:00'"), "got: {q}");
     }
@@ -681,7 +710,8 @@ mod tests {
             TimeColumnType::Unix,
             30,
             SourceType::Postgres,
-        );
+        )
+        .unwrap();
         assert!(q.contains("\"ts\" >= "), "got: {}", q);
         assert!(
             !q.contains("'"),

@@ -51,11 +51,11 @@ rivet run  -c rivet.yaml                             # typed Parquet in ./output
 **Change data capture** — every INSERT / UPDATE / DELETE from the MySQL binlog, a PostgreSQL logical slot, SQL Server change tables, a MongoDB change stream or Oracle LogMiner (preview; bounded runs to files):
 
 ```bash
-rivet init --source-env DATABASE_URL --mode cdc -o cdc.yaml   # MySQL / PostgreSQL `public`, 2+ tables: one stream; otherwise one export per table
+rivet init --source-env DATABASE_URL --mode cdc -o cdc.yaml   # MySQL / PostgreSQL `public`: one stream (a single pageable table: one export + recipe); otherwise one export per table
 rivet run  -c cdc.yaml                                        # first run: baseline snapshot; every run: drain to the log's current end, then exit
 ```
 
-Every CDC scaffold takes a first-run baseline. MySQL and PostgreSQL `public` with two or more tables get one stream whose baseline reads each table through a batch recipe (`cdc.backfill: auto`); SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table get one export per table with `cdc.initial: snapshot`. Oracle CDC does not load into a warehouse yet (ADR-0037): init writes no `load:` block for it and says why in the file.
+Every CDC scaffold takes a first-run baseline. MySQL and PostgreSQL `public` take the baseline through batch recipes (`cdc.backfill: auto`): two or more tables get one stream with a recipe per table, and a single table that can be paged by a key gets one CDC export plus its recipe. SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table that cannot be paged get one export per table with `cdc.initial: snapshot`. Oracle CDC does not load into a warehouse yet (ADR-0037): init writes no `load:` block for it and says why in the file.
 
 **All the way into the warehouse** — generate the config with a bucket and a dataset, then one cycle per schedule tick:
 
@@ -101,7 +101,7 @@ On Debian 12, RHEL 8/9, Amazon Linux 2023 or an Apache Airflow image (glibc olde
 `-glibc2.28` asset of your architecture instead, e.g. `rivet-$VERSION-x86_64-unknown-linux-gnu-glibc2.28.tar.gz`:
 it runs on any glibc 2.28 or newer.
 
-Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux). Windows: `cargo install rivet-cli`.
+Verify with `shasum -a 256 -c SHA256SUMS.txt` (macOS) or `sha256sum -c SHA256SUMS.txt` (Linux).
 
 From a container, `localhost` is not your machine — use `host.docker.internal` (Docker Desktop) or `--add-host=host.docker.internal:host-gateway` on Linux.
 

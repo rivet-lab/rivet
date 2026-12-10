@@ -9,6 +9,8 @@ from __future__ import annotations
 import datetime as _dt
 from dataclasses import dataclass
 
+from . import perf_matrix
+
 
 @dataclass(frozen=True)
 class Excuse:
@@ -70,6 +72,7 @@ EXCUSES: tuple[Excuse, ...] = (
       for name, why, closes in BY_DESIGN_SKIPS),
     *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
+    *(Excuse(scen, engine, store, text, _EXPIRES) for scen, engine, store, text in perf_matrix.excuses()),
     *(Excuse("no_silent_null_load_cloud", e, "-",
              _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
                        "closes when the gate host is given both", _EXPIRES), _EXPIRES)

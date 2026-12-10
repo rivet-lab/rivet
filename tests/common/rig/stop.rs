@@ -31,6 +31,24 @@ impl Stop {
     }
 }
 
+/// A process held still by SIGSTOP; dropping this sends SIGCONT, on a panic too.
+pub struct Held(i32);
+
+impl Held {
+    /// Stop the child `pid` this test started.
+    pub fn stop(pid: u32) -> Self {
+        let rc = unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+        assert_eq!(rc, 0, "SIGSTOP was not delivered to {pid}");
+        Self(pid as i32)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
 /// Where the run is parked when the signal arrives (`RIVET_TEST_BLOCK_AT=before_commit_rename`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Parked {

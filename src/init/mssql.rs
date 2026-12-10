@@ -112,7 +112,7 @@ pub(super) fn introspect(
         return Err(super::table_not_found(&format!("{schema}.{table}")));
     }
     let probe = conn.type_mappings(
-        &super::select_all(SourceType::Mssql, &[schema, table]),
+        &super::select_all(crate::sql::dialect::SqlEngine::Mssql, &[schema, table]),
         &ColumnOverrides::default(),
     );
     let unreadable = super::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {

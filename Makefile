@@ -18,6 +18,10 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
+.PHONY: rust-rules
+rust-rules:  ## The Rust rules census (dev/pytools/rust_rules.py): clippy violations per lint and file against the shrink-only ledger. ARGS=bless lowers pins, ARGS=report prints the counts.
+	python3 dev/pytools/rust_rules.py $(or $(ARGS),check)
+
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 
 .PHONY: hunt hunt-dry
@@ -200,8 +204,8 @@ property-no-silent-null:  ## Property matrix: every non-NULL source value is del
 	 exit $$rc
 
 .PHONY: property-no-silent-null-load-cloud
-property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client; only with RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all, else NOT_GRADED. Takes one live slot.
-	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake $(ARGS)
+property-no-silent-null-load-cloud:  ## The ledger's edge cells loaded into BigQuery and Snowflake and read back by a second client, beside the declared rows (a json override, a keyset key before year 1, a stored cursor); ARGS="--verdicts DIR" leaves each engine's verdict table in DIR; only with RIVET_WAREHOUSE_LIVE=bigquery|snowflake|all, else NOT_GRADED. Takes one live slot.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.release_oracle.property_no_silent_null_load --targets duck,bigquery,snowflake --declared $(ARGS)
 
 release-oracle:  ## Release gate, BARE: only what is already in your shell. With no RIVET_PREV_RELEASE_BIN in your environment the prev-release comparison is GIVEN UP by name (cannot support a tag); with one exported, those three stages run and grade. The replica/standby topology rows are GIVEN UP by name too (a down stand is SKIP here, FAIL in release-oracle-full). Read the SKIP count — with nothing set it is ~95 PASS / 60 SKIP and still prints RELEASE-READY.
 	$(LIVE_ALL) $(PY) -m dev.release_oracle --without-prev-release-comparison --without-replica-topologies $(ARGS)
@@ -232,6 +236,7 @@ RIVET_ORACLE_ORACLE_URL   ?= oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1
 # The capture user for the upgrade stage's Oracle CDC legs. Not RIVET_CDC_ORACLE_URL:
 # that name would switch on other stages' Oracle CDC cells.
 RIVET_UPG_ORACLE_CDC_URL  ?= oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1
+RIVET_ORACLE_SYSTEM_URL   ?= oracle://system:rivet@127.0.0.1:1521/FREEPDB1
 RIVET_CDC_POSTGRES_URL    ?= postgresql://rivet:rivet@127.0.0.1:5434/rivet
 RIVET_CDC_MYSQL_URL       ?= mysql://rivet:rivet@127.0.0.1:3307/rivet
 RIVET_CDC_MSSQL_URL       ?= mssql://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet
@@ -286,6 +291,7 @@ GATE_ENV = \
   RIVET_ORACLE_MONGO_URL='$(RIVET_ORACLE_MONGO_URL)' \
   RIVET_ORACLE_ORACLE_URL='$(RIVET_ORACLE_ORACLE_URL)' \
   RIVET_UPG_ORACLE_CDC_URL='$(RIVET_UPG_ORACLE_CDC_URL)' \
+  RIVET_ORACLE_SYSTEM_URL='$(RIVET_ORACLE_SYSTEM_URL)' \
   RIVET_REGRESSION_SOURCE_URL='$(RIVET_ORACLE_POSTGRES_URL)' \
   RIVET_CDC_POSTGRES_URL='$(RIVET_CDC_POSTGRES_URL)' \
   RIVET_CDC_MYSQL_URL='$(RIVET_CDC_MYSQL_URL)' \

@@ -27,8 +27,17 @@ ORDERS = int(os.environ.get("RIVET_SEED_ORDERS", "150000"))
 # 5000, matching the size docs/bench/matrix.yaml already names for this
 # collection. Wide documents, few of them.
 CONTENT = int(os.environ.get("RIVET_SEED_CONTENT_ITEMS", "5000"))
+WIDE = int(os.environ.get("RIVET_SEED_WIDE_ROWS", "200"))
 PRODUCTS = ["widget", "gadget", "sprocket", "cog", "bearing", "gasket"]
 STATUSES = ["pending", "shipped", "delivered", "cancelled"]
+
+
+def seed_wide(db) -> None:
+    """`wide_rows`: WIDE documents of 1 MiB (id zero-padded to 8 chars + 'abcdefghijklmnopqrstuvwx', repeated 32768 times)."""
+    db.wide_rows.drop()
+    db.wide_rows.insert_many(
+        [{"_id": i, "payload": (f"{i:08d}" + "abcdefghijklmnopqrstuvwx") * 32768} for i in range(1, WIDE + 1)]
+    )
 
 
 def main() -> None:
@@ -86,10 +95,13 @@ def main() -> None:
         ]
     )
 
+    seed_wide(db)
+
     print(
         f"seeded {db.name}.users={db.users.count_documents({})} "
         f"{db.name}.orders={db.orders.count_documents({})} "
-        f"{db.name}.content_items={db.content_items.count_documents({})}"
+        f"{db.name}.content_items={db.content_items.count_documents({})} "
+        f"{db.name}.wide_rows={db.wide_rows.count_documents({})}"
     )
 
 

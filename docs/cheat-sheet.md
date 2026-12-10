@@ -254,7 +254,7 @@ rivet run -c rivet.yaml --resume                # continue a crashed chunked run
 rivet plan  -c rivet.yaml                       # read-only schedule
 rivet plan  -c rivet.yaml --annotate-waves      # write wave:/parallel_safe: into the config
 rivet apply rivet.yaml                          # wave by wave
-rivet apply rivet.yaml --resume                 # skip exports with _SUCCESS, resume the rest.
+rivet apply rivet.yaml --resume                 # skip finished snapshots, deliver cursor deltas, resume the rest.
                                                 #   WITHOUT it a re-run appends fresh parts beside the old
                                                 #   ones and rewrites manifest.json for this run only — a
                                                 #   glob reader then double-counts. Clear the prefix first.
@@ -440,7 +440,7 @@ rivet run -c rivet.yaml --reconcile     # + source COUNT(*) == exported rows (a 
 ```yaml
 exports:
   - name: {{NAME}}
-    verify: content          # size (default) | content: require MD5 match per part (no download)
+    verify: content          # size (default) | content: require MD5 match per part (GCS / Azure; --validate refuses it on local and S3)
     on_schema_drift: fail    # warn (default) | continue | fail (exit 4)
     quality:
       row_count_min: 1000
@@ -456,6 +456,7 @@ exports:
 rivet validate -c rivet.yaml                       # full: manifest + parts + value-checksum re-read
 rivet validate -c rivet.yaml --depth light         # manifest + _SUCCESS only (fast poll)
 rivet validate -c rivet.yaml --depth sample        # + part reconcile + untracked surplus
+rivet validate -c rivet.yaml --depth source        # + delivered counts vs the source's own COUNT(*) / COUNT(col)
 rivet validate -c rivet.yaml -e {{NAME}} --date 2026-09-13   # a prior day's {date} prefix
 rivet validate -c rivet.yaml -e {{NAME}} --prefix exports/{{NAME}}/2026-09-13/
 rivet validate -c rivet.yaml --format json -o validate.json

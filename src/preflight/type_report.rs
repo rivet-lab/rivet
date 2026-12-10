@@ -97,7 +97,7 @@ fn report_units(
     }
 }
 
-/// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit.
+/// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit, on a connection it opens.
 pub(crate) fn refuse_override_wire_mismatch(
     config: &Config,
     export: &ExportConfig,
@@ -111,23 +111,40 @@ pub(crate) fn refuse_override_wire_mismatch(
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let mut src = connect_source(config, url, config.source.tls.as_ref())?;
+    refuse_override_wire_mismatch_on(
+        src.as_mut(),
+        config,
+        export,
+        column_overrides,
+        config_dir,
+        params,
+    )
+}
+
+/// [`refuse_override_wire_mismatch`] on the caller's open source connection.
+pub(crate) fn refuse_override_wire_mismatch_on(
+    src: &mut dyn source::Source,
+    config: &Config,
+    export: &ExportConfig,
+    column_overrides: &ColumnOverrides,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+) -> Result<()> {
+    if column_overrides.is_empty() {
+        return Ok(());
+    }
     for (table, query) in report_units(export, config_dir, params)? {
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
             source::cdc::stream_override_refusal(
                 config.source.source_type.into(),
-                src.as_mut(),
+                src,
                 &query,
                 &overrides,
             )?;
             continue;
         }
-        source::refuse_override_wire_mismatch(
-            src.as_mut(),
-            config.source.source_type,
-            &query,
-            &overrides,
-        )?;
+        source::refuse_override_wire_mismatch(src, config.source.source_type, &query, &overrides)?;
     }
     Ok(())
 }
@@ -205,13 +222,32 @@ pub fn collect_reports(
     let tls = config.source.tls.as_ref();
     let units = resolved_units(config, export, url, tls, config_dir, params, on_unresolved)?;
     let mut src = connect_source(config, url, tls)?;
-    let stream = is_stream(export);
+    reports_through(
+        src.as_mut(),
+        export,
+        units,
+        column_overrides,
+        policy,
+        target,
+    )
+}
 
+/// The reports of `units` read through `src`; a stream unit whose table the change stream cannot capture is refused before its probe.
+fn reports_through(
+    src: &mut dyn crate::source::Source,
+    export: &ExportConfig,
+    units: Vec<ReportUnit>,
+    column_overrides: &ColumnOverrides,
+    policy: &TypePolicy,
+    target: Option<ExportTarget>,
+) -> Result<Vec<ExportTypeReport>> {
+    let stream = is_stream(export);
     units
         .into_iter()
         .map(|unit| {
             let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-            let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
+            refuse_unstreamable_unit(src, stream, &unit)?;
+            let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
             Ok(report_from_mappings(
                 export,
                 unit.table,
@@ -222,6 +258,18 @@ pub fn collect_reports(
             ))
         })
         .collect()
+}
+
+/// A CDC unit whose table the source's change stream cannot capture whole is refused as the run refuses it.
+fn refuse_unstreamable_unit(
+    src: &mut dyn crate::source::Source,
+    stream: bool,
+    unit: &ReportUnit,
+) -> Result<()> {
+    match unit.relation.as_deref() {
+        Some(relation) if stream => src.refuse_unstreamable(relation),
+        _ => Ok(()),
+    }
 }
 
 /// One resolver unit: the report's table, its probe query, and the relation that holds its primary key.
@@ -949,6 +997,59 @@ mod tests {
         assert_eq!(stream[0].refusal, None);
     }
 
+    /// A CDC unit asks the source whether its change stream captures the table; a batch unit never does.
+    #[test]
+    fn only_a_stream_unit_is_asked_whether_the_source_captures_its_table() {
+        use crate::types::{ColumnOverrides, TypeMapping};
+        struct Refuses;
+        impl crate::source::Source for Refuses {
+            fn export(
+                &mut self,
+                _request: &crate::source::ExportRequest<'_>,
+                _sink: &mut dyn crate::source::BatchSink,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn type_mappings(
+                &mut self,
+                _query: &str,
+                _overrides: &ColumnOverrides,
+            ) -> anyhow::Result<Vec<TypeMapping>> {
+                Ok(Vec::new())
+            }
+            fn refuse_unstreamable(&mut self, table: &str) -> anyhow::Result<()> {
+                anyhow::bail!("{table} is not capturable")
+            }
+        }
+        let units = |relation: Option<&str>| {
+            vec![super::ReportUnit {
+                table: None,
+                query: "q".into(),
+                relation: relation.map(str::to_string),
+            }]
+        };
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let read = |export: &ExportConfig, relation: Option<&str>| {
+            super::reports_through(
+                &mut Refuses,
+                export,
+                units(relation),
+                &ColumnOverrides::new(),
+                &crate::types::policy::TypePolicy::default(),
+                None,
+            )
+            .map(|reports| reports.len())
+        };
+        let (batch, stream) = (&config.exports[0], &config.exports[1]);
+        let err = read(stream, Some("T")).unwrap_err();
+        assert!(err.to_string().contains("T is not capturable"), "{err}");
+        assert_eq!(read(batch, Some("T")).unwrap(), 1);
+        assert_eq!(read(stream, None).unwrap(), 1);
+    }
+
     /// The stream probe sends an integer override over a numeric column to the batch table, which refuses it; a text override passes.
     #[test]
     fn the_stream_probe_refuses_an_integer_override_over_a_numeric_by_the_batch_table() {
@@ -1218,6 +1319,58 @@ exports:
             probe(&config, &config.exports[1], &with).is_err(),
             "a CDC export with overrides opens the source too, so the stream builder grades its pairs"
         );
+    }
+
+    /// The probe on a held connection returns the refusal the source gives and nothing else.
+    #[test]
+    fn the_override_probe_on_a_held_connection_returns_the_sources_refusal() {
+        struct Source(bool);
+        impl crate::source::Source for Source {
+            fn export(
+                &mut self,
+                _request: &crate::source::ExportRequest<'_>,
+                _sink: &mut dyn crate::source::BatchSink,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+                Ok(None)
+            }
+            fn type_mappings(
+                &mut self,
+                _query: &str,
+                _overrides: &ColumnOverrides,
+            ) -> Result<Vec<crate::types::TypeMapping>> {
+                match self.0 {
+                    true => Err(crate::error::coded(
+                        crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+                        "pg: column `a` is declared string",
+                    )),
+                    false => Ok(vec![]),
+                }
+            }
+        }
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let with =
+            crate::plan::parse_column_overrides_pub(&config.exports[0].columns, "batch").unwrap();
+        let on = |src: &mut Source, overrides: &ColumnOverrides| {
+            refuse_override_wire_mismatch_on(
+                src,
+                &config,
+                &config.exports[0],
+                overrides,
+                std::path::Path::new("."),
+                None,
+            )
+        };
+        let refused = on(&mut Source(true), &with).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&refused).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
+            "{refused:#}"
+        );
+        assert!(on(&mut Source(false), &with).is_ok());
+        assert!(on(&mut Source(true), &ColumnOverrides::new()).is_ok());
     }
 
     /// A multiplex `tables:` CDC export must resolve ONE unit per captured table.
@@ -1986,7 +2139,7 @@ exports:
             reason,
             "the source column holds more than 6 fraction digits of a second and this override keeps 6 \
              — the finer digits are truncated at run; this is lossy, not exact. To keep them, drop the \
-             override on SQL Server (`datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
+             override on SQL Server (`time(7)`, `datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
              or declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
         );
         for kept in [

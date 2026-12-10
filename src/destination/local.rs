@@ -47,15 +47,157 @@ impl LocalDestination {
     }
 }
 
-/// Copy `src` into the staging path `tmp`, creating it with `O_EXCL` so a pre-planted file or symlink at the temp name causes `EEXIST` rather than a silent follow that writes through the link (CWE-367 / symlink race).
-fn stage_copy(src: &Path, tmp: &Path) -> Result<()> {
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(tmp)?;
-    let mut input = std::fs::File::open(src)?;
-    std::io::copy(&mut input, &mut out)?;
-    Ok(())
+/// How many fresh staging names one write tries when a sweep unlinks its file before it holds the lock.
+const STAGE_ATTEMPTS: usize = 3;
+
+/// Take the exclusive lock that marks a staging file's writer alive; `false` when another holder has it.
+fn try_lock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Release the lock explicitly, so a descriptor inherited by a child cannot keep it.
+fn unlock(file: &std::fs::File) {
+    if let Err(e) = file.unlock() {
+        log::warn!("could not release a staging file lock: {e}");
+    }
+}
+
+/// Remove a staging file this process created; a file that is already gone is removed.
+fn remove_staging(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove the staging file {}: {e}", path.display());
+    }
+}
+
+/// Whether a sweep unlinked the staging file between its creation and its lock.
+fn is_unlinked(file: &std::fs::File) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(file.metadata()?.nlink() == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Ok(false)
+    }
+}
+
+/// Take the writer's lock on a fresh staging file; `true` only when this writer holds it and no sweep unlinked the file.
+fn lock_live(file: &std::fs::File) -> std::io::Result<bool> {
+    Ok(try_lock_exclusive(file)? && !is_unlinked(file)?)
+}
+
+/// Copy `src` into a fresh staging file beside `target`, created with `O_EXCL` (CWE-367) and locked until the caller releases it.
+fn stage(src: &Path, target: &Path, file_name: &str) -> Result<(PathBuf, std::fs::File)> {
+    for _ in 0..STAGE_ATTEMPTS {
+        let tmp = target.with_file_name(staging_name(file_name));
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let copied = (|| -> Result<bool> {
+            if !lock_live(&out)? {
+                return Ok(false);
+            }
+            let mut input = std::fs::File::open(src)?;
+            std::io::copy(&mut input, &mut out)?;
+            Ok(true)
+        })();
+        match copied {
+            Ok(true) => return Ok((tmp, out)),
+            Ok(false) => remove_staging(&tmp),
+            Err(e) => {
+                remove_staging(&tmp);
+                return Err(e);
+            }
+        }
+    }
+    crate::rivet_bail!(
+        crate::error::codes::INTERNAL_DEST_INVARIANT,
+        "the staging file for {} was removed {STAGE_ATTEMPTS} times before it was written",
+        target.display()
+    )
+}
+
+/// The name part that proves a staging file's writer holds a lock; a `.tmp` without it was written by a release that held none.
+const LOCKED_MARK: &str = "lk";
+
+/// Whether `name` is a staging file of [`staging_name`]: `.{file}.{pid}-{hex}.{seq}.lk.tmp`.
+fn is_staging_name(name: &str) -> bool {
+    let Some(core) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .and_then(|n| n.strip_suffix(LOCKED_MARK))
+        .and_then(|n| n.strip_suffix('.'))
+    else {
+        return false;
+    };
+    let Some((rest, seq)) = core.rsplit_once('.') else {
+        return false;
+    };
+    let Some((file, owner)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    !file.is_empty()
+        && digits(seq)
+        && owner
+            .split_once('-')
+            .is_some_and(|(pid, stamp)| digits(pid) && hex(stamp))
+}
+
+/// Remove the staging files in `dir` whose writer is gone, proven by taking the lock the writer holds until its rename.
+fn sweep_dead_staging(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_staging_name(&name) || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        match try_lock_exclusive(&file) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                log::warn!("could not test the staging file {name} for a live writer: {e}");
+                continue;
+            }
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => log::info!("removed the staging file {name} a stopped run left behind"),
+            Err(e) => log::warn!(
+                "could not remove the staging file {name} a stopped run left behind: {e}"
+            ),
+        }
+        unlock(&file);
+    }
+}
+
+/// Sweep `dir` once per process, before the first write into it.
+fn sweep_once(dir: &Path) {
+    static SWEPT: std::sync::Mutex<Option<std::collections::BTreeSet<PathBuf>>> =
+        std::sync::Mutex::new(None);
+    let first = SWEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .insert(dir.to_path_buf());
+    if first && seeded!("dead-staging-file-kept", false, true) {
+        sweep_dead_staging(dir);
+    }
 }
 
 /// The staging file name for one write of `file_name`.
@@ -70,7 +212,7 @@ fn staging_name(file_name: &str) -> String {
             .unwrap_or(0)
     });
     format!(
-        ".{file_name}.{}-{stamp:x}.{}.tmp",
+        ".{file_name}.{}-{stamp:x}.{}.{LOCKED_MARK}.tmp",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
@@ -105,6 +247,7 @@ impl super::Destination for LocalDestination {
         let target = self.safe_join(remote_key)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
+            sweep_once(parent);
         }
         let file_name = target
             .file_name()
@@ -116,14 +259,12 @@ impl super::Destination for LocalDestination {
             })?
             .to_string_lossy()
             .into_owned();
-        let tmp = target.with_file_name(staging_name(&file_name));
-        if let Err(e) = stage_copy(local_path, &tmp) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
+        let (tmp, staged) = stage(local_path, &target, &file_name)?;
         crate::test_hook::maybe_block_at("before_commit_rename");
-        if let Err(e) = std::fs::rename(&tmp, &target) {
-            let _ = std::fs::remove_file(&tmp);
+        let renamed = std::fs::rename(&tmp, &target);
+        unlock(&staged);
+        if let Err(e) = renamed {
+            remove_staging(&tmp);
             return Err(e.into());
         }
         log::info!("wrote {}", target.display());
@@ -453,10 +594,224 @@ mod tests {
         assert_eq!(
             temps,
             vec![".data.csv.tmp".to_string()],
-            "this write leaves no temp of its own, and the stale one is untouched \
-             (dot-prefixed and .tmp-suffixed, so a FUTURE sweep could find it — \
-             none exists today; see the doc above)"
+            "a temp that is not a rivet staging name is never swept"
         );
+    }
+
+    /// A staging file whose writer is gone is swept before the first write into its directory.
+    #[test]
+    fn a_staging_file_nobody_holds_is_swept_before_the_first_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp");
+        std::fs::write(&stale, b"truncated").unwrap();
+        let dest = dest_at(dir.path());
+        let src = source_file_with(b"payload\n");
+
+        dest.write(src.path(), "data.csv").unwrap();
+
+        assert!(!stale.exists(), "the dead writer's staging file is removed");
+        assert_eq!(
+            std::fs::read(dir.path().join("data.csv")).unwrap(),
+            b"payload\n"
+        );
+    }
+
+    /// A `.tmp` of the shape an older release staged, which held no lock, is never swept: its writer may be alive.
+    #[test]
+    fn a_staging_file_of_a_release_that_held_no_lock_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = dir.path().join(".part.parquet.4242-1a2b.0.tmp");
+        std::fs::write(&older, b"in flight in an older release").unwrap();
+        let dest = dest_at(dir.path());
+        let src = source_file_with(b"payload\n");
+
+        dest.write(src.path(), "data.csv").unwrap();
+
+        assert_eq!(
+            std::fs::read(&older).unwrap(),
+            b"in flight in an older release"
+        );
+    }
+
+    /// A staging file a live writer holds is never swept.
+    #[test]
+    fn a_staging_file_a_live_writer_holds_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp");
+        std::fs::write(&held, b"in flight").unwrap();
+        let holder = std::fs::File::open(&held).unwrap();
+        assert!(try_lock_exclusive(&holder).unwrap());
+        let dest = dest_at(dir.path());
+        let src = source_file_with(b"payload\n");
+
+        dest.write(src.path(), "data.csv").unwrap();
+
+        assert_eq!(std::fs::read(&held).unwrap(), b"in flight");
+        unlock(&holder);
+    }
+
+    /// Only a name [`staging_name`] could have produced is a staging file.
+    #[test]
+    fn only_a_rivet_staging_name_is_swept() {
+        assert!(is_staging_name(&staging_name("manifest.json")));
+        assert!(is_staging_name(".part.parquet.4242-1a2b.7.lk.tmp"));
+        for other in [
+            ".data.csv.tmp",
+            "notes.tmp",
+            ".a.b.tmp",
+            ".x.4242-zz.0.tmp",
+            ".x.pid-1a2b.0.tmp",
+            "..4242-1a2b.0.tmp",
+            ".x.4242-1a2b.0.tmp.bak",
+            ".part.parquet.4242-1a2b.7.tmp",
+            ".x.4242-1a2b.0.lk",
+            ".x.4242-1a2b.0lk.tmp",
+        ] {
+            assert!(!is_staging_name(other), "{other}");
+        }
+    }
+
+    /// A name of the staging shape that fails exactly one part of it is not a staging file.
+    #[test]
+    fn a_staging_name_that_fails_one_part_of_its_shape_is_not_swept() {
+        assert!(is_staging_name(".f.4242-1a2b.0.lk.tmp"));
+        for other in [
+            "..4242-1a2b.0.lk.tmp",
+            ".f.4242-1a2b..lk.tmp",
+            ".f.4242-1a2b.x.lk.tmp",
+            ".f.-1a2b.0.lk.tmp",
+            ".f.pid-1a2b.0.lk.tmp",
+            ".f.4242-.0.lk.tmp",
+            ".f.4242-zz.0.lk.tmp",
+            ".f.4242.0.lk.tmp",
+        ] {
+            assert!(!is_staging_name(other), "{other}");
+        }
+    }
+
+    /// A directory is swept once per process: a staging file left after the first sweep survives the next call.
+    #[test]
+    fn a_directory_is_swept_only_on_its_first_write() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp"), b"dead").unwrap();
+
+        sweep_once(dir.path());
+        std::fs::write(
+            dir.path().join(".part.parquet.4242-1a2b.1.lk.tmp"),
+            b"dead later",
+        )
+        .unwrap();
+        sweep_once(dir.path());
+
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![".part.parquet.4242-1a2b.1.lk.tmp".to_string()],
+            "the first call sweeps the directory and a later call does not sweep it again"
+        );
+    }
+
+    /// A staging file that is already gone is removed without a warning; one that cannot be removed warns, naming it.
+    #[test]
+    fn remove_staging_is_silent_for_an_absent_file_and_warns_for_one_it_cannot_remove() {
+        use crate::pipeline::run::run_tail_tests::{
+            captured_warnings_mentioning, install_warn_capture,
+        };
+        install_warn_capture();
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join(".gone.4242-1a2b.0.lk.tmp");
+        let present = dir.path().join(".here.4242-1a2b.0.lk.tmp");
+        let stuck = dir.path().join(".stuck.4242-1a2b.0.lk.tmp");
+        std::fs::write(&present, b"x").unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+
+        remove_staging(&absent);
+        remove_staging(&present);
+        remove_staging(&stuck);
+
+        assert!(!present.exists());
+        assert!(captured_warnings_mentioning(".gone.4242-1a2b.0.lk.tmp").is_empty());
+        assert!(captured_warnings_mentioning(".here.4242-1a2b.0.lk.tmp").is_empty());
+        assert_eq!(
+            captured_warnings_mentioning(".stuck.4242-1a2b.0.lk.tmp").len(),
+            1
+        );
+    }
+
+    /// A lock is released by the explicit unlock while the descriptor that took it is still open.
+    #[test]
+    fn unlock_hands_the_lock_to_a_second_locker_while_the_first_descriptor_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp");
+        std::fs::write(&path, b"x").unwrap();
+        let holder = std::fs::File::open(&path).unwrap();
+        let waiter = std::fs::File::open(&path).unwrap();
+        assert!(try_lock_exclusive(&holder).unwrap());
+        assert!(!try_lock_exclusive(&waiter).unwrap());
+
+        unlock(&holder);
+
+        assert!(try_lock_exclusive(&waiter).unwrap());
+        drop(holder);
+    }
+
+    /// A file a sweep removed from its directory is unlinked; a file still named is not.
+    #[cfg(unix)]
+    #[test]
+    fn is_unlinked_tells_a_removed_file_from_a_named_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".part.parquet.4242-1a2b.0.lk.tmp");
+        std::fs::write(&path, b"x").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        assert!(!is_unlinked(&file).unwrap());
+
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(is_unlinked(&file).unwrap());
+    }
+
+    /// A staging file is live only when its writer got the lock and a sweep did not unlink it first.
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_file_is_live_only_when_locked_by_this_writer_and_still_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = dir.path().join(".a.4242-1a2b.0.lk.tmp");
+        let held = dir.path().join(".b.4242-1a2b.0.lk.tmp");
+        let swept = dir.path().join(".c.4242-1a2b.0.lk.tmp");
+        for p in [&named, &held, &swept] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let live = std::fs::File::open(&named).unwrap();
+        let other = std::fs::File::open(&held).unwrap();
+        let blocked = std::fs::File::open(&held).unwrap();
+        assert!(try_lock_exclusive(&other).unwrap());
+        let unlinked = std::fs::File::open(&swept).unwrap();
+        std::fs::remove_file(&swept).unwrap();
+
+        assert!(lock_live(&live).unwrap());
+        assert!(!lock_live(&blocked).unwrap());
+        assert!(!lock_live(&unlinked).unwrap());
+    }
+
+    /// A staged copy holds its writer's lock until released, carries the source bytes, and is named as a staging file.
+    #[test]
+    fn stage_copies_the_source_under_a_held_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = source_file_with(b"payload\n");
+        let target = dir.path().join("data.csv");
+
+        let (tmp, held) = stage(src.path(), &target, "data.csv").unwrap();
+
+        assert!(is_staging_name(&tmp.file_name().unwrap().to_string_lossy()));
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"payload\n");
+        let probe = std::fs::File::open(&tmp).unwrap();
+        assert!(!try_lock_exclusive(&probe).unwrap());
+        unlock(&held);
+        assert!(try_lock_exclusive(&probe).unwrap());
     }
 
     /// The staging name is unique per write, which is what makes concurrent writers into one prefix safe.

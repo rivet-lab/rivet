@@ -334,13 +334,14 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         crate::source::cdc::checkpoint_identity::claim_checkpoint(c, &me)?;
     }
     use crate::source::cdc::{CdcEngine, CdcEngineOpts, DrainMode};
+    let source_type = CdcEngine::source_type_from_url(url.expose())?;
     let cdc_cfg = crate::source::cdc::CdcConfig {
         url: url.clone(),
         checkpoint: ckpt.clone(),
         config_dir: std::path::PathBuf::from("."),
         drain: DrainMode::from_until_current(a.until_current),
         tls: None,
-        engine: match CdcEngine::from_url(url.expose())? {
+        engine: match CdcEngine::from(source_type) {
             CdcEngine::Mysql => CdcEngineOpts::Mysql {
                 server_id: a.server_id,
                 configured_tables: a.table.clone(),
@@ -421,7 +422,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             state: None,
             schema_gate: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
-            meta: None,
+            meta: crate::pipeline::cdc::CaptureMeta::Open(source_type),
         },
         &__cdc_read_bytes,
     )
@@ -500,14 +501,39 @@ fn dispatch_check(
     {
         eprintln!("{note}");
     }
+    let unvalidatable = warn_unvalidatable_exports(&declared);
     report_plan_compatibility(plans, json)?;
     refuse_after_errors(crate::redact::errors_logged())?;
     if type_clean && !json {
-        println!(
-            "Looks good. Next: rivet run -c {config} --validate   # export, then verify row counts"
-        );
+        println!("{}", next_run_hint(&config, unvalidatable));
     }
     Ok(())
+}
+
+/// Warns of each export a validation would refuse, and says whether any was warned of.
+fn warn_unvalidatable_exports(exports: &[crate::config::ExportConfig]) -> bool {
+    let mut warned = false;
+    for e in exports {
+        if e.verify.unmeetable_on(e.destination.destination_type) {
+            log::warn!(
+                "export '{}': `verify: content` can never be met on a `{}` destination, so \
+                 `rivet run --validate` / `--reconcile` and `rivet validate` refuse it \
+                 (RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE); set `verify: size` to validate it",
+                e.name,
+                e.destination.destination_type.label()
+            );
+            warned = true;
+        }
+    }
+    warned
+}
+
+/// The closing line of a clean `check`, which offers `--validate` only when no export would refuse it.
+fn next_run_hint(config: &str, unvalidatable: bool) -> String {
+    if unvalidatable {
+        return format!("Looks good. Next: rivet run -c {config}   # export");
+    }
+    format!("Looks good. Next: rivet run -c {config} --validate   # export, then verify row counts")
 }
 
 /// `check`'s refusal to call a config ready after it logged `errors` ERROR lines.
@@ -576,10 +602,22 @@ fn parse_cli_target(s: &str) -> Result<crate::types::target::ExportTarget> {
     })
 }
 
-/// The strategy of each plan that built, for the preflight to describe.
+/// The strategy of each export name whose every plan built, for the preflight to describe and to skip probing.
 fn planned_strategies(plans: &[BatchPlan]) -> preflight::PlannedStrategies {
+    let refused: std::collections::HashSet<&str> = plans
+        .iter()
+        .filter(|(_, plan)| plan.is_err())
+        .map(|(name, _)| name.as_str())
+        .collect();
     plans
         .iter()
+        .filter(|(name, _)| {
+            seeded!(
+                "check-plans-a-name-a-refused-plan-shares",
+                true,
+                !refused.contains(name.as_str())
+            )
+        })
         .filter_map(|(name, plan)| Some((name.clone(), plan.as_ref().ok()?.plan.strategy.clone())))
         .collect()
 }
@@ -1452,6 +1490,41 @@ mod subcommand_error_tests {
         assert_eq!(one[0].0, "whole");
     }
 
+    /// A name two plans share (a declared export and a partition child) is planned only when both built, in either order.
+    #[test]
+    fn a_name_a_refused_plan_shares_is_not_planned() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("rivet.yaml");
+        std::fs::write(
+            &cfg,
+            "source:\n  type: postgres\n  url: postgresql://u:p@127.0.0.1:1/db\n\
+             exports:\n\
+             \x20 - name: kept\n    query: SELECT * FROM t\n    mode: full\n\
+             \x20   format: parquet\n    destination: { type: local, path: ./out/a }\n\
+             \x20 - name: shared\n    query: SELECT * FROM t\n    mode: full\n\
+             \x20   format: parquet\n    destination: { type: local, path: ./out/b }\n",
+        )
+        .unwrap();
+        let built = |name: &str| {
+            let plans = super::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
+            plans.into_iter().next().unwrap()
+        };
+        let refusal = || {
+            (
+                "shared".to_string(),
+                Err(anyhow::anyhow!("override refused")),
+            )
+        };
+        let both = [built("kept"), built("shared"), refusal()];
+        let both_reversed = [refusal(), built("shared"), built("kept")];
+        for plans in [&both[..], &both_reversed[..]] {
+            let strategies = super::planned_strategies(plans);
+            assert!(strategies.contains_key("kept"), "{strategies:?}");
+            assert!(!strategies.contains_key("shared"), "{strategies:?}");
+        }
+        assert!(super::planned_strategies(&[built("shared")]).contains_key("shared"));
+    }
+
     /// A whole-config `check` plans the exports a run runs and asks a CDC export its prerequisites, and leaves a backfill recipe out.
     #[test]
     fn check_leaves_a_backfill_recipe_out_of_a_whole_config_and_keeps_it_when_named() {
@@ -1547,6 +1620,71 @@ mod subcommand_error_tests {
             format!("{err:#}").contains("1 export(s) cannot be planned"),
             "{err:#}"
         );
+    }
+
+    /// A text-mode `check` closes with the next-run hint only when it ends clean, and offers `--validate` only when no export would refuse it.
+    #[test]
+    fn only_a_clean_check_prints_the_next_run_hint() {
+        const CLEAN: &str = "rivet_check_hint_child_clean";
+        const UNCLEAN: &str = "rivet_check_hint_child_type_report";
+        const UNMEETABLE: &str = "rivet_check_hint_child_unmeetable";
+        let child = std::env::args().find(|a| [CLEAN, UNCLEAN, UNMEETABLE].contains(&a.as_str()));
+        if let Some(mode) = child {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = dir.path().join("rivet.yaml");
+            let verify = if mode == UNMEETABLE {
+                "content"
+            } else {
+                "size"
+            };
+            std::fs::write(
+                &cfg,
+                format!(
+                    "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n\
+                 \x20 tls: {{ mode: disable }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n\
+                 \x20   cdc: {{ checkpoint: ./o.ckpt }}\n\
+                 \x20   destination: {{ type: local, path: ./out }}\n\
+                 \x20   verify: {verify}\n"
+                ),
+            )
+            .unwrap();
+            let path = cfg.to_str().unwrap().to_string();
+            super::dispatch_check(path, None, vec![], mode == UNCLEAN, false, false, None).unwrap();
+            return;
+        }
+        for (mode, hinted, offered) in [
+            (CLEAN, true, true),
+            (UNMEETABLE, true, false),
+            (UNCLEAN, false, false),
+        ] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::dispatch::subcommand_error_tests::only_a_clean_check_prints_the_next_run_hint",
+                    "--nocapture",
+                    "--skip",
+                    mode,
+                ])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                said.contains("Looks good. Next: rivet run"),
+                hinted,
+                "{mode}: {said}"
+            );
+            assert_eq!(
+                said.contains(" --validate   # export"),
+                offered,
+                "{mode}: {said}"
+            );
+        }
     }
 }
 

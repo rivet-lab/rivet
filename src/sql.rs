@@ -11,54 +11,52 @@
 //! even when `start`/`end` bounds are typed integers.  Use [`quote_ident`] for
 //! every identifier that is not a literal written by the developer.
 
-use crate::config::SourceType;
+pub(crate) mod dialect;
 
-/// Quote a SQL identifier (column or table name) for the target source dialect.
-///
-/// - **PostgreSQL** — double-quoted: `"column_name"`.  Internal `"` characters are
-///   escaped by doubling (`"col""name"`).
-/// - **MySQL** — backtick-quoted: `` `column_name` ``.  Internal backticks are
-///   escaped by doubling (`` `col``name` ``).
-///
-/// # Example
-/// ```
-/// use rivet::config::SourceType;
-/// // internal use only; not part of the public crate API
-/// ```
-pub(crate) fn quote_ident(source_type: SourceType, name: &str) -> String {
-    match source_type {
-        SourceType::Postgres => format!("\"{}\"", name.replace('"', "\"\"")),
-        SourceType::Mysql => format!("`{}`", name.replace('`', "``")),
-        // SQL Server bracket-quoting: `[col]`; internal `]` doubled (`[a]]b]`).
-        SourceType::Mssql => format!("[{}]", name.replace(']', "]]")),
-        // Oracle: double-quoted and therefore case-SENSITIVE — the name is used as the
-        // catalog stores it (unquoted DDL names fold to upper case).
-        SourceType::Oracle => format!("\"{}\"", name.replace('"', "\"\"")),
-        // MongoDB has no SQL identifier dialect. Every SQL builder is guarded by
-        // full-mode-only validation, so this arm is unreachable — panic loudly
-        // if a future path ever routes a Mongo source through SQL.
-        SourceType::Mongo => unreachable!(
-            "quote_ident: MongoDB has no SQL dialect (guarded by full-mode-only validation)"
-        ),
+use dialect::SqlEngine;
+pub(crate) use dialect::{
+    alias, bind_marker, derived, first_rows, page_limit, quote_ident, row_at,
+};
+
+/// `COUNT` of the rows (`None`) or of the rows holding a value in `col`, for every column type the server stores.
+pub(crate) fn count_expr(engine: SqlEngine, col: Option<&str>) -> String {
+    let count = match engine {
+        SqlEngine::Mssql => "COUNT_BIG",
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => "COUNT",
+    };
+    let Some(col) = col else {
+        return format!("{count}(*)");
+    };
+    let q = quote_ident(engine, col);
+    match engine {
+        SqlEngine::Mssql | SqlEngine::Oracle => {
+            format!("{count}(CASE WHEN {q} IS NULL THEN NULL ELSE 1 END)")
+        }
+        SqlEngine::Postgres | SqlEngine::Mysql => format!("{count}({q})"),
     }
 }
 
-/// A derived table's alias as referenced (`_rivet.col`); Oracle needs it quoted,
-/// since an unquoted identifier may not start with `_`.
-pub(crate) fn alias(source_type: SourceType, name: &str) -> String {
-    match source_type {
-        SourceType::Oracle => format!("\"{name}\""),
-        _ => name.to_string(),
-    }
+/// `SELECT <items> FROM (<query>) <alias>`; a SQL Server query with a bare outer `ORDER BY` gets the `OFFSET 0 ROWS` a derived table requires.
+pub(crate) fn select_over(engine: SqlEngine, items: &str, query: &str, alias: &str) -> String {
+    let offset = if engine == SqlEngine::Mssql && bare_order_by(query) {
+        "\nOFFSET 0 ROWS"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT {items} FROM ({query}{offset}) {}",
+        derived(engine, alias)
+    )
 }
 
-/// A derived table's alias as declared after `FROM (...)`: `AS name`, or the bare
-/// quoted name on Oracle, which rejects `AS` before a table alias.
-pub(crate) fn derived(source_type: SourceType, name: &str) -> String {
-    match source_type {
-        SourceType::Oracle => alias(source_type, name),
-        _ => format!("AS {name}"),
-    }
+/// Whether `query` has an outer `ORDER BY` and no outer `TOP`, and no `OFFSET` or `FOR` after it.
+fn bare_order_by(query: &str) -> bool {
+    outer_keyword(query, "top").is_none()
+        && outer_keyword(query, "order")
+            .and_then(|at| query.get(at..))
+            .is_some_and(|tail| {
+                outer_keyword(tail, "offset").is_none() && outer_keyword(tail, "for").is_none()
+            })
 }
 
 /// If `base_query` is exactly `SELECT * FROM <ident>` (the `table:` YAML
@@ -199,36 +197,28 @@ fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 /// Single source of truth for the chunked date/range detection
 /// (`pipeline::chunked::detect`) and value-based partitioning
 /// (`plan::partition`); `col` is quoted for the dialect internally.
-pub(crate) fn aggregate_sql(
-    source_type: SourceType,
-    agg: &str,
-    col: &str,
-    base_query: &str,
-) -> String {
-    let q = quote_ident(source_type, col);
+pub(crate) fn aggregate_sql(engine: SqlEngine, agg: &str, col: &str, base_query: &str) -> String {
+    let q = quote_ident(engine, col);
     match strip_simple_projection_from(base_query) {
         Some(table_ident) => format!("SELECT {agg}({q}) AS rivet_agg FROM {table_ident}"),
         None => format!(
             "SELECT {agg}({q}) AS rivet_agg FROM ({base_query}) {}",
-            derived(source_type, "_rivet")
+            derived(engine, "_rivet")
         ),
     }
 }
 
 /// `SELECT COUNT(*)` over at most `cap` rows of `table_ident`: the read stops at `cap`, so its cost never grows with the table.
-pub(crate) fn bounded_count_sql(source_type: SourceType, table_ident: &str, cap: usize) -> String {
-    let alias = derived(source_type, "_rivet_bounded");
-    let inner = match source_type {
-        SourceType::Mssql => format!("SELECT TOP ({cap}) 1 AS one FROM {table_ident}"),
-        SourceType::Postgres | SourceType::Mysql => {
+pub(crate) fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> String {
+    let alias = derived(engine, "_rivet_bounded");
+    let inner = match engine {
+        SqlEngine::Mssql => format!("SELECT TOP ({cap}) 1 AS one FROM {table_ident}"),
+        SqlEngine::Postgres | SqlEngine::Mysql => {
             format!("SELECT 1 AS one FROM {table_ident} LIMIT {cap}")
         }
-        SourceType::Oracle => {
+        SqlEngine::Oracle => {
             format!("SELECT 1 AS one FROM {table_ident} FETCH FIRST {cap} ROWS ONLY")
         }
-        SourceType::Mongo => unreachable!(
-            "bounded_count_sql: MongoDB has no SQL (chunked mode is rejected for Mongo)"
-        ),
     };
     format!("SELECT COUNT(*) FROM ({inner}) {alias}")
 }
@@ -243,28 +233,20 @@ pub(crate) fn bounded_count_sql(source_type: SourceType, table_ident: &str, cap:
 /// Same bare-table-vs-wrap shape as [`aggregate_sql`]; `col` is dialect-quoted
 /// here. MSSQL uses `TOP 1` — the keyset `OFFSET/FETCH` limit form needs an
 /// `ORDER BY` this presence probe has no use for.
-pub(crate) fn null_key_probe_sql(source_type: SourceType, col: &str, base_query: &str) -> String {
+pub(crate) fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &str) -> String {
     let from = match strip_simple_projection_from(base_query) {
         Some(table_ident) => table_ident.to_string(),
-        None => format!(
-            "({base_query}) {}",
-            derived(source_type, "_rivet_nullprobe")
-        ),
+        None => format!("({base_query}) {}", derived(engine, "_rivet_nullprobe")),
     };
-    let q = quote_ident(source_type, col);
-    match source_type {
-        SourceType::Mssql => format!("SELECT TOP 1 1 FROM {from} WHERE {q} IS NULL"),
-        SourceType::Postgres | SourceType::Mysql => {
+    let q = quote_ident(engine, col);
+    match engine {
+        SqlEngine::Mssql => format!("SELECT TOP 1 1 FROM {from} WHERE {q} IS NULL"),
+        SqlEngine::Postgres | SqlEngine::Mysql => {
             format!("SELECT 1 FROM {from} WHERE {q} IS NULL LIMIT 1")
         }
-        SourceType::Oracle => {
+        SqlEngine::Oracle => {
             format!("SELECT 1 FROM {from} WHERE {q} IS NULL FETCH FIRST 1 ROWS ONLY")
         }
-        // Unreachable: the null-key probe is a chunked-mode concern, and chunked
-        // mode is rejected for MongoDB at config validation.
-        SourceType::Mongo => unreachable!(
-            "null_key_probe_sql: MongoDB has no SQL (chunked mode is rejected for Mongo)"
-        ),
     }
 }
 
@@ -280,12 +262,12 @@ pub(crate) fn null_key_probe_sql(source_type: SourceType, col: &str, base_query:
 /// `[schema.]table` identifier from [`strip_select_star_from`] (ASCII
 /// alphanumeric/underscore, ≤1 dot), so it is safe to interpolate. The caller also
 /// treats a NULL / error / non-positive query result as "unknown" and skips.
-pub(crate) fn row_estimate_sql(source_type: SourceType, table_ident: &str) -> Option<String> {
-    match source_type {
+pub(crate) fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<String> {
+    match engine {
         // `reltuples` is the planner's live estimate (kept fresh by ANALYZE /
         // autovacuum, usually within a few %); `-1` (never analysed) and any
         // negative are clamped to 0 so the caller's `> 0` guard skips it.
-        SourceType::Postgres => Some(format!(
+        SqlEngine::Postgres => Some(format!(
             "SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = '{table_ident}'::regclass"
         )),
         // MySQL has NO reliable scan-free row count. `information_schema.TABLE_ROWS`
@@ -295,27 +277,23 @@ pub(crate) fn row_estimate_sql(source_type: SourceType, table_ident: &str) -> Op
         // an untrustworthy figure, skip the sparsity diagnostic on MySQL entirely;
         // the chunk boundaries come from min/max regardless. (An exact count would
         // need a full `COUNT(*)` scan — the very source-harm this function avoids.)
-        SourceType::Mysql => None,
+        SqlEngine::Mysql => None,
         // `sys.partitions.rows` is a maintained running row count (effectively
         // exact), not a sampled estimate, readable without VIEW DATABASE STATE — the same probe the SQL Server
         // preflight uses, over the heap/clustered index (index_id 0/1).
-        SourceType::Mssql => Some(format!(
+        SqlEngine::Mssql => Some(format!(
             "SELECT SUM(p.rows) FROM sys.partitions p \
              WHERE p.object_id = OBJECT_ID('{table_ident}') AND p.index_id IN (0,1)"
         )),
-        // No scan-free row estimate for MongoDB in this SQL helper — the
-        // chunk-sparsity diagnostic is a SQL/chunked concern Mongo never reaches.
-        // `None` = "unknown", which the caller already tolerates.
         // `ALL_TABLES.NUM_ROWS` is the optimizer statistic (NULL until DBMS_STATS
         // has run — the caller's `> 0` guard then skips the density line). The
         // `table:` shortcut ident is unquoted, so Oracle resolved it upper-cased.
-        SourceType::Oracle => {
+        SqlEngine::Oracle => {
             let (owner, table) = oracle_catalog_preds(table_ident);
             Some(format!(
                 "SELECT num_rows FROM all_tables WHERE owner = {owner} AND table_name = {table}"
             ))
         }
-        SourceType::Mongo => None,
     }
 }
 
@@ -891,14 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn oracle_derived_aliases_are_quoted_and_carry_no_as() {
-        assert_eq!(alias(SourceType::Oracle, "_rivet"), "\"_rivet\"");
-        assert_eq!(alias(SourceType::Postgres, "_rivet"), "_rivet");
-        assert_eq!(derived(SourceType::Oracle, "_rivet"), "\"_rivet\"");
-        assert_eq!(derived(SourceType::Mysql, "_rivet"), "AS _rivet");
-    }
-
-    #[test]
     fn oracle_catalog_names_fold_unquoted_parts_only() {
         let (o, t) = oracle_catalog_preds("rivet.orders");
         assert_eq!((o.as_str(), t.as_str()), ("'RIVET'", "'ORDERS'"));
@@ -909,34 +879,6 @@ mod tests {
         assert_eq!(oracle_catalog_preds("o'x").1, "'O''X'");
     }
     use super::*;
-
-    #[test]
-    fn postgres_plain_identifier() {
-        assert_eq!(quote_ident(SourceType::Postgres, "id"), "\"id\"");
-        assert_eq!(
-            quote_ident(SourceType::Postgres, "created_at"),
-            "\"created_at\""
-        );
-    }
-
-    #[test]
-    fn postgres_escapes_internal_double_quotes() {
-        assert_eq!(
-            quote_ident(SourceType::Postgres, "col\"name"),
-            "\"col\"\"name\""
-        );
-    }
-
-    #[test]
-    fn mysql_plain_identifier() {
-        assert_eq!(quote_ident(SourceType::Mysql, "id"), "`id`");
-        assert_eq!(quote_ident(SourceType::Mysql, "created_at"), "`created_at`");
-    }
-
-    #[test]
-    fn mysql_escapes_internal_backticks() {
-        assert_eq!(quote_ident(SourceType::Mysql, "col`name"), "`col``name`");
-    }
 
     #[test]
     fn strip_select_star_from_accepts_simple_table_forms() {
@@ -1113,11 +1055,11 @@ mod tests {
     fn a_bound_over_an_aliased_projection_is_read_from_the_query_not_the_table() {
         let query = "SELECT legacy_id AS id, name FROM customers";
         assert_eq!(
-            aggregate_sql(SourceType::Postgres, "min", "id", query),
+            aggregate_sql(SqlEngine::Postgres, "min", "id", query),
             "SELECT min(\"id\") AS rivet_agg FROM (SELECT legacy_id AS id, name FROM customers) AS _rivet"
         );
         assert_eq!(
-            null_key_probe_sql(SourceType::Postgres, "id", query),
+            null_key_probe_sql(SqlEngine::Postgres, "id", query),
             "SELECT 1 FROM (SELECT legacy_id AS id, name FROM customers) AS _rivet_nullprobe \
              WHERE \"id\" IS NULL LIMIT 1"
         );
@@ -1127,7 +1069,7 @@ mod tests {
     fn aggregate_sql_fast_path_on_table_shortcut() {
         assert_eq!(
             aggregate_sql(
-                SourceType::Postgres,
+                SqlEngine::Postgres,
                 "min",
                 "created_at",
                 "SELECT * FROM events"
@@ -1140,7 +1082,7 @@ mod tests {
     fn aggregate_sql_wraps_a_real_query() {
         assert_eq!(
             aggregate_sql(
-                SourceType::Postgres,
+                SqlEngine::Postgres,
                 "max",
                 "created_at",
                 "SELECT id, created_at FROM events WHERE x"
@@ -1149,7 +1091,7 @@ mod tests {
         );
         // dialect quoting flows through.
         assert!(
-            aggregate_sql(SourceType::Mysql, "min", "d", "SELECT d FROM t WHERE 1")
+            aggregate_sql(SqlEngine::Mysql, "min", "d", "SELECT d FROM t WHERE 1")
                 .contains("min(`d`)")
         );
     }
@@ -1158,19 +1100,19 @@ mod tests {
     #[test]
     fn bounded_count_sql_stops_at_the_cap_on_every_dialect() {
         assert_eq!(
-            bounded_count_sql(SourceType::Postgres, "public.t", 6),
+            bounded_count_sql(SqlEngine::Postgres, "public.t", 6),
             "SELECT COUNT(*) FROM (SELECT 1 AS one FROM public.t LIMIT 6) AS _rivet_bounded"
         );
         assert_eq!(
-            bounded_count_sql(SourceType::Mysql, "t", 6),
+            bounded_count_sql(SqlEngine::Mysql, "t", 6),
             "SELECT COUNT(*) FROM (SELECT 1 AS one FROM t LIMIT 6) AS _rivet_bounded"
         );
         assert_eq!(
-            bounded_count_sql(SourceType::Mssql, "dbo.t", 6),
+            bounded_count_sql(SqlEngine::Mssql, "dbo.t", 6),
             "SELECT COUNT(*) FROM (SELECT TOP (6) 1 AS one FROM dbo.t) AS _rivet_bounded"
         );
         assert_eq!(
-            bounded_count_sql(SourceType::Oracle, "t", 6),
+            bounded_count_sql(SqlEngine::Oracle, "t", 6),
             "SELECT COUNT(*) FROM (SELECT 1 AS one FROM t FETCH FIRST 6 ROWS ONLY) \"_rivet_bounded\""
         );
     }
@@ -1179,18 +1121,18 @@ mod tests {
     fn null_key_probe_sql_is_a_presence_probe_not_a_count() {
         // Bare table / simple projection → probe the table directly (PG `LIMIT 1`).
         assert_eq!(
-            null_key_probe_sql(SourceType::Postgres, "id", "SELECT id, title FROM orders"),
+            null_key_probe_sql(SqlEngine::Postgres, "id", "SELECT id, title FROM orders"),
             "SELECT 1 FROM orders WHERE \"id\" IS NULL LIMIT 1"
         );
         // MSSQL has no LIMIT in this position → TOP 1.
         assert_eq!(
-            null_key_probe_sql(SourceType::Mssql, "id", "SELECT * FROM orders"),
+            null_key_probe_sql(SqlEngine::Mssql, "id", "SELECT * FROM orders"),
             "SELECT TOP 1 1 FROM orders WHERE [id] IS NULL"
         );
         // A filtered query can't be reasoned about → wrap, exactly as before.
         assert_eq!(
             null_key_probe_sql(
-                SourceType::Postgres,
+                SqlEngine::Postgres,
                 "id",
                 "SELECT id FROM orders WHERE x > 1"
             ),
@@ -1198,18 +1140,17 @@ mod tests {
              WHERE \"id\" IS NULL LIMIT 1"
         );
         // Never a COUNT — that full scan was the whole problem.
-        assert!(!null_key_probe_sql(SourceType::Mysql, "k", "SELECT * FROM t").contains("COUNT"));
+        assert!(!null_key_probe_sql(SqlEngine::Mysql, "k", "SELECT * FROM t").contains("COUNT"));
     }
 
     #[test]
     fn row_estimate_sql_is_scan_free_or_skipped_per_dialect() {
         // Postgres: planner stats (reltuples), never COUNT(*).
-        let pg = row_estimate_sql(SourceType::Postgres, "warranty").expect("PG has an estimate");
+        let pg = row_estimate_sql(SqlEngine::Postgres, "warranty").expect("PG has an estimate");
         assert!(pg.contains("reltuples") && pg.contains("pg_class"), "{pg}");
         assert!(!pg.contains("COUNT"), "estimate must not scan: {pg}");
         // SQL Server: partition stats (maintained count), never COUNT(*).
-        let ms =
-            row_estimate_sql(SourceType::Mssql, "dbo.warranty").expect("MSSQL has an estimate");
+        let ms = row_estimate_sql(SqlEngine::Mssql, "dbo.warranty").expect("MSSQL has an estimate");
         assert!(
             ms.contains("sys.partitions") && ms.contains("OBJECT_ID('dbo.warranty')"),
             "{ms}"
@@ -1217,8 +1158,8 @@ mod tests {
         assert!(!ms.contains("COUNT"), "estimate must not scan: {ms}");
         // MySQL: no trustworthy scan-free count (TABLE_ROWS/EXPLAIN ±30-50%) →
         // skipped (None), never a misleading density figure.
-        assert!(row_estimate_sql(SourceType::Mysql, "warranty").is_none());
-        assert!(row_estimate_sql(SourceType::Mysql, "shop.warranty").is_none());
+        assert!(row_estimate_sql(SqlEngine::Mysql, "warranty").is_none());
+        assert!(row_estimate_sql(SqlEngine::Mysql, "shop.warranty").is_none());
     }
 
     /// [`find_from_keyword`] as 0.31.0 spelled it: defined for ASCII text only.
@@ -1499,13 +1440,6 @@ mod tests {
         }
     }
 
-    const SQL_ENGINES: [SourceType; 4] = [
-        SourceType::Postgres,
-        SourceType::Mysql,
-        SourceType::Mssql,
-        SourceType::Oracle,
-    ];
-
     /// Every recogniser and SQL builder of this module over `query`; a panic is the failure.
     fn recognise_everything(query: &str) {
         let _ = strip_select_star_from(query);
@@ -1516,11 +1450,72 @@ mod tests {
         let _ = single_relation(query, false);
         let _ = first_relation(query);
         let _ = bare_column_source(query, "c");
-        for engine in SQL_ENGINES {
+        for engine in SqlEngine::all() {
             let _ = aggregate_sql(engine, "min", "id", query);
             let _ = null_key_probe_sql(engine, "id", query);
+            assert!(select_over(engine, &count_expr(engine, None), query, "r").contains(query));
             let _ = bounded_count_sql(engine, query, 6);
         }
+    }
+
+    /// Only a SQL Server query with a bare outer ORDER BY gets `OFFSET 0 ROWS`; every other shape is wrapped as written.
+    #[test]
+    fn only_a_bare_outer_order_by_gets_offset_zero_on_sql_server() {
+        let wrap = |engine, q: &str| select_over(engine, "COUNT(*)", q, "r");
+        for q in [
+            "SELECT a FROM t ORDER BY a",
+            "SELECT a FROM t order\nby a DESC -- newest",
+            "SELECT [top], [for] FROM t ORDER BY [offset]",
+            "SELECT (SELECT TOP 1 b FROM u) AS b FROM t ORDER BY a",
+            "SELECT a FROM t FOR SYSTEM_TIME ALL ORDER BY a",
+        ] {
+            assert_eq!(
+                wrap(SqlEngine::Mssql, q),
+                format!("SELECT COUNT(*) FROM ({q}\nOFFSET 0 ROWS) AS r")
+            );
+            for engine in [SqlEngine::Postgres, SqlEngine::Mysql] {
+                assert_eq!(wrap(engine, q), format!("SELECT COUNT(*) FROM ({q}) AS r"));
+            }
+        }
+        for q in [
+            "SELECT a FROM t",
+            "SELECT TOP 5 a FROM t ORDER BY a",
+            "SELECT TOP(5) a FROM t ORDER BY a",
+            "SELECT a FROM t ORDER BY a OFFSET 1 ROWS",
+            "SELECT a FROM t ORDER BY a FOR XML AUTO",
+            "SELECT ROW_NUMBER() OVER (ORDER BY a) AS n FROM t",
+            "SELECT a FROM t WHERE b = 'order by' -- order by a",
+            "SELECT a AS [order] FROM t",
+        ] {
+            assert_eq!(
+                wrap(SqlEngine::Mssql, q),
+                format!("SELECT COUNT(*) FROM ({q}) AS r")
+            );
+        }
+        assert_eq!(
+            wrap(SqlEngine::Oracle, "SELECT a FROM t ORDER BY a"),
+            "SELECT COUNT(*) FROM (SELECT a FROM t ORDER BY a) \"r\""
+        );
+    }
+
+    /// SQL Server counts in BIGINT, and the engines that refuse `COUNT` over a large-object column count a CASE.
+    #[test]
+    fn a_count_is_written_for_every_column_type_the_server_stores() {
+        assert_eq!(count_expr(SqlEngine::Mssql, None), "COUNT_BIG(*)");
+        assert_eq!(
+            count_expr(SqlEngine::Mssql, Some("n")),
+            "COUNT_BIG(CASE WHEN [n] IS NULL THEN NULL ELSE 1 END)"
+        );
+        assert_eq!(
+            count_expr(SqlEngine::Oracle, Some("C")),
+            "COUNT(CASE WHEN \"C\" IS NULL THEN NULL ELSE 1 END)"
+        );
+        assert_eq!(count_expr(SqlEngine::Oracle, None), "COUNT(*)");
+        assert_eq!(
+            count_expr(SqlEngine::Postgres, Some("a b")),
+            "COUNT(\"a b\")"
+        );
+        assert_eq!(count_expr(SqlEngine::Mysql, Some("a")), "COUNT(`a`)");
     }
 
     proptest::proptest! {
@@ -1629,11 +1624,11 @@ mod tests {
             assert_eq!(strip_select_star_from(query), None, "{query}");
             assert_eq!(strip_simple_projection_from(query), None, "{query}");
             assert_eq!(
-                aggregate_sql(SourceType::Postgres, "min", "id", query),
+                aggregate_sql(SqlEngine::Postgres, "min", "id", query),
                 format!("SELECT min(\"id\") AS rivet_agg FROM ({query}) AS _rivet"),
             );
             assert_eq!(
-                null_key_probe_sql(SourceType::Mysql, "id", query),
+                null_key_probe_sql(SqlEngine::Mysql, "id", query),
                 format!("SELECT 1 FROM ({query}) AS _rivet_nullprobe WHERE `id` IS NULL LIMIT 1"),
             );
         }

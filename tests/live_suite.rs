@@ -188,6 +188,8 @@ mod live_int_to_float_override;
 mod live_json_override_never_json;
 #[path = "live/live_json_override_stream_delivery.rs"]
 mod live_json_override_stream_delivery;
+#[path = "live/live_json_override_text.rs"]
+mod live_json_override_text;
 #[path = "live/live_keyset.rs"]
 mod live_keyset;
 #[path = "live/live_keyset_composite.rs"]
@@ -224,6 +226,8 @@ mod live_mongo_harm_permission;
 mod live_mongo_order_warehouses;
 #[path = "live/live_mongo_retry_and_faults.rs"]
 mod live_mongo_retry_and_faults;
+#[path = "live/live_mssql_catalog_hints_once.rs"]
+mod live_mssql_catalog_hints_once;
 #[path = "live/live_mssql_chunked.rs"]
 mod live_mssql_chunked;
 #[path = "live/live_mssql_chunked_recovery.rs"]
@@ -351,6 +355,8 @@ mod live_temp_spill;
 mod live_three_cycles;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
+#[path = "live/live_validate_source.rs"]
+mod live_validate_source;
 #[path = "live/live_value_refusal_text_remedy.rs"]
 mod live_value_refusal_text_remedy;
 #[path = "live/live_value_refusal_text_remedy_cdc.rs"]
@@ -374,7 +380,10 @@ mod property_no_debris_after_stop;
 #[allow(dead_code)]
 #[path = "live/property_no_debris_after_stop_axes.rs"]
 mod property_no_debris_after_stop_axes;
-
+#[path = "live/property_no_debris_after_stop_published.rs"]
+mod property_no_debris_after_stop_published;
+#[path = "live/property_no_debris_after_stop_stops.rs"]
+mod property_no_debris_after_stop_stops;
 #[path = "live/quality_live.rs"]
 mod quality_live;
 #[path = "live/roast_metric_validated_ordering.rs"]
@@ -418,6 +427,8 @@ mod live_single_abort;
 #[path = "live/soak_spill.rs"]
 mod soak_spill;
 
+#[path = "live/live_load_unit_upgrade.rs"]
+mod live_load_unit_upgrade;
 #[path = "live/live_session_state.rs"]
 mod live_session_state;
 #[path = "live/live_state_backend.rs"]

@@ -100,9 +100,9 @@ first run (no anchor yet) rivet performs, in order: ① create the resume anchor
 `_SUCCESS`), ③ drain the change stream. Because the anchor predates the
 snapshot read, a change landing mid-snapshot appears in **both** the snapshot
 and the stream — an overlap the PK + `__op` dedupe absorbs, never a gap.
-Subsequent runs skip the snapshot because the state DB records it as done (`cdc_snapshot` — the authoritative signal; the `snapshot/_SUCCESS` marker remains a legacy co-signal, so re-snapshotting requires clearing BOTH) and go straight to draining;
+Subsequent runs skip the snapshot because the state DB records it as done (`cdc_snapshot` — the authoritative signal; the `snapshot/_SUCCESS` marker remains a legacy co-signal, so re-snapshotting requires clearing BOTH; a snapshot whose run did not pass `--validate` is recorded in neither, so the next run takes it again) and go straight to draining;
 a run that crashes mid-snapshot re-snapshots on retry (the anchor stays put, so
-nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot, deletes the checkpoint file and forgets the captured-tables record, so the next run starts the stream clean; a slot or checkpoint that existed before the run is never touched. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
+nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot, deletes the checkpoint file and forgets the captured-tables record, so the next run starts the stream clean; a slot or checkpoint that existed before the run is never touched. A first run whose baseline wrote its parts and did not pass `--validate` keeps the anchor, so the next run takes the table again and captures every change made since, a delete included. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
 (a dropped PostgreSQL slot) is a loud error, never a silent re-anchor — see
 "A vanished slot" below. Load order downstream: the snapshot prefix as the base table,
 then MERGE the CDC parts. MySQL / SQL Server require `cdc.checkpoint:` with
@@ -263,7 +263,12 @@ config shape — see [mongodb.md](mongodb.md)):
   never hand-list tables. Over two or more tables on MySQL/PostgreSQL the stream
   gets `backfill: auto` and one batch recipe per table (the baseline read), and
   its `load:` may carry `tables: { <table>: { pk, partition, cluster_by, … } }`
-  so each captured table has its own warehouse shape.
+  so each captured table has its own warehouse shape. A single table that can be
+  paged by a key (an integer chunk column or a keysettable primary key; not a table
+  named `snapshot`; a name usable unquoted; on MySQL, or on PostgreSQL with the table
+  in `public`) takes the same shape: one batch recipe and one CDC export with
+  `backfill: auto`, no `initial: snapshot`. A single table that cannot be paged, or
+  on another engine or a non-`public` PostgreSQL schema, keeps `initial: snapshot`.
 - `rivet run -c <config>` drains the whole set; add `--parallel-export-processes`
   to run SQL Server's per-table exports concurrently.
 - `rivet validate -c <config>` descends into every table's prefix **and** its
@@ -429,7 +434,7 @@ source:
 | One value per run | The readable set is read once before the anchor and shared by the snapshot legs, the stream open and the mid-run re-reads. A grant change between that read and the stream open is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), never delivered as a mix of two column sets. A snapshot leg whose `SELECT` is denied because a column was revoked after that read is the same refusal (exit 2, re-run), not a stale-plan failure |
 | Grant change between runs | Takes effect on the next run |
 | Policy switched on or off over existing state | Takes effect on the next run, as a grant change does: the schema-drift check reports the columns that disappeared (or appeared) per `on_schema_drift`. Values already delivered stay where they are (switching on does not remove a hidden column from earlier parts or from the warehouse), and switching off does not backfill the earlier changes. Re-baseline the stream to start clean |
-| Grant change during a run | Under the policy, a statement in the binlog that is not a row change and not the frame of a transaction (`BEGIN`, `COMMIT`, `ROLLBACK`, `XA ...`, `SAVEPOINT ...`, in exactly the text the server writes) marks a re-read of the grants. The re-read is taken at the next event that is not itself such a statement, or at the end of the stream, so consecutive statements share one. It logs in afresh (so database-level and global privileges and login-time roles are seen as they are now, not as the session cached them); a captured table whose readable column set changed → `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing past it delivered, and a re-run resumes under the new grants; a statement that changed no readable column set does not stop the stream. No statement is read to decide this: the statement kinds that can change privileges (`GRANT`, `REVOKE`, `CREATE`/`ALTER`/`DROP USER`, `SET DEFAULT ROLE`, `FLUSH PRIVILEGES`, anything inside a procedure) all take the same path. Row changes inside `BEGIN ... COMMIT` cost no re-read. Measured cost: 40 consecutive statements, privilege or not, open at most one more connection as the run's account than 2 do (live cell `privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql`) |
+| Grant change during a run | Under the policy, a statement in the binlog that is not a row change and not the frame of a transaction (`BEGIN`, `COMMIT`, `ROLLBACK`, `XA ...`, `SAVEPOINT ...`, in exactly the text the server writes) marks a re-read of the grants. The re-read is taken before the next row event of a captured table (its table map), or at the end of the stream, so consecutive statements and the events between them share one: writes to other tables, and the `Rows_query` (`binlog_rows_query_log_events`), user-variable, `INSERT_ID`/`LAST_INSERT_ID` and `RAND` events that carry no row. Any other or unknown event takes the re-read at once. It logs in afresh (so database-level and global privileges and login-time roles are seen as they are now, not as the session cached them); a captured table whose readable column set changed → `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing past it delivered, and a re-run resumes under the new grants; a statement that changed no readable column set does not stop the stream. No statement is read to decide this: the statement kinds that can change privileges (`GRANT`, `REVOKE`, `CREATE`/`ALTER`/`DROP USER`, `SET DEFAULT ROLE`, `FLUSH PRIVILEGES`, anything inside a procedure) all take the same path. Row changes inside `BEGIN ... COMMIT` cost no re-read. Cost: a connection is opened at most once per privilege or DDL statement outside a transaction (writes alone open none); events in between decide only how many statements share one re-read. Measured: 40 consecutive statements, privilege or not, open at most 8 more connections as the run's account than 2 do (live cell `privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql`), and so do 40 privilege statements each followed by a write to a table the export does not capture (live cell `writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql`, whose check is that bound) |
 | A statement that names a captured table | Under the policy, any statement in the binlog (other than the frame of a transaction) whose bytes contain the name of a captured table, in any case and in any database (`orders` for `shop.orders`), stops the stream before it, naming the table, with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) when the statement is a `TRUNCATE` or `DROP` spelled exactly as the configured name and with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) for every other statement that names it; nothing past it is delivered and the checkpoint stays before it. This includes DDL that changes no column the account reads: `ALTER TABLE orders ADD INDEX ...` and `ALTER TABLE orders ADD COLUMN ...` stop the stream the same way as a rename or a drop, because the text is not read to tell them apart. The remedy is the re-baseline the message ends with (`GRANT SELECT` on the columns the export needs first if they are missing). A table name inside a longer name (`orders_archive`), or next to a multibyte character, matches too: that is an over-stop, accepted. Column names are not matched. A column-level `GRANT` or `REVOKE` on a captured table names it and stops the same way; a privilege statement that names no captured table (`REVOKE SELECT ON db.* ...`, `ALTER USER`, `SET DEFAULT ROLE`) takes the re-read of the row above. The statement is not lexed, so a comment, a quote, a version comment or the client character set cannot hide a name from the match |
 | Partial row image | A change written with `binlog_row_image` = `MINIMAL` or `NOBLOB` (a session override counts) is refused with `RIVET_SOURCE_CDC_PREREQUISITE` before it is projected: its values cannot be placed under the table's column names. Setting `binlog_row_image = FULL` fixes only the changes written after it: the refused change stays in the binlog and a re-run is refused again. Set FULL for every writer, then re-baseline the stream (the refusal prints the steps; the same ones as for a lost log position) |
 | Update of hidden columns only | Not delivered; the checkpoint advances over it exactly as it does without the policy (so does an update of a table the export does not capture) |
@@ -558,8 +563,20 @@ Notes:
   prevents WAL recycling and **fills the disk** — the number-one PostgreSQL CDC
   foot-gun. Drop unused slots with
   `SELECT pg_drop_replication_slot('rivet_slot');`.
-- `wal2json` / `pgoutput` are alternatives to `test_decoding`; `test_decoding` is
-  always built in and needs no extension.
+- rivet reads `test_decoding` only; it is always built in and needs no extension. A
+  `cdc.slot` that already exists with another output plugin (`pgoutput`, `wal2json`)
+  is refused when the stream opens, before any read, with
+  `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the slot and its plugin. Drop the
+  slot (`SELECT pg_drop_replication_slot('<slot>')`) and re-baseline the stream, or
+  point `cdc.slot` at a new name. The only slot rivet creates is a `test_decoding` one.
+- **`cdc.publication`** (PostgreSQL only; default: the slot name) names the
+  publication of a `pgoutput` stream. It is validated when the config loads and the
+  stream does not read it yet, because the stream reads `test_decoding`. A name of 0
+  or over 63 bytes (or one holding a NUL) is refused with
+  `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
+  source is refused with the same code; two exports that resolve to one publication
+  (an explicit name, or a name equal to another export's default, its slot) are refused
+  with `RIVET_CONFIG_CDC_RESOURCE_CONFLICT`, like a shared slot.
 - **`bit` / `bit varying` columns and arrays of types without an Arrow mapping are delivered as the
   server's text, as batch delivers them.** `test_decoding` prints a bit string as the literal
   `B'110'`; rivet unwraps it to `110`, the text batch writes. An array of a type batch delivers as
@@ -695,6 +712,36 @@ Notes:
   data-loss error (see *Failure modes*).
 - **Loading** an Oracle stream with `rivet load` is not supported in the preview: a
   `mode: cdc` Oracle export under a `load:` block is refused when the config is read.
+
+#### Oracle — column grants (`source.columns_from: grants`)
+
+Oracle has no column-level `SELECT` privilege: a table is readable whole or not at all.
+Under `source.columns_from: grants` rivet asks the server, column by column
+(`SELECT "<column>" FROM <table> WHERE 1 = 0` as the capture account; a denial
+`ORA-01031`, `ORA-00942`, `ORA-00904` or `ORA-41900` means unreadable), and delivers
+only the readable columns, in table order. Invisible columns (`hidden_column = 'YES'`)
+are not listed. So for a table the account may `SELECT` the readable set is every
+visible column, and a table it may not `SELECT` is refused. A batch read selects the
+readable list (the server enforces it). The LogMiner stream is asked for the readable
+columns only, so a hidden column's value is never fetched by rivet's own query. That is
+data minimisation, not access control: the capture account's LogMiner views and the redo
+carry every column. `rivet check` prints this boundary and a change-stream run logs it
+at start.
+
+```yaml
+source:
+  type: oracle
+  url_env: DATABASE_URL
+  columns_from: grants
+```
+
+| What | Behaviour |
+|---|---|
+| Readable set | Read once before the anchor, per configured table, and shared by the baseline legs, the stream and every batch read |
+| Key column not readable | The key the export uses (`load.pk` if declared, else the primary key) must be readable; otherwise `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1), nothing read or written |
+| No readable column, or no such table | `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1): grant `SELECT` on the whole table to the account |
+| Captured table outside the grants the run resolved, or a readable column gone from the catalog when the stream opens | `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2), nothing read or written; a re-run reads the grants as they are |
+| Without `columns_from` | The account reads and delivers every column |
 
 ---
 

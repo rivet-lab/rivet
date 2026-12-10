@@ -1,6 +1,6 @@
 //! CDC export runner — the `mode: cdc` arm of `rivet run`.
 
-use super::cdc::{CdcCapture, run_capture};
+use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
 use super::summary::RunSummary;
@@ -599,6 +599,7 @@ pub(super) fn initial_snapshot_pending(
     state: &StateStore,
     config_dir: &std::path::Path,
     grants: Option<&RunGrants>,
+    validated: bool,
 ) -> Result<Vec<ExportConfig>> {
     let cdc = export.cdc.clone().unwrap_or_default();
     if cdc.captures_changes_only() {
@@ -665,6 +666,9 @@ pub(super) fn initial_snapshot_pending(
     };
     let (pending_idx, prior) = snapshot_plan(&done_flags, ckpt_resume);
     if writes_before_the_drain(&pending_idx) {
+        if validated {
+            super::planning::refuse_unvalidatable_export(export)?;
+        }
         refuse_unmet_prerequisites(config, export)?;
     }
 
@@ -997,7 +1001,10 @@ fn run_cdc_inner(
             started_at: now,
             state: Some(state),
             schema_gate: Some(&schema_gate),
-            meta,
+            meta: meta.map_or(
+                CaptureMeta::Open(config.source.source_type),
+                CaptureMeta::Lent,
+            ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
         },
         read_bytes,
@@ -1438,8 +1445,9 @@ mod tests {
         state
             .mark_snapshot_done("o", "orders", &snap_prefix, "run-1")
             .unwrap();
-        let err = super::initial_snapshot_pending(&config, &export, &state, dir.path(), None)
-            .expect_err("the capture-instance lookup dials the server before the baseline");
+        let err =
+            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
+                .expect_err("the capture-instance lookup dials the server before the baseline");
         assert!(format!("{err:#}").contains("TCP connect failed"), "{err:#}");
     }
 
@@ -1472,7 +1480,8 @@ mod tests {
             .mark_snapshot_done("o", "orders", &key, "run-1")
             .unwrap();
         let pending =
-            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None).unwrap();
+            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
+                .unwrap();
         let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(legs, Vec::<&str>::new());
     }
@@ -1484,9 +1493,28 @@ mod tests {
         let marker = dir.path().join("out").join("snapshot");
         std::fs::write(marker.join("_SUCCESS"), "{}").unwrap();
         let pending =
-            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None).unwrap();
+            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
+                .unwrap();
         let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(legs, Vec::<&str>::new());
+    }
+
+    /// Only a validated run refuses the pending baseline; the plain run still takes it.
+    #[test]
+    fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, mut export, state, _) = mongo_baseline_scenario(&dir);
+        export.verify = crate::config::VerifyMode::Content;
+        let pending = |validated| {
+            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, validated)
+        };
+        let refused = pending(true).expect_err("a validated baseline `content` cannot pass");
+        assert!(
+            format!("{refused:#}").contains("`verify: content` can never be met"),
+            "{refused:#}"
+        );
+        let legs = pending(false).expect("the plain run is unchanged");
+        assert_eq!(legs.len(), 1);
     }
 
     #[test]
