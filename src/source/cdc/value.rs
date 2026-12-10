@@ -10,14 +10,17 @@ use arrow::array::{
     TimestampNanosecondBuilder, UInt8Builder, UInt16Builder, UInt32Builder, UInt64Builder,
 };
 use arrow::datatypes::{DataType, TimeUnit};
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike as _, NaiveDate, NaiveDateTime};
 use serde_json::Value as Json;
 
 use crate::source::value_checksum::ListElem;
 
+/// The CE day number of the Unix epoch 1970-01-01 (0001-01-01 is day 1).
+const EPOCH_DAYS_FROM_CE: i32 = 719_163;
+
 /// Days from the Unix epoch (1970-01-01) for `Date32`.
 fn epoch_days(d: NaiveDate) -> i32 {
-    (d - NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch")).num_days() as i32
+    d.num_days_from_ce() - EPOCH_DAYS_FROM_CE
 }
 
 /// A typed, owned CDC cell value.
@@ -51,21 +54,25 @@ impl RivetValue {
             Value::NULL => RivetValue::Null,
             Value::Int(i) => RivetValue::Int(*i),
             Value::UInt(u) => RivetValue::UInt(*u),
-            Value::Float(f) => RivetValue::Float(*f as f64),
+            Value::Float(f) => RivetValue::Float(f64::from(*f)),
             Value::Double(d) => RivetValue::Float(*d),
             Value::Date(y, mo, d, h, mi, s, us) => {
-                NaiveDate::from_ymd_opt(*y as i32, *mo as u32, *d as u32)
-                    .and_then(|date| date.and_hms_micro_opt(*h as u32, *mi as u32, *s as u32, *us))
+                NaiveDate::from_ymd_opt(i32::from(*y), u32::from(*mo), u32::from(*d))
+                    .and_then(|date| {
+                        date.and_hms_micro_opt(u32::from(*h), u32::from(*mi), u32::from(*s), *us)
+                    })
                     .map_or_else(
                         || RivetValue::Bytes(ZERO_DATE.to_vec()),
                         RivetValue::DateTime,
                     )
             }
             Value::Time(neg, days, h, mi, s, us) => {
-                let micros =
-                    ((*days as i64 * 86_400 + *h as i64 * 3_600 + *mi as i64 * 60 + *s as i64)
-                        * 1_000_000)
-                        + *us as i64;
+                let micros = ((i64::from(*days) * 86_400
+                    + i64::from(*h) * 3_600
+                    + i64::from(*mi) * 60
+                    + i64::from(*s))
+                    * 1_000_000)
+                    + i64::from(*us);
                 RivetValue::TimeMicros(if *neg { -micros } else { micros })
             }
             Value::Bytes(b) => RivetValue::Bytes(b.clone()),
@@ -334,7 +341,13 @@ fn bool_value(v: &RivetValue) -> Result<bool, FixRefusal> {
         RivetValue::Bool(b) => Ok(*b),
         RivetValue::Int(i) => flag_value(i128::from(*i)),
         RivetValue::UInt(u) => flag_value(i128::from(*u)),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -346,7 +359,12 @@ fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
         RivetValue::UInt(u) => i128::from(*u),
         RivetValue::Bytes(b) => crate::types::decimal::whole_int_text(b)
             .ok_or_else(|| FixRefusal::by_value("is not an exact integer"))?,
-        _ => return Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => return Err(NO_READING.into()),
     };
     T::try_from(wide).map_err(|_| {
         FixRefusal::by_value(
@@ -361,8 +379,8 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
     use crate::types::decimal::{DecimalAsF64, decimal_text_to_f64_exact};
     match v {
         RivetValue::Float(f) => Ok(*f),
-        RivetValue::Int(i) => Ok(*i as f64),
-        RivetValue::UInt(u) => Ok(*u as f64),
+        RivetValue::Int(i) => nearest_f64(*i),
+        RivetValue::UInt(u) => nearest_f64(*u),
         RivetValue::Bytes(b) => match std::str::from_utf8(b).map(decimal_text_to_f64_exact) {
             Ok(DecimalAsF64::Exact(f)) => Ok(f),
             Ok(DecimalAsF64::Rounded) => Err(FixRefusal {
@@ -379,21 +397,52 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
             }),
             _ => Err(FixRefusal::by_value("is not a number")),
         },
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
+    }
+}
+
+/// The f64 nearest `n`, rounded as the batch converters round it.
+fn nearest_f64(n: impl bigdecimal::num_traits::ToPrimitive) -> Result<f64, FixRefusal> {
+    n.to_f64()
+        .ok_or_else(|| converter_bug("has no f64 reading"))
+}
+
+/// The f32 nearest `n`, rounded as the batch converters round it.
+fn nearest_f32(n: impl bigdecimal::num_traits::ToPrimitive) -> Result<f32, FixRefusal> {
+    n.to_f32()
+        .ok_or_else(|| converter_bug("has no f32 reading"))
+}
+
+/// A refusal no wire value can cause: the converter broke an invariant of its own.
+fn converter_bug(reason: impl std::fmt::Display) -> FixRefusal {
+    FixRefusal {
+        reason: format!("{reason} (a converter invariant did not hold)"),
+        code: Some(crate::error::codes::INTERNAL_VALUE_CONVERTER),
+        by_value: false,
     }
 }
 
 /// The value a Float32 column stores for `v`, cast directly (never through f64) so rounding matches batch.
 fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
     match v {
-        RivetValue::Float(f) => Ok(*f as f32),
-        RivetValue::Int(i) => Ok(*i as f32),
-        RivetValue::UInt(u) => Ok(*u as f32),
+        RivetValue::Float(f) => nearest_f32(*f),
+        RivetValue::Int(i) => nearest_f32(*i),
+        RivetValue::UInt(u) => nearest_f32(*u),
         RivetValue::Bytes(b) => std::str::from_utf8(b)
             .ok()
             .and_then(crate::types::decimal::decimal_text_to_float)
             .ok_or_else(|| FixRefusal::by_value("is not a number")),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -404,7 +453,15 @@ fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
         RivetValue::DateTime(_) => Err(FixRefusal::by_value(
             "has a time of day, which a `date` override would drop; declare it `timestamp`",
         )),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -412,7 +469,15 @@ fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
 fn timestamp_micros_value(v: &RivetValue) -> Result<i64, FixRefusal> {
     match v {
         RivetValue::DateTime(d) => Ok(d.and_utc().timestamp_micros()),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -436,7 +501,15 @@ fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
             ),
             by_value: false,
         }),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -454,7 +527,14 @@ fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
             "has a 100ns digit, which a microsecond TIME column would drop; the column is read \
              at nanoseconds when the catalog shows its scale above 6",
         )),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -468,7 +548,14 @@ fn time_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
             "is outside 00:00..24:00, which a Parquet TIME cannot hold",
         )),
         RivetValue::TimeMicros(_) => time_value(v).map(|us| us * 1_000),
-        _ => Err(NO_READING.into()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_) => Err(NO_READING.into()),
     }
 }
 
@@ -496,8 +583,78 @@ fn decimal_refusal(v: &RivetValue) -> FixRefusal {
         RivetValue::Bytes(_) | RivetValue::Int(_) | RivetValue::UInt(_) | RivetValue::Float(_) => {
             FixRefusal::by_value(NOT_A_DECIMAL)
         }
-        _ => NO_READING.into(),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => NO_READING.into(),
     }
+}
+
+/// The Arrow types `build_column` has no builder for.
+macro_rules! unbuilt_column_types {
+    () => {
+        DataType::Null
+            | DataType::Float16
+            | DataType::Timestamp(..)
+            | DataType::Date64
+            | DataType::Time32(_)
+            | DataType::Time64(_)
+            | DataType::Duration(_)
+            | DataType::Interval(_)
+            | DataType::BinaryView
+            | DataType::Utf8View
+            | DataType::ListView(_)
+            | DataType::FixedSizeList(..)
+            | DataType::LargeList(_)
+            | DataType::LargeListView(_)
+            | DataType::Struct(_)
+            | DataType::Union(..)
+            | DataType::Dictionary(..)
+            | DataType::Decimal32(..)
+            | DataType::Decimal64(..)
+            | DataType::Map(..)
+            | DataType::RunEndEncoded(..)
+    };
+}
+
+/// The list element types `build_list_column` has no builder for.
+macro_rules! unbuilt_list_types {
+    () => {
+        DataType::Null
+            | DataType::Int8
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float16
+            | DataType::Timestamp(..)
+            | DataType::Date64
+            | DataType::Time32(_)
+            | DataType::Time64(_)
+            | DataType::Duration(_)
+            | DataType::Interval(_)
+            | DataType::FixedSizeBinary(_)
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::LargeUtf8
+            | DataType::Utf8View
+            | DataType::List(_)
+            | DataType::ListView(_)
+            | DataType::FixedSizeList(..)
+            | DataType::LargeList(_)
+            | DataType::LargeListView(_)
+            | DataType::Struct(_)
+            | DataType::Union(..)
+            | DataType::Dictionary(..)
+            | DataType::Decimal32(..)
+            | DataType::Decimal64(..)
+            | DataType::Decimal128(..)
+            | DataType::Decimal256(..)
+            | DataType::Map(..)
+            | DataType::RunEndEncoded(..)
+    };
 }
 
 /// Build one Arrow column of exactly `dt` from typed cells (one per row; `None` ⇒ null).
@@ -594,30 +751,24 @@ pub(crate) fn build_column(
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
-        DataType::Binary => Arc::new(typed_col!(
-            BinaryBuilder::with_capacity(n, 0),
-            |v: &RivetValue| match v {
-                V::Bytes(by) => Ok(by.clone()),
-                _ => Err(NO_READING.to_string()),
-            }
-        )),
+        DataType::Binary => Arc::new(typed_col!(BinaryBuilder::with_capacity(n, 0), binary_value)),
         DataType::LargeBinary => Arc::new(typed_col!(
             LargeBinaryBuilder::with_capacity(n, 0),
-            |v: &RivetValue| match v {
-                V::Bytes(by) => Ok(by.clone()),
-                _ => Err(NO_READING.to_string()),
-            }
+            binary_value
         )),
         DataType::FixedSizeBinary(w) => {
             let mut b = FixedSizeBinaryBuilder::with_capacity(n, *w);
             for (row, c) in cells.iter().enumerate() {
-                let bytes = match c {
+                let (v, bytes) = match c {
                     None => {
                         b.append_null();
                         continue;
                     }
                     Some(v @ V::Bytes(by)) => {
-                        fixed_binary_bytes(by, *w as usize).ok_or_else(|| {
+                        let width = usize::try_from(*w).map_err(|_| {
+                            CellRefusal::refused(row, v, converter_bug(format!("width {w}")))
+                        })?;
+                        let bytes = fixed_binary_bytes(by, width).ok_or_else(|| {
                             CellRefusal::refused(
                                 row,
                                 v,
@@ -627,12 +778,13 @@ pub(crate) fn build_column(
                                     by.len()
                                 )),
                             )
-                        })?
+                        })?;
+                        (*v, bytes)
                     }
                     Some(v) => return Err(CellRefusal::new(row, v, NO_READING)),
                 };
                 b.append_value(&bytes)
-                    .expect("fixed_binary_bytes returns exactly the column width");
+                    .map_err(|e| CellRefusal::refused(row, v, converter_bug(e)))?;
             }
             Arc::new(b.finish())
         }
@@ -641,15 +793,41 @@ pub(crate) fn build_column(
             LargeStringBuilder::with_capacity(n, 0),
             text_value
         )),
-        other => unreachable!("build_column({other}): the sink asserts is_buildable first"),
+        other @ unbuilt_column_types!() => {
+            unreachable!("build_column({other}): the sink asserts is_buildable first")
+        }
     })
+}
+
+/// The bytes a Binary column stores for `v`; only a byte value has that reading.
+fn binary_value(v: &RivetValue) -> Result<Vec<u8>, String> {
+    match v {
+        RivetValue::Bytes(by) => Ok(by.clone()),
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => Err(NO_READING.to_string()),
+    }
 }
 
 /// The text a Utf8 column stores for `v`; an array has no text reading here.
 fn text_value(v: &RivetValue) -> Result<String, String> {
     match v {
         RivetValue::Array(_) => Err("is an array, which a text column cannot hold".into()),
-        other => Ok(render_str(other)),
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)) => Ok(render_str(other)),
     }
 }
 
@@ -679,7 +857,7 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
         match dt {
             DataType::Boolean => {
                 if let Ok(b) = bool_value(c) {
-                    acc = acc.wrapping_add(xxh3_64(&[b as u8]));
+                    acc = acc.wrapping_add(xxh3_64(&[u8::from(b)]));
                 }
             }
             DataType::Int16 => le!(int_value::<i16>(c)),
@@ -709,7 +887,8 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
             }
             DataType::FixedSizeBinary(n) => {
                 if let V::Bytes(by) = c
-                    && let Some(bytes) = fixed_binary_bytes(by, *n as usize)
+                    && let Ok(width) = usize::try_from(*n)
+                    && let Some(bytes) = fixed_binary_bytes(by, width)
                 {
                     acc = acc.wrapping_add(xxh3_64(&bytes));
                 }
@@ -725,7 +904,33 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
                     }
                 }
             }
-            _ => {}
+            DataType::Null
+            | DataType::Int8
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::Float16
+            | DataType::Timestamp(..)
+            | DataType::Date64
+            | DataType::Time32(_)
+            | DataType::Time64(_)
+            | DataType::Duration(_)
+            | DataType::Interval(_)
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::LargeUtf8
+            | DataType::Utf8View
+            | DataType::ListView(_)
+            | DataType::FixedSizeList(..)
+            | DataType::LargeList(_)
+            | DataType::LargeListView(_)
+            | DataType::Struct(_)
+            | DataType::Union(..)
+            | DataType::Dictionary(..)
+            | DataType::Decimal32(..)
+            | DataType::Decimal64(..)
+            | DataType::Map(..)
+            | DataType::RunEndEncoded(..) => {}
         }
     }
     acc
@@ -740,9 +945,9 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Int16, V::Int(_)) => ListElem::I16(int_value(e)?),
         (DataType::Int32, V::Int(_)) => ListElem::I32(int_value(e)?),
         (DataType::Int64, V::Int(i)) => ListElem::I64(*i),
-        (DataType::Float32, V::Float(x)) => ListElem::F32(*x as f32),
+        (DataType::Float32, V::Float(x)) => ListElem::F32(nearest_f32(*x)?),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
-        (DataType::Float64, V::Int(i)) => ListElem::F64(*i as f64),
+        (DataType::Float64, V::Int(i)) => ListElem::F64(nearest_f64(*i)?),
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
         _ => return Err(NO_READING.into()),
     })
@@ -790,7 +995,8 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
@@ -808,7 +1014,10 @@ fn build_list_column(
                             match ($conv)(e) {
                                 Ok($x) => {
                                     let $b = lb.values();
-                                    $push
+                                    let pushed: Result<(), arrow::error::ArrowError> = $push;
+                                    pushed.map_err(|err| {
+                                        CellRefusal::refused(row, v, converter_bug(err))
+                                    })?;
                                 }
                                 Err(reason) => {
                                     return Err(CellRefusal::new(
@@ -825,43 +1034,61 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
     Ok(match field.data_type() {
         DataType::Date32 => {
-            list_mapped!(Date32Builder::new(), date_value, b, x => b.append_value(x))
+            list_mapped!(Date32Builder::new(), date_value, b, x => {
+                b.append_value(x);
+                Ok(())
+            })
         }
         DataType::Time64(TimeUnit::Microsecond) => list_mapped!(
             Time64MicrosecondBuilder::new(),
             time_value,
             b,
-            x => b.append_value(x)
+            x => {
+                b.append_value(x);
+                Ok(())
+            }
         ),
         DataType::Timestamp(TimeUnit::Microsecond, tz) => list_mapped!(
             TimestampMicrosecondBuilder::new().with_timezone_opt(tz.clone()),
             timestamp_micros_value,
             b,
-            x => b.append_value(x)
+            x => {
+                b.append_value(x);
+                Ok(())
+            }
         ),
         DataType::FixedSizeBinary(16) => list_mapped!(
             FixedSizeBinaryBuilder::new(16),
             |e: &RivetValue| match e {
                 V::Bytes(by) => fixed_binary_bytes(by, 16).ok_or_else(|| NO_READING.to_string()),
-                _ => Err(NO_READING.to_string()),
+                V::Null
+                | V::Bool(_)
+                | V::Int(_)
+                | V::UInt(_)
+                | V::Float(_)
+                | V::DateTime(_)
+                | V::TimeMicros(_)
+                | V::TimeNanos(_)
+                | V::Array(_) => Err(NO_READING.to_string()),
             },
             b,
-            x => b.append_value(&x).expect("fixed_binary_bytes returns exactly 16 bytes")
+            x => b.append_value(&x)
         ),
         DataType::Binary => list_mapped!(
             BinaryBuilder::new(),
-            |e: &RivetValue| match e {
-                V::Bytes(by) => Ok(by.clone()),
-                _ => Err(NO_READING.to_string()),
-            },
+            binary_value,
             b,
-            x => b.append_value(x)
+            x => {
+                b.append_value(x);
+                Ok(())
+            }
         ),
         DataType::Boolean => list_col!(BooleanBuilder::new(), ListElem::Bool(x) => x),
         DataType::Int16 => list_col!(Int16Builder::new(), ListElem::I16(x) => x),
@@ -869,11 +1096,13 @@ fn build_list_column(
         DataType::Int64 => list_col!(Int64Builder::new(), ListElem::I64(x) => x),
         DataType::Float32 => list_col!(Float32Builder::new(), ListElem::F32(x) => x),
         DataType::Float64 => list_col!(Float64Builder::new(), ListElem::F64(x) => x),
-        DataType::Utf8 => list_col!(
-            StringBuilder::new(),
-            ListElem::Str(x) => String::from_utf8(x).expect("text_value is UTF-8")
-        ),
-        other => unreachable!("list of {other}: the sink asserts is_buildable first"),
+        DataType::Utf8 => list_mapped!(StringBuilder::new(), text_value, b, x => {
+            b.append_value(x);
+            Ok(())
+        }),
+        other @ unbuilt_list_types!() => {
+            unreachable!("list of {other}: the sink asserts is_buildable first")
+        }
     })
 }
 
@@ -882,10 +1111,11 @@ const F64_EXACT_SCALED_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// A finite fixed-point f64 rendered at `scale` decimal places, or `None` when its scaled magnitude is past the f64-exact range (already rounded → refuse, so `build_column` fails loud instead of storing a falsely-exact decimal).
 fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
-    let prec = scale.max(0) as usize;
-    if f.abs() * 10f64.powi(prec as i32) >= F64_EXACT_SCALED_LIMIT {
+    let prec = scale.max(0);
+    if f.abs() * 10f64.powi(i32::from(prec)) >= F64_EXACT_SCALED_LIMIT {
         return None;
     }
+    let prec = usize::from(prec.unsigned_abs());
     Some(format!("{f:.prec$}"))
 }
 
@@ -896,7 +1126,13 @@ fn decimal_to_i256(v: &RivetValue, scale: i8) -> Option<arrow::datatypes::i256> 
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
         RivetValue::Float(f) if f.is_finite() => f64_fixed_point_str(*f, scale)?,
-        _ => return None,
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => return None,
     };
     crate::types::decimal::decimal_str_to_scaled_i256(&s, scale)
 }
@@ -908,7 +1144,13 @@ fn decimal_to_i128(v: &RivetValue, scale: i8) -> Option<i128> {
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
         RivetValue::Float(f) if f.is_finite() => f64_fixed_point_str(*f, scale)?,
-        _ => return None,
+        RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_) => return None,
     };
     crate::types::decimal::decimal_str_to_scaled_i128(&s, scale)
 }
@@ -1075,7 +1317,15 @@ impl MysqlCellFix {
             MysqlCellFix::HexWkb => {
                 *delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
             }
-            _ => true,
+            MysqlCellFix::TimestampEpoch
+            | MysqlCellFix::BitBool
+            | MysqlCellFix::BitUint
+            | MysqlCellFix::YearText
+            | MysqlCellFix::MediumIntSign
+            | MysqlCellFix::EnumLabels(_)
+            | MysqlCellFix::SetLabels(_)
+            | MysqlCellFix::BinaryPad(_)
+            | MysqlCellFix::ZeroDate => true,
         }
     }
 
@@ -1109,9 +1359,10 @@ impl MysqlCellFix {
                 word.iter_mut().zip(b).for_each(|(d, s)| *d = *s);
                 set_labels(labels.map_err(label_refusal)?, u64::from_le_bytes(word))
             }
-            (MysqlCellFix::SetLabels(_), V::Int(i)) => {
-                set_labels(labels.map_err(label_refusal)?, *i as u64)
-            }
+            (MysqlCellFix::SetLabels(_), V::Int(i)) => set_labels(
+                labels.map_err(label_refusal)?,
+                u64::from_le_bytes(i.to_le_bytes()),
+            ),
             (MysqlCellFix::SetLabels(_), V::UInt(u)) => {
                 set_labels(labels.map_err(label_refusal)?, *u)
             }
@@ -1142,7 +1393,16 @@ impl MysqlCellFix {
                 {
                     Err(unlisted_refusal(table, &wire.column))
                 }
-                _ => Ok(out),
+                RivetValue::Null
+                | RivetValue::Bool(_)
+                | RivetValue::Int(_)
+                | RivetValue::UInt(_)
+                | RivetValue::Float(_)
+                | RivetValue::DateTime(_)
+                | RivetValue::TimeMicros(_)
+                | RivetValue::TimeNanos(_)
+                | RivetValue::Bytes(_)
+                | RivetValue::Array(_) => Ok(out),
             };
         };
         self.apply_labels(Ok(listed), v)
@@ -1164,7 +1424,7 @@ impl MysqlCellFix {
             (MysqlCellFix::BitBool, V::Int(i)) => V::Bool(*i != 0),
             (MysqlCellFix::BitBool, V::UInt(u)) => V::Bool(*u != 0),
             (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 => {
-                V::UInt(b.iter().fold(0u64, |acc, x| (acc << 8) | *x as u64))
+                V::UInt(b.iter().fold(0u64, |acc, x| (acc << 8) | u64::from(*x)))
             }
             (MysqlCellFix::YearText, V::Bytes(b)) => {
                 let y = std::str::from_utf8(b)
@@ -1175,7 +1435,11 @@ impl MysqlCellFix {
             }
             (MysqlCellFix::MediumIntSign, V::Int(i)) if *i >= (1 << 23) => V::Int(*i - (1 << 24)),
             (MysqlCellFix::MediumIntSign, V::UInt(u)) => {
-                let i = *u as i64;
+                let i = i64::try_from(*u).map_err(|_| {
+                    FixRefusal::by_value(
+                        "is past a MEDIUMINT's 24 bits, so it has no signed reading",
+                    )
+                })?;
                 V::Int(if i >= (1 << 23) { i - (1 << 24) } else { i })
             }
             (MysqlCellFix::EnumLabels(labels) | MysqlCellFix::SetLabels(labels), _) => {
@@ -1278,8 +1542,9 @@ fn enum_label(labels: &[String], idx: i64) -> Result<RivetValue, FixRefusal> {
     if idx <= 0 {
         return Ok(RivetValue::Bytes(Vec::new()));
     }
-    labels
-        .get(idx as usize - 1)
+    usize::try_from(idx - 1)
+        .ok()
+        .and_then(|i| labels.get(i))
         .map(|l| RivetValue::Bytes(l.clone().into_bytes()))
         .ok_or_else(|| label_refusal(format!("is past the column's {} ENUM labels", labels.len())))
 }
@@ -1356,7 +1621,15 @@ pub(crate) fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
         RivetValue::DateTime(d) => {
             RivetValue::Bytes(crate::types::iso_timestamp_nanos(d, zoned).into_bytes())
         }
-        v => v,
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
     }
 }
 
@@ -1372,7 +1645,7 @@ pub(crate) fn prints_stamp_text(
         && match engine {
             CdcEngine::Oracle => n == "DATE" || n.starts_with("TIMESTAMP"),
             CdcEngine::Postgres => n == "UUID",
-            _ => false,
+            CdcEngine::Mysql | CdcEngine::Mssql | CdcEngine::Mongo => false,
         }
 }
 
@@ -1397,6 +1670,21 @@ fn render_str(v: &RivetValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A MEDIUMINT wire value past i64 is refused by value, not wrapped into a negative number.
+    #[test]
+    fn a_mediumint_past_i64_is_refused_not_wrapped() {
+        let refused = MysqlCellFix::MediumIntSign
+            .apply(&RivetValue::UInt(u64::MAX))
+            .expect_err("u64::MAX has no signed MEDIUMINT reading");
+        assert!(refused.by_value, "{refused}");
+        assert_eq!(
+            MysqlCellFix::MediumIntSign
+                .apply(&RivetValue::UInt((1 << 24) - 1))
+                .ok(),
+            Some(RivetValue::Int(-1))
+        );
+    }
 
     /// A refusal prints the reason it was worded with.
     #[test]

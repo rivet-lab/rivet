@@ -46,7 +46,7 @@ fn terms(engine: CdcEngine) -> Terms {
              slot peek does not consume, so an un-acked transaction is re-read (and \
              re-spilled) on the next pass."
         }
-        _ => "",
+        CdcEngine::Mysql | CdcEngine::Mssql | CdcEngine::Mongo | CdcEngine::Oracle => "",
     };
     Terms {
         tag,

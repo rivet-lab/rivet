@@ -352,7 +352,13 @@ fn shown(v: &RivetValue, zoned: bool) -> String {
         RivetValue::DateTime(dt) => crate::types::iso_timestamp_nanos(*dt, zoned),
         RivetValue::Int(i) => i.to_string(),
         RivetValue::UInt(u) => u.to_string(),
-        other => format!("{other:?}"),
+        other @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => format!("{other:?}"),
     }
 }
 
