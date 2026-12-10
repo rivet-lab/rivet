@@ -104,7 +104,7 @@ fn another_sources_unfinished_run_is_not_this_sources(
     let (table, _guard) = engine.range_table("prefix_two");
     engine.insert(&table, 1..=A_ROWS, 180, Some(10));
     other.table_with(&table, 1..=B_ROWS);
-    let (a_host, a_container) = live_shared_workdir("prefix_two_sources_a");
+    let (a_host, a_container) = live_shared_workdir(&format!("prefix_two_a_{table}"));
     two_sources(
         Sources {
             a: shape.stage(engine, engine.rig(&table)),
@@ -360,7 +360,7 @@ fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
     ];
     MongoTest::connect(MONGO_PORT, &db_a).seed_int_id("t", A_ROWS);
     MongoTest::connect(MONGO_PORT, &db_b).seed_int_id("t", B_ROWS);
-    let (a_host, a_container) = live_shared_workdir("prefix_two_sources_a");
+    let (a_host, a_container) = live_shared_workdir(&format!("prefix_two_a_{db_a}"));
     two_sources(
         Sources {
             a: Rig::mongo_batch("t").export_named("prefix_two_mongo"),
