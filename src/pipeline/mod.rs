@@ -80,7 +80,9 @@ pub(crate) use single::attach_connect_hint;
 #[doc(hidden)]
 pub mod for_tests {
     pub use super::chunked::generate_chunks;
-    pub use super::manifest_writer::{ManifestBuilder, WriteOutcome, write_manifest};
+    pub use super::manifest_writer::{
+        Commit, Delivery, ManifestBuilder, Marker, write_manifest, write_manifest_as,
+    };
     pub use super::prefix_verdict::{
         Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
         Read, ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,

@@ -17,7 +17,7 @@ use crate::manifest::{
     PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
-use crate::pipeline::manifest_writer::{write_manifest, write_manifest_without_success_marker};
+use crate::pipeline::manifest_writer::{Commit, write_manifest, write_manifest_as};
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
@@ -197,7 +197,7 @@ impl TableSink<'_> {
                 status: ManifestStatus::Failed,
                 ..marker
             };
-            return write_manifest_without_success_marker(self.out.dest, &failed).map(|_| ());
+            return write_manifest_as(self.out.dest, &failed, Commit::RunCopyOnly).map(|_| ());
         }
         if !self
             .out
@@ -345,7 +345,7 @@ fn roll_all(
         .map(|&i| (sinks[i].out.dest, sinks[i].running_marker(run)))
         .collect();
     crate::workers::run_each(&markers, |(dest, marker)| {
-        write_manifest_without_success_marker(*dest, marker).map(|_| ())
+        write_manifest_as(*dest, marker, Commit::RunCopyOnly).map(|_| ())
     })
     .into_iter()
     .collect::<Result<()>>()?;
@@ -396,7 +396,7 @@ fn roll_all(
             .map(|&i| (sinks[i].out.dest, sinks[i].manifest(run)))
             .collect();
         crate::workers::run_each(&pending, |(dest, manifest)| {
-            write_manifest_without_success_marker(*dest, manifest).map(|_| ())
+            write_manifest_as(*dest, manifest, Commit::RunCopyOnly).map(|_| ())
         })
         .into_iter()
         .collect::<Result<()>>()?;
@@ -610,7 +610,7 @@ pub(crate) fn run_to_files(
             .map(|(s, m)| (s.out.dest, m))
             .collect();
         crate::workers::run_each(&jobs, |(dest, manifest)| {
-            write_manifest(*dest, manifest).map(|_| ())
+            write_manifest(*dest, manifest).and_then(|d| d.stop())
         })
         .into_iter()
         .collect::<Result<()>>()

@@ -240,7 +240,7 @@ pub(crate) fn begin(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) 
     Some(case)
 }
 
-/// Grade a finished invocation by how it exited: exit 0, or a one-export failure whose `stderr` names its rows delivered ([`refusal::names_its_delivery`]), against its source ([`finish`]); anything else against the snapshot taken before it. Returns whether a known defect disagreed as marked.
+/// Grade a finished invocation by how it exited: exit 0, or a one-export failure whose `stderr` names its rows delivered ([`refusal::names_its_delivery`], [`refusal::names_its_missing_marker`]), against its source ([`finish`]); anything else against the snapshot taken before it. Returns whether a known defect disagreed as marked.
 pub(crate) fn settle(
     case: Case,
     status: std::process::ExitStatus,
@@ -292,7 +292,11 @@ fn grade_exit(
         && case.exports.len() == 1
         && case.verb == "run"
         && refusal::names_its_delivery(&String::from_utf8_lossy(stderr));
-    if status.success() || delivered_unrecorded {
+    let marker_missing = !status.success()
+        && case.exports.len() == 1
+        && case.verb == "run"
+        && refusal::names_its_missing_marker(&String::from_utf8_lossy(stderr));
+    if status.success() || delivered_unrecorded || marker_missing {
         if delivered_unrecorded {
             case.unrecorded = Some(format!(
                 "exit {}: the run says its rows are delivered and its state was not stored, and its ledger holds no success row, so rivet's ledger (export_metrics, file_log) was not compared",

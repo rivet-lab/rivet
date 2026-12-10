@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
+use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
 use super::summary::RunSummary;
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
@@ -157,21 +158,18 @@ pub(super) fn run_put_nothing_at_the_destination(summary: &RunSummary, landed: u
     summary.status != "success" && landed == 0
 }
 
-/// What the end of a run did to its prefix: why it is not consumable (`gap`), and whether the run wrote nothing there at all.
+/// What the end of a run did to its prefix: its [`Delivery`], and whether the run wrote nothing there at all.
 pub(super) struct Finalized {
-    pub gap: Option<String>,
+    pub delivery: Delivery,
     pub left_alone: bool,
-    /// The `_SUCCESS` body a `--validate` run publishes only after its verdict.
-    pub held_marker: Option<String>,
 }
 
 impl Finalized {
     /// The end of a run that wrote no manifest and left its prefix alone.
     pub(super) fn nothing_written() -> Self {
         Self {
-            gap: None,
+            delivery: Delivery::nothing_owed(),
             left_alone: true,
-            held_marker: None,
         }
     }
 }
@@ -189,11 +187,10 @@ pub(super) fn finalize_manifest(
     kind: &str,
 ) -> Finalized {
     let mut end = Finalized {
-        gap: None,
+        delivery: Delivery::nothing_owed(),
         left_alone: false,
-        held_marker: None,
     };
-    end.gap = write_run_manifest(plan, export_family, state, summary, kind, &mut end);
+    end.delivery = write_run_manifest(plan, export_family, state, summary, kind, &mut end);
     end
 }
 
@@ -218,9 +215,9 @@ fn write_run_manifest(
     summary: &RunSummary,
     kind: &str,
     end: &mut Finalized,
-) -> Option<String> {
+) -> Delivery {
     use crate::manifest::ManifestStatus;
-    use crate::pipeline::manifest_writer::{ManifestBuilder, WriteOutcome};
+    use crate::pipeline::manifest_writer::ManifestBuilder;
 
     if let Err(e) = summary.check_post_run_invariants(plan.resume) {
         if cfg!(debug_assertions) {
@@ -248,7 +245,7 @@ fn write_run_manifest(
                 kind,
                 summary.export_name
             );
-            return None;
+            return Delivery::nothing_owed();
         }
     };
 
@@ -256,7 +253,7 @@ fn write_run_manifest(
     let nothing = run_put_nothing_at_the_destination(summary, landed);
     if nothing && summary.status == "skipped" {
         end.left_alone = true;
-        return None;
+        return Delivery::nothing_owed();
     }
 
     let status = match summary.status.as_str() {
@@ -343,7 +340,7 @@ fn write_run_manifest(
         Err(e) => {
             let why = format!("could not create the destination for the manifest write: {e:#}");
             log::error!("{} '{}': {}", kind, summary.export_name, why);
-            return Some(why);
+            return Delivery::NotDelivered { why };
         }
     };
 
@@ -358,28 +355,28 @@ fn write_run_manifest(
             summary.export_name,
             summary.status
         );
-        return None;
+        return Delivery::nothing_owed();
     }
 
-    match write_manifest_as_planned(plan, &*dest, &manifest, &mut end.held_marker) {
-        Ok(WriteOutcome::Written { success_marker }) => {
+    match write_manifest_as_planned(plan, &*dest, &manifest) {
+        Ok(delivery) => {
             log::info!(
                 "{} '{}': manifest.json written ({} parts, {} rows){}",
                 kind,
                 summary.export_name,
                 manifest.part_count,
                 manifest.row_count,
-                if success_marker { " + _SUCCESS" } else { "" },
+                match &delivery {
+                    Delivery::Delivered {
+                        marker: Marker::Written,
+                    } => " + _SUCCESS",
+                    _ => "",
+                },
             );
-            None
-        }
-        Ok(WriteOutcome::SkippedStreaming) => {
-            log::info!(
-                "{} '{}': manifest skipped (streaming destination)",
-                kind,
-                summary.export_name,
-            );
-            None
+            if let Some(why) = delivery.marker_missing() {
+                log::error!("{} '{}': {}", kind, summary.export_name, why);
+            }
+            delivery
         }
         Err(e) => {
             let why = format!(
@@ -388,64 +385,55 @@ fn write_run_manifest(
                 manifest.part_count
             );
             log::error!("{} '{}': {}", kind, summary.export_name, why);
-            Some(why)
+            Delivery::NotDelivered { why }
         }
     }
 }
 
-/// Write the run's manifest; a successful `--validate` run's `_SUCCESS` is returned in `held` instead of written.
+/// Write the run's manifest the way the plan says; a successful `--validate` run's `_SUCCESS` stays held in the delivery.
 fn write_manifest_as_planned(
     plan: &ResolvedRunPlan,
     dest: &dyn crate::destination::Destination,
     manifest: &crate::manifest::RunManifest,
-    held: &mut Option<String>,
-) -> crate::error::Result<crate::pipeline::manifest_writer::WriteOutcome> {
-    use crate::pipeline::manifest_writer::{
-        WriteOutcome, write_manifest, write_manifest_keep_canonical_no_success,
-        write_manifest_marker_held,
-    };
-    if plan.is_split_unit {
-        return write_manifest_keep_canonical_no_success(dest, manifest);
-    }
+) -> crate::error::Result<Delivery> {
     let holds = seeded!(
         "success-marker-precedes-validate-verdict",
         false,
         plan.validate
     );
-    if !holds || manifest.status != crate::manifest::ManifestStatus::Success {
-        return write_manifest(dest, manifest);
-    }
-    let (outcome, body) = write_manifest_marker_held(dest, manifest)?;
-    if matches!(outcome, WriteOutcome::Written { .. }) {
-        *held = Some(body);
-    }
-    Ok(outcome)
+    let how = if plan.is_split_unit {
+        Commit::SplitUnit
+    } else if holds {
+        Commit::HoldMarker
+    } else {
+        Commit::Plain
+    };
+    write_manifest_as(dest, manifest, how)
 }
 
-/// Write `_SUCCESS` with `body` and read it back.
-fn put_success_marker(
-    dest: &dyn crate::destination::Destination,
-    body: &str,
-) -> crate::error::Result<()> {
-    let tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(tmp.path(), body.as_bytes())?;
-    dest.write(tmp.path(), crate::manifest::SUCCESS_FILENAME)?;
-    Ok(())
-}
-
-/// Publish the `_SUCCESS` a passing `--validate` earned; `Some(why)` when the prefix is left without it.
-pub(super) fn publish_success_marker(
+/// Publish the `_SUCCESS` a `--validate` run held, or withhold it on a failed verdict, and record the marker read back.
+pub(super) fn release_held_marker(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    body: &str,
+    delivery: Delivery,
+    pass: bool,
     kind: &str,
-) -> Option<String> {
-    let written = crate::destination::create_destination(&plan.destination).and_then(|dest| {
-        put_success_marker(&*dest, body)?;
-        Ok(dest.read(crate::manifest::SUCCESS_FILENAME)? == body.as_bytes())
-    });
-    match written {
-        Ok(read_back) => {
+) -> Delivery {
+    let Some(body) = delivery.held_marker().map(str::to_owned) else {
+        return delivery;
+    };
+    let dest = crate::destination::create_destination(&plan.destination);
+    let released = delivery.release_marker(pass, &dest);
+    match (&released, &dest) {
+        (
+            Delivery::Delivered {
+                marker: Marker::Written,
+            },
+            Ok(d),
+        ) => {
+            let read_back = d
+                .read(crate::manifest::SUCCESS_FILENAME)
+                .is_ok_and(|b| b == body.as_bytes());
             if let Some(v) = summary.manifest_verification.as_mut() {
                 v.success_marker_consistent = read_back;
             }
@@ -453,17 +441,16 @@ pub(super) fn publish_success_marker(
                 "{kind} '{}': --validate passed, _SUCCESS written",
                 summary.export_name
             );
-            None
         }
-        Err(e) => {
-            let why = format!(
-                "--validate passed but _SUCCESS could not be written, so the prefix is not marked \
-                 complete; run the export again: {e:#}"
-            );
-            log::error!("{kind} '{}': {why}", summary.export_name);
-            Some(why)
-        }
+        (
+            Delivery::Delivered {
+                marker: Marker::Missing(why),
+            },
+            _,
+        ) => log::error!("{kind} '{}': {why}", summary.export_name),
+        _ => {}
     }
+    released
 }
 
 /// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
@@ -550,7 +537,10 @@ pub(crate) fn write_split_success_marker(
         return Ok(());
     }
     let manifest_bytes = dest.read(MANIFEST_FILENAME)?;
-    put_success_marker(&*dest, &success_marker_body(&manifest_bytes))
+    crate::pipeline::manifest_writer::put_success_marker(
+        &*dest,
+        &success_marker_body(&manifest_bytes),
+    )
 }
 
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
@@ -807,8 +797,6 @@ pub(super) fn write_running_manifest(
     use crate::manifest::{
         MANIFEST_VERSION, ManifestDestination, ManifestSource, ManifestStatus, RunManifest,
     };
-    use crate::pipeline::manifest_writer::write_manifest_without_success_marker;
-
     let kind = match plan.destination.destination_type {
         DestinationType::Gcs => "gcs",
         DestinationType::S3 => "s3",
@@ -858,7 +846,7 @@ pub(super) fn write_running_manifest(
             return;
         }
     };
-    if let Err(e) = write_manifest_without_success_marker(&*dest, &manifest) {
+    if let Err(e) = write_manifest_as(&*dest, &manifest, Commit::RunCopyOnly) {
         log::debug!(
             "export '{}': running-manifest write failed (not fatal; gc uses the ledger): {e:#}",
             plan.export_name
@@ -1353,14 +1341,14 @@ pub(crate) mod tests {
         };
 
         let skipped = finalize_manifest(&plan, "e", &state, &bare("skipped"), "export");
-        assert!(skipped.left_alone && skipped.gap.is_none());
+        assert!(skipped.left_alone && skipped.delivery.delivered());
         assert!(
             std::fs::read_dir(dir.path()).unwrap().next().is_none(),
             "a skipped run with no parts writes nothing, manifest or not"
         );
 
         let failed = finalize_manifest(&plan, "e", &state, &bare("failed"), "export");
-        assert!(!failed.left_alone && failed.gap.is_none());
+        assert!(!failed.left_alone && failed.delivery.delivered());
         assert_eq!(
             read_manifest(dir.path()).status,
             crate::manifest::ManifestStatus::Failed,
@@ -1394,8 +1382,8 @@ pub(crate) mod tests {
         let done = finalize_manifest(&plan, "e", &state, &never_connected, "export");
 
         assert_eq!(
-            (done.gap, done.left_alone),
-            (None, true),
+            (done.delivery, done.left_alone),
+            (Delivery::nothing_owed(), true),
             "an untouched prefix is not a manifest gap"
         );
         assert_eq!(before("_SUCCESS"), marker);
@@ -1483,12 +1471,18 @@ pub(crate) mod tests {
         let done = finalize_manifest(&plan, "e", &state, &next, "export");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
         assert!(dir.path().join("manifest.json").exists());
-        let body = done.held_marker.expect("the held marker");
+        let body = done
+            .delivery
+            .held_marker()
+            .expect("the held marker")
+            .to_owned();
         assert_ne!(body.as_bytes(), earlier.as_slice());
 
         assert_eq!(
-            publish_success_marker(&plan, &mut next, &body, "export"),
-            None
+            release_held_marker(&plan, &mut next, done.delivery, true, "export"),
+            Delivery::Delivered {
+                marker: Marker::Written
+            }
         );
         let manifest = std::fs::read(dir.path().join("manifest.json")).unwrap();
         assert_eq!(

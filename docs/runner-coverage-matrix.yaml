@@ -401,6 +401,15 @@ scenarios:
     mongo_parallel: { test: run_journals_a_run_whose_manifest_never_landed_as_failed_mongo }
     cdc:            { na: "a CDC drain writes its own manifests and then its own journal row (cdc_job.rs), with no later manifest verdict that could flip the status" }
 
+  - id: success_marker_missing_is_a_delivery
+    what: "a run whose `_SUCCESS` write failed after its manifest landed is `Delivered{marker: Missing}`: the delivery cursor or anchor advances past the data, the manifest stays `success`, and the run exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN; decided once by the manifest writer and read by every runner's tail (#1437)."
+    single:         { test: an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_postgres }
+    chunked:        { na: "the manifest write and its delivery verdict are the shared tail (`finalize_manifest`) after the runner returns, so the cell on `single` drives the one path every runner reaches (ADR-0028); no chunked loop writes `_SUCCESS` or reads the verdict" }
+    chunked_checkpoint: { na: "the manifest write and its delivery verdict are the shared tail after the runner returns, so the cell on `single` drives the one path every runner reaches (ADR-0028); no checkpoint loop writes `_SUCCESS`" }
+    keyset:         { na: "the manifest write and its delivery verdict are the shared tail after the runner returns, so the cell on `single` drives the one path every runner reaches (ADR-0028); the keyset anchor reads the same verdict (keyset_anchor_survives, graded by its lib cell)" }
+    mongo_parallel: { test: a_missing_success_marker_is_a_delivery_mongo }
+    cdc:            { test: pg_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing }
+
   - id: cursor_ownership_guard
     what: "a persisted cursor records its column/key on write (export_state.cursor_column, v26) and a run on another column refuses it instead of matching nothing"
     single:         { test: incremental_cursor_change_mysql }

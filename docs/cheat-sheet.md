@@ -463,7 +463,7 @@ rivet validate -c rivet.yaml --format json -o validate.json
 ```
 
 For CDC, `rivet validate` descends into every table prefix and its `snapshot/`.
-A missing `_SUCCESS` means the run did not finish cleanly.
+A missing `_SUCCESS` means the run did not finish cleanly, or that its `_SUCCESS` write failed after `manifest.json` landed: then the run exits `RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN`, the data is delivered, and a rerun is safe and writes the marker.
 
 ### 4.3 Source vs export (chunked, `chunk_checkpoint: true`)
 

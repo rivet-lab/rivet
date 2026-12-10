@@ -374,8 +374,7 @@ fn record_repair_parts_in_manifest(
         removed.as_ref(),
     );
 
-    crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?;
-    Ok(())
+    crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?.stop()
 }
 
 /// Indexes of the committed manifest parts the repaired chunks replace.

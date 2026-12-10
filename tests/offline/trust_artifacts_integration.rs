@@ -62,8 +62,8 @@ use rivet::manifest::{
     success_marker_body,
 };
 use rivet::pipeline::for_tests::{
-    ManifestBuilder, ManifestVerification, ManifestVerificationFailure, QuarantineReason,
-    ResumeDecision, RunReport, UntrackedDecision, WriteOutcome, build_resume_plan, report_dir,
+    Delivery, ManifestBuilder, ManifestVerification, ManifestVerificationFailure, Marker,
+    QuarantineReason, ResumeDecision, RunReport, UntrackedDecision, build_resume_plan, report_dir,
     verify_at_destination, write_manifest, write_run_report,
 };
 use rivet::pipeline::{RunSummary, ValidateDepth};
@@ -373,8 +373,8 @@ fn success_manifest_writes_both_artifacts() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: true
+        Delivery::Delivered {
+            marker: Marker::Written
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -450,8 +450,8 @@ fn failed_status_writes_manifest_audit_trail_but_not_success() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: false
+        Delivery::Delivered {
+            marker: Marker::NotOwed
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -466,8 +466,8 @@ fn interrupted_status_writes_manifest_audit_trail_but_not_success() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: false
+        Delivery::Delivered {
+            marker: Marker::NotOwed
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -490,7 +490,7 @@ fn streaming_destination_writes_nothing_and_does_not_error() {
         vec![part(1, 100, 4096, "xxh3:1111111111111111")],
     );
     let outcome = write_manifest(&*dest, &m).unwrap();
-    assert!(matches!(outcome, WriteOutcome::SkippedStreaming));
+    assert!(outcome == Delivery::nothing_owed());
 }
 
 // ─── Section 6: M4 — overwrite semantics ─────────────────────────────────────
@@ -927,8 +927,8 @@ fn builder_finalize_failed_status_skips_success_marker_through_full_writer() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: false
+        Delivery::Delivered {
+            marker: Marker::NotOwed
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -1349,7 +1349,7 @@ fn writer_does_not_enforce_self_consistency_on_input() {
     m.row_count = 9999;
 
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
-    assert!(matches!(outcome, WriteOutcome::Written { .. }));
+    assert!(outcome.delivered());
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
 
     let parsed: RunManifest =
@@ -1726,7 +1726,7 @@ fn streaming_destination_never_writes_success_marker_even_on_success_status() {
         vec![part(1, 100, 4096, "xxh3:1111111111111111")],
     );
     let outcome = write_manifest(&*dest, &m).unwrap();
-    assert!(matches!(outcome, WriteOutcome::SkippedStreaming));
+    assert!(outcome == Delivery::nothing_owed());
 
     // Confirm via local FS too — there is no prefix, so nothing should
     // have been touched.

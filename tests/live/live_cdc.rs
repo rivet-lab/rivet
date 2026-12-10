@@ -9243,6 +9243,19 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn pg_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing() {
+    let (t, _guards, mut c) = pg_trio("cdc_final");
+    let slot = unique_name("rivet_final_slot");
+    let _slot = Slot::new(slot.clone());
+    crate::live_operator_contract::a_stream_whose_final_success_marker_cannot_be_written_loses_nothing(
+        Rig::pg_cdc(&t[0], &slot),
+        "id",
+        &mut |op| c.batch_execute(&op.sql(&t[0])).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
 fn pg_cdc_first_snapshot_that_failed_validate_is_taken_again() {
     let (t, _guards, mut c) = pg_trio("cdc_vfirst");
     let slot = unique_name("rivet_vfirst_slot");
@@ -9265,6 +9278,17 @@ fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         [&t[0], &t[1], &t[2]],
         "id",
         &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn mysql_cdc_stream_whose_final_success_marker_cannot_be_written_loses_nothing() {
+    let (t, _guards, mut c) = mysql_trio("cdc_final");
+    crate::live_operator_contract::a_stream_whose_final_success_marker_cannot_be_written_loses_nothing(
+        Rig::mysql_cdc(&t[0]),
+        "id",
+        &mut |op| c.query_drop(op.sql(&t[0])).unwrap(),
     );
 }
 

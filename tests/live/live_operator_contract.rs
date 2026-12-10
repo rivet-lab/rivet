@@ -347,6 +347,38 @@ pub(crate) fn failed_validate_first_snapshot_is_taken_again(
     );
 }
 
+/// A stream whose final `_SUCCESS` cannot be written has already acked its changes: every one stays declared by a success manifest, and the run after marks the prefix without a second copy.
+pub(crate) fn a_stream_whose_final_success_marker_cannot_be_written_loses_nothing(
+    rig: Rig,
+    key: &str,
+    exec: &mut dyn FnMut(Churn),
+) {
+    const INSERTED: i64 = 60;
+    let rig = delivered_run_may_stay(rig);
+    rig.run_ok();
+    (1..=INSERTED).for_each(|id| exec(Churn::Insert(id)));
+    let out = rig.out_dir();
+    let blocker = out.join("_SUCCESS");
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes `_SUCCESS`");
+    let failed = rig.run();
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    let next = rig.run();
+    assert_eq!(
+        (
+            failed.status.success(),
+            text(&failed).contains("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN"),
+            next.status.code(),
+            declared_rows_taken_once(&out, key, "__op = 'insert'"),
+            out.join("_SUCCESS").is_file(),
+        ),
+        (false, true, Some(0), INSERTED, true),
+        "(failed run passed, coded, next run exit, inserts a success manifest declares once each, _SUCCESS at the end)\n{}\n{}",
+        text(&failed),
+        text(&next)
+    );
+}
+
 /// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
 pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     rig: Rig,
