@@ -737,8 +737,10 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
 pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -> Result<()> {
     let config = require_config(config_path)?;
     let state = open_for_export(&config, config_path, Some(export_name))?;
+    let source = config.source.state_key();
+    let scope = crate::state::RunScope::new(export_name, &source);
     if json {
-        let report = match state.get_latest_chunk_run(export_name)? {
+        let report = match state.get_latest_chunk_run(scope)? {
             None => serde_json::Value::Null,
             Some((run_id, plan_hash, status, updated_at)) => {
                 let tasks: Vec<serde_json::Value> = state
@@ -774,8 +776,7 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         "database:   {}",
         StateStore::state_db_path(config_path).display()
     );
-    let Some((run_id, plan_hash, status, updated_at)) = state.get_latest_chunk_run(export_name)?
-    else {
+    let Some((run_id, plan_hash, status, updated_at)) = state.get_latest_chunk_run(scope)? else {
         println!("No chunk checkpoint data for export '{}'.", export_name);
         return Ok(());
     };

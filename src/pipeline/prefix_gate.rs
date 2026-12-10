@@ -6,7 +6,7 @@ use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 use super::prefix_verdict::{
     Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
@@ -44,8 +44,10 @@ pub(crate) fn resume_verdict(
     force: bool,
 ) -> ResumeVerdict {
     let class = mode_class(config, export);
+    let source = config.source.state_key();
+    let scope = RunScope::new(&export.name, &source);
     let (evidence, read_cause, state_error) =
-        read_evidence(dest, export, state, class == ModeClass::Cursor);
+        read_evidence(dest, export, state, scope, class == ModeClass::Cursor);
     let inspection = inspect(&evidence);
     let action = resume_action(inspection.verdict.kind(), class, force);
     ResumeVerdict {
@@ -61,6 +63,7 @@ fn read_evidence(
     dest_config: &DestinationConfig,
     export: &ExportConfig,
     state: &StateStore,
+    scope: RunScope<'_>,
     cursor: bool,
 ) -> (PrefixEvidence, Option<RetryClass>, Option<anyhow::Error>) {
     let manifest_mode = if export.mode == ExportMode::Cdc {
@@ -80,7 +83,7 @@ fn read_evidence(
         part_ranges: BTreeMap::new(),
     };
     let uri = super::finalize::destination_uri_for_manifest(dest_config);
-    let (view, last_success, mut state_error) = state_view(state, &export.name, &uri);
+    let (view, last_success, mut state_error) = state_view(state, scope, &uri);
     ev.state = view;
     let mut cause = None;
     let dest = match crate::destination::create_destination(dest_config) {
@@ -101,7 +104,7 @@ fn read_evidence(
     }
     let target = if cursor {
         state
-            .newest_delivering_run(&export.name, &uri)
+            .newest_delivering_run(scope, &uri)
             .unwrap_or_else(|e| {
                 state_error.get_or_insert(e);
                 None
@@ -124,8 +127,7 @@ fn read_evidence(
     if let Read::Done(Some(copy)) = &ev.last_delivery {
         ev.part_ranges.extend(page_ranges(state, copy));
     }
-    ev.part_ranges
-        .extend(chunk_part_ranges(state, &export.name));
+    ev.part_ranges.extend(chunk_part_ranges(state, scope));
     ev.listing = read(dest.list_prefix(""), &mut cause);
     (ev, cause, state_error)
 }
@@ -204,25 +206,25 @@ fn read_manifest_at(
     }
 }
 
-/// What the state records about `export`'s runs at `uri`, its newest successful run there, and the first state read that failed.
+/// What the state records about `scope`'s runs at `uri`, its newest successful run there, and the first state read that failed.
 fn state_view(
     state: &StateStore,
-    export: &str,
+    scope: RunScope<'_>,
     uri: &str,
 ) -> (StateView, Option<String>, Option<anyhow::Error>) {
     let mut error = None;
     let mut keep = |e: anyhow::Error| {
         error.get_or_insert(e);
     };
-    let newest = state.newest_run(export).unwrap_or_else(|e| {
+    let newest = state.newest_run(scope).unwrap_or_else(|e| {
         keep(e);
         None
     });
-    let failed = last_run_failed(state, export).unwrap_or_else(|e| {
+    let failed = state.last_run_failed(scope).unwrap_or_else(|e| {
         keep(e);
         false
     });
-    let last_success = state.newest_success_run(export, uri).unwrap_or_else(|e| {
+    let last_success = state.newest_success_run(scope, uri).unwrap_or_else(|e| {
         keep(e);
         None
     });
@@ -239,12 +241,6 @@ fn state_view(
         recorded_success: last_success.is_some(),
     };
     (view, last_success, error)
-}
-
-/// Whether the export's newest journaled run failed.
-fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
-    let newest = state.get_metrics(Some(export_name), 1)?;
-    Ok(newest.first().is_some_and(|m| m.status == "failed"))
 }
 
 /// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
@@ -272,8 +268,8 @@ fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRang
 }
 
 /// The recorded key range of each part the newest chunk run wrote.
-fn chunk_part_ranges(state: &StateStore, export: &str) -> BTreeMap<String, PartRange> {
-    let Ok(Some((run_id, ..))) = state.get_latest_chunk_run(export) else {
+fn chunk_part_ranges(state: &StateStore, scope: RunScope<'_>) -> BTreeMap<String, PartRange> {
+    let Ok(Some((run_id, ..))) = state.get_latest_chunk_run(scope) else {
         return BTreeMap::new();
     };
     state
