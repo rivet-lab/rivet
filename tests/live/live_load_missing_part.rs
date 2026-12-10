@@ -108,6 +108,63 @@ fn full_load_over_a_missing_part(e: SqlEngine, seed: fn() -> Seeded) {
     rig.empty_fake_gcs_destination();
 }
 
+/// Incremental run, load, new rows, a second run, its only part lost: the load refuses, appends nothing, and the table keeps the first load.
+fn incremental_load_over_a_missing_part(e: SqlEngine, seed: fn() -> Seeded) {
+    e.alive();
+    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "lmp") else {
+        return;
+    };
+    let (table, _guard) = seed();
+    w.adopt(&table);
+    let rig = w.shape(
+        e.rig(&table)
+            .mode("incremental")
+            .export_line("cursor_column: id")
+            .export_line("max_file_size: 128KB")
+            .export_line("tuning: {batch_size: 500}"),
+        "id",
+    );
+
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(w.pairs(&rig, &table, "id", "v", false, false), rows(0));
+
+    e.exec(&format!(
+        "INSERT INTO {table} (id, v, p) VALUES ({}, 1, 'x'), ({}, 2, 'y')",
+        ROWS + 1,
+        ROWS + 2
+    ));
+    rig.run_ok();
+    let parts = manifest_parts(&rig);
+    assert_eq!(
+        parts.len(),
+        1,
+        "the second run holds the two new rows: {parts:?}"
+    );
+    lose(&rig, &parts[0]);
+
+    let before = w.fingerprint(&rig, &table);
+    let out = rig.load_args_env(&[], &w.load_envs());
+    assert_refused(&out, REFUSAL);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains(&parts[0]),
+        "the refusal names the part {}:\n{said}",
+        parts[0]
+    );
+    assert_eq!(
+        w.fingerprint(&rig, &table),
+        before,
+        "a refused append loads nothing"
+    );
+    assert_eq!(
+        w.pairs(&rig, &table, "id", "v", false, false),
+        rows(0),
+        "the table keeps the rows of the first load"
+    );
+    rig.empty_fake_gcs_destination();
+}
+
 #[test]
 #[ignore = "live: requires docker compose postgres clickhouse fake-gcs"]
 fn a_full_load_over_a_missing_part_refuses_and_keeps_the_table_postgres() {
@@ -118,4 +175,16 @@ fn a_full_load_over_a_missing_part_refuses_and_keeps_the_table_postgres() {
 #[ignore = "live: requires docker compose mysql clickhouse fake-gcs"]
 fn a_full_load_over_a_missing_part_refuses_and_keeps_the_table_mysql() {
     full_load_over_a_missing_part(SqlEngine::Mysql, seed_mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres clickhouse fake-gcs"]
+fn an_incremental_load_over_a_missing_part_refuses_and_appends_nothing_postgres() {
+    incremental_load_over_a_missing_part(SqlEngine::Pg, seed_postgres);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql clickhouse fake-gcs"]
+fn an_incremental_load_over_a_missing_part_refuses_and_appends_nothing_mysql() {
+    incremental_load_over_a_missing_part(SqlEngine::Mysql, seed_mysql);
 }
