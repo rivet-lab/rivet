@@ -63,11 +63,16 @@ pub fn run_repair_command(
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
     let reconcile_report = load_or_build_reconcile(&plan, &state, report_source, config_path)?;
-    let repair_plan = RepairPlan::from_reconcile(&reconcile_report);
+    let dest = crate::destination::create_destination(&plan.destination)?;
+    let repair_plan = super::repair_gone::with_gone_chunks(
+        RepairPlan::from_reconcile(&reconcile_report),
+        &plan,
+        &state,
+        &*dest,
+    )?;
 
     if !execute {
         if !repair_plan.is_empty() {
-            let dest = crate::destination::create_destination(&plan.destination)?;
             require_finished_export(&plan, &state, config_path, &*dest)?;
         }
         emit_plan(&repair_plan, &format)?;
@@ -1469,6 +1474,91 @@ mod tests {
         let err =
             finish_repair_manifest(&dest_cfg(&prefix), &parts, None, &empty, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
+    }
+
+    /// The fixture's finished chunk run `r1` (chunk 0 = 1..3, chunk 1 = 4..5) in a state store, with its plan.
+    fn finished_run_of(fx: &Fixture) -> (ResolvedRunPlan, StateStore) {
+        let (mut plan, state, _) = repair_setup(fx.dir.path(), true);
+        plan.destination = dest_cfg(&fx.exp());
+        state
+            .open_chunk_run(&plan.progress_key(), "r1", "h", 2, &[(1, 3), (4, 5)])
+            .unwrap();
+        state.finalize_chunk_run_completed("r1").unwrap();
+        (plan, state)
+    }
+
+    fn empty_plan(plan: &ResolvedRunPlan) -> RepairPlan {
+        RepairPlan {
+            actions: Vec::new(),
+            ..one_action(plan, "1")
+        }
+    }
+
+    /// A part the destination lost becomes a repair action over its chunk's recorded range; a complete prefix adds nothing.
+    #[test]
+    fn a_part_the_destination_lost_is_planned_for_repair_and_a_whole_prefix_is_not() {
+        let fx = fixture();
+        let (plan, state) = finished_run_of(&fx);
+        let dest = crate::destination::create_destination(&plan.destination).unwrap();
+        let whole =
+            super::super::repair_gone::with_gone_chunks(empty_plan(&plan), &plan, &state, &*dest)
+                .unwrap();
+        assert!(whole.is_empty(), "{whole:?}");
+        std::fs::remove_file(fx.exp().join(&fx.chunk1)).unwrap();
+        let lost =
+            super::super::repair_gone::with_gone_chunks(empty_plan(&plan), &plan, &state, &*dest)
+                .unwrap();
+        let [a] = lost.actions.as_slice() else {
+            panic!("one action: {lost:?}")
+        };
+        assert_eq!(
+            (a.chunk_index, a.start_key.as_str(), a.end_key.as_str()),
+            (1, "4", "5")
+        );
+        assert!(a.reason.contains(&fx.chunk1), "{}", a.reason);
+    }
+
+    /// A chunk reconcile already flagged is not planned twice, and a prefix without a manifest or a run still unfinished plans nothing of its own.
+    #[test]
+    fn a_lost_part_of_a_flagged_chunk_is_planned_once_and_the_other_states_add_nothing() {
+        let fx = fixture();
+        let (plan, state) = finished_run_of(&fx);
+        let dest = crate::destination::create_destination(&plan.destination).unwrap();
+        std::fs::remove_file(fx.exp().join(&fx.chunk1)).unwrap();
+        let flagged = RepairPlan {
+            actions: vec![RepairAction {
+                chunk_index: 1,
+                start_key: "4".into(),
+                end_key: "5".into(),
+                reason: "count mismatch".into(),
+            }],
+            ..empty_plan(&plan)
+        };
+        let planned =
+            super::super::repair_gone::with_gone_chunks(flagged.clone(), &plan, &state, &*dest)
+                .unwrap();
+        assert_eq!(planned, flagged);
+        std::fs::remove_file(fx.exp().join(MANIFEST_FILENAME)).unwrap();
+        let bare =
+            super::super::repair_gone::with_gone_chunks(empty_plan(&plan), &plan, &state, &*dest)
+                .unwrap();
+        assert!(bare.is_empty());
+    }
+
+    /// A manifest of another run than the latest chunk run cannot be mapped to its chunks: the lost part is refused by code, before anything is written.
+    #[test]
+    fn a_lost_part_of_another_runs_manifest_is_refused_as_unmapped() {
+        let fx = fixture();
+        let (plan, state, _) = repair_setup(fx.dir.path(), true);
+        let mut plan = plan;
+        plan.destination = dest_cfg(&fx.exp());
+        let dest = crate::destination::create_destination(&plan.destination).unwrap();
+        std::fs::remove_file(fx.exp().join(&fx.chunk1)).unwrap();
+        let err =
+            super::super::repair_gone::with_gone_chunks(empty_plan(&plan), &plan, &state, &*dest)
+                .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_REPAIR_PART_UNMAPPED", 5);
+        assert!(format!("{err:#}").contains(&fx.chunk1), "{err:#}");
     }
 
     fn listing(dir: &std::path::Path) -> Vec<String> {

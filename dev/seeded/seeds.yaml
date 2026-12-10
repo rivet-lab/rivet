@@ -9211,6 +9211,26 @@ seeds:
           - a_full_load_over_a_missing_part_refuses_and_keeps_the_table_mysql
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
 
+  - name: repair-skips-parts-the-destination-lost
+    class: "`rivet repair` plans only the chunks reconcile flags from the source's row counts, so a part deleted at the destination after a finished chunked export is never read again: repair prints nothing to repair and `rivet load` keeps refusing the run"
+    history: "2026-12-10 - owner approval of the refill for the missing-part load refusal; reconcile compares the source with chunk_task counts and never lists the destination"
+    scope: source
+    switch: repair-skips-parts-the-destination-lost
+    engines:
+      postgres:
+        cells:
+          - "lib:a_part_the_destination_lost_is_planned_for_repair_and_a_whole_prefix_is_not"
+      mysql:
+        cells:
+          - "lib:a_part_the_destination_lost_is_planned_for_repair_and_a_whole_prefix_is_not"
+      mssql:
+        cells:
+          - "lib:a_part_the_destination_lost_is_planned_for_repair_and_a_whole_prefix_is_not"
+      oracle:
+        na: "the repair planner reads the destination, whatever the source; no Oracle repair cell exists yet"
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+
   - name: load-takes-the-prefix-listing
     class: "`rivet load` takes every parquet under the destination prefix instead of the parts the latest successful run's manifest names, so a prefix that holds the table twice (the complete run's parts beside a resumed run's) or a killed run's leftovers lands twice in the warehouse, exit 0"
     history: "2026-12-10 - owner question on v0.34.1: a `--resume` after a killed run re-exports the table beside the complete parts and a prefix glob read 6000000 rows against a manifest's 3000000; the cycle full run, SIGKILL after new parts, `run --resume`, `rivet load` holds 3000000 rows on main for PostgreSQL and MySQL, this seed makes it 3x and 2x"

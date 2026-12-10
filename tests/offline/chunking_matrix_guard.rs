@@ -389,7 +389,8 @@ const MATRICES: &[(&str, usize)] = &[
     // 108 -> 109 (2026-11-11): the Mongo cell of refusal_source_id_types_mixed is a gap: three live cells assert the code and exit class; the walk with its remedies needs a rig cell, closes with typed _id keys (#926).
     // 109 -> 110 (2026-12-09): the PostgreSQL cell of refusal_state_run_lease_lost is a gap: two live cells assert its code, exit 2 and the whole manifest; the walk needs a repeatable cause (a rerun of a snapshot delivers the rows again by design). The other four engines are na: the lease is the state store's, not the source's.
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
-    ("docs/sabotage-matrix.yaml", 109),
+    // 109 -> 110 (2026-12-10): the PostgreSQL cell of refusal_repair_part_unmapped is a gap: asserted by its code offline; no cell edits the chunk tasks or the manifest a real run always writes whole.
+    ("docs/sabotage-matrix.yaml", 110),
     // Pool-split — `apply --pool --split` per (strategy × source engine). Split is a
     // scheduler layer above the runners (each unit runs through chunked/keyset), so its
     // per-engine behaviour (boundary probe, crash-recovery, finding-2 exact-partition

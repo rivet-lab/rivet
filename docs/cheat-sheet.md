@@ -423,7 +423,7 @@ What the load does for each export `mode:`:
 Guarantees:
 
 - **Manifest-driven.** The load uses only the parts listed in `Success` manifests, never a prefix glob.
-- **A missing part refuses the load.** A load whose `Success` manifest names a part the prefix no longer holds stops before it writes (`RIVET_LOAD_RUN_NOT_LOADABLE`, exit 5) and the target keeps what it held.
+- **A missing part refuses the load.** A load whose `Success` manifest names a part the prefix no longer holds stops before it writes (`RIVET_LOAD_RUN_NOT_LOADABLE`, exit 5) and the target keeps what it held. A chunked export refills the lost chunks with `rivet repair --execute`; a full export runs again.
 - **Count gate.** The warehouse `COUNT(*)` must equal the summed manifest rows before the load completes or cleans up.
 - **Cost labels.** BigQuery jobs are labelled `managed_by:rivet`, `rivet_op:{load,count,create,alter,view}` and `rivet_table:<t>`.
 

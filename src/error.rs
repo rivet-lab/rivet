@@ -1700,6 +1700,11 @@ pub mod codes {
         "RIVET_DEST_COMMITTED_PART_GONE",
         "`rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; or export into a fresh prefix",
     );
+    /// A part the manifest names is gone from the destination and no chunk of the run recorded it, so `rivet repair` has no key range to read again.
+    pub const REPAIR_PART_UNMAPPED: Code = refusal(
+        "RIVET_REPAIR_PART_UNMAPPED",
+        "run `rivet run -c <config> --export <name>` again so a new run writes every chunk and a manifest that names only parts the destination holds, then load",
+    );
     /// A manifest at the prefix that does not parse, or is far larger than one rivet writes.
     pub const DEST_CONTROL_ARTIFACT_INVALID: Code = refusal(
         "RIVET_DEST_CONTROL_ARTIFACT_INVALID",
@@ -2188,6 +2193,7 @@ pub mod codes {
         DEST_PREFIX_UNLISTABLE,
         DEST_DEAD_RUN_PART_UNREMOVABLE,
         DEST_COMMITTED_PART_GONE,
+        REPAIR_PART_UNMAPPED,
         DEST_CONTROL_ARTIFACT_INVALID,
         DEST_PART_ROWS_MISMATCH,
         RUN_UNITS_FAILED,
