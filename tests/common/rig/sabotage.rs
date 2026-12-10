@@ -225,7 +225,11 @@ pub(crate) fn not_the_edit(sql: &str, changed: u64, rows: u64) -> Option<String>
 impl Rig {
     /// The part files `manifest.json` of this rig's local destination names, in manifest order.
     pub fn manifest_parts(&self) -> Vec<PathBuf> {
-        let out = self.out_dir();
+        Self::manifest_parts_in(&self.out_dir())
+    }
+
+    /// The part files `manifest.json` in `out` names, in manifest order.
+    pub fn manifest_parts_in(out: &Path) -> Vec<PathBuf> {
         let doc: serde_json::Value = serde_json::from_slice(
             &std::fs::read(out.join("manifest.json")).expect("fixture: manifest.json"),
         )

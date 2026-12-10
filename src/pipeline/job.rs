@@ -655,7 +655,7 @@ fn resolve_final_result(
     gates.into_iter().collect()
 }
 
-/// Run `--validate`, then publish the `_SUCCESS` held for a passing verdict; `Some(why)` when it could not be written.
+/// Run `--validate`, then publish the held `_SUCCESS` unless it or `--reconcile` did not pass; `Some(why)` when it could not be written.
 fn validate_then_publish_marker(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -666,9 +666,23 @@ fn validate_then_publish_marker(
         return None;
     }
     finalize_validate_manifest(plan, summary, kind);
-    let body = held?;
-    validate_run_gate(summary).ok()?;
+    summary.verdict_failed |= validate_run_gate(summary).is_err();
+    let body = held.filter(|_| !summary.verdict_failed)?;
     super::finalize::publish_success_marker(plan, summary, &body, kind)
+}
+
+/// [`reconcile_run_gate`], recording on the summary a verdict that did not pass.
+fn judge_reconcile(
+    summary: &mut RunSummary,
+    could_not_verify: Option<&str>,
+) -> crate::error::Result<()> {
+    let gate = reconcile_run_gate(summary, could_not_verify);
+    summary.verdict_failed = seeded!(
+        "failed-reconcile-still-publishes-success",
+        false,
+        gate.is_err()
+    );
+    gate
 }
 
 /// Exit gate for `run --validate`.
@@ -874,6 +888,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         pg_temp_bytes_delta: None,
         skip_reason: None,
         reconciled: None,
+        verdict_failed: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -1471,7 +1486,7 @@ fn execute_resolved_plan(
                 matched,
             });
         }
-        reconcile_gate = reconcile_run_gate(&summary, could_not_verify.as_deref());
+        reconcile_gate = judge_reconcile(&mut summary, could_not_verify.as_deref());
     }
 
     let published = if lease_lost {
@@ -1807,7 +1822,7 @@ fn run_export_job_inner(
             seeded!(
                 "validate-failed-baseline-releases-its-anchor",
                 true,
-                outcomes.iter().all(|(_, leg)| leg.validated != Some(false))
+                outcomes.iter().all(|(_, leg)| !leg.verdict_failed)
             )
         });
         let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
@@ -2767,6 +2782,50 @@ mod tests {
     }
 
     use super::*;
+
+    /// A mismatch and a could-not-verify mark the verdict failed; a match and a skipped count do not.
+    #[test]
+    fn a_reconcile_that_does_not_pass_marks_the_summary() {
+        let mut s = RunSummary {
+            reconciled: Some(false),
+            ..Default::default()
+        };
+        assert!(judge_reconcile(&mut s, None).is_err() && s.verdict_failed);
+        s.reconciled = Some(true);
+        assert!(judge_reconcile(&mut s, None).is_ok() && !s.verdict_failed);
+        s.reconciled = None;
+        assert!(judge_reconcile(&mut s, Some("no connection")).is_err() && s.verdict_failed);
+        assert!(judge_reconcile(&mut s, None).is_ok() && !s.verdict_failed);
+    }
+
+    /// A summary whose verdict failed publishes no held `_SUCCESS`; one that passed publishes it.
+    #[test]
+    fn a_failed_verdict_publishes_no_held_success_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.destination.path = Some(dir.path().to_str().unwrap().into());
+        plan.validate = true;
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        for failed in [true, false] {
+            std::fs::write(dir.path().join("part-000001.parquet"), b"1234567").unwrap();
+            let mut s = crate::pipeline::finalize::tests::fin_summary(&plan, "success");
+            let held =
+                crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &s, "export")
+                    .held_marker;
+            assert!(held.is_some(), "a --validate run holds its marker");
+            s.verdict_failed = failed;
+            assert_eq!(
+                validate_then_publish_marker(&plan, &mut s, held, "export"),
+                None
+            );
+            assert_eq!(
+                (dir.path().join("_SUCCESS").exists(), s.verdict_failed),
+                (!failed, failed),
+                "{:?}",
+                s.manifest_verification
+            );
+        }
+    }
 
     #[test]
     fn run_reconcile_gate_fails_on_mismatch_matches_subcommand() {

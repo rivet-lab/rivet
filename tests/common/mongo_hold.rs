@@ -174,6 +174,18 @@ pub fn an_id_range_worker(command: &Document) -> bool {
     find_with_id_operator(command, "$lt")
 }
 
+/// The aggregate `count_documents` sends: its `$group` stage sums into `n`.
+pub fn the_document_count(command: &Document) -> bool {
+    command.contains_key("aggregate")
+        && command.get_array("pipeline").is_ok_and(|stages| {
+            stages.iter().any(|s| {
+                s.as_document()
+                    .and_then(|d| d.get_document("$group").ok())
+                    .is_some_and(|g| g.contains_key("n"))
+            })
+        })
+}
+
 /// The `$sample` aggregate a parallel run plans its `_id` ranges with.
 pub fn the_id_sample(command: &Document) -> bool {
     command.contains_key("aggregate")
