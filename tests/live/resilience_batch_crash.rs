@@ -897,7 +897,13 @@ macro_rules! runner_cells {
         /// The product runners the engine's adapters drive.
         fn kinds_of(kind: SourceType) -> Vec<BatchRunner> {
             match kind {
-                $(SourceType::$kind => vec![$(<$adapter as BatchEngine>::KIND),+],)+
+                $(SourceType::$kind => {
+                    #[allow(unused_mut)]
+                    let mut out = Vec::new();
+                    $(#[cfg($($gate)*)])?
+                    out.extend([$(<$adapter as BatchEngine>::KIND),+]);
+                    out
+                })+
             }
         }
 
