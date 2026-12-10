@@ -289,7 +289,7 @@ fn inspect_with_manifest(
 fn last_delivery(ev: &PrefixEvidence) -> Option<&RunManifest> {
     match &ev.last_delivery {
         Read::Done(Some(c)) if c.status == ManifestStatus::Success => Some(c),
-        _ => None,
+        Read::Done(_) | Read::Failed(_) => None,
     }
 }
 

@@ -587,7 +587,12 @@ pub(super) fn check_success_gate_for_resume(
             Refusal::AlreadyComplete,
             None,
         )),
-        _ => Ok(()),
+        ResumeAction::Run
+        | ResumeAction::RunWarnUntracked
+        | ResumeAction::RunQuarantineUntracked
+        | ResumeAction::Continue
+        | ResumeAction::Delta
+        | ResumeAction::Skip => Ok(()),
     }
 }
 

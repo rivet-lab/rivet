@@ -151,14 +151,13 @@ fn logged_delivery(
     if files.is_empty() {
         return Ok(None);
     }
-    let parts = files
-        .iter()
-        .enumerate()
-        .map(|(i, f)| crate::manifest::ManifestPart {
-            part_id: i as u32,
+    let parts = (0u32..)
+        .zip(files.iter())
+        .map(|(part_id, f)| crate::manifest::ManifestPart {
+            part_id,
             path: f.file_name.clone(),
             rows: f.row_count,
-            size_bytes: f.bytes.max(0) as u64,
+            size_bytes: u64::try_from(f.bytes).unwrap_or_default(),
             content_fingerprint: String::new(),
             content_md5: String::new(),
             status: crate::manifest::PartStatus::Committed,

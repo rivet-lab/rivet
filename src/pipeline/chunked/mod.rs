@@ -507,7 +507,11 @@ pub(super) fn settle_after_reclaims(
 pub(super) fn chunk_part_kind(_: usize, unit: super::commit::UnitId) -> super::commit::PartKind {
     match unit {
         super::commit::UnitId::Chunk(chunk_index) => super::commit::PartKind::Chunk { chunk_index },
-        other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
+        other @ (super::commit::UnitId::Run
+        | super::commit::UnitId::Page(_)
+        | super::commit::UnitId::Range(_)) => {
+            unreachable!("chunked parts are recorded under a chunk unit, not {other:?}")
+        }
     }
 }
 
