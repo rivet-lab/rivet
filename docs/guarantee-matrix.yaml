@@ -904,3 +904,12 @@ guarantees:
       mssql: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
       mongo: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
       oracle: { gate: verify_byte_identical_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+
+  - id: the_load_takes_only_the_manifests_parts
+    stated:
+      - file: docs/cheat-sheet.md
+        sentence: "**Manifest-driven.** The load uses only the parts listed in `Success` manifests, never a prefix glob."
+    held_by:
+      postgres: { test: resume_then_load_holds_the_source_once_postgres, asserts: "ClickHouse count and uniqExact(id) must equal the source's" }
+      mysql: { test: resume_then_load_holds_the_source_once_mysql, asserts: "ClickHouse count and uniqExact(id) must equal the source's" }
+      all: { test: select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans, asserts: "the load takes the parts the last run's manifest names, never the prefix listing" }

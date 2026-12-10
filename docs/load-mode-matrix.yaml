@@ -199,3 +199,9 @@ scenarios:
     full:        { test: a_run_that_finished_after_the_pinned_one_is_refused_this_cycle }
     incremental: { na: "shared seam: the check runs in prepare_load on the selected runs of every mode" }
     cdc:         { na: "shared seam (prepare_load)" }
+
+  - id: full_load_after_a_killed_run_and_a_resume_holds_the_source_once
+    what: "a full load after a complete run, a run killed after it published new parts, and `run --resume` takes the parts of the last successful run's manifest only — the prefix holds the table more than once (the older complete run's parts, the resumed run's, a killed run's leftovers), and the warehouse holds it once"
+    full:        { test: resume_then_load_holds_the_source_once_postgres }
+    incremental: { na: "this row grades a whole-table export; the part selection is the shared seam select_load_uris, whose lib cell (guarantee-matrix row the_load_takes_only_the_manifests_parts) covers every mode" }
+    cdc:         { na: "this row grades a whole-table export; the part selection is the shared seam select_load_uris, whose lib cell (guarantee-matrix row the_load_takes_only_the_manifests_parts) covers every mode" }
