@@ -20,6 +20,10 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
     let allowed: &[(&str, &str)] = &[
         ("frame.rs", "the frame IS the door"),
         (
+            "prefix_gate.rs",
+            "reads the prefix's marker, manifest and listing for the resume verdict; writes nothing",
+        ),
+        (
             "finalize.rs",
             "verify/rehydrate READ back what a frame-holding writer produced",
         ),

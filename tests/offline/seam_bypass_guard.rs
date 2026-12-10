@@ -39,6 +39,8 @@ const LEDGER_STATUSES: &[&str] = &[
 // 0 -> 34 (2026-10-31): first registry; 8 manifest-census, 9 run-set, 11 url-authority, 1 object-store-retry, 5 cdc-captured-tables; each closes with the fix named on its entry.
 // 34 -> 23 (2026-11-01): the 11 url-authority exceptions closed by routing every reader through url_text.
 // 23 -> 7: the hand-typed ceiling stayed at 8; the pin now counts the registry itself (#1099 S03).
+// 6 -> 16 (2026-12-10, #1456): the ten prefix-verdict exceptions shipped in v0.34.1; refusing the raise does not remove released code; shrink tracked in #1456.
+// 16 -> 17 (2026-12-10, #1456): dead_parts::of_runs lists a dead run's parts for removal, not a resume decision; routing it through inspect needs run-keyed untracked parts, tracked in #1456.
 // ratchet-pin: seam-bypass-exceptions (review 2027-02-01) count docs/seams.yaml ^      - \{at:
 const EXCEPTION_LINE: &str = "      - {at: ";
 

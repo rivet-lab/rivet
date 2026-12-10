@@ -327,22 +327,14 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.schema_fingerprint = Some(fp);
     }
 
-    let drained = fan.finish(
-        plan,
-        summary,
-        None,
-        Some(governor),
-        |_, unit| match unit {
-            super::super::commit::UnitId::Chunk(chunk_index) => {
-                super::super::commit::PartKind::Chunk { chunk_index }
-            }
-            other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
-        },
-        |errs| super::chunk_failures(&plan.export_name, RUNNER, errs),
-    );
+    let failures = fan.drain(plan, summary, None, Some(governor), super::chunk_part_kind);
     pb_cp.finish(summary.total_rows);
 
-    let (pending, tasks) = state.settle_chunk_run(&run_id, planned)?;
+    let (pending, tasks, failures) =
+        super::settle_after_reclaims(state, &run_id, planned, failures)?;
+    let drained = crate::pipeline::fan_in::settle_units(plan, summary, failures, |errs| {
+        super::chunk_failures(&plan.export_name, RUNNER, errs)
+    });
     super::incomplete_run_check(
         &plan.export_name,
         RUNNER,
