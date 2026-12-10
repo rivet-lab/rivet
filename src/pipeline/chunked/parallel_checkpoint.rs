@@ -1,5 +1,6 @@
 //! Multi-worker chunk-checkpoint runner — twin of `sequential_checkpoint.rs`.
 
+use crate::source::ReadExport;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -175,7 +176,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                                 pb_w.clone(),
                                 std::sync::Arc::clone(&streamed_rows),
                             );
-                            thread_src.export(
+                            thread_src.read_export(
                                 &source::ExportRequest::wrapped(
                                     &chunk_query,
                                     &plan_w.base_query,

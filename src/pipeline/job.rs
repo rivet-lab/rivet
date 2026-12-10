@@ -97,20 +97,20 @@ fn key_descriptor_json(plan: &ResolvedRunPlan, key_native_type: Option<&str>) ->
     Some(obj.to_string())
 }
 
-/// Capture failure-forensics context at run OPEN, best-effort.
+/// Capture failure-forensics context at run OPEN, best-effort; a failed column probe is returned coded as `rivet check` codes it.
 fn capture_open_forensics(
     plan: &ResolvedRunPlan,
     state: &StateStore,
     summary: &mut RunSummary,
     want_key: bool,
     meta: &mut MetaConn<'_>,
-) {
+) -> Option<anyhow::Error> {
     let Some(src) = meta.get() else {
         log::debug!(
             "open-forensics: no source connection for '{}'",
             plan.export_name
         );
-        return;
+        return meta.open_failure();
     };
     summary.server_context_json = src.server_context();
     match crate::preflight::type_report::probe_mappings(
@@ -169,12 +169,24 @@ fn capture_open_forensics(
                 );
             }
             summary.open_mappings = Some(mappings);
+            None
         }
-        Err(e) => log::debug!(
-            "open-forensics: type_mappings failed for '{}': {e}",
-            plan.export_name
-        ),
+        Err(e) => Some(open_probe_failure(plan, e)),
     }
+}
+
+/// A failed open column probe, logged and coded as `rivet check` codes its cause.
+fn open_probe_failure(plan: &ResolvedRunPlan, e: anyhow::Error) -> anyhow::Error {
+    log::debug!(
+        "open-forensics: type_mappings failed for '{}': {e}",
+        plan.export_name
+    );
+    crate::source::code_read_failure(crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    ))
 }
 
 /// The run's column plan.
@@ -182,6 +194,7 @@ pub(super) fn plan_open_columns(
     plan: &ResolvedRunPlan,
     open: &mut Option<Vec<crate::types::TypeMapping>>,
     strict: bool,
+    unresolved: Option<anyhow::Error>,
 ) -> Result<()> {
     let subject = format!("export '{}'", plan.export_name);
     match open.as_ref() {
@@ -201,11 +214,16 @@ pub(super) fn plan_open_columns(
             }
             *open = Some(planned);
         }
-        None if strict => crate::rivet_bail!(
-            crate::error::codes::TYPE_UNSAFE_MAPPING,
-            "{subject}: strict mode: the column types could not be resolved at run start, so \
-             the type policy cannot be checked (run `rivet check --type-report` to see why)"
-        ),
+        None if strict => {
+            if let Some(cause) = unresolved {
+                return Err(cause);
+            }
+            crate::rivet_bail!(
+                crate::error::codes::TYPE_UNSAFE_MAPPING,
+                "{subject}: strict mode: the column types could not be resolved at run start, so \
+                 the type policy cannot be checked (run `rivet check --type-report` to see why)"
+            )
+        }
         None => {}
     }
     Ok(())
@@ -372,21 +390,35 @@ fn recorded_harm(deltas: Vec<(String, i64)>) -> Vec<(String, i64)> {
 pub(super) struct MetaConn<'a> {
     cfg: &'a crate::config::SourceConfig,
     src: Option<Box<dyn crate::source::Source>>,
+    failed: Option<anyhow::Error>,
 }
 
 impl<'a> MetaConn<'a> {
     /// Connect once for the run; a failed connect leaves it empty rather than failing the run.
     pub(super) fn open(cfg: &'a crate::config::SourceConfig) -> Self {
-        Self {
-            cfg,
-            src: crate::source::create_source(cfg).ok(),
-        }
+        let (src, failed) = match crate::source::create_source(cfg) {
+            Ok(src) => (Some(src), None),
+            Err(e) => (
+                None,
+                Some(crate::pipeline::single::attach_connect_hint(e, cfg)),
+            ),
+        };
+        Self { cfg, src, failed }
+    }
+
+    /// Why the run's open could not connect, once.
+    pub(super) fn open_failure(&mut self) -> Option<anyhow::Error> {
+        self.failed.take()
     }
 
     /// No connection yet; the first `require` opens one.
     #[cfg(test)]
     pub(super) fn empty(cfg: &'a crate::config::SourceConfig) -> Self {
-        Self { cfg, src: None }
+        Self {
+            cfg,
+            src: None,
+            failed: None,
+        }
     }
 
     /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
@@ -1371,7 +1403,7 @@ fn execute_resolved_plan(
         return (Err(e), summary);
     }
     let ledger_run_id = summary.run_id.clone();
-    capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
+    let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
 
@@ -1383,7 +1415,7 @@ fn execute_resolved_plan(
     }
 
     let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict, cause))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
         Err(e) => Err(e),
@@ -4107,16 +4139,33 @@ mod tests {
         };
         let plan = test_plan();
         let mut open = lossy();
-        assert!(plan_open_columns(&plan, &mut open, false).is_ok());
+        assert!(plan_open_columns(&plan, &mut open, false, None).is_ok());
         assert_eq!(open.as_ref().map(Vec::len), Some(1), "warn keeps the plan");
-        let err = plan_open_columns(&plan, &mut lossy(), true).unwrap_err();
+        let err = plan_open_columns(&plan, &mut lossy(), true, None).unwrap_err();
         assert!(format!("{err:#}").contains("ts"), "{err:#}");
-        assert!(plan_open_columns(&plan, &mut None, false).is_ok());
-        let err = plan_open_columns(&plan, &mut None, true).unwrap_err();
+        assert!(plan_open_columns(&plan, &mut None, false, None).is_ok());
+        let err = plan_open_columns(&plan, &mut None, true, None).unwrap_err();
         assert!(
             format!("{err:#}").contains("could not be resolved"),
             "{err:#}"
         );
+    }
+
+    /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
+    #[test]
+    fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
+        let plan = test_plan();
+        let cause = crate::error::coded(
+            crate::error::codes::SOURCE_CONNECT_FAILED,
+            "password rejected",
+        );
+        let err = plan_open_columns(&plan, &mut None, true, Some(cause)).unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CONNECT_FAILED")
+        );
+        let cause = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, "unused");
+        assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.
@@ -4139,12 +4188,12 @@ mod tests {
         csv.format = FormatType::Csv;
         let parquet = test_plan();
         for strict in [false, true] {
-            let err = plan_open_columns(&csv, &mut wide(), strict).unwrap_err();
+            let err = plan_open_columns(&csv, &mut wide(), strict, None).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED")
             );
-            assert!(plan_open_columns(&parquet, &mut wide(), strict).is_ok());
+            assert!(plan_open_columns(&parquet, &mut wide(), strict, None).is_ok());
         }
     }
 
@@ -4192,6 +4241,7 @@ mod tests {
         MetaConn {
             cfg,
             src: Some(Box::new(src)),
+            failed: None,
         }
     }
 
@@ -4470,6 +4520,7 @@ mod tests {
             let mut meta = MetaConn {
                 cfg: &plan.source,
                 src: Some(Box::new(FinerSource)),
+                failed: None,
             };
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
             summary.open_finer_than_microsecond

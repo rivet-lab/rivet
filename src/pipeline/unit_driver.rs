@@ -5,7 +5,7 @@ use super::commit::{PartKind, UnitId};
 use super::sink::{ExportSink, PipelinedSink};
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
-use crate::source::{self, Source};
+use crate::source::{self, ReadExport, Source};
 use crate::state::StateStore;
 
 /// A crash point of the unit order: variant `X` is the hook `after_<x>` of `RIVET_TEST_PANIC_AT`.
@@ -128,13 +128,13 @@ fn read_into_sink(
     let refuse = |e| refuse_an_incomparable_cursor(e, request.cursor, plan);
     if PipelinedSink::enabled() {
         let mut psink = PipelinedSink::spawn(plan)?;
-        let export_result = src.export(request, &mut psink);
+        let export_result = src.read_export(request, &mut psink);
         let sink = psink.finish()?;
         export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
         Ok(sink)
     } else {
         let mut sink = ExportSink::new(plan)?;
-        let export_result = src.export(request, &mut sink);
+        let export_result = src.read_export(request, &mut sink);
         export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
         Ok(sink)
     }
