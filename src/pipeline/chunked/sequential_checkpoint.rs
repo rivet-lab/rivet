@@ -120,6 +120,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
                                 index: chunk_index,
                                 start,
                                 end,
+                                write_fault: false,
                             },
                             ChunkDest::Fresh,
                             (&pb_handle, &streamed_rows),

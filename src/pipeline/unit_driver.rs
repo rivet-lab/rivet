@@ -176,12 +176,13 @@ fn read_into_sink(
     }
 }
 
-/// A chunk of a chunked export: its index and its key window.
+/// A chunk of a chunked export: its index, its key window, and whether the `chunk_write` test hook arms before its write.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ChunkSpec {
     pub(super) index: i64,
     pub(super) start: i64,
     pub(super) end: i64,
+    pub(super) write_fault: bool,
 }
 
 /// Where a chunk's parts land: a destination opened for the chunk, or the run's shared one.
@@ -265,7 +266,9 @@ pub(super) fn drive_chunk(
             checksums: Ok(sink.take_checksums()),
         });
     }
-    super::chunked::arm_chunk_write_fault()?;
+    if chunk.write_fault {
+        super::chunked::arm_chunk_write_fault()?;
+    }
     let opened;
     let (dest, ext) = match dest {
         ChunkDest::Fresh => {
@@ -646,6 +649,7 @@ mod tests {
                 index,
                 start: 1,
                 end: 10,
+                write_fault: false,
             },
             ChunkDest::Fresh,
             (&progress.handle(), &Arc::new(AtomicI64::new(0))),
