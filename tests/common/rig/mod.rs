@@ -469,14 +469,28 @@ impl Rig {
         self
     }
 
-    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
-    pub fn empty_fake_gcs_destination(&self) -> usize {
+    /// The warehouse table a load of this rig writes: the source table of a `table:` export, the export's name for a query.
+    pub fn load_table(&self) -> String {
+        match (&self.query, self.tables.first()) {
+            (None, Some(table)) => table.clone(),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// The `(bucket, prefix)` of the fake-gcs destination of the primary export.
+    pub fn fake_gcs_destination(&self) -> (String, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
-                crate::common::fake_gcs_delete_prefix(bucket, &format!("{prefix}/{}/", self.name))
+                (bucket.clone(), format!("{prefix}/{}/", self.name))
             }
-            _ => panic!("empty_fake_gcs_destination: the rig has no fake-gcs destination"),
+            _ => panic!("fake_gcs_destination: the rig has no fake-gcs destination"),
         }
+    }
+
+    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
+    pub fn empty_fake_gcs_destination(&self) -> usize {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_delete_prefix(&bucket, &prefix)
     }
 
     /// The [`Rig::dest_s3`] destination naming `aws_profile: <profile>`, beside its env keys when `keys` is set.

@@ -196,6 +196,23 @@ impl Warehouse {
         said
     }
 
+    /// Merge the parts of `table` and its change log so a background merge cannot change `fingerprint` between two reads.
+    pub fn settle(&self, table: &str) {
+        if !matches!(self.kind, WarehouseKind::ClickHouse) {
+            return;
+        }
+        let db = &self.ch.as_ref().expect("ClickHouse").0;
+        let changes = format!("{table}__changes");
+        for name in [table, changes.as_str()] {
+            let merge_tree = clickhouse_run_sql_json(&format!(
+                "SELECT name FROM system.tables WHERE database = '{db}' AND name = '{name}' AND engine LIKE '%MergeTree'"
+            ));
+            if !merge_tree.is_empty() {
+                clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {db}.{name} FINAL"));
+            }
+        }
+    }
+
     /// What the warehouse holds under `table` and its change log, by metadata alone (kinds, row counts, modification stamps; the local parts by name and size): equal before and after a cycle means the cycle wrote nothing there.
     pub fn fingerprint(&self, rig: &Rig, table: &str) -> String {
         let changes = format!("{table}__changes");

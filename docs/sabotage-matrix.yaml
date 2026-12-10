@@ -580,7 +580,7 @@ scenarios:
 
   - id: refusal_load_run_not_loadable
     what: "RIVET_LOAD_RUN_NOT_LOADABLE: the runs to load are not complete under the prefix: no Success manifest, or parts gone"
-    postgres: { gap: "asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code, load::tests::each_whole_table_stop_carries_its_code); the walk needs a load cell over a prefix with a part removed: refuse twice, re-run the export, and one wrong remedy" }
+    postgres: { gap: "asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code, load::tests::each_whole_table_stop_carries_its_code); the live cells live_load_missing_part::<scenario>::<backend>::<engine> (a_full_load_over_a_missing_part_refuses, an_incremental_..., a_chunked_..., and one remedy cell per mode) walk it on every engine but are generated, and a matrix cell names only a test fn; the walk with a repeated refusal and one wrong remedy is not yet written" }
     mysql:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
     mssql:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
     mongo:    { na: "the refusal is the load's and does not depend on the source engine: the postgres column carries the row" }
@@ -1234,13 +1234,21 @@ scenarios:
     mongo:    { na: "a document store has no `chunk_column`: a collection is read whole or by `_id` ranges" }
     oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
+  - id: refusal_repair_part_unmapped
+    what: "RIVET_REPAIR_PART_UNMAPPED: `rivet repair --execute` finds a manifest part the destination lost that no chunk of the manifest's run recorded, so it has no key range to read again"
+    postgres: { gap: "asserted by its code offline (repair_cmd: a_lost_part_of_another_runs_manifest_is_refused_as_unmapped); a real run always records its chunks, so the walk needs a cell that edits the state's chunk tasks or the manifest, which no cell does" }
+    mysql:    { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+    mssql:    { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+    mongo:    { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+    oracle:   { na: "the refusal is the repair planner's and does not depend on the source engine: the postgres column carries the row" }
+
   - id: refusal_dest_committed_part_gone
-    what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed is gone from the destination when the run resumes"
-    postgres: { gap: "asserted by its code offline (resume_m8: a_committed_part_gone_without_a_chunk_index_is_refused_by_code; keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code); the walk needs a resume cell with a committed part deleted between attempts: refuse twice, `rivet state reset` / `reset-chunks`, a fresh prefix, and one wrong remedy" }
-    mysql:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    mssql:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    mongo:    { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
-    oracle:   { na: "the refusal is the destination's and does not depend on the source engine: the postgres column carries the row" }
+    what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
+    postgres: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_postgres }
+    mysql:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mysql }
+    mssql:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mssql }
+    mongo:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mongo }
+    oracle:   { test: resume_over_a_finished_export_with_a_gone_part_is_refused_oracle }
 
   - id: refusal_dest_control_artifact_invalid
     what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap"
@@ -1296,6 +1304,14 @@ scenarios:
     mssql:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
     mongo:    { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
     oracle:   { na: "the refusal reads the manifest at the prefix and does not depend on the source engine: the postgres column carries the row" }
+
+  - id: refusal_dest_prefix_foreign_export
+    what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"
+    postgres: { test: resume_over_another_exports_prefix_is_refused_postgres }
+    mysql:    { test: resume_over_another_exports_prefix_is_refused_mysql }
+    mssql:    { test: resume_over_another_exports_prefix_is_refused_mssql }
+    mongo:    { test: resume_over_another_exports_prefix_is_refused_mongo }
+    oracle:   { test: resume_over_another_exports_prefix_is_refused_oracle }
 
   - id: refusal_load_split_generations_mixed
     what: "RIVET_LOAD_SPLIT_GENERATIONS_MIXED: a Full load over a `--pool --split` prefix whose parts span more than one split generation (a plain snapshot beside split units, two bottom or top windows, or interior bounds that do not tile); the load runs only from a fresh prefix or after the stale generation is cleared"

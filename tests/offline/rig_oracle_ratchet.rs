@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+// 68 -> 69 (2026-12-10, #1456): the resume-after-a-load cell of live_operator_contract.rs opts out of the oracle, which cannot read a destination a load consumed; shipped in v0.34.1, refusing the raise does not remove released code; shrink tracked in #1456.
 // ratchet-pin: no-oracle-opt-outs (review 2027-02-01) count tests/live/ \.no_oracle\(|run_rivet_ok_no_oracle\(|"RIVET_TEST_NO_ORACLE"|NO_ORACLE_ENV
 
 // Typed declarations in tests/live of what a run that does not exit 0 may leave. History frozen at 2026-11-04.
@@ -32,6 +33,8 @@ use std::path::{Path, PathBuf};
 // 61 -> 62 (2026-11-22, #1148): the Oracle chunked cell refused on its fifth chunk (a_chunked_run_refused_on_a_later_chunk_*): the four finished chunks keep their parts, file_log rows and observed schema by design, and the cell asserts them.
 // 62 -> 63 (2026-11-23): the refused-run baseline cells of live_schema_drift.rs (a_refused_*_run_leaves_the_stored_baseline_as_it_found_it_*): the quality gate judges the parts after they are written, one shared declaration in the helper; closed when the gate refuses before the write.
 // 63 -> 65 (2026-12-03, #1337 issue, declarations added by #1341): the CDC failed-validate cells name the kept anchor and the stream's state row, which the harness had graded away; closes when the oracle grades a failed CDC baseline leg itself.
+// 65 -> 66 (2026-12-04, PR #1372): resume_after_a_run_that_wrote_and_failed declares what its quality-gate failure leaves (the failure is the cell's fixture: a later run that wrote parts and a failed manifest); closes when the quality gate refuses before the write.
+// 66 -> 67 (2026-12-10, #1456): one declaration beyond the 65 -> 66 above, in the release's resume cells of live_operator_contract.rs; shipped in v0.34.1, refusing the raise does not remove released code; shrink tracked in #1456.
 // ratchet-pin: failed-run-leftover-declarations (review 2027-02-01) count tests/live/ \.a_failed_run_may_leave\(|FAILED_RUN_LEAVES_ENV
 
 /// Entries of `KNOWN_PRODUCT_DEFECTS` (tests/common/refusal.rs).

@@ -247,7 +247,7 @@ guarantees:
       - file: docs/cloud-destinations.md
         sentence: "is not refused by `rivet run --resume`, even though an earlier run's `_SUCCESS` is still at its prefix."
     held_by:
-      all: { test: a_resume_over_a_marker_an_earlier_run_left_redoes_the_run_that_failed, asserts: "the marker is r1's; r2 failed before it wrote and is to be done again" }
+      all: { test: the_resume_gate_and_needs_run_follow_the_prefix_verdict, asserts: "Partial continues" }
 
   - id: a_resume_keeps_the_prior_success_marker_until_it_writes
     stated:
@@ -828,6 +828,13 @@ guarantees:
       bigquery: { test: bigquery_load_refuses_a_table_it_did_not_load_on_every_attempt, asserts: "no record of a successful rivet load" }
       snowflake: { test: snowflake_load_refuses_a_table_it_did_not_load_on_every_attempt_postgres, asserts: "no record of a successful rivet load" }
       clickhouse: { test: a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign, asserts: "no record of a successful rivet load" }
+
+  - id: load_refuses_a_run_with_a_missing_part
+    stated:
+      - file: docs/reference/errors.md
+        sentence: "re-run the export so a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load"
+    held_by:
+      all: { test: select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy, asserts: "nothing was written to the target" }
 
   - id: compact_merges_the_buffer_and_drops_it
     stated:

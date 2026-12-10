@@ -48,6 +48,13 @@ pub struct SeededTable {
     _guard: Box<dyn std::any::Any>,
 }
 
+impl SeededTable {
+    /// The fixture's name: the table, or the database of a collection.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 /// Drops a named fixture through its engine's drop fn.
 struct Drops(String, fn(&str));
 
@@ -201,13 +208,13 @@ impl BatchEngine for Mssql {
         mssql_exec(&format!(
             "CREATE TABLE {name} (id BIGINT PRIMARY KEY, updated_at DATETIME2(6) NOT NULL);"
         ));
-        if rows > 0 {
-            let vals: Vec<String> = (1..=rows)
-                .map(|i| format!("({i}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))", rows - i))
-                .collect();
+        let vals: Vec<String> = (1..=rows)
+            .map(|i| format!("({i}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))", rows - i))
+            .collect();
+        for batch in vals.chunks(MSSQL_ROWS_PER_INSERT) {
             mssql_exec(&format!(
                 "INSERT INTO {name} (id, updated_at) VALUES {}",
-                vals.join(", ")
+                batch.join(", ")
             ));
         }
         SeededTable {
@@ -247,7 +254,7 @@ impl BatchEngine for Mssql {
 impl BatchEngine for Oracle {
     const SERVICE: LiveService = LiveService::Oracle;
     const TRACKS_CURSOR: bool = true;
-    const ID_COLUMN: &'static str = "id";
+    const ID_COLUMN: &'static str = "ID";
 
     /// Seed `(ID NUMBER PK, UPDATED_AT TIMESTAMP)` with one row per id.
     fn seed(rows: i64) -> SeededTable {
@@ -343,6 +350,7 @@ impl BatchEngine for Mongo {
 }
 
 const MONGO_PORT: u16 = 27017;
+const MSSQL_ROWS_PER_INSERT: usize = 1000;
 const MONGO_PAGE: i64 = 3;
 
 /// The ledger's `na:` reason for an engine's cell at a boundary: the hook cannot fire there.

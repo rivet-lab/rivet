@@ -202,7 +202,6 @@
 "src/pipeline/chunked/detect.rs" = 1
 "src/pipeline/chunked/exec.rs" = 1
 "src/pipeline/chunked/mod.rs" = 1
-"src/pipeline/chunked/parallel_checkpoint.rs" = 1
 "src/pipeline/chunked/part_keys.rs" = 1
 "src/pipeline/cli.rs" = 1
 "src/pipeline/commit.rs" = 1

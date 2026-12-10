@@ -254,7 +254,7 @@ rivet run -c rivet.yaml --resume                # continue a crashed chunked run
 rivet plan  -c rivet.yaml                       # read-only schedule
 rivet plan  -c rivet.yaml --annotate-waves      # write wave:/parallel_safe: into the config
 rivet apply rivet.yaml                          # wave by wave
-rivet apply rivet.yaml --resume                 # skip exports with _SUCCESS, resume the rest.
+rivet apply rivet.yaml --resume                 # skip finished snapshots, deliver cursor deltas, resume the rest.
                                                 #   WITHOUT it a re-run appends fresh parts beside the old
                                                 #   ones and rewrites manifest.json for this run only — a
                                                 #   glob reader then double-counts. Clear the prefix first.
@@ -423,6 +423,7 @@ What the load does for each export `mode:`:
 Guarantees:
 
 - **Manifest-driven.** The load uses only the parts listed in `Success` manifests, never a prefix glob.
+- **A missing part refuses the load.** When a part a selected run's manifest names is no longer under the prefix, `rivet load` stops before it writes (`RIVET_LOAD_RUN_NOT_LOADABLE`, exit 5, naming the parts) and the table keeps what it held. A full export is re-run with `rivet run`; a chunked export is refilled with `rivet repair --execute` (a re-read chunk takes the source's current rows); an incremental or keyset export needs a new `destination.prefix`, `rivet state reset`, then `rivet run`; a cdc export needs a fresh snapshot into a new prefix.
 - **Count gate.** The warehouse `COUNT(*)` must equal the summed manifest rows before the load completes or cleans up.
 - **Cost labels.** BigQuery jobs are labelled `managed_by:rivet`, `rivet_op:{load,count,create,alter,view}` and `rivet_table:<t>`.
 
