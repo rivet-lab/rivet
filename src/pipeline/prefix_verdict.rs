@@ -402,14 +402,14 @@ pub fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> Resume
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::manifest::{
         ExtractionMetadata, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
         PartStatus,
     };
 
-    fn manifest(status: ManifestStatus, parts: &[(&str, u64)]) -> RunManifest {
+    pub(crate) fn manifest(status: ManifestStatus, parts: &[(&str, u64)]) -> RunManifest {
         RunManifest {
             split_window: None,
             checksum_render: None,

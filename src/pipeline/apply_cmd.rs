@@ -274,8 +274,46 @@ pub fn run_apply_command(
     result
 }
 
-/// The plan's config, once the units recorded for its export still match what the source delivers.
+/// A sealed plan of a cursor export makes the same check of its last delivery a plain run of its config makes; without its config it warns that the check was not made.
+fn check_sealed_plan_prefix(
+    config: Option<&crate::config::Config>,
+    export_name: &str,
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+) -> Result<()> {
+    let declared = |cfg| {
+        crate::config::declared_exports(cfg, Some(export_name))
+            .ok()?
+            .pop()
+    };
+    match config.and_then(|cfg| declared(cfg).map(|e| (cfg, e))) {
+        Some((cfg, export)) => {
+            super::finalize::check_prefix_before_a_run(cfg, plan, &export, state, (false, false))
+        }
+        None => {
+            log::warn!(
+                "plan '{export_name}': its config could not be read or does not declare it, so the \
+                 parts of its last delivery were not checked before this run; `rivet run -c <config>` checks them"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// The sealed plan's config as `read_admitted_config` admits it, after the check of the export's last delivery a plain run makes.
 fn admitted_config(
+    artifact: &PlanArtifact,
+    state: &StateStore,
+    plan_dir: &Path,
+    plan: &ResolvedRunPlan,
+) -> Result<Option<crate::config::Config>> {
+    let config = read_admitted_config(artifact, state, plan_dir, plan)?;
+    check_sealed_plan_prefix(config.as_ref(), &artifact.export_name, plan, state)?;
+    Ok(config)
+}
+
+/// The plan's config, once the units recorded for its export still match what the source delivers.
+fn read_admitted_config(
     artifact: &PlanArtifact,
     state: &StateStore,
     plan_dir: &Path,

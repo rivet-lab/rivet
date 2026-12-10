@@ -561,12 +561,16 @@ pub(super) fn check_success_gate_for_resume(
     state: &StateStore,
     force: bool,
 ) -> Result<()> {
-    use super::prefix_gate::{refusal_error, resume_verdict};
+    use super::prefix_gate::{Gate, mode_class, refusal_error, resume_verdict};
     use super::prefix_verdict::{Refusal, ResumeAction};
 
     if plan.is_split_unit {
         return Ok(());
     }
+    let gate = Gate {
+        class: mode_class(config, export),
+        resume: true,
+    };
     let v = resume_verdict(config, &plan.destination, export, state, force);
     if let Some(e) = v.state_error {
         return Err(e.context(format!(
@@ -580,14 +584,86 @@ pub(super) fn check_success_gate_for_resume(
             &v.inspection.verdict,
             why,
             v.read_cause,
+            gate,
         )),
         ResumeAction::Skip if !force => Err(refusal_error(
             export,
             &v.inspection.verdict,
             Refusal::AlreadyComplete,
             None,
+            gate,
         )),
-        ResumeAction::Run
+        _ => Ok(()),
+    }
+}
+
+/// The checks a run makes of its prefix before it extracts: `--resume` reads the whole verdict, a plain run of a cursor export reads its last delivering run's parts (owner decision 8).
+pub(super) fn check_prefix_before_a_run(
+    config: &crate::config::Config,
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+    (resume, force): (bool, bool),
+) -> Result<()> {
+    if resume {
+        return check_success_gate_for_resume(config, plan, export, state, force);
+    }
+    check_last_delivery_before_a_plain_run(config, plan, export, state)
+}
+
+/// Refuse a plain run of a cursor export whose last delivering run lost a part, before its cursor can move; a cursor export with no stored cursor re-reads everything and is not checked.
+fn check_last_delivery_before_a_plain_run(
+    config: &crate::config::Config,
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+) -> Result<()> {
+    use super::prefix_gate::{Gate, last_delivery_verdict, mode_class, refusal_error};
+    use super::prefix_verdict::{ModeClass, Refusal, ResumeAction};
+
+    if plan.is_split_unit || mode_class(config, export) != ModeClass::Cursor {
+        return Ok(());
+    }
+    let stored = state.get(&export.name, &plan.source.state_key())?;
+    if stored.last_cursor_value.is_none() {
+        return Ok(());
+    }
+    let cursor = stored.last_cursor_value.as_deref();
+    let Some(last) = last_delivery_verdict(config, &plan.destination, export, state, cursor)?
+    else {
+        return Ok(());
+    };
+    let gate = Gate {
+        class: ModeClass::Cursor,
+        resume: false,
+    };
+    match last.action {
+        ResumeAction::Refuse(Refusal::Unreadable) if last.denied => {
+            log::warn!(
+                "export '{}': the parts of its last delivery (run '{}') were not checked: the \
+                 destination role may not read them (HEAD/GET denied). Grant HEAD and GET on the \
+                 prefix to have a run refuse over a gone part.",
+                export.name,
+                last.run_id
+            );
+            Ok(())
+        }
+        ResumeAction::Refuse(
+            why @ (Refusal::PartsGone | Refusal::DeliveryLost | Refusal::Unreadable),
+        ) => Err(refusal_error(
+            export,
+            &last.inspection.verdict,
+            why,
+            last.read_cause,
+            gate,
+        )),
+        ResumeAction::Refuse(
+            Refusal::NoCheckpoint
+            | Refusal::AlreadyComplete
+            | Refusal::ForeignMode
+            | Refusal::ForeignExport,
+        )
+        | ResumeAction::Run
         | ResumeAction::RunWarnUntracked
         | ResumeAction::RunQuarantineUntracked
         | ResumeAction::Continue
@@ -1874,6 +1950,135 @@ pub(crate) mod tests {
             needs_run(&cfg, &full, false, "t", &state),
             "without --resume -> runs"
         );
+    }
+
+    /// The code a plain run is refused with before it extracts, or `None` when it goes on.
+    fn plain_code(
+        plan: &crate::plan::ResolvedRunPlan,
+        export: &crate::config::ExportConfig,
+        state: &crate::state::StateStore,
+    ) -> Option<(&'static str, String)> {
+        check_prefix_before_a_run(&pg_config(), plan, export, state, (false, false))
+            .err()
+            .map(|e| {
+                (
+                    crate::error::error_code(&e).expect("a coded refusal"),
+                    format!("{e:#}"),
+                )
+            })
+    }
+
+    /// A plain run of a cursor export reads its last delivering run's parts before it extracts (owner decision 8); a rewind lifts it, and other classes and a never-run export are not read.
+    #[test]
+    fn a_plain_cursor_run_checks_the_last_delivering_runs_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = fin_plan(dir.path());
+        plan.export_name = "orders".into();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let cursor = orders_export(dir.path(), "mode: incremental\ncursor_column: id\n");
+        let full = orders_export(dir.path(), "");
+        assert_eq!(plain_code(&plan, &cursor, &state), None, "no run yet");
+
+        finalize_manifest(
+            &plan,
+            "orders",
+            &state,
+            &fin_summary(&plan, "success"),
+            "export",
+        );
+        let uri = destination_uri_for_manifest(&plan.destination);
+        state
+            .begin_run("finrun", "orders", &uri, "2026-12-05T00:00:00Z")
+            .unwrap();
+        state
+            .finish_run("finrun", "success", "2026-12-05T00:00:01Z")
+            .unwrap();
+        state
+            .record_file(crate::state::FilePart {
+                run_id: "finrun",
+                export_name: "orders",
+                file_name: "part-000001.parquet",
+                rows: 5,
+                bytes: 7,
+                format: "parquet",
+                compression: Some("zstd"),
+                cursor_high: None,
+            })
+            .unwrap();
+        let part = dir.path().join("part-000001.parquet");
+        std::fs::write(&part, vec![0u8; 7]).unwrap();
+        state.update_legacy("orders", "5").unwrap();
+        assert_eq!(
+            plain_code(&plan, &cursor, &state),
+            None,
+            "every part is there"
+        );
+
+        std::fs::remove_file(&part).unwrap();
+        let (code, said) = plain_code(&plan, &cursor, &state).expect("a gone part refuses");
+        assert_eq!(code, "RIVET_DEST_COMMITTED_PART_GONE");
+        assert!(
+            said.contains("part-000001.parquet") && said.contains("rivet state rewind"),
+            "{said}"
+        );
+        assert_eq!(
+            plain_code(&plan, &full, &state),
+            None,
+            "a snapshot is not read"
+        );
+        state.update_legacy("orders", "2026-01-01").unwrap();
+        assert_eq!(
+            plain_code(&plan, &cursor, &state),
+            None,
+            "a run whose high is past the stored cursor held it: its rows are read again"
+        );
+        state.update_legacy("orders", "5").unwrap();
+
+        state
+            .rewind_cursor("orders", &plan.source.state_key(), "finrun", Some("0"))
+            .unwrap();
+        assert_eq!(
+            plain_code(&plan, &cursor, &state),
+            None,
+            "a rewound run is no delivery"
+        );
+    }
+
+    /// A cursor export with no stored cursor re-reads everything, so a gone part does not stop it.
+    #[test]
+    fn a_plain_cursor_run_with_no_stored_cursor_is_not_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = fin_plan(dir.path());
+        plan.export_name = "orders".into();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let cursor = orders_export(dir.path(), "mode: incremental\ncursor_column: id\n");
+        finalize_manifest(
+            &plan,
+            "orders",
+            &state,
+            &fin_summary(&plan, "success"),
+            "export",
+        );
+        let uri = destination_uri_for_manifest(&plan.destination);
+        state
+            .begin_run("finrun", "orders", &uri, "2026-12-05T00:00:00Z")
+            .unwrap();
+        state
+            .finish_run("finrun", "success", "2026-12-05T00:00:01Z")
+            .unwrap();
+        state
+            .record_file(crate::state::FilePart {
+                run_id: "finrun",
+                export_name: "orders",
+                file_name: "part-000001.parquet",
+                rows: 5,
+                bytes: 7,
+                format: "parquet",
+                compression: Some("zstd"),
+                cursor_high: None,
+            })
+            .unwrap();
+        assert_eq!(plain_code(&plan, &cursor, &state), None);
     }
 
     /// The crash-in-[last unit → marker] window repair.

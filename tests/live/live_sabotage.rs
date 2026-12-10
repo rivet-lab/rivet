@@ -845,6 +845,43 @@ fn cursor_of_another_type(engine: SqlEngine) {
     delivers_or_is_led_out(&rig, "rivet state reset", |r| state(r, "reset", &table));
 }
 
+/// A cursor export whose delivered part is removed, then three more source rows: the next run delivers every source row (rig oracle) or refuses.
+fn cursor_run_after_a_removed_part(engine: SqlEngine) {
+    let shapes: [(&str, &[&str]); 2] = [
+        ("incremental", &["cursor_column: id"]),
+        ("chunked", KEYSET_INCREMENTAL),
+    ];
+    for (mode, lines) in shapes {
+        let (table, _guard) = seeded(engine, "sab_gone");
+        let rig = engine.staged(engine.rig(&table), mode, lines);
+        rig.run_ok();
+        rig.damage(&rig.manifest_parts()[0], Damage::Removed);
+        engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+        rig.delivers_or_refuses(&["run"], &[]);
+    }
+}
+
+/// [`cursor_run_after_a_removed_part`] for a MongoDB `resume` export, which continues from a stored `_id`.
+fn mongo_resume_run_after_a_removed_part() {
+    require_alive(LiveService::Mongo);
+    let db = unique_name("sab_gone");
+    let _guard = MongoDbGuard {
+        port: MONGO_PORT,
+        db: db.clone(),
+    };
+    let mongo = MongoTest::connect(MONGO_PORT, &db);
+    mongo.seed_int_id("t", N);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&MongoTest::url(MONGO_PORT, &db))
+        .mongo("page_size: 4, resume: true");
+    rig.run_ok();
+    rig.damage(&rig.manifest_parts()[0], Damage::Removed);
+    for id in N + 1..=N + 3 {
+        mongo.upsert_set("t", id, "v", "new");
+    }
+    rig.delivers_or_refuses(&["run"], &[]);
+}
+
 // takeaway_* and beside_*: a live run of each shape, met mid-export
 
 /// Rows of a table a slowed run reads for about three seconds.
@@ -6399,4 +6436,35 @@ fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_mongo() {
 #[ignore = "live: requires docker compose oracle"]
 fn a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out_oracle() {
     lock_wait_times_out_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_run_after_a_removed_delivered_part_delivers_or_refuses_postgres() {
+    cursor_run_after_a_removed_part(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_run_after_a_removed_delivered_part_delivers_or_refuses_mysql() {
+    cursor_run_after_a_removed_part(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_run_after_a_removed_delivered_part_delivers_or_refuses_mssql() {
+    cursor_run_after_a_removed_part(SqlEngine::Mssql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn a_run_after_a_removed_delivered_part_delivers_or_refuses_mongo() {
+    mongo_resume_run_after_a_removed_part();
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_run_after_a_removed_delivered_part_delivers_or_refuses_oracle() {
+    cursor_run_after_a_removed_part(SqlEngine::Oracle);
 }

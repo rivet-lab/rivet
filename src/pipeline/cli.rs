@@ -403,6 +403,22 @@ fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
     })
 }
 
+/// What `journal` says a state command did to the export's progress: the label and the message of an acceptance or a rewind.
+fn state_note(journal: &crate::journal::RunJournal) -> Option<(&'static str, &str)> {
+    let said = |context: &str| {
+        journal.warnings().into_iter().find_map(|e| match &e.event {
+            RunEvent::Warning {
+                context: c,
+                message,
+            } if c == context => Some(message.as_str()),
+            _ => None,
+        })
+    };
+    acceptance(journal)
+        .map(|m| (ACCEPTED, m))
+        .or_else(|| said(super::rewind_cmd::REWOUND_CONTEXT).map(|m| ("rewound", m)))
+}
+
 /// `rivet state accept`: keep the stored progress of one export under the stream it reads now, and journal that the operator said so.
 pub fn accept_state(
     config_path: &str,
@@ -876,8 +892,8 @@ pub fn show_journal(
             dur = duration_str,
         );
         println!("  run_id: {}", journal.run_id);
-        if let Some(message) = acceptance(journal) {
-            println!("  accepted: {message}");
+        if let Some((what, message)) = state_note(journal) {
+            println!("  {what}: {message}");
         }
 
         let files = journal.files();
