@@ -79,7 +79,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        176,
+        171,
     ),
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 174),

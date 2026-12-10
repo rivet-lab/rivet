@@ -307,7 +307,7 @@ impl Fingerprint<'_> {
 
 /// A chunk read, written and not yet committed: its rows, durable parts, shape and the verdict of its write.
 pub(super) struct SealedChunk {
-    rows: usize,
+    rows: i64,
     parts: Vec<PartRecord>,
     shape: Observations,
     checksums: Result<UnitChecksums>,
@@ -315,7 +315,7 @@ pub(super) struct SealedChunk {
 
 /// A sealed chunk whose write succeeded.
 pub(super) struct Landed {
-    pub(super) rows: usize,
+    pub(super) rows: i64,
     parts: Vec<PartRecord>,
     shape: Observations,
     checksums: UnitChecksums,
@@ -380,7 +380,7 @@ impl ReadChunk {
         if let Some(schema) = sink.dest_schema.as_deref() {
             fingerprint.record(schema);
         }
-        let rows = sink.total_rows;
+        let rows = rows_as_i64(sink.total_rows)?;
         if sink.is_empty() {
             return Ok(SealedChunk {
                 rows,
@@ -478,14 +478,9 @@ fn rows_as_i64(rows: usize) -> Result<i64> {
 }
 
 impl SealedChunk {
-    /// The rows the chunk held.
-    pub(super) fn rows(&self) -> usize {
-        self.rows
-    }
-
     /// The rows the chunk held, as the state store counts them.
-    pub(super) fn row_count(&self) -> Result<i64> {
-        rows_as_i64(self.rows)
+    pub(super) fn rows(&self) -> i64 {
+        self.rows
     }
 
     /// Commit this chunk inline: its parts and shape are recorded even when its write failed, then the failure is returned.
@@ -530,8 +525,8 @@ impl Landed {
     }
 
     /// The rows the chunk held, as the state store counts them.
-    pub(super) fn row_count(&self) -> Result<i64> {
-        rows_as_i64(self.rows)
+    pub(super) fn rows(&self) -> i64 {
+        self.rows
     }
 
     /// The durable parts, consumed.

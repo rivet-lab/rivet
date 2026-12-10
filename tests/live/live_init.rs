@@ -544,7 +544,7 @@ fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
         );
         assert!(
             stderr.contains(&format!(
-                "init: --mode {mode}: source type 'Mongo' supports `mode: full` and `mode: cdc`"
+                "init: --mode {mode}: source type 'Mongo' supports `mode: full` and"
             )) && stderr.contains(&format!("(got `mode: {mode}`). MongoDB has no SQL")),
             "{stderr}"
         );

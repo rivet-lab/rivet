@@ -108,7 +108,7 @@ pub(crate) fn run_chunked_sequential(
             (&pb.handle(), &streamed_rows),
             Fingerprint::Summary(summary),
         )?;
-        pb.inc(summary.total_rows + sealed.row_count()?);
+        pb.inc(summary.total_rows + sealed.rows());
         log::info!(
             "export '{}': chunk {} -- {} rows",
             plan.export_name,

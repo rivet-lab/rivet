@@ -306,7 +306,7 @@ pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
 
 /// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is every runner that reads through the unit driver's, a commit phase is every committing runner's).
 pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
-    ("SourceRead", UNIT_PHASE_FILE, "read_unit", Family::Read),
+    ("SourceRead", UNIT_PHASE_FILE, "finish_read", Family::Read),
     (
         "FileWrite",
         "src/pipeline/commit.rs",

@@ -131,7 +131,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         };
         match chunk_result {
             Ok(landed) => {
-                let rows = landed.row_count()?;
+                let rows = landed.rows();
                 pb.inc(summary.total_rows + rows);
                 let fname = landed.parts().first().map(|p| p.file_name.clone());
                 landed.commit(plan, summary, Some(state), chunk_index, |_| {
