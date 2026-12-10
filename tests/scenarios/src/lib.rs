@@ -126,12 +126,12 @@ pub trait Stand {
     fn tracks_cursor(&self) -> bool;
     /// Rows per page where the engine exports by pages, or per chunk where it exports by key ranges.
     fn page_size(&self) -> Option<i64>;
-    /// Units a run works at once: the most parts a crash at one boundary can find on disk.
+    /// The most parts a crash at one boundary can find on disk: the units in flight, or every unit where the workers finish before the run's own boundary.
     fn in_flight(&self) -> usize {
         1
     }
-    /// Whether the cursor-commit boundary is reached once per unit (a chunk or page) rather than once at the end of the run.
-    fn commits_per_unit(&self) -> bool {
+    /// Whether a run that dies before its first write still leaves the manifest of its failed run, as a parallel chunked run does for its failed workers.
+    fn failed_run_manifest(&self) -> bool {
         false
     }
     /// Seed `rows` rows with ids 1..=`rows` and build the rig that exports them.
@@ -227,8 +227,8 @@ impl Scenario for AfterSourceRead {
         assert_eq!(dest.parts(), 0, "no part before the first write");
         assert_eq!(
             dest.manifest_files(),
-            0,
-            "no manifest file before the first write"
+            usize::from(stand.failed_run_manifest()),
+            "no manifest file before the first write, but the failed run's own"
         );
         assert_eq!(
             stand.manifest_rows(),
@@ -367,15 +367,7 @@ impl Scenario for AfterCursorCommit {
         let rows = seeded(stand, 7);
         stand.crash_at(Self::BOUNDARY);
         let written = stand.destination().parts();
-        if stand.commits_per_unit() {
-            assert!(
-                (1..=stand.in_flight()).contains(&written),
-                "a part per unit committed before the crash: {written} of at most {}",
-                stand.in_flight()
-            );
-        } else {
-            assert_eq!(written, stand.parts_for(rows));
-        }
+        assert_eq!(written, stand.parts_for(rows));
         assert_eq!(stand.manifest_rows(), signed(written));
         let after_crash = cursor_after_recovery(stand);
         stand.recover();

@@ -9,6 +9,7 @@ enum Fault {
     None,
     StrayEmptyPart,
     ExtraRowInOrphan,
+    ManifestBeforeTheFirstWrite,
 }
 
 struct Part {
@@ -20,7 +21,7 @@ struct Model {
     page: Option<i64>,
     tracks: bool,
     in_flight: usize,
-    per_unit: bool,
+    failed_manifest: bool,
     fault: Fault,
     source: Cell<i64>,
     parts: RefCell<Vec<Part>>,
@@ -55,13 +56,13 @@ impl Model {
             tracks,
             page,
             in_flight,
-            per_unit,
+            failed_manifest,
         } = cfg;
         Self {
             page,
             tracks,
             in_flight,
-            per_unit,
+            failed_manifest,
             fault,
             source: Cell::new(0),
             parts: RefCell::new(Vec::new()),
@@ -102,8 +103,8 @@ impl Stand for Model {
     fn in_flight(&self) -> usize {
         self.in_flight
     }
-    fn commits_per_unit(&self) -> bool {
-        self.per_unit
+    fn failed_run_manifest(&self) -> bool {
+        self.failed_manifest
     }
     fn seed(&mut self, rows: i64) {
         self.source.set(rows);
@@ -117,7 +118,12 @@ impl Stand for Model {
     fn crash_at(&self, boundary: Boundary) {
         let to = self.source.get();
         match boundary {
-            Boundary::SourceRead => {}
+            Boundary::SourceRead => {
+                let stray =
+                    self.failed_manifest || self.fault == Fault::ManifestBeforeTheFirstWrite;
+                self.manifest_files
+                    .set(self.manifest_files.get() + usize::from(stray));
+            }
             Boundary::FileWrite => {
                 self.export(1, to, false, self.in_flight);
             }
@@ -126,12 +132,7 @@ impl Stand for Model {
                 self.manifest.set(self.manifest.get() + signed(written));
             }
             Boundary::CursorCommit => {
-                let limit = if self.per_unit {
-                    self.in_flight
-                } else {
-                    usize::MAX
-                };
-                let written = self.export(1, to, true, limit);
+                let written = self.export(1, to, true, usize::MAX);
                 self.manifest.set(self.manifest.get() + signed(written));
                 self.manifest_files.set(self.manifest_files.get() + 1);
                 self.cursor.set(self.tracks.then_some(to));
@@ -155,7 +156,7 @@ impl Stand for Model {
         }
         self.runs.borrow_mut().push("success".to_string());
         match self.fault {
-            Fault::None => {}
+            Fault::None | Fault::ManifestBeforeTheFirstWrite => {}
             Fault::StrayEmptyPart => self.parts.borrow_mut().push(Part {
                 ids: Vec::new(),
                 declared: false,
@@ -209,45 +210,39 @@ struct Cfg {
     tracks: bool,
     page: Option<i64>,
     in_flight: usize,
-    per_unit: bool,
+    failed_manifest: bool,
 }
 
-const CONFIGS: [Cfg; 6] = [
+const CONFIGS: [Cfg; 5] = [
     Cfg {
         tracks: true,
         page: None,
         in_flight: 1,
-        per_unit: false,
+        failed_manifest: false,
     },
     Cfg {
         tracks: true,
         page: Some(3),
         in_flight: 1,
-        per_unit: false,
+        failed_manifest: false,
     },
     Cfg {
         tracks: false,
         page: None,
         in_flight: 1,
-        per_unit: false,
+        failed_manifest: false,
     },
     Cfg {
         tracks: false,
         page: Some(3),
         in_flight: 1,
-        per_unit: false,
-    },
-    Cfg {
-        tracks: false,
-        page: Some(3),
-        in_flight: 1,
-        per_unit: true,
+        failed_manifest: false,
     },
     Cfg {
         tracks: false,
         page: Some(3),
         in_flight: 2,
-        per_unit: true,
+        failed_manifest: true,
     },
 ];
 
@@ -269,7 +264,7 @@ const ONE_PAGE: Cfg = Cfg {
     tracks: true,
     page: Some(100),
     in_flight: 1,
-    per_unit: false,
+    failed_manifest: false,
 };
 
 #[test]
@@ -361,4 +356,19 @@ fn a_fixture_of_a_single_page_fails_every_body() {
     ] {
         assert!(!ok, "{name} accepts a fixture one page long");
     }
+}
+
+#[test]
+fn a_manifest_before_the_first_write_fails_the_body_unless_the_stand_declares_a_failed_run() {
+    let mut declared = ONE_PAGE;
+    declared.page = Some(3);
+    declared.failed_manifest = true;
+    let mut undeclared = declared;
+    undeclared.failed_manifest = false;
+    assert!(passes::<AfterSourceRead>(declared, Fault::None));
+    assert!(passes::<AfterSourceRead>(undeclared, Fault::None));
+    assert!(!passes::<AfterSourceRead>(
+        undeclared,
+        Fault::ManifestBeforeTheFirstWrite
+    ));
 }

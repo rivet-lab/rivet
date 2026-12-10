@@ -498,17 +498,17 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
         if self.chunked() { Some(CHUNK) } else { E::PAGE }
     }
 
-    /// Chunks in flight at once.
+    /// One unit in flight, or every unit under the parallel runner: its workers finish before the run's own boundaries.
     fn in_flight(&self) -> usize {
         match self.runner {
             BatchRunner::Single | BatchRunner::ChunkedSequential => 1,
-            BatchRunner::ChunkedParallel => WORKERS,
+            BatchRunner::ChunkedParallel => self.parts_for(self.source_rows()),
         }
     }
 
-    /// A chunked run reaches the cursor-commit boundary after each chunk.
-    fn commits_per_unit(&self) -> bool {
-        self.chunked()
+    /// The parallel runner reports its failed workers in a failed-run manifest.
+    fn failed_run_manifest(&self) -> bool {
+        self.runner == BatchRunner::ChunkedParallel
     }
 
     /// Seed the table and build the rig.

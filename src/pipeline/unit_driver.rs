@@ -216,14 +216,14 @@ fn read_into_sink(
 ) -> Result<ExportSink> {
     let refuse = |e| refuse_an_incomparable_cursor(e, request.cursor, plan);
     match feed {
-        Feed::Whole if PipelinedSink::enabled() => {
-            let mut psink = PipelinedSink::spawn(plan)?;
-            let export_result = src.export(request, &mut psink);
-            let sink = psink.finish()?;
-            export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
-            Ok(sink)
-        }
         Feed::Whole => {
+            if PipelinedSink::enabled() {
+                let mut psink = PipelinedSink::spawn(plan)?;
+                let export_result = src.export(request, &mut psink);
+                let sink = psink.finish()?;
+                export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
+                return Ok(sink);
+            }
             let mut sink = ExportSink::new(plan)?;
             let export_result = src.export(request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
