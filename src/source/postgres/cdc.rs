@@ -2871,6 +2871,18 @@ mod tests {
             map_pg_value("boolean", "null", false),
             Some(RivetValue::Null)
         );
+        assert_eq!(
+            map_pg_value("boolean[]", "{t,f,NULL}", false),
+            Some(RivetValue::Array(vec![
+                RivetValue::Bool(true),
+                RivetValue::Bool(false),
+                RivetValue::Null
+            ]))
+        );
+        assert!(!matches!(
+            map_pg_value("boolean[]", "{2024-01-02,2024-02-03}", false),
+            Some(RivetValue::Array(_))
+        ));
         let shadow: Domains = [("d".to_string(), "boolean".to_string())].into();
         let cols = map_columns(
             td_line::columns("v[d]:'2024-01-02' w[d]:42 x[d]:true y[d]:null").0,
