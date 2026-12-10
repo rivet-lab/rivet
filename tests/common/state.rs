@@ -312,6 +312,41 @@ impl StateDb {
         .map(|r| r.get(0))
         .collect()
     }
+
+    /// Make every insert into `chunk_task` fail, so a chunk run whose task list never lands can be graded.
+    pub fn install_task_insert_failure(&self) {
+        match self.backend() {
+            StateBackend::Sqlite => {
+                self.execute(
+                    "CREATE TRIGGER fail_task BEFORE INSERT ON chunk_task BEGIN SELECT RAISE(ABORT, 'injected task insert failure'); END",
+                    &[],
+                );
+            }
+            StateBackend::Postgres => {
+                self.execute(
+                    "CREATE FUNCTION fail_task() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected task insert failure'; END $$",
+                    &[],
+                );
+                self.execute(
+                    "CREATE TRIGGER fail_task BEFORE INSERT ON chunk_task FOR EACH ROW EXECUTE FUNCTION fail_task()",
+                    &[],
+                );
+            }
+        }
+    }
+
+    /// Undo [`StateDb::install_task_insert_failure`].
+    pub fn remove_task_insert_failure(&self) {
+        match self.backend() {
+            StateBackend::Sqlite => {
+                self.execute("DROP TRIGGER fail_task", &[]);
+            }
+            StateBackend::Postgres => {
+                self.execute("DROP TRIGGER fail_task ON chunk_task", &[]);
+                self.execute("DROP FUNCTION fail_task()", &[]);
+            }
+        }
+    }
 }
 
 /// The state schema this tree's rivet writes, read from a SQLite state it creates.
