@@ -334,13 +334,14 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         crate::source::cdc::checkpoint_identity::claim_checkpoint(c, &me)?;
     }
     use crate::source::cdc::{CdcEngine, CdcEngineOpts, DrainMode};
+    let source_type = CdcEngine::source_type_from_url(url.expose())?;
     let cdc_cfg = crate::source::cdc::CdcConfig {
         url: url.clone(),
         checkpoint: ckpt.clone(),
         config_dir: std::path::PathBuf::from("."),
         drain: DrainMode::from_until_current(a.until_current),
         tls: None,
-        engine: match CdcEngine::from_url(url.expose())? {
+        engine: match CdcEngine::from(source_type) {
             CdcEngine::Mysql => CdcEngineOpts::Mysql {
                 server_id: a.server_id,
                 configured_tables: a.table.clone(),
@@ -421,7 +422,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             state: None,
             schema_gate: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
-            meta: None,
+            meta: crate::pipeline::cdc::CaptureMeta::Open(source_type),
         },
         &__cdc_read_bytes,
     )
