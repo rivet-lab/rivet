@@ -1043,4 +1043,6 @@ exclude_re = [
     # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
+    # 2026-12-10: the `while i < all.len()` loop in SourceType::ALL only runs a compile-time assertion; `<` to `==` or `>` skips it and ALL keeps the same value, so no runtime test can differ; the assertion itself is RED at build time (a duplicated entry fails with E0080); closes never.
+    "src/engine\\.rs:69:17: replace < with (==|>)$",
 ]
