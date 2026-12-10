@@ -58,7 +58,7 @@ impl<'a> ContentCheck<'a> {
         let mut kept = present.clone();
         for f in state.list_files_for_run(run_id)? {
             let base = f.file_name.rsplit('/').next().unwrap_or(&f.file_name);
-            if present.get(base).copied() != u64::try_from(f.bytes).ok() {
+            if present.get(base).map(|p| p.size) != u64::try_from(f.bytes).ok() {
                 continue;
             }
             let Some(task) = super::chunk_index_of(&f.file_name)
@@ -96,7 +96,7 @@ impl<'a> ContentCheck<'a> {
                 }
                 PartVerdict::Unchecked(why) => log::warn!(
                     "resume: `verify: content` cannot check committed part '{}' ({why}) — \
-                     declared by its size only",
+                     declared by its size and the MD5 the destination lists, if any",
                     f.file_name
                 ),
             }
