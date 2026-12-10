@@ -12,7 +12,7 @@ use crate::state::StateStore;
 
 use super::job::{
     log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
-    unexpanded_partition_error,
+    unexpanded_partition_error, unsettled_timestamp_cursor_warning,
 };
 use super::run_set::RunSet;
 
@@ -54,14 +54,7 @@ pub(crate) fn plan_batch_export(
         flags.resume,
         params,
     )
-    .map_err(|e| {
-        crate::source::code_a_missing_relation(
-            e,
-            &export.name,
-            export.table.as_deref(),
-            export.query.as_deref(),
-        )
-    })?;
+    .map_err(missing_relation_of(export))?;
     refuse_mssql_datetime_text_in_a_cdc_baseline(
         probe.as_mut().map(|p| &mut **p as &mut dyn Source),
         config,
@@ -268,6 +261,9 @@ pub(crate) fn admit_columns(
         }
     };
     settle_columns_are_temporal(plan, Some(&mappings))?;
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
+        log::warn!("{w}");
+    }
     plan_open_columns(plan, &mut Some(mappings), strict)
 }
 
@@ -444,8 +440,52 @@ pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
     unexpanded_partition_error(plan).map_or(Ok(()), Err)
 }
 
+/// `build_plan` without the run's validate, reconcile or resume, its error coded as every caller codes it.
+pub(crate) fn build_plan_coded(
+    config: &crate::config::Config,
+    export: &crate::config::ExportConfig,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
+    crate::plan::build_plan(config, export, config_dir, false, false, false, params)
+        .map_err(missing_relation_of(export))
+}
+
+/// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
+pub(crate) fn missing_relation_of(
+    export: &crate::config::ExportConfig,
+) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    move |e| {
+        crate::source::code_a_missing_relation(
+            e,
+            &export.name,
+            export.table.as_deref(),
+            export.query.as_deref(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// The coder every `build_plan` caller maps through names a relation the server says is missing, and passes any other error as it is.
+    #[test]
+    fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let missing = || {
+            let (url, _queries) = answering_server(Answer::Error("42P01"));
+            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            anyhow::Error::new(client.query("SELECT 1", &[]).unwrap_err())
+        };
+        let export = crate::config::sample_export("orders");
+        let coded = missing_relation_of(&export)(missing());
+        assert_eq!(
+            crate::error::code_of(&coded).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
+        );
+        let other = missing_relation_of(&export)(anyhow::anyhow!("connection reset by peer"));
+        assert_eq!(crate::error::code_of(&other), None);
+    }
+
     use super::*;
 
     /// A source that answers the column probe with one Lossy column.

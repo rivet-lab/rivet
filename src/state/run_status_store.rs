@@ -129,6 +129,67 @@ impl StateStore {
             .next())
     }
 
+    /// The newest journaled run of `export_name` and its status, or `None` when the ledger holds none.
+    pub fn newest_run(&self, export_name: &str) -> Result<Option<(String, String)>> {
+        self.query_opt(
+            "SELECT run_id, status FROM run_status WHERE export_name = ?1 \
+             ORDER BY started_at DESC LIMIT 1",
+            &[export_name.into()],
+            |r| (r.text(0), r.text(1)),
+        )
+    }
+
+    /// The newest run of `export` that finished `success` at the destination `uri`.
+    pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(export, uri, "")
+    }
+
+    /// The newest run of `export` that finished `success` at `uri` and logged at least one part.
+    pub fn newest_delivering_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(
+            export,
+            uri,
+            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
+        )
+    }
+
+    /// The newest `success` run of `export` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
+    fn newest_success_run_where(
+        &self,
+        export: &str,
+        uri: &str,
+        extra: &str,
+    ) -> Result<Option<String>> {
+        let recorded = self.query(
+            &format!(
+                "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 \
+                 AND status = 'success' {extra} ORDER BY started_at DESC"
+            ),
+            &[export.into()],
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let want = uri.trim_end_matches('/');
+        let newest = recorded.into_iter().find_map(|(run, p)| {
+            let p = p.trim_end_matches('/');
+            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
+        });
+        match newest {
+            Some(run) if self.was_loaded(&run)? => Ok(None),
+            other => Ok(other),
+        }
+    }
+
+    /// Whether `rivet load` recorded `run_id` as a source run it loaded.
+    fn was_loaded(&self, run_id: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1 LIMIT 1",
+                &[run_id.into()],
+                |_| (),
+            )?
+            .is_some())
+    }
+
     /// Whether a run of `export` finished `success` at the destination `uri`.
     pub fn has_recorded_success(&self, export: &str, uri: &str) -> Result<bool> {
         let recorded = self.query(
