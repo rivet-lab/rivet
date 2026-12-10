@@ -140,7 +140,11 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
     let cfg = a.config_path();
 
     let first = a.run_args_env(&[], &envs);
-    assert!(first.status.success(), "A's first run must deliver");
+    assert!(
+        first.status.success(),
+        "A's first run must deliver:\n{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after its own run");
 
     let b = a
@@ -205,6 +209,25 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         resumed.status.code()
     );
     duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after --resume");
+
+    let applied = run_rivet_env(
+        &["apply", cfg.to_str().unwrap(), "--resume"],
+        &[("RIVET_STATE_URL", url.as_str())],
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&applied.stdout),
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert!(
+        applied.status.success()
+            && said.contains(&format!(
+                "skipping '{export}' — destination already complete"
+            )),
+        "apply --resume skips A's complete export whatever B's run did, got {:?}:\n{said}",
+        applied.status.code()
+    );
+    duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after apply --resume");
 }
 
 #[test]
