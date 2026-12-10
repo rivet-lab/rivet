@@ -189,8 +189,8 @@ fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Every product file under the crate-relative `dir`, in path order, with its product code; test-only modules are left out.
-pub(crate) fn product_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
+/// Every product file under the crate-relative `dir`, in path order, with its text as read; test-only modules are left out.
+pub(crate) fn product_texts(dir: &str) -> Vec<(std::path::PathBuf, String)> {
     let mut files = Vec::new();
     rust_files(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
@@ -211,10 +211,14 @@ pub(crate) fn product_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
     texts
         .into_iter()
         .filter(|(f, _)| !test_only.iter().any(|t| f.starts_with(t)))
-        .map(|(f, t)| {
-            let code = product_code(&t);
-            (f, code)
-        })
+        .collect()
+}
+
+/// Every product file under the crate-relative `dir`, in path order, with its product code; test-only modules are left out.
+pub(crate) fn product_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
+    product_texts(dir)
+        .into_iter()
+        .map(|(f, t)| (f, product_code(&t)))
         .collect()
 }
 

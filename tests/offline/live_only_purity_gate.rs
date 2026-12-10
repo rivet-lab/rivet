@@ -104,7 +104,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/load/bigquery/mod.rs::append_changelog", 0, 0, 1, 0),
     ("src/load/bigquery/mod.rs::compact", 0, 0, 0, 1),
     ("src/load/bigquery/mod.rs::rebuild_changelog", 0, 0, 0, 1),
-    ("src/source/mysql/cdc.rs::fill", 0, 1, 4, 0),
+    ("src/source/mysql/cdc.rs::fill", 0, 1, 3, 0),
     ("src/source/postgres/cdc.rs::fill", 1, 1, 3, 1),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
     ("src/source/mssql/cdc.rs::fill", 0, 0, 1, 0),
@@ -977,7 +977,7 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
     let names: Vec<&str> = real.iter().map(|(n, _, _)| n.as_str()).collect();
     for expect in [
         "run_pool",
-        "capture_load_units",
+        "mysql_run_export",
         "density_probe",
         "pg_run_export",
         "append_renamed",
@@ -1001,11 +1001,11 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
     }
     let load_units_ret = real
         .iter()
-        .find(|(n, _, _)| n == "capture_load_units")
+        .find(|(n, _, _)| n == "mysql_run_export")
         .and_then(|(_, r, _)| r.clone());
     assert_eq!(
         load_units_ret.as_deref(),
-        Some("Result<Vec<CapturedUnit>>"),
-        "the `capture_load_units` exclusion's return-type discriminator was not decoded"
+        Some("Result<usize>"),
+        "the `mysql_run_export` exclusion's return-type discriminator was not decoded"
     );
 }

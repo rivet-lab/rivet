@@ -226,6 +226,8 @@ mod live_mongo_harm_permission;
 mod live_mongo_order_warehouses;
 #[path = "live/live_mongo_retry_and_faults.rs"]
 mod live_mongo_retry_and_faults;
+#[path = "live/live_mssql_catalog_hints_once.rs"]
+mod live_mssql_catalog_hints_once;
 #[path = "live/live_mssql_chunked.rs"]
 mod live_mssql_chunked;
 #[path = "live/live_mssql_chunked_recovery.rs"]
@@ -378,7 +380,10 @@ mod property_no_debris_after_stop;
 #[allow(dead_code)]
 #[path = "live/property_no_debris_after_stop_axes.rs"]
 mod property_no_debris_after_stop_axes;
-
+#[path = "live/property_no_debris_after_stop_published.rs"]
+mod property_no_debris_after_stop_published;
+#[path = "live/property_no_debris_after_stop_stops.rs"]
+mod property_no_debris_after_stop_stops;
 #[path = "live/quality_live.rs"]
 mod quality_live;
 #[path = "live/roast_metric_validated_ordering.rs"]

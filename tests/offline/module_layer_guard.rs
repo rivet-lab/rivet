@@ -24,6 +24,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),
     ("url_text", "pure readers of the text of a connection URL"),
+    (
+        "unreachable",
+        "the verdict on a connect that never reached its host, read once for drivers and HTTP clients",
+    ),
     ("redact", "the credential redaction chokepoint"),
     (
         "secret",

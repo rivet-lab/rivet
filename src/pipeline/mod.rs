@@ -10,6 +10,7 @@ pub(crate) mod chunked;
 pub use chunked::run_lease_key;
 mod cli;
 pub(crate) mod commit;
+mod dead_parts;
 mod finalize;
 pub(crate) use sink::batch_partition_buckets;
 mod fan_in;
@@ -30,6 +31,8 @@ mod partition_expand;
 mod plan_cmd;
 pub(crate) mod planning;
 pub(crate) mod pool;
+mod prefix_gate;
+mod prefix_verdict;
 pub(crate) mod progress;
 mod reconcile_cmd;
 mod repair_cmd;
@@ -49,6 +52,7 @@ mod single;
 mod sink;
 pub(crate) mod split;
 mod summary;
+mod unit_driver;
 pub(crate) mod validate;
 mod validate_cmd;
 pub(crate) mod validate_manifest;
@@ -77,6 +81,10 @@ pub(crate) use single::attach_connect_hint;
 pub mod for_tests {
     pub use super::chunked::generate_chunks;
     pub use super::manifest_writer::{ManifestBuilder, WriteOutcome, write_manifest};
+    pub use super::prefix_verdict::{
+        Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
+        Read, ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,
+    };
     pub use super::report::{RunReport, report_dir, write_run_report};
     pub use super::resume_decisions::{
         PartDecision, QuarantineReason, ResumeDecision, ResumePlan, UntrackedDecision,

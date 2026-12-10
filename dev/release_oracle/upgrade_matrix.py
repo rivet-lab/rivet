@@ -17,8 +17,9 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Callable
 
-from .core import ROOT, Ledger, SkipCause, rivet_bin, run, run_lanes, server_of
+from .core import ROOT, Ledger, Proc, SkipCause, rivet_bin, run, run_lanes, server_of
 from .engines import sql as _sql
 
 SCEN = "upgrade_continuity"
@@ -48,6 +49,54 @@ INIT_REFUSES = (
     r"RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED|source type '\w+' supports",
     r"Unsupported source URL scheme",
 )
+
+
+#: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
+UNIT_ENGINES = ("mssql",)
+UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
+UNIT_REFUSAL = re.compile(
+    r"export '([^']+)': an earlier run recorded(?:(?!an earlier run recorded).)*?declare under the export's `columns:` "
+    r"(`[^`]+`(?:, `[^`]+`)*)", re.S)
+
+
+def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
+    """The `columns:` entries a RIVET_LOAD_COLUMN_UNIT_CHANGED refusal prints, by export; empty for any other result."""
+    if returncode != 5 or "[RIVET_LOAD_COLUMN_UNIT_CHANGED]" not in stderr:
+        return {}
+    return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
+
+
+def unit_refusal_owed(engine: str, target: str, load_mode: str) -> bool:
+    """Whether this build must refuse an upgraded SQL Server export: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
+    return engine in UNIT_ENGINES and (target == "bigquery" or load_mode != "Full")
+
+
+def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
+    """Add each export's printed `columns:` to that export of the config, as the operator does; False when the config has no such export."""
+    import yaml
+
+    cfg = yaml.safe_load(cfg_path.read_text())
+    exports = {x.get("name"): x for x in cfg["exports"]}
+    if not remedy or not set(remedy) <= set(exports):
+        return False
+    for name, columns in remedy.items():
+        exports[name]["columns"] = {**(exports[name].get("columns") or {}), **columns}
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return True
+
+
+def settle_unit(step: Callable[[], Proc], cfg_path: Path, expected: dict[str, str] | None) -> tuple[Proc, dict[str, str]]:
+    """`step`, run again after each RIVET_LOAD_COLUMN_UNIT_CHANGED refusal whose every export prints exactly `expected`, declared as the operator does; (last result, columns declared)."""
+    import yaml
+
+    p, declared = step(), {}
+    for _ in range(len(yaml.safe_load(cfg_path.read_text())["exports"]) + 1 if expected else 0):
+        refused = unit_remedy(p.returncode, p.stderr)
+        if not refused or any(cols != expected for cols in refused.values()) or not declare_columns(cfg_path, refused):
+            break
+        declared |= expected
+        p = step()
+    return p, declared
 
 
 def load_mode_arms(src: str) -> list[tuple[str, str, str]]:
@@ -219,13 +268,17 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                 return led.skipped(engine, "-", scen, store, f"{name}: the previous release's init scaffolds "
                                    f"no `# {line}` here", "no init line", cause=SkipCause.DESIGN)
             cfg_path.write_text(text)
+        declared: dict[str, str] = {}
+        owed = unit_refusal_owed(engine, target, load_mode)
         for binary, step in ((prev, "run"), (prev, "load"), (None, "change"), (rivet_bin(), "run"),
                              (rivet_bin(), "load")):
             if binary is None:
                 if not _change(engine, url, table, append_only=bool(guard)):
                     return led.failed(engine, "-", scen, store, f"{name}: the source change failed", "change")
                 continue
-            p = run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
+            expected = UNIT_REMEDY["batch"] if owed and binary != prev and step == "run" else None
+            p, got = settle_unit(lambda: run([str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None), cfg_path, expected)
+            declared |= got
             if not p.ok and binary == prev and own_refusal_skips and "Error: config file" in p.stderr:
                 return led.skipped(engine, "-", scen, store, f"{name}: the old release refuses the config its own init "
                                    f"wrote: {p.why}", "own config refused", cause=SkipCause.DESIGN)
@@ -233,10 +286,13 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                 who = "previous" if binary == prev else "this"
                 return led.failed(engine, "-", scen, store, f"{name}: {step} by {who} failed: "
                                   f"{p.why}", step)
+            if expected and not got:
+                return led.failed(engine, "-", scen, store, f"{name}: run of this build met the recorded {engine} columns without "
+                                  "RIVET_LOAD_COLUMN_UNIT_CHANGED: the unit refusal this cell grades is gone", "unit")
         cfg = yaml.safe_load(cfg_path.read_text())
         export = cfg["exports"][0]
         spec = {"engine": engine, "url": url, "database": url.rsplit("/", 1)[-1].split("?")[0],
-                "table": export.get("table"), "query": export.get("query"), "mode": "batch", "key": [KEY[engine]], "overrides": {},
+                "table": export.get("table"), "query": export.get("query"), "mode": "batch", "key": [KEY[engine]], "overrides": declared,
                 "cursor_expr": None, "state": str(d / ".rivet_state.db"), "load": cfg["load"],
                 "password": CH_PASSWORD if target == "clickhouse" else "", "export": export["name"],
                 "verb": "load", "delta": load_mode == "Incremental", "snapshot": False, "capture_instance": None,
@@ -248,6 +304,8 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                               "oracle error")
         if status == "skip":
             return led.skipped(engine, "-", scen, store, f"{name}: {detail}", status, cause=SkipCause.ENV)
+        if declared:
+            detail = f"after RIVET_LOAD_COLUMN_UNIT_CHANGED and its `columns:` {declared}: {detail}"
         {"fail": led.failed, "pass": led.passed}[status](engine, "-", scen, store, f"{name}: {detail}", status)
     finally:
         _drop(engine, url, table)
@@ -287,7 +345,10 @@ def matrix_cells(led: Ledger, prev: Path, root: Path, engines: tuple[str, ...] =
 
 def _self_test() -> None:
     """The arm parser reads main's and the Mongo-resume branch's shapes; the opt-in and verdict readers are strict; no env names no warehouse."""
+    import tempfile
     from unittest import mock
+
+    import yaml
 
     with mock.patch.dict(os.environ, {"BQ_ORACLE_PROJECT": "", "BQ_ORACLE_BUCKET": ""}):
         assert _warehouse()[:2] == ("", ""), "the registry alone must never name the warehouse an upgrade cell writes to"
@@ -327,6 +388,46 @@ def _self_test() -> None:
     assert opt_in("x:\n    # keyset_incremental: true  # why\n", "keyset_incremental: true") == \
         "x:\n    keyset_incremental: true  # why\n"
     assert opt_in("x: 1\n", "keyset_incremental: true") is None
+    one = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export '{}': an earlier run recorded ... To keep microseconds, declare under the "
+           "export's `columns:` {} (the 100 ns digit is dropped, as in the recorded runs); a sealed plan is made again "
+           "after the declaration. `time_ns` / `timestamp_ns` declares nanoseconds instead.")
+    refusal = one.format("x", "`updated_at: timestamp`")
+    assert unit_remedy(5, refusal) == {"x": UNIT_REMEDY["batch"]}
+    assert unit_remedy(5, one.format("x", "`a.t: time`, `updated_at: timestamp`")) == {"x": {"a.t": "time", "updated_at": "timestamp"}}
+    many = f"Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] 2 export(s) failed (also: {one.format('s_0', '`created_at: timestamp_tz`')[7:]}): {one.format('s_2', '`created_at: timestamp_tz`')[7:]}"
+    assert unit_remedy(5, many) == {"s_0": UNIT_REMEDY["stream"], "s_2": UNIT_REMEDY["stream"]}, unit_remedy(5, many)
+    warned = "[WARN rivet::types::policy] export 'x_cdc__snapshot_dbo.x': column 'created_at': fidelity=lossy\n" + one.format("x_cdc", "`created_at: timestamp_tz`")
+    assert unit_remedy(5, warned) == {"x_cdc": UNIT_REMEDY["stream"]}, unit_remedy(5, warned)
+    assert unit_remedy(1, refusal) == {} and unit_remedy(5, refusal.replace("UNIT_CHANGED", "OTHER")) == {}
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Path(tmp) / "c.yaml"
+        c.write_text("exports:\n- name: e\n  columns:\n    d: decimal(18,4)\n- name: f\n")
+        assert declare_columns(c, {"e": UNIT_REMEDY["batch"]}) and not declare_columns(c, {"nope": UNIT_REMEDY["batch"]})
+        assert yaml.safe_load(c.read_text())["exports"][0]["columns"] == {"d": "decimal(18,4)", **UNIT_REMEDY["batch"]}
+        assert [x.get("columns") for x in yaml.safe_load(c.read_text())["exports"][1:]] == [None]
+        c.write_text("exports:\n- name: s_0\n- name: s_2\n")
+        st = UNIT_REMEDY["stream"]
+        seen: list[bool] = []
+
+        def refuses() -> Proc:
+            cols = [x.get("columns") for x in yaml.safe_load(c.read_text())["exports"]]
+            todo = [n for n, have in zip(("s_0", "s_2"), cols) if have != st]
+            seen.append(bool(todo))
+            return Proc([], 5, "", one.format(todo[0], "`created_at: timestamp_tz`")) if todo else Proc([], 0, "", "")
+
+        p, got = settle_unit(refuses, c, st)
+        assert p.ok and got == st and seen == [True, True, False], (p.returncode, got, seen)
+        assert [x["columns"] for x in yaml.safe_load(c.read_text())["exports"]] == [st, st]
+        c.write_text("exports:\n- name: s_0\n- name: s_2\n")
+        p, got = settle_unit(refuses, c, UNIT_REMEDY["batch"])
+        assert p.returncode == 5 and got == {}, "a refusal that prints another remedy than the cell's must stay a failure"
+        p, got = settle_unit(refuses, c, None)
+        assert p.returncode == 5 and got == {}, "a cell that expects no refusal must see it as one"
+        assert settle_unit(lambda: Proc([], 0, "", ""), c, st)[1] == {}, "a step that was not refused declares nothing"
+    owed = {(t, m): unit_refusal_owed("mssql", t, m) for t in TARGETS for m in ("Full", "Incremental")}
+    assert owed == {("clickhouse", "Full"): False, ("clickhouse", "Incremental"): True,
+                    ("bigquery", "Full"): True, ("bigquery", "Incremental"): True}, owed
+    assert not unit_refusal_owed("postgres", "bigquery", "Incremental")
     assert verdict_status({"failures": [], "facts": {"n": 1}})[0] == "pass"
     assert verdict_status({"failures": ["COUNT: 1 vs 2"]}) == ("fail", "COUNT: 1 vs 2")
     assert verdict_status({"skip": "no table"}) == ("skip", "no table")

@@ -14,6 +14,10 @@ priority = 100
 slow-timeout = { period = "300s", terminate-after = 24 }
 
 [[profile.default.overrides]]
+filter = 'test(/^property_no_debris_after_stop_stops::/) or test(/^property_no_debris_after_stop_published::/)'
+slow-timeout = { period = "300s", terminate-after = 4 }
+
+[[profile.default.overrides]]
 filter = 'test(/^seek_order_matrix::/)'
 slow-timeout = { period = "300s", terminate-after = 12 }
 

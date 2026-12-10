@@ -164,17 +164,30 @@ pub(crate) fn run_scoped_tag(run_id: &str, export_name: &str) -> String {
     tag.strip_prefix(&prefix).unwrap_or(&tag).to_string()
 }
 
-/// The run-unique stamp of a single-runner or Mongo-parallel part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
-pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
-    use rand::RngExt;
+/// The run-unique head of a part-name stamp, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>`.
+fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     let tag = run_scoped_tag(run_id, export_name);
-    let stamp = match tag.split_once('T') {
+    match tag.split_once('T') {
         Some((date, rest)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
             format!("{date}_{rest}")
         }
         _ => tag,
-    };
-    format!("{stamp}_{:016x}", rand::rng().random::<u64>())
+    }
+}
+
+/// The run-unique stamp of a single-runner or Mongo-parallel part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
+pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
+    use rand::RngExt;
+    format!(
+        "{}_{:016x}",
+        run_stamp_head(run_id, export_name),
+        rand::rng().random::<u64>()
+    )
+}
+
+/// What every part file name a single-runner or Mongo-parallel run wrote starts with: `<export>_<stamp head>_`.
+pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
+    format!("{export_name}_{}_", run_stamp_head(run_id, export_name))
 }
 
 impl RunSummary {

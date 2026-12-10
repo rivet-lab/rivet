@@ -6,7 +6,7 @@ use std::sync::Arc;
 use postgres::Client;
 use postgres::error::SqlState;
 
-use crate::config::{SourceType, TlsConfig};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::RivetValue;
@@ -46,7 +46,7 @@ fn read_columns(
     configured: &str,
 ) -> Result<Option<(String, String, ReadableColumns)>> {
     let rows = client.query(
-        "SELECT n.nspname::text, c.relname::text, a.attname::text \
+        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, a.attname::pg_catalog.text \
          FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_attribute a ON a.attrelid = c.oid \
@@ -60,7 +60,12 @@ fn read_columns(
     };
     let (schema, table): (String, String) = (first.get(0), first.get(1));
     let columns: Vec<String> = rows.iter().map(|r| r.get(2)).collect();
-    let select = projection_sql(SourceType::Postgres, Some(&schema), &table, &columns);
+    let select = projection_sql(
+        crate::sql::dialect::SqlEngine::Postgres,
+        Some(&schema),
+        &table,
+        &columns,
+    );
     Ok(Some((schema, table, ReadableColumns { columns, select })))
 }
 

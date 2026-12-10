@@ -20,7 +20,7 @@ use arrow::datatypes::{Schema, SchemaRef};
 use postgres::Client;
 use postgres::types::Type;
 
-use crate::config::{SourceType, TlsConfig};
+use crate::config::TlsConfig;
 pub(crate) use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
 use crate::error::Result;
@@ -38,9 +38,9 @@ use from_parse::try_parse_pg_simple_from_regclass_literal;
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: &str) -> String {
     format!(
-        "SELECT string_agg(a.attname::text, chr(31) ORDER BY k.ord) \
+        "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
-         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
          WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
         table.replace('\'', "''")
@@ -324,7 +324,7 @@ fn nullable_through_views(
         return Ok(None);
     };
     let Some(row) = client.query_opt(
-        "SELECT a.attnotnull, c.relkind::text, a.attname::text, \
+        "SELECT a.attnotnull, c.relkind::pg_catalog.text, a.attname::pg_catalog.text, \
          CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
          WHERE a.attrelid = $1 AND a.attnum = $2",
@@ -339,15 +339,15 @@ fn nullable_through_views(
         true,
         matches!(kind.as_str(), "r" | "p")
     ) {
-        return Ok(Some(!row.get::<_, bool>(0)));
+        return Ok(Some(column_may_be_null(row.get::<_, bool>(0))));
     }
-    let traced = !seeded!(
+    let traced = seeded!(
         "cursor-nullability-not-traced-to-its-source-column",
-        true,
-        false
+        false,
+        true
     );
     let definition: Option<String> = row.get(3);
-    let Some(sql) = definition.filter(|_| traced && depth < VIEW_DEPTH) else {
+    let Some(sql) = view_to_follow(definition, traced, depth) else {
         return Ok(None);
     };
     let name: String = row.get(2);
@@ -357,6 +357,30 @@ fn nullable_through_views(
         &name,
         depth + 1,
     )
+}
+
+/// Whether a base-table column with this `attnotnull` may hold NULL.
+fn column_may_be_null(attnotnull: bool) -> bool {
+    !attnotnull
+}
+
+/// The view definition to ask again, when tracing is on and the depth allows it.
+fn view_to_follow(definition: Option<String>, traced: bool, depth: usize) -> Option<String> {
+    definition.filter(|_| traced && depth < VIEW_DEPTH)
+}
+
+/// The primary-key column when the key is one column of an integer type.
+fn single_int_pk_of(pk_rows: &[(String, String)], qualified: &str) -> Option<String> {
+    let [(col, pg_type)] = pk_rows else {
+        return None;
+    };
+    if matches!(pg_type.as_str(), "int2" | "int4" | "int8") {
+        return Some(col.clone());
+    }
+    log::debug!(
+        "introspect_pg_table: PK '{col}' on {qualified} has non-int type '{pg_type}' — skipping auto-resolve"
+    );
+    None
 }
 
 fn introspect_pg_on(
@@ -369,9 +393,9 @@ fn introspect_pg_on(
     };
 
     let (row_estimate, rel_size_bytes) = match client.query_opt(
-        "SELECT c.reltuples::bigint, pg_relation_size(c.oid)::bigint \
+        "SELECT c.reltuples::pg_catalog.int8, pg_relation_size(c.oid)::pg_catalog.int8 \
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1::text AND c.relname = $2::text",
+         WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text",
         &[&schema, &table],
     )? {
         Some(row) => {
@@ -383,35 +407,26 @@ fn introspect_pg_on(
     };
     let avg_row_bytes = avg_row_bytes(row_estimate, rel_size_bytes);
 
-    let pk_rows = client.query(
-        "SELECT a.attname::text, t.typname::text \
+    const PK_SQL: &str = "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
          JOIN pg_type t ON t.oid = a.atttypid \
-         WHERE i.indrelid = (($1::text || '.' || $2::text)::regclass) \
-           AND i.indisprimary",
-        &[&schema, &table],
-    )?;
-    let single_int_pk = if pk_rows.len() == 1 {
-        let col: String = pk_rows[0].get(0);
-        let pg_type: String = pk_rows[0].get(1);
-        if matches!(pg_type.as_str(), "int2" | "int4" | "int8") {
-            Some(col)
-        } else {
-            log::debug!(
-                "introspect_pg_table: PK '{col}' on {schema}.{table} has non-int type '{pg_type}' — skipping auto-resolve"
-            );
-            None
-        }
-    } else {
-        None
-    };
+         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
+           AND i.indisprimary";
+    let pk_sql = seeded!(
+        "pg-batch-catalog-casts-unqualified",
+        PK_SQL.replace("::pg_catalog.", "::"),
+        PK_SQL.to_string()
+    );
+    let pk_rows = client.query(&pk_sql, &[&schema, &table])?;
+    let pk_pairs: Vec<(String, String)> = pk_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let single_int_pk = single_int_pk_of(&pk_pairs, &format!("{schema}.{table}"));
 
     let keyset_rows = client.query(
-        "SELECT a.attname::text, i.indisprimary \
+        "SELECT a.attname::pg_catalog.text, i.indisprimary \
          FROM pg_index i \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
-         WHERE i.indrelid = (($1::text || '.' || $2::text)::regclass) \
+         WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
            AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
            AND i.indpred IS NULL AND i.indisvalid",
         &[&schema, &table],
@@ -424,9 +439,9 @@ fn introspect_pg_on(
 
     let int_columns: Vec<String> = client
         .query(
-            "SELECT a.attname::text FROM pg_attribute a \
+            "SELECT a.attname::pg_catalog.text FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
-             WHERE a.attrelid = (($1::text || '.' || $2::text)::regclass) \
+             WHERE a.attrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
                AND a.attnum > 0 AND NOT a.attisdropped \
                AND t.typname IN ('int2', 'int4', 'int8')",
             &[&schema, &table],
@@ -610,7 +625,7 @@ impl super::Source for PostgresSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, SourceType::Postgres)?;
+        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
         debug_assert!(
             built.cursor_param.is_none(),
             "Postgres path inlines cursor values as E'…' literals — binding is unused"
@@ -637,7 +652,7 @@ impl super::Source for PostgresSource {
             numeric_hints.as_ref(),
         )?;
 
-        if !had_schema {
+        if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
         }
 
@@ -691,8 +706,8 @@ impl super::Source for PostgresSource {
         let client = &mut self.client;
         let row = client
             .query_one(
-                "SELECT blks_read::bigint, blks_hit::bigint, tup_returned::bigint, \
-             tup_fetched::bigint, temp_files::bigint, deadlocks::bigint, temp_bytes::bigint \
+                "SELECT blks_read::pg_catalog.int8, blks_hit::pg_catalog.int8, tup_returned::pg_catalog.int8, \
+             tup_fetched::pg_catalog.int8, temp_files::pg_catalog.int8, deadlocks::pg_catalog.int8, temp_bytes::pg_catalog.int8 \
              FROM pg_stat_database WHERE datname = current_database()",
                 &[],
             )
@@ -713,8 +728,8 @@ impl super::Source for PostgresSource {
             }
         }
         if let Ok(slots) = client.query_one(
-            "SELECT COALESCE(SUM(spill_txns), 0)::bigint, COALESCE(SUM(spill_bytes), 0)::bigint, \
-             COALESCE(SUM(total_bytes), 0)::bigint FROM pg_stat_replication_slots",
+            "SELECT COALESCE(SUM(spill_txns), 0)::pg_catalog.int8, COALESCE(SUM(spill_bytes), 0)::pg_catalog.int8, \
+             COALESCE(SUM(total_bytes), 0)::pg_catalog.int8 FROM pg_stat_replication_slots",
             &[],
         ) {
             for (i, name) in [
@@ -793,10 +808,10 @@ fn pg_fetch_numeric_catalog_hints(
     let Some(regclass_lit) = try_parse_pg_simple_from_regclass_literal(query) else {
         return Ok(None);
     };
-    let locate_sql = "SELECT n.nspname::text, c.relname::text \
+    let locate_sql = "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.oid = ($1::text)::regclass";
+         WHERE c.oid = ($1::pg_catalog.text)::pg_catalog.regclass";
     let row_opt = match client.query_opt(locate_sql, &[&regclass_lit]) {
         Ok(r) => r,
         Err(e) => {
@@ -810,38 +825,41 @@ fn pg_fetch_numeric_catalog_hints(
     let schema: String = row.get(0);
     let table: String = row.get(1);
     let rows = client.query(
-        "SELECT column_name::text, data_type::text, numeric_precision, numeric_scale \
+        "SELECT column_name::pg_catalog.text, data_type::pg_catalog.text, numeric_precision, numeric_scale \
              FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 \
              ORDER BY ordinal_position",
         &[&schema, &table],
     )?;
 
-    let mut map = HashMap::new();
-    for row in rows {
-        let col: String = row.get(0);
-        let dt: String = row.get(1);
-        if !is_pg_numeric_information_type(&dt) {
-            continue;
-        }
-        let p: Option<i32> = row.get(2);
-        let s: Option<i32> = row.get(3);
-        if let (Some(p), Some(s)) = (p, s)
-            && let Some(pair) = catalog_numeric_to_decimal_params(p, s)
-        {
-            map.insert(col, pair);
-        }
-    }
-
-    if map.is_empty() {
-        Ok(None)
-    } else {
+    let columns: Vec<(String, String, Option<i32>, Option<i32>)> = rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    let map = numeric_hints_of(&columns);
+    if let Some(found) = &map {
         log::debug!(
             "PG numeric catalog: resolved {} DECIMAL/NUMERIC column(s) for relation {regclass_lit}",
-            map.len(),
+            found.len(),
         );
-        Ok(Some(map))
     }
+    Ok(map)
+}
+
+/// The DECIMAL parameters of each numeric column in `(name, data_type, precision, scale)` rows, or none when no column has them.
+fn numeric_hints_of(
+    columns: &[(String, String, Option<i32>, Option<i32>)],
+) -> Option<HashMap<String, (u8, i8)>> {
+    let mut map = HashMap::new();
+    for (col, dt, p, s) in columns {
+        if is_pg_numeric_information_type(dt)
+            && let (Some(p), Some(s)) = (p, s)
+            && let Some(pair) = catalog_numeric_to_decimal_params(*p, *s)
+        {
+            map.insert(col.clone(), pair);
+        }
+    }
+    if map.is_empty() { None } else { Some(map) }
 }
 
 fn is_pg_numeric_information_type(dt: &str) -> bool {
@@ -905,14 +923,85 @@ fn unreadable_probe(pg_type: &str, sql: &str) -> String {
     )
 }
 
+/// True when the read delivered no schema, so the sink is handed an empty one.
+fn empty_result_needs_schema(had_schema: bool) -> bool {
+    !had_schema
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_result_gets_an_empty_schema_and_a_read_one_does_not() {
+        assert!(super::empty_result_needs_schema(false));
+        assert!(!super::empty_result_needs_schema(true));
+    }
+
+    /// A NOT NULL column cannot be null and a nullable one can.
+    #[test]
+    fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
+        assert!(!super::column_may_be_null(true));
+        assert!(super::column_may_be_null(false));
+    }
+
+    /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.
+    #[test]
+    fn a_view_is_followed_only_while_traced_and_under_the_depth_bound() {
+        let def = || Some("SELECT 1".to_string());
+        assert_eq!(
+            super::view_to_follow(def(), true, 0).as_deref(),
+            Some("SELECT 1")
+        );
+        assert!(super::view_to_follow(def(), true, super::VIEW_DEPTH - 1).is_some());
+        assert!(super::view_to_follow(def(), true, super::VIEW_DEPTH).is_none());
+        assert!(super::view_to_follow(def(), false, 0).is_none());
+        assert!(super::view_to_follow(None, true, 0).is_none());
+    }
+
+    /// Only a one-column primary key of an integer type is auto-resolved.
+    #[test]
+    fn a_primary_key_resolves_only_when_it_is_one_integer_column() {
+        let key = |c: &str, t: &str| (c.to_string(), t.to_string());
+        for ty in ["int2", "int4", "int8"] {
+            assert_eq!(
+                super::single_int_pk_of(&[key("id", ty)], "public.t").as_deref(),
+                Some("id")
+            );
+        }
+        assert!(super::single_int_pk_of(&[key("id", "uuid")], "public.t").is_none());
+        assert!(super::single_int_pk_of(&[key("id", "text")], "public.t").is_none());
+        assert!(
+            super::single_int_pk_of(&[key("a", "int4"), key("b", "int4")], "public.t").is_none()
+        );
+        assert!(super::single_int_pk_of(&[], "public.t").is_none());
+    }
+
+    /// Numeric columns with a valid precision and scale are hinted; every other column is left out.
+    #[test]
+    fn numeric_hints_keep_only_numeric_columns_with_valid_parameters() {
+        let col =
+            |n: &str, t: &str, p: Option<i32>, s: Option<i32>| (n.to_string(), t.to_string(), p, s);
+        let hints = super::numeric_hints_of(&[
+            col("price", "numeric", Some(12), Some(2)),
+            col("rate", "decimal", Some(5), Some(4)),
+            col("id", "integer", Some(32), Some(0)),
+            col("free", "numeric", None, None),
+            col("half", "numeric", Some(10), None),
+            col("wide", "numeric", Some(77), Some(0)),
+        ])
+        .expect("two hinted columns");
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints["price"], (12, 2));
+        assert_eq!(hints["rate"], (5, 4));
+        assert!(super::numeric_hints_of(&[col("id", "integer", Some(32), Some(0))]).is_none());
+        assert!(super::numeric_hints_of(&[]).is_none());
+    }
+
     /// The primary-key read names the catalog, the key order and the table it resolves, quoting a quote in the name.
     #[test]
     fn the_primary_key_read_resolves_the_table_by_its_quoted_name_in_key_order() {
         let sql = super::primary_key_sql("public.o'rders");
         assert!(
-            sql.contains("string_agg(a.attname::text, chr(31) ORDER BY k.ord)"),
+            sql.contains("string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord)"),
             "{sql}"
         );
         assert!(sql.contains("i.indisprimary"), "{sql}");

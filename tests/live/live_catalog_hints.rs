@@ -358,3 +358,101 @@ fn time_window_resolves_numeric_via_base_catalog_hint() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// Live: a user type named like a built-in the batch catalog statements cast to, first on the search path, leaves every `table:` export mode as it is.
+#[test]
+#[ignore = "live: requires docker compose up -d postgres"]
+fn a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged() {
+    require_alive(LiveService::Postgres);
+    for (tag, ddl) in [
+        ("none", ""),
+        ("text", "CREATE TYPE public.text AS ENUM ('a')"),
+        ("int2", "CREATE DOMAIN public.int2 AS text"),
+        ("regclass", "CREATE DOMAIN public.regclass AS text"),
+        ("bigint", "CREATE DOMAIN public.bigint AS text"),
+        ("oid", "CREATE DOMAIN public.oid AS text"),
+    ] {
+        let db = format!("rivet_batch_cast_{tag}_{}", std::process::id());
+        let mut admin = pg_connect();
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db}"))
+            .unwrap();
+        let url = format!("{}/{db}", POSTGRES_URL.rsplit_once('/').unwrap().0);
+        postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap()
+            .batch_execute(&format!(
+                "CREATE TABLE public.bt (id BIGINT PRIMARY KEY, v TEXT, ip INET, m MONEY, n NUMERIC(10,2)); \
+                 INSERT INTO public.bt SELECT g, 'v' || g, ('10.0.' || (g / 250) || '.' || (g % 250 + 1))::inet, \
+                 (g * 1.25)::numeric::money, g * 1.5 FROM generate_series(1, 300) g; \
+                 {ddl}; ALTER DATABASE {db} SET search_path = public, pg_catalog"
+            ))
+            .unwrap();
+        let source: std::collections::BTreeSet<String> = postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap()
+            .query(
+                "SELECT id::pg_catalog.text || '|' || host(ip) || '|' || m::pg_catalog.text || '|' || n::pg_catalog.text FROM public.bt",
+                &[],
+            )
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect();
+        assert_eq!(source.len(), 300, "{tag}: the source rows");
+        for (mode, lines) in [
+            ("full", vec![]),
+            ("chunked", vec!["chunk_column: id", "chunk_size: 100"]),
+            ("chunked", vec!["chunk_by_key: id", "chunk_size: 100"]),
+            ("incremental", vec!["cursor_column: id"]),
+        ] {
+            let tmp = tempfile::tempdir().expect("tmpdir");
+            let out_dir = tmp.path().join("out");
+            let mut rig = Rig::pg_batch("public.bt")
+                .source_url(&url)
+                .mode(mode)
+                .export_named("bt")
+                .dest_path(out_dir.clone());
+            for line in &lines {
+                rig = rig.export_line(line);
+            }
+            let out = rig.run_args(&[]);
+            let what = format!("{tag} {mode} {lines:?}");
+            assert!(
+                out.status.success(),
+                "{what}: the run succeeds\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            for degraded in ["could not read the primary key", "regclass lookup failed"] {
+                assert!(!stderr.contains(degraded), "{what}: {degraded}\n{stderr}");
+            }
+            assert_eq!(
+                parquet_column_type(&out_dir, "n"),
+                DataType::Decimal128(10, 2),
+                "{what}: the numeric keeps its declared scale"
+            );
+            let ids = dir_parquet_display(&out_dir, "id");
+            let ips = dir_parquet_display(&out_dir, "ip");
+            let ms = dir_parquet_display(&out_dir, "m");
+            let ns = dir_parquet_display(&out_dir, "n");
+            let delivered: std::collections::BTreeSet<String> = (0..ids.len())
+                .map(|i| {
+                    format!(
+                        "{}|{}|{}|{}",
+                        ids[i].clone().unwrap(),
+                        ips[i].clone().unwrap(),
+                        ms[i].clone().unwrap(),
+                        ns[i].clone().unwrap()
+                    )
+                })
+                .collect();
+            assert_eq!(ids.len(), 300, "{what}: every row is delivered once");
+            assert_eq!(delivered, source, "{what}: delivered equals the source");
+        }
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+    }
+}

@@ -54,14 +54,14 @@ fn source_ids(engine: SqlEngine, table: &str) -> Vec<i64> {
 
 /// A source of the matrix: a SQL engine, or MongoDB.
 #[derive(Clone, Copy, Debug)]
-enum Src {
+pub(crate) enum Src {
     Sql(SqlEngine),
     Mongo,
 }
 
 impl Src {
     /// Fail fast when the source's service is down.
-    fn alive(self) {
+    pub(crate) fn alive(self) {
         match self {
             Src::Sql(engine) => engine.alive(),
             Src::Mongo => require_alive(LiveService::Mongo),
@@ -69,7 +69,7 @@ impl Src {
     }
 
     /// The column that carries the source's ids.
-    fn id_column(self) -> &'static str {
+    pub(crate) fn id_column(self) -> &'static str {
         match self {
             Src::Sql(_) => "id",
             Src::Mongo => "_id",
@@ -77,7 +77,7 @@ impl Src {
     }
 
     /// A freshly seeded table, its base rig, its ids and its drop guard.
-    fn seed(self) -> (Rig, String, Vec<i64>, Box<dyn std::any::Any>) {
+    pub(crate) fn seed(self) -> (Rig, String, Vec<i64>, Box<dyn std::any::Any>) {
         match self {
             Src::Sql(engine) => {
                 let (table, guard) = seeded(engine, "pm_nodebris");
@@ -92,7 +92,7 @@ impl Src {
     }
 
     /// `rig` restaged to `shape`, plus `extra` export lines.
-    fn staged(self, rig: Rig, shape: axes::Shape, extra: &[&str]) -> Rig {
+    pub(crate) fn staged(self, rig: Rig, shape: axes::Shape, extra: &[&str]) -> Rig {
         let (mode, lines) = shape.export().expect("a runnable shape");
         let lines: Vec<&str> = lines.iter().chain(extra).copied().collect();
         match self {
@@ -171,12 +171,9 @@ fn left_of(snap: &Value) -> axes::Left {
     }
 }
 
-/// The ids an uninterrupted run of `shape` delivers, read from its whole output directory.
-fn clean_ids(src: Src, shape: axes::Shape) -> Vec<i64> {
-    let (base, _table, source, _guard) = src.seed();
-    let rig = src.staged(base, shape, &[]);
-    rig.run_ok();
-    let said = oracle("rows", &spec(&rig, src, &source)).unwrap_or_else(|e| panic!("rows: {e}"));
+/// The ids the rig's whole output directory holds, read by the oracle's one DuckDB glob.
+pub(crate) fn delivered_ids(rig: &Rig, src: Src, source: &[i64]) -> Vec<i64> {
+    let said = oracle("rows", &spec(rig, src, source)).unwrap_or_else(|e| panic!("rows: {e}"));
     let v: Value =
         serde_json::from_str(said.trim().lines().last().unwrap_or("")).expect("rows JSON");
     v["ids"]
@@ -185,6 +182,14 @@ fn clean_ids(src: Src, shape: axes::Shape) -> Vec<i64> {
         .iter()
         .map(|i| i.as_i64().expect("an id"))
         .collect()
+}
+
+/// The ids an uninterrupted run of `shape` delivers, read from its whole output directory.
+fn clean_ids(src: Src, shape: axes::Shape) -> Vec<i64> {
+    let (base, _table, source, _guard) = src.seed();
+    let rig = src.staged(base, shape, &[]);
+    rig.run_ok();
+    delivered_ids(&rig, src, &source)
 }
 
 /// The `running` run_status rows of the rig's export; zero while the state is not created yet.
@@ -916,18 +921,22 @@ fn panic_text(p: &Box<dyn std::any::Any + Send>) -> String {
 
 /// Every cell of `engine`: one line each, the SIGTERM-versus-SIGKILL comparison, a summary; any RED fails the test.
 fn matrix(src: Src, name: &str) {
-    src.alive();
     let only = std::env::var("RIVET_NO_DEBRIS_AFTER_STOP_CELLS").ok();
+    run_cells(src, name, only.is_none(), &|key| {
+        only.as_deref().is_none_or(|o| key.contains(o))
+    });
+}
+
+/// The cells of `engine` that `selected` names; `whole` when the run covers the engine's whole matrix, so no known-red entry may go unmet.
+pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&str) -> bool) {
+    src.alive();
     let all = axes::cells(Path::new(env!("CARGO_MANIFEST_DIR")), &[name.to_string()]);
     let mut verdicts = vec![];
     let mut reds: Vec<(String, String)> = vec![];
     let mut clean = BTreeMap::new();
     let mut pairs: BTreeMap<String, (Option<axes::Left>, Option<axes::Left>)> = BTreeMap::new();
     let mut exit_classes: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
-    for cell in all
-        .iter()
-        .filter(|c| only.as_deref().is_none_or(|o| c.key().contains(o)))
-    {
+    for cell in all.iter().filter(|c| selected(&c.key())) {
         let (verdict, evidence, left) = match cell.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why, None),
             None => catch_unwind(AssertUnwindSafe(|| grade_cell(src, cell, &mut clean)))
@@ -1008,7 +1017,7 @@ fn matrix(src: Src, name: &str) {
     }
     for v in axes::variants(Path::new(env!("CARGO_MANIFEST_DIR")), &all)
         .iter()
-        .filter(|v| only.as_deref().is_none_or(|o| v.key().contains(o)))
+        .filter(|v| selected(&v.key()))
     {
         let (verdict, evidence) = match v.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why),
@@ -1033,7 +1042,7 @@ fn matrix(src: Src, name: &str) {
         .filter(|(key, evidence)| axes::known_red(key, evidence).is_none())
         .map(|(key, evidence)| format!("{key} {evidence}"))
         .collect();
-    let stale: Vec<&str> = if only.is_none() {
+    let stale: Vec<&str> = if whole {
         axes::KNOWN_RED
             .iter()
             .filter(|k| k.keys.starts_with(&format!("{name}/")))

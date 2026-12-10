@@ -971,18 +971,21 @@ impl CdcEngine {
 pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str) -> Vec<String> {
     let slot = slot.to_string();
     let mut out = Vec::new();
-    if let Ok(Some(row)) = client.query_opt(
-        "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint \
-         FROM pg_replication_slots WHERE slot_name = $1",
-        &[&slot],
-    ) && let Some(w) =
-        crate::preflight::cdc_health::pg_retained_wal_warning(&slot, row.get(1), row.get(0))
-    {
-        out.push(w);
-    }
+    let own = client
+        .query_opt(
+            "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
+             FROM pg_replication_slots WHERE slot_name = $1",
+            &[&slot],
+        )
+        .ok()
+        .flatten()
+        .and_then(|row| {
+            crate::preflight::cdc_health::pg_retained_wal_warning(&slot, row.get(1), row.get(0))
+        });
+    out.extend(own);
     let ours = vec![slot];
     if let Ok(rows) = client.query(
-        "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint, \
+        "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8, \
                 slot_type \
          FROM pg_replication_slots WHERE NOT active AND slot_name <> ALL($1)",
         &[&ours],
@@ -1017,7 +1020,11 @@ fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
         return e;
     }
     if crate::source::is_tls_handshake_failure(&rendered) {
-        return crate::source::TlsHandshakeFailed::wrap(e, None);
+        return crate::unreachable::tls_handshake_failed(
+            e,
+            None,
+            crate::unreachable::Surface::Source,
+        );
     }
     if rendered.split(": ").any(|segment| {
         segment == "cdc"

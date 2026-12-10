@@ -25,6 +25,8 @@ use crate::destination;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
+use crate::sql::dialect::SqlEngine;
+use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
 use crate::types::CursorState;
 
@@ -210,39 +212,9 @@ fn sampler_scalar(
     )
 }
 
-/// "Only the first row" clause (after the `ORDER BY`), per dialect.
-fn first_row_clause(st: crate::config::SourceType) -> &'static str {
-    use crate::config::SourceType::*;
-    match st {
-        Postgres | Mysql => "LIMIT 1",
-        Mssql | Oracle => "OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY",
-        Mongo => unreachable!("parallel keyset sampling is a SQL path; Mongo uses $sample"),
-    }
-}
-
-/// "The first `n` rows" clause (after the `ORDER BY`), per dialect.
-fn first_rows_clause(st: crate::config::SourceType, n: i64) -> String {
-    use crate::config::SourceType::*;
-    match st {
-        Postgres | Mysql => format!("LIMIT {n}"),
-        Mssql | Oracle => format!("OFFSET 0 ROWS FETCH NEXT {n} ROWS ONLY"),
-        Mongo => unreachable!("parallel keyset sampling is a SQL path; Mongo uses $sample"),
-    }
-}
-
 /// The 0-indexed ROW offset of the i-th of `parts` percentile boundaries over `total` rows (i in 1..parts).
 fn percentile_offset(total: i64, i: usize, parts: usize) -> i64 {
     total * i as i64 / parts as i64
-}
-
-/// "The single row at offset `off`" clause (after the `ORDER BY`), per dialect.
-fn nth_row_clause(st: crate::config::SourceType, off: i64) -> String {
-    use crate::config::SourceType::*;
-    match st {
-        Postgres | Mysql => format!("LIMIT 1 OFFSET {off}"),
-        Mssql | Oracle => format!("OFFSET {off} ROWS FETCH NEXT 1 ROWS ONLY"),
-        Mongo => unreachable!("parallel keyset sampling is a SQL path; Mongo uses $sample"),
-    }
 }
 
 /// N−1 ROW-percentile boundaries of the keyset key: the key values at row offsets `total*i/N`, by one count and N−1 offset reads.
@@ -254,7 +226,7 @@ fn percentile_boundaries(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let base = &plan.base_query;
     let k = crate::sql::quote_ident(st, key);
     let mut preds: Vec<String> = Vec::new();
@@ -293,7 +265,7 @@ fn percentile_boundaries(
     let mut bounds: Vec<String> = Vec::with_capacity(parts.saturating_sub(1));
     for i in 1..parts {
         let off = percentile_offset(total, i, parts);
-        let nth = nth_row_clause(st, off);
+        let nth = row_at(st, off);
         let sql = format!(
             "SELECT {k} FROM ({base}) {} {where_clause} ORDER BY {k} {nth}",
             crate::sql::derived(st, "_rivet_pk")
@@ -386,10 +358,10 @@ enum Recut {
 
 /// The catalog's scan-free row estimate of a `table:` export's table; `None` for a query, an unanalyzed table or a failed read.
 fn catalog_rows(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Option<i64> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine().ok()?;
     let table = crate::sql::strip_simple_projection_from(&plan.base_query)?;
     let sql = match st {
-        crate::config::SourceType::Mysql => {
+        SqlEngine::Mysql => {
             let (schema, name) = table
                 .split_once('.')
                 .map_or(("DATABASE()".to_string(), table), |(s, t)| {
@@ -400,7 +372,9 @@ fn catalog_rows(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Option<i64> {
                  WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
             )
         }
-        _ => crate::sql::row_estimate_sql(st, table)?,
+        SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
+            crate::sql::row_estimate_sql(st, table)?
+        }
     };
     sampler_scalar(src, plan, &sql)
         .ok()
@@ -442,7 +416,7 @@ fn read_key_boundaries(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let base = &plan.base_query;
     let k = crate::sql::quote_ident(st, key);
     let of = crate::source::query::KeyOf { base, expr: &k };
@@ -554,8 +528,8 @@ fn window_select(
     (k, axis): (&str, Axis),
     fence: &[String],
     (start, end): (i128, i128),
-) -> String {
-    let st = plan.source.source_type;
+) -> Result<String> {
+    let st = plan.sql_engine()?;
     let of = crate::source::query::KeyOf {
         base: &plan.base_query,
         expr: k,
@@ -572,12 +546,12 @@ fn window_select(
         crate::source::query::inline_literal(st, &upto_at, of)
     ));
     preds.push(format!("{k} IS NOT NULL"));
-    format!(
+    Ok(format!(
         "SELECT {k} FROM ({}) {} WHERE {} ORDER BY {k}",
         plan.base_query,
         crate::sql::derived(st, "_rivet_pk"),
         preds.join(" AND ")
-    )
+    ))
 }
 
 /// The key at row `offset` of the window past `start` up to `end`, by one index seek.
@@ -589,14 +563,14 @@ fn probe_at(
     window: (i128, i128),
     offset: i64,
 ) -> Result<Option<String>> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     sampler_scalar(
         src,
         plan,
         &format!(
             "{} {}",
-            window_select(plan, key, fence, window),
-            nth_row_clause(st, offset)
+            window_select(plan, key, fence, window)?,
+            row_at(st, offset)
         ),
     )
 }
@@ -609,11 +583,11 @@ fn window_rows(
     fence: &[String],
     window: (i128, i128),
 ) -> Result<i64> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let sql = format!(
         "SELECT COUNT(*) FROM ({} {}) {}",
-        window_select(plan, key, fence, window),
-        first_rows_clause(st, PROBE_ROWS),
+        window_select(plan, key, fence, window)?,
+        first_rows(st, PROBE_ROWS),
         crate::sql::derived(st, "_rivet_n")
     );
     Ok(sampler_scalar(src, plan, &sql)?
@@ -683,7 +657,7 @@ fn snap_key(
     start: i128,
     mid: i128,
 ) -> Result<Option<i128>> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let of = crate::source::query::KeyOf {
         base: &plan.base_query,
         expr: k,
@@ -710,7 +684,7 @@ fn prior_key(
     start: i128,
     mid: i128,
 ) -> Result<Option<i128>> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let of = crate::source::query::KeyOf {
         base: &plan.base_query,
         expr: k,
@@ -870,7 +844,7 @@ fn seek_bounds(
     (parts, int_parts): (usize, usize),
     bounds: &mut Vec<String>,
 ) -> Result<SeekOutcome> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let of = crate::source::query::KeyOf {
         base: &plan.base_query,
         expr: k,
@@ -919,7 +893,7 @@ fn seek_key(
     preds: &[String],
     desc: bool,
 ) -> Result<Option<String>> {
-    let st = plan.source.source_type;
+    let st = plan.sql_engine()?;
     let preds = [preds, &[format!("{k} IS NOT NULL")]].concat();
     sampler_scalar(
         src,
@@ -930,7 +904,7 @@ fn seek_key(
             crate::sql::derived(st, "_rivet_pk"),
             preds.join(" AND "),
             if desc { " DESC" } else { "" },
-            first_row_clause(st)
+            first_rows(st, 1)
         ),
     )
 }
@@ -1123,7 +1097,7 @@ fn run_keyset_parallel(
     let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
     {
         let anchor = progress.cursor()?.last_cursor_value;
-        let st = plan.source.source_type;
+        let st = plan.sql_engine()?;
         let key_q = crate::sql::quote_ident(st, &kp.key_column);
         let of = crate::source::query::KeyOf {
             base: &plan.base_query,
@@ -2141,20 +2115,6 @@ mod tests {
     }
 
     #[test]
-    fn first_row_clause_is_per_dialect() {
-        assert_eq!(first_row_clause(SourceType::Postgres), "LIMIT 1");
-        assert_eq!(first_row_clause(SourceType::Mysql), "LIMIT 1");
-        assert_eq!(
-            first_row_clause(SourceType::Mssql),
-            "OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY"
-        );
-        assert_eq!(
-            first_row_clause(SourceType::Oracle),
-            "OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY"
-        );
-    }
-
-    #[test]
     fn fan_out_collapses_only_when_parallel_was_asked_for() {
         assert!(fan_out_collapsed(4, 1));
         assert!(!fan_out_collapsed(1, 1), "sequential was asked for");
@@ -2363,7 +2323,7 @@ mod tests {
     struct Indexed {
         keys: Vec<String>,
         numeric: bool,
-        st: SourceType,
+        st: SqlEngine,
         sql: Vec<String>,
         refuse: Option<&'static str>,
     }
@@ -2375,7 +2335,7 @@ mod tests {
             Indexed {
                 keys,
                 numeric,
-                st: SourceType::Postgres,
+                st: SqlEngine::Postgres,
                 sql: Vec::new(),
                 refuse: None,
             }
@@ -2390,8 +2350,8 @@ mod tests {
         }
         /// One quoted literal at the head of `w` in this dialect, and the text after it.
         fn literal<'w>(&self, w: &'w str) -> (String, &'w str) {
-            let pg = self.st == SourceType::Postgres;
-            let backslash = pg || self.st == SourceType::Mysql;
+            let pg = self.st == SqlEngine::Postgres;
+            let backslash = pg || self.st == SqlEngine::Mysql;
             let body = w.strip_prefix(if pg { "E'" } else { "'" }).unwrap();
             let mut v = String::new();
             let mut chars = body.char_indices().peekable();
@@ -2474,7 +2434,7 @@ mod tests {
             if let Some(inner) = sql.strip_prefix("SELECT COUNT(*) FROM (") {
                 let inner = inner.rsplit_once(") ").unwrap().0;
                 let head = inner
-                    .strip_suffix(&format!(" {}", first_rows_clause(self.st, PROBE_ROWS)))
+                    .strip_suffix(&format!(" {}", first_rows(self.st, PROBE_ROWS)))
                     .unwrap_or_else(|| panic!("not a bounded count: {sql}"));
                 let n = self.hits(head).len().min(PROBE_ROWS as usize);
                 return Ok(Some(n.to_string()));
@@ -2489,7 +2449,7 @@ mod tests {
                     (h.strip_suffix(" LIMIT 1").unwrap_or(h), n)
                 }
                 None => (
-                    sql.strip_suffix(&format!(" {}", first_row_clause(self.st)))
+                    sql.strip_suffix(&format!(" {}", first_rows(self.st, 1)))
                         .unwrap_or_else(|| panic!("not a first-row seek: {sql}")),
                     0,
                 ),
@@ -2518,19 +2478,6 @@ mod tests {
         assert_eq!(percentile_offset(1000, 3, 4), 750);
         assert_eq!(percentile_offset(999, 1, 3), 333);
         assert_eq!(percentile_offset(999, 2, 3), 666);
-    }
-
-    #[test]
-    fn nth_row_clause_is_per_dialect() {
-        assert_eq!(
-            nth_row_clause(SourceType::Postgres, 250),
-            "LIMIT 1 OFFSET 250"
-        );
-        assert_eq!(nth_row_clause(SourceType::Mysql, 250), "LIMIT 1 OFFSET 250");
-        assert_eq!(
-            nth_row_clause(SourceType::Mssql, 250),
-            "OFFSET 250 ROWS FETCH NEXT 1 ROWS ONLY"
-        );
     }
 
     /// A table of 1000 rows whose catalog estimate is `estimate`: counts and offset reads answered by row number, MIN and MAX of a text key `a`..`z`.
@@ -3095,7 +3042,7 @@ mod tests {
             .map(uuid)
             .collect();
         let mut src = Indexed::new(keys, false);
-        src.st = SourceType::Mssql;
+        src.st = SqlEngine::Mssql;
         sample_key_boundaries(&mut src, &plan, "k", 4, 64, None, None).unwrap();
         assert!(
             src.sql.iter().all(|q| !q.contains("OFFSET 200 ROWS")),
@@ -3147,7 +3094,7 @@ mod tests {
     #[test]
     fn a_density_probe_reads_rows_per_key_from_the_landing_key() {
         let plan = crate::plan::test_support::test_plan();
-        let k = crate::sql::quote_ident(plan.source.source_type, "k");
+        let k = crate::sql::quote_ident(SqlEngine::Postgres, "k");
         let probe = |all: Vec<String>, start: i128, end: i128| {
             let mut src = Indexed::new(all, true);
             probe_density(&mut src, &plan, (&k, Axis::Int), &[], start, end).unwrap()
@@ -3215,13 +3162,8 @@ mod tests {
     fn every_dialect_samples_by_seeks_to_the_same_boundaries() {
         let mut plan = crate::plan::test_support::test_plan();
         let text = || keys(["a'0", "a'5", "b\\1", "c", "d", "e'x", "f", "g", "h"]);
-        for st in [
-            SourceType::Postgres,
-            SourceType::Mysql,
-            SourceType::Mssql,
-            SourceType::Oracle,
-        ] {
-            plan.source.source_type = st;
+        for st in SqlEngine::all() {
+            plan.source.source_type = st.source_type();
             for (keys, numeric, want) in [
                 (keys(1..=1000), true, keys([250, 500, 750])),
                 (text(), false, keys(["c", "e'x", "g"])),

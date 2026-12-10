@@ -12,6 +12,19 @@ const NAMED_FOR_A_FAILURE: [&str; 3] = ["login_timeouts", "dns_zones", "deadlock
 const NAMED_PLAINLY: [&str; 2] = ["users", "orders_archive"];
 const COLUMNS_NAMED_FOR_A_FAILURE: [&str; 3] = ["login_timeout", "dns_cache", "deadlock_flag"];
 const COLUMNS_NAMED_PLAINLY: [&str; 2] = ["amount", "region_code"];
+const FUNCTIONS_NAMED_FOR_A_RESOLVER: [&str; 3] = ["dns_log", "addns", "dnsrecords"];
+const CLICKHOUSE_REFUSED_EXIT: i32 = 2;
+const CLICKHOUSE_TLS_EXIT: i32 = 1;
+const UNRESOLVABLE_HOST: &str = "rivet-no-such-host.invalid";
+const RESOLVER_PHRASES_AS_NAMES: [&str; 3] = [
+    "no such host",
+    "failed to lookup address information",
+    "name or service not known",
+];
+const RESOLVER_PHRASES_AS_DATA: [&str; 2] = [
+    "dial tcp: lookup db.internal: no such host",
+    "failed to lookup address information",
+];
 
 /// Run `check`; a panic in it is recorded in `gaps` under `label`, its first line only.
 fn probe(gaps: &mut Vec<String>, label: &str, check: impl FnOnce()) {
@@ -100,6 +113,133 @@ fn missing_collection_exits_by_its_code(names: &[&str]) {
         });
     }
     no_gaps(gaps, names.len(), "absent collection names");
+}
+
+/// A function no catalog holds, named for a resolver, fails the read with exit 1 and no retry.
+fn an_unknown_function_is_not_retried(engine: SqlEngine, names: &[&str]) {
+    engine.alive();
+    let (table, _guard) = engine.table("sc_fn");
+    let id = engine.col("id");
+    let mut gaps = Vec::new();
+    for word in names {
+        probe(&mut gaps, word, || {
+            let function = absent_name(word);
+            let out = engine
+                .rig("sc_fn")
+                .query(&format!("SELECT {function}({id}) AS x FROM {table}"))
+                .run();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains("retry 1/"), "{function} was retried\n{said}");
+            assert_eq!(out.status.code(), Some(1), "{function}\n{said}");
+        });
+    }
+    no_gaps(gaps, names.len(), "unknown function names");
+}
+
+/// `name` as a quoted identifier in this engine's SQL.
+fn quoted(engine: SqlEngine, name: &str) -> String {
+    match engine {
+        SqlEngine::Pg => format!("\"{name}\""),
+        SqlEngine::Mysql => format!("`{name}`"),
+        SqlEngine::Mssql => format!("[{name}]"),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => format!("\"{name}\""),
+    }
+}
+
+/// A statement of `engine` whose server error quotes `phrase` back as data, `table` being a table it holds; Oracle's ORA-01722 names no value.
+fn statement_quoting_data(engine: SqlEngine, table: &str, phrase: &str) -> Option<String> {
+    match engine {
+        SqlEngine::Pg | SqlEngine::Mssql => {
+            Some(format!("SELECT CAST('{phrase}' AS int) AS x FROM {table}"))
+        }
+        SqlEngine::Mysql => Some(format!("SELECT id FROM {table} PARTITION (`{phrase}`)")),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => None,
+    }
+}
+
+/// A server error that quotes a resolver's phrase as an operator name or as data fails the read with exit 1 and no retry.
+fn an_error_quoting_a_resolver_phrase_is_not_retried(engine: SqlEngine) {
+    engine.alive();
+    let (table, _guard) = engine.table("sc_quote");
+    let id = engine.col("id");
+    let mut statements = Vec::new();
+    for phrase in RESOLVER_PHRASES_AS_NAMES {
+        let function = quoted(engine, &absent_name(phrase));
+        statements.push((
+            format!("function {phrase}"),
+            format!("SELECT {function}({id}) AS x FROM {table}"),
+        ));
+    }
+    for phrase in RESOLVER_PHRASES_AS_DATA {
+        if let Some(sql) = statement_quoting_data(engine, &table, phrase) {
+            statements.push((format!("data {phrase}"), sql));
+        }
+    }
+    let mut gaps = Vec::new();
+    for (label, sql) in &statements {
+        probe(&mut gaps, label, || {
+            let out = engine.rig("sc_quote").query(sql).run();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains("retry 1/"), "{sql} was retried\n{said}");
+            assert_eq!(out.status.code(), Some(1), "{sql}\n{said}");
+        });
+    }
+    no_gaps(
+        gaps,
+        statements.len(),
+        "statements quoting a resolver phrase",
+    );
+}
+
+/// A server that answers the connect with a refusal naming a resolver's phrase is no host that failed to resolve: exit 1.
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final(engine: SqlEngine) {
+    engine.alive();
+    let (server, _) = engine.url().rsplit_once('/').expect("a database path");
+    let mut gaps = Vec::new();
+    for phrase in RESOLVER_PHRASES_AS_NAMES {
+        probe(&mut gaps, phrase, || {
+            let rig = engine
+                .rig("sc_reply")
+                .source_url(&format!("{server}/{}", phrase.replace(' ', "%20")));
+            let out = rig.run();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains("cannot resolve host"), "{phrase}\n{said}");
+            assert_eq!(out.status.code(), Some(1), "{phrase}\n{said}");
+        });
+    }
+    no_gaps(
+        gaps,
+        RESOLVER_PHRASES_AS_NAMES.len(),
+        "databases named for a resolver phrase",
+    );
+}
+
+/// A SQL source whose host does not resolve ends the run retryable.
+fn an_unresolvable_sql_host_exits_retryable(engine: SqlEngine) {
+    engine.alive();
+    let rig = engine
+        .rig("sc_dns")
+        .source_url(&engine.url().replace("127.0.0.1", UNRESOLVABLE_HOST));
+    let rig = if matches!(engine, SqlEngine::Mssql) {
+        rig
+    } else {
+        rig.source_line("tls: { mode: disable }")
+    };
+    an_unresolvable_host_exits_retryable(rig);
+}
+
+/// A source host that does not resolve ends the run retryable, by its code, naming the host.
+fn an_unresolvable_host_exits_retryable(rig: Rig) {
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
+    );
 }
 
 #[test]
@@ -262,5 +402,214 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
         out.status.code(),
         Some(2),
         "a lock wait that timed out clears when the lock does: retryable\n{said}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
+    an_unknown_function_is_not_retried(SqlEngine::Pg, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unresolvable_source_host_exits_retryable_postgres() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mysql() {
+    an_unknown_function_is_not_retried(SqlEngine::Mysql, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unresolvable_source_host_exits_retryable_mysql() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
+    an_unknown_function_is_not_retried(SqlEngine::Mssql, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unresolvable_source_host_exits_retryable_mssql() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
+    an_unknown_function_is_not_retried(SqlEngine::Oracle, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unresolvable_source_host_exits_retryable_oracle() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_unresolvable_source_host_exits_retryable_mongo() {
+    require_alive(LiveService::Mongo);
+    an_unresolvable_host_exits_retryable(
+        Rig::mongo_batch("sc_dns")
+            .source_url(&format!(
+                "mongodb://{UNRESOLVABLE_HOST}:27017/rivet?serverSelectionTimeoutMS=2000"
+            ))
+            .source_line("tls: { mode: disable }"),
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_postgres() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_mysql() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_mssql() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_oracle() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres() {
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql() {
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql() {
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Mssql);
+}
+
+/// A good ClickHouse load of one Postgres row, then the `load:` url swapped for `url`: the exit and text of the next `rivet load`.
+fn clickhouse_load_after_swapping_url(label: &str, url: &str) -> (Option<i32>, String) {
+    let e = SqlEngine::Pg;
+    e.alive();
+    let w = Warehouse::of(WarehouseKind::ClickHouse, label).expect("the stand's ClickHouse");
+    let (table, _guard) = e.create(label, "id INT PRIMARY KEY, v INT NOT NULL");
+    e.exec(&format!("INSERT INTO {table} VALUES (1, 1)"));
+    let mut rig = w.shape(e.rig(&table), "id");
+    rig.run_ok();
+    w.load(&rig);
+    w.repoint_clickhouse_url(&mut rig, "id", url);
+    let out = rig.load_args_env(&[], &w.load_envs());
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and clickhouse"]
+fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
+    let url = format!("https://{UNRESOLVABLE_HOST}:8443");
+    let (code, said) = clickhouse_load_after_swapping_url("chdns", &url);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
+    );
+    assert!(said.contains("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"), "{said}");
+    assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and clickhouse"]
+fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
+    let (code, said) = clickhouse_load_after_swapping_url("chneigh", "http://127.0.0.1:1");
+    assert_eq!(code, Some(CLICKHOUSE_REFUSED_EXIT), "refused\n{said}");
+    assert!(
+        said.contains("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        "refused\n{said}"
+    );
+    assert!(
+        !said.contains("RIVET_SOURCE_CONNECT_FAILED"),
+        "refused\n{said}"
+    );
+    let (code, said) = clickhouse_load_after_swapping_url(
+        "chtls",
+        &CLICKHOUSE_HTTP_URL.get().replacen("http://", "https://", 1),
+    );
+    assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "tls\n{said}");
+    assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "tls\n{said}");
+    let (code, said) = clickhouse_load_after_swapping_url("chgood", CLICKHOUSE_HTTP_URL.get());
+    assert_eq!(code, Some(0), "good\n{said}");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres and clickhouse"]
+fn a_clickhouse_load_to_an_untrusted_certificate_names_its_own_keys() {
+    let (code, said) = clickhouse_load_after_swapping_url("chcert", &self_signed_https_url());
+    assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "{said}");
+    assert!(said.contains("RIVET_LOAD_WAREHOUSE_REJECTED"), "{said}");
+    assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
+    assert!(said.contains("`load.ca_file`"), "{said}");
+    assert!(said.contains("`load.allow_plaintext: true`"), "{said}");
+    assert!(!said.contains("`tls."), "{said}");
+    assert!(!said.contains("retrying will not help"), "{said}");
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does() {
+    let e = SqlEngine::Pg;
+    e.alive();
+    let (table, _guard) = e.create("sc_state_dns", "id INT PRIMARY KEY");
+    e.exec(&format!("INSERT INTO {table} VALUES (1)"));
+    let source = e
+        .rig(&table)
+        .source_url(&e.url().replace("127.0.0.1", UNRESOLVABLE_HOST))
+        .source_line("tls: { mode: disable }")
+        .run();
+    let state_url =
+        format!("postgresql://rivet:rivet@{UNRESOLVABLE_HOST}:5432/rivet?sslmode=disable");
+    let state = e
+        .rig(&table)
+        .run_args_env(&[], &[("RIVET_STATE_URL", state_url.as_str())]);
+    let said = String::from_utf8_lossy(&state.stderr);
+    assert_eq!(
+        state.status.code(),
+        source.status.code(),
+        "state host vs source host\n{said}"
+    );
+    assert_eq!(state.status.code(), Some(2), "{said}");
+    assert!(said.contains("RIVET_STATE_BACKEND_FAILED"), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
     );
 }

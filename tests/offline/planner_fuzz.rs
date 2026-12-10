@@ -77,7 +77,7 @@ fn build_time_window_query_does_not_panic_on_adversarial_columns() {
                     // used to crash this path (DateTime - TimeDelta overflow);
                     // now saturates at DateTime::MIN_UTC.
                     for &days in &[0u32, 1, 7, 30, 365, u32::MAX] {
-                        let out = build_time_window_query(bq, col, tt, days, src);
+                        let out = build_time_window_query(bq, col, tt, days, src).unwrap();
                         // Contract: output is always valid UTF-8.
                         assert!(std::str::from_utf8(out.as_bytes()).is_ok());
                     }

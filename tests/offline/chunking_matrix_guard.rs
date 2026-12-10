@@ -387,6 +387,8 @@ const MATRICES: &[(&str, usize)] = &[
     // postgres, mysql and mssql cells of refusal_init_nothing_exportable are gaps (offline test only, no plain CLI cell).
     // 109 -> 108 (2026-11-06): the SQL Server cell of refusal_source_value_unrepresentable is written with the nanosecond-override fix.
     // 108 -> 109 (2026-11-11): the Mongo cell of refusal_source_id_types_mixed is a gap: three live cells assert the code and exit class; the walk with its remedies needs a rig cell, closes with typed _id keys (#926).
+    // 109 -> 110 (2026-12-09): the PostgreSQL cell of refusal_state_run_lease_lost is a gap: two live cells assert its code, exit 2 and the whole manifest; the walk needs a repeatable cause (a rerun of a snapshot delivers the rows again by design). The other four engines are na: the lease is the state store's, not the source's.
+    // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
     ("docs/sabotage-matrix.yaml", 109),
     // Pool-split — `apply --pool --split` per (strategy × source engine). Split is a
     // scheduler layer above the runners (each unit runs through chunked/keyset), so its
@@ -1318,7 +1320,7 @@ const CDC_ROOT: &str = "src/pipeline/cdc";
 /// So the hand-written part is the COLLAPSE (which loop belongs to which
 /// family), never the SET — the set comes from the code every time.
 const COMMIT_LOOP_COLUMN: &[(&str, &str)] = &[
-    ("run_single_export", "single"),
+    ("drive_unit", "single"),
     ("run_chunked_sequential", "chunked"),
     ("run_chunked_parallel", "chunked"),
     ("run_chunked_sequential_checkpoint", "chunked_checkpoint"),
@@ -1494,8 +1496,8 @@ fn runner_matrix_columns_are_derived_from_the_commit_loops() {
     // a scan for it finds no runners, maps nothing, and passes — the direction
     // text guards always fail in.
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/single.rs"),
-        "src/pipeline/single.rs",
+        &super::nonvacuity::subject_text("src/pipeline/unit_driver.rs"),
+        "src/pipeline/unit_driver.rs",
         INLINE_DRAIN,
         1,
         "If the sequential commit moved off `fan_in::commit_unit`, re-point INLINE_DRAIN at \

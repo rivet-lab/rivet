@@ -468,10 +468,12 @@ pub(crate) fn diff(
     after: &Snapshot,
 ) -> (Vec<Finding>, Vec<String>) {
     let (mut found, mut blind) = (Vec::new(), Vec::new());
-    for (i, (name, _)) in scope.exports.iter().enumerate() {
+    for (i, (name, root)) in scope.exports.iter().enumerate() {
         match (&before.trees[i], &after.trees[i]) {
             (Ok(b), Ok(a)) => {
-                for (kind, what) in file_changes(b, a, false, scope.cdc[i]) {
+                let root = root.as_deref().unwrap_or(Path::new(""));
+                let shown = |p: &Path| in_destination(root, name, p);
+                for (kind, what) in file_changes(b, a, false, scope.cdc[i], &shown) {
                     found.push(Finding {
                         kind,
                         export: Some(name.clone()),
@@ -484,7 +486,14 @@ pub(crate) fn diff(
             }
         }
     }
-    for (kind, what) in file_changes(&before.checkpoints, &after.checkpoints, true, false) {
+    let absolute = |p: &Path| p.display().to_string();
+    for (kind, what) in file_changes(
+        &before.checkpoints,
+        &after.checkpoints,
+        true,
+        false,
+        &absolute,
+    ) {
         found.push(Finding {
             kind,
             export: None,
@@ -504,12 +513,25 @@ pub(crate) fn diff(
     (found, blind)
 }
 
-/// The kind of each file added, rewritten or removed between two fingerprints.
+/// `p` as the destination root `root` holds it, each directory named like the export `export` shown as `{export}`: the same text on every run.
+fn in_destination(root: &Path, export: &str, p: &Path) -> String {
+    let rel = p.strip_prefix(root).unwrap_or(p);
+    rel.components()
+        .map(|c| match c.as_os_str().to_string_lossy() {
+            n if n == export => "{export}".to_string(),
+            n => n.into_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The kind of each file added, rewritten or removed between two fingerprints, each named by `shown`.
 fn file_changes(
     before: &BTreeMap<PathBuf, Print>,
     after: &BTreeMap<PathBuf, Print>,
     checkpoint: bool,
     cdc: bool,
+    shown: &dyn Fn(&Path) -> String,
 ) -> Vec<(Leftover, String)> {
     let mut out = Vec::new();
     for (p, now) in after {
@@ -547,7 +569,7 @@ fn file_changes(
             (_, Some(_), _) => Leftover::ChangedFile,
         };
         let verb = if was.is_some() { "rewritten" } else { "added" };
-        out.push((kind, format!("{} {verb} ({} bytes)", p.display(), now.0)));
+        out.push((kind, format!("{} {verb} ({} bytes)", shown(p), now.0)));
     }
     for (p, was) in before.iter().filter(|(p, _)| !after.contains_key(*p)) {
         // A `_SUCCESS` is withdrawn only together with a canonical manifest that now says the run failed.
@@ -560,7 +582,7 @@ fn file_changes(
         } else {
             Leftover::ChangedFile
         };
-        out.push((kind, format!("{} removed", p.display())));
+        out.push((kind, format!("{} removed", shown(p))));
     }
     out
 }
@@ -769,13 +791,33 @@ pub(crate) fn without_delivered_baseline_legs(
         .filter(|leg| !snapshot_dirs(leg).is_empty())
         .collect();
     let dirs: Vec<PathBuf> = legs.iter().flat_map(|leg| snapshot_dirs(leg)).collect();
+    let absolute = |f: &Finding| -> PathBuf {
+        let owner = f.export.as_deref();
+        let root = exports
+            .iter()
+            .find(|(name, _)| Some(name.as_str()) == owner)
+            .and_then(|(_, root)| root.as_ref().ok());
+        let named = f
+            .what
+            .split('/')
+            .map(|c| match (c, owner) {
+                ("{export}", Some(e)) => e,
+                _ => c,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        match root {
+            Some(r) => r.join(named),
+            None => PathBuf::from(named),
+        }
+    };
     let kept = found
         .into_iter()
         .filter(|f| {
             !f.export.as_ref().is_some_and(|e| legs.contains(e))
                 && !dirs
                     .iter()
-                    .any(|d| f.what.starts_with(&format!("{}/", d.display())))
+                    .any(|d| absolute(f).starts_with(d) && absolute(f) != *d)
         })
         .collect();
     (kept, legs)
@@ -988,6 +1030,45 @@ mod tests {
         assert_eq!(verdict, clean("left only first-failed-manifest x2"));
     }
 
+    /// The finding a `_SUCCESS` left under a pulled cloud prefix `export` wrote into, taken in a fresh scratch directory.
+    fn pulled_marker_finding(export: &str, day: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".oracle_pull/0123456789abcdef");
+        std::fs::create_dir_all(&root).unwrap();
+        let scope = Scope {
+            exports: vec![(export.into(), Ok(root.clone()))],
+            cdc: vec![false],
+            checkpoints: vec![],
+            state: None,
+        };
+        let before = Snapshot::take(&scope);
+        let marked = root.join(day).join(export);
+        std::fs::create_dir_all(&marked).unwrap();
+        std::fs::write(marked.join("_SUCCESS"), [b'x'; 22]).unwrap();
+        let (found, _) = diff(&scope, &before, &Snapshot::take(&scope));
+        let Verdict::Fail(lines) = judge(&found, &[], None) else {
+            panic!("a marker left by a failed run must fail")
+        };
+        lines.concat()
+    }
+
+    #[test]
+    fn a_finding_names_its_file_the_same_on_every_run_of_the_cell() {
+        let key = "success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes)";
+        assert_eq!(
+            pulled_marker_finding("ci_part_cloud_802055_2", "created_at=2023-01-01"),
+            key
+        );
+        assert_eq!(
+            pulled_marker_finding("ci_part_cloud_911_40", "created_at=2023-01-01"),
+            key
+        );
+        assert_ne!(
+            pulled_marker_finding("ci_part_cloud_1_1", "created_at=2023-01-02"),
+            key
+        );
+    }
+
     #[test]
     fn a_part_written_by_a_failed_run_is_caught() {
         let (kinds, verdict) =
@@ -1190,22 +1271,14 @@ mod tests {
             f(
                 Leftover::SuccessManifest,
                 Some("e"),
-                "/out/t/snapshot/manifest.json added",
+                "t/snapshot/manifest.json added",
             ),
+            f(Leftover::OrphanPart, Some("e"), "snapshot/p.parquet added"),
+            f(Leftover::CdcFlush, Some("e"), "t/manifest-r.json added"),
             f(
                 Leftover::OrphanPart,
                 Some("e"),
-                "/out/snapshot/p.parquet added",
-            ),
-            f(
-                Leftover::CdcFlush,
-                Some("e"),
-                "/out/t/manifest-r.json added",
-            ),
-            f(
-                Leftover::OrphanPart,
-                Some("e"),
-                "/out/u/snapshot/p.parquet added",
+                "u/snapshot/p.parquet added",
             ),
             f(Leftover::CdcCheckpoint, None, "/ck added"),
             f(Leftover::ResumePoint, Some("e"), "export_state + {}"),
@@ -1214,10 +1287,113 @@ mod tests {
                 Some("e__snapshot_user"),
                 "export_metrics + {}",
             ),
+            f(
+                Leftover::OrphanPart,
+                Some("e__snapshot_user"),
+                "snapshot/p.parquet added",
+            ),
         ];
         let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
         assert_eq!(legs, ["e__snapshot_t".to_string()].into());
         assert_eq!(kept, found[4..].to_vec());
+    }
+
+    #[test]
+    fn a_baseline_leg_covers_the_snapshot_directory_named_like_its_export() {
+        let exports = vec![("orders".to_string(), Ok(PathBuf::from("/out")))];
+        let f = |kind, export: &str, what: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: what.into(),
+        };
+        let found = vec![
+            f(
+                Leftover::SuccessRecord,
+                "orders__snapshot_orders",
+                "export_metrics + {}",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "orders",
+                "{export}/snapshot/part-0.parquet added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "orders",
+                "{export}/live/part-0.parquet added",
+            ),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["orders__snapshot_orders".to_string()].into());
+        assert_eq!(kept, found[2..].to_vec());
+    }
+
+    #[test]
+    fn a_baseline_leg_covers_the_snapshot_directory_of_every_export_sharing_its_root() {
+        let exports = vec![
+            ("cdc_a".to_string(), Ok(PathBuf::from("/out"))),
+            ("cdc_b".to_string(), Ok(PathBuf::from("/out"))),
+            ("other".to_string(), Ok(PathBuf::from("/elsewhere"))),
+        ];
+        let f = |kind, export: &str, what: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: what.into(),
+        };
+        let found = vec![
+            f(
+                Leftover::SuccessRecord,
+                "cdc_a__snapshot_orders",
+                "export_metrics + {}",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "cdc_b",
+                "orders/snapshot/part-0.parquet added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "cdc_b",
+                "orders/live/part-0.parquet added",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "other",
+                "orders/snapshot/part-0.parquet added",
+            ),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["cdc_a__snapshot_orders".to_string()].into());
+        assert_eq!(kept, found[2..].to_vec());
+    }
+
+    #[test]
+    fn a_baseline_leg_covers_the_snapshot_directory_of_an_export_rooted_inside_it() {
+        let exports = vec![
+            ("cdc_a".to_string(), Ok(PathBuf::from("/out"))),
+            ("cdc_n".to_string(), Ok(PathBuf::from("/out/orders"))),
+        ];
+        let f = |kind, export: &str, what: &str| Finding {
+            kind,
+            export: Some(export.into()),
+            what: what.into(),
+        };
+        let found = vec![
+            f(
+                Leftover::SuccessRecord,
+                "cdc_a__snapshot_orders",
+                "export_metrics + {}",
+            ),
+            f(
+                Leftover::OrphanPart,
+                "cdc_n",
+                "snapshot/part-0.parquet added",
+            ),
+            f(Leftover::OrphanPart, "cdc_n", "live/part-0.parquet added"),
+        ];
+        let (kept, legs) = without_delivered_baseline_legs(found.clone(), &exports);
+        assert_eq!(legs, ["cdc_a__snapshot_orders".to_string()].into());
+        assert_eq!(kept, found[2..].to_vec());
     }
 
     #[test]

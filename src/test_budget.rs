@@ -5,13 +5,13 @@ use std::time::Duration;
 const INSTRUMENTED_FACTOR: u32 = 8;
 
 /// Bytes of the small input of a linearity test; the large one is `SCALE` times this.
-pub(crate) const SMALL: usize = 1 << 14;
+pub(crate) const SMALL: usize = 1 << 15;
 
 /// How many times the large input of a linearity test is longer than the small one.
 pub(crate) const SCALE: usize = 8;
 
 const LINEAR_SLACK: f64 = 2.5;
-const RUNS: usize = 3;
+const RUNS: usize = 5;
 const COST_FLOOR: Duration = Duration::from_millis(1);
 const HANG_GUARD: Duration = Duration::from_secs(300);
 
@@ -66,7 +66,7 @@ pub(crate) fn hang_guard<T: Send + 'static>(
         .unwrap_or_else(|why| panic!("{label}: no answer, {why}"))
 }
 
-/// The CPU cost of `run` over `small` and over `large`, fastest of `RUNS`, with the output of each.
+/// The CPU cost of `run` over `small` (the median of `RUNS`) and over `large` (the fastest of up to `RUNS`), with the output of each.
 fn cost_of_both<I: Send + 'static, R: Send + 'static>(
     label: &str,
     small: I,
@@ -76,8 +76,8 @@ fn cost_of_both<I: Send + 'static, R: Send + 'static>(
     hang_guard(label, move || {
         let mut small_runs: Vec<_> = (0..RUNS).map(|_| costed(&run, &small)).collect();
         small_runs.sort_by_key(|(cost, _)| *cost);
-        let small_best = small_runs.swap_remove(0);
-        let allowed = linear_allowance(small_best.0);
+        let small_median = small_runs.swap_remove(RUNS / 2);
+        let allowed = linear_allowance(small_median.0);
         let mut best: Option<(Duration, R)> = None;
         for _ in 0..RUNS {
             let ran = costed(&run, &large);
@@ -89,7 +89,7 @@ fn cost_of_both<I: Send + 'static, R: Send + 'static>(
                 break;
             }
         }
-        (small_best, best.expect("a large run"))
+        (small_median, best.expect("a large run"))
     })
 }
 

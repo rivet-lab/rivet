@@ -107,7 +107,7 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
         &mut columns,
         crate::source::mysql::type_mappings_on(
             conn,
-            &super::select_all(SourceType::Mysql, &[table]),
+            &super::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
             &ColumnOverrides::default(),
         ),
         || Ok(Vec::new()),

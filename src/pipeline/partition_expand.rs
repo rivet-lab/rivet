@@ -45,7 +45,7 @@ fn expand_one(
         .as_ref()
         .unwrap_or(export)
         .resolve_query(config_dir, params)?;
-    let st = source.source_type;
+    let st = crate::sql::dialect::SqlEngine::try_from(source.source_type)?;
 
     let bounds = fetch_value_span(src.as_mut(), export, col, &base_query, st)?;
     let has_nulls = src
@@ -79,7 +79,7 @@ fn fetch_value_span(
     export: &ExportConfig,
     col: &str,
     base_query: &str,
-    st: crate::config::SourceType,
+    st: crate::sql::dialect::SqlEngine,
 ) -> Result<Option<(chrono::NaiveDate, chrono::NaiveDate)>> {
     if seeded!("partition-by-sees-no-rows", true, false) {
         return Ok(None);

@@ -56,3 +56,27 @@ pub(crate) fn through_shared_probe<T>(
     let _ = std::fs::remove_file(&shared);
     out
 }
+
+/// `seeded_resolver_text_arm!(text)` is true only in a seeded build whose active defect reads a failed host out of `text`.
+macro_rules! seeded_resolver_text_arm {
+    ($text:expr) => {
+        $crate::seeded::resolver_text_arm($text)
+    };
+}
+
+/// The seeded defects that read a failed host name out of any error's text: the bare token `dns`, or a resolver's phrase.
+#[cfg(feature = "seeded")]
+pub(crate) fn resolver_text_arm(text: &str) -> bool {
+    seeded!("retry-dns-bare-substring", text.contains("dns"), false)
+        || seeded!(
+            "retry-resolver-phrase-in-text-arm",
+            crate::error::names_unresolved_host(text),
+            false
+        )
+}
+
+/// The text arm reads no failed host name, so only the seeded build above does.
+#[cfg(not(feature = "seeded"))]
+pub(crate) fn resolver_text_arm(_text: &str) -> bool {
+    false
+}
