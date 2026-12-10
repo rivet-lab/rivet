@@ -417,6 +417,78 @@ pub fn recorded_export_runs(
     out
 }
 
+/// The duration `--split` predicts for the giant after [`prime_split_history`], in milliseconds.
+pub const SPLIT_PRIME_GIANT_MS: i64 = 60_000;
+
+/// The duration `--split` predicts for the sibling after [`prime_split_history`], in milliseconds.
+pub const SPLIT_PRIME_SIBLING_MS: i64 = 1_000;
+
+/// Run the priming `apply --pool 2`, then record the newest success of `giant` and `sibling` at fixed durations, so `advise_split` never reads the priming run's wall clock.
+pub fn prime_split_history(
+    cfg: &std::path::Path,
+    envs: &[(&str, &str)],
+    giant: &str,
+    sibling: &str,
+) {
+    let primed = crate::common::run_rivet_env(
+        &[
+            "apply",
+            cfg.to_str().expect("a utf-8 config path"),
+            "--pool",
+            "2",
+        ],
+        envs,
+    );
+    assert!(
+        primed.status.success(),
+        "priming run must succeed ({}):\n{}",
+        primed.status,
+        String::from_utf8_lossy(&primed.stderr)
+    );
+    for (name, ms) in [
+        (giant, SPLIT_PRIME_GIANT_MS),
+        (sibling, SPLIT_PRIME_SIBLING_MS),
+    ] {
+        record_pinned_success(cfg, envs, name, ms);
+    }
+}
+
+/// Append one `success` row of `name` at `duration_ms` to the state the run used.
+fn record_pinned_success(
+    cfg: &std::path::Path,
+    envs: &[(&str, &str)],
+    name: &str,
+    duration_ms: i64,
+) {
+    const SQL: &str = "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, status) \
+                       VALUES ($1, $2, $3, $4, 1, 'success')";
+    let run_id = format!("pinned-{}", crate::common::unique_name("split_prime"));
+    let run_at = chrono::Utc::now().to_rfc3339();
+    match state_url_for(envs) {
+        Some(url) => {
+            let mut client = postgres::Client::connect(&url, postgres::NoTls)
+                .unwrap_or_else(|e| panic!("connect to the Postgres state: {e}"));
+            client
+                .execute(SQL, &[&name, &run_id, &run_at, &duration_ms])
+                .expect("pin export_metrics");
+        }
+        None => {
+            let dir = cfg.parent().expect("config path has a parent dir");
+            let db = sqlite_state_for(envs, dir).unwrap_or_else(|| dir.join(".rivet_state.db"));
+            Connection::open(&db)
+                .unwrap_or_else(|e| panic!("open state db {}: {e}", db.display()))
+                .execute(
+                    &SQL.replace("$1", "?1")
+                        .replace("$2", "?2")
+                        .replace("$3", "?3")
+                        .replace("$4", "?4"),
+                    rusqlite::params![name, run_id, run_at, duration_ms],
+                )
+                .expect("pin export_metrics");
+        }
+    }
+}
+
 /// The newest `export_metrics` row of one export: how the run ended and what it recorded.
 #[derive(Debug)]
 pub struct RunOutcome {
