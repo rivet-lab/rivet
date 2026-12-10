@@ -666,8 +666,14 @@ fn validate_then_publish_marker(
         return None;
     }
     finalize_validate_manifest(plan, summary, kind);
+    if validate_run_gate(summary).is_err() {
+        return seeded!(
+            "failed-idle-validate-keeps-the-marker",
+            None,
+            super::finalize::withdraw_success_marker(plan, kind, &summary.export_name)
+        );
+    }
     let body = held?;
-    validate_run_gate(summary).ok()?;
     super::finalize::publish_success_marker(plan, summary, &body, kind)
 }
 
@@ -695,9 +701,10 @@ fn validate_run_gate(summary: &RunSummary) -> crate::error::Result<()> {
     };
     crate::rivet_bail!(
         code,
-        "`--validate` did not pass for '{}': {why}. The export completed and its manifest is \
-         written; `rivet validate` re-checks the prefix part by part.",
-        summary.export_name
+        "`--validate` did not pass for '{}': {}. The export completed; `rivet validate` \
+         re-checks the prefix part by part.",
+        summary.export_name,
+        why.trim_end_matches('.')
     )
 }
 
@@ -2241,6 +2248,25 @@ mod tests {
     use crate::plan::test_support::test_plan;
 
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
+    /// A failed verdict withdraws the prefix's `_SUCCESS`; a marker that cannot be removed is named as the gap.
+    #[test]
+    fn a_failed_validate_withdraws_the_marker_and_names_one_it_cannot_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(dir.path().display().to_string());
+        let marker = dir.path().join("_SUCCESS");
+        std::fs::write(&marker, "earlier run").unwrap();
+        assert_eq!(
+            crate::pipeline::finalize::withdraw_success_marker(&plan, "export", "e"),
+            None
+        );
+        assert!(!marker.exists(), "a failed verdict leaves no _SUCCESS");
+        std::fs::create_dir(&marker).unwrap();
+        let why = crate::pipeline::finalize::withdraw_success_marker(&plan, "export", "e")
+            .expect("a marker that cannot be removed is a gap");
+        assert!(why.contains("could not be removed"), "{why}");
+    }
+
     #[test]
     fn a_passing_validate_publishes_the_held_success_marker() {
         let dir = tempfile::tempdir().unwrap();
@@ -3215,19 +3241,60 @@ mod tests {
              size-verified (no store checksum). GCS and Azure list an MD5 only for a part uploaded \
              in one request: raise `destination.oneshot_budget_mb` (default 64) above the size of \
              the parts uploading at once, or lower `max_file_size`, and run the export again; or \
-             set `verify: size`. The export completed and its manifest is written; `rivet validate` \
+             set `verify: size`. The export completed; `rivet validate` \
              re-checks the prefix part by part."
         );
 
-        s.manifest_verification = Some(verdict(vec![Failure::ManifestReadError {
-            detail: "permission denied".into(),
-        }]));
-        let err = validate_run_gate(&s).unwrap_err();
-        assert_eq!(
-            crate::error::error_code(&err),
-            Some("RIVET_VALIDATE_UNVERIFIED")
+        use crate::pipeline::finalize::tests as pass;
+        let produced = |arrange: fn(&std::path::Path)| {
+            let dir = tempfile::tempdir().unwrap();
+            arrange(dir.path());
+            let local = crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            validate_run_gate(&pass::manifest_pass_over(local, "success", Some(true))).unwrap_err()
+        };
+        for (arrange, code, exit) in [
+            (
+                pass::marker_without_a_manifest as fn(&std::path::Path),
+                "RIVET_VALIDATE_FAILED",
+                3,
+            ),
+            (
+                pass::manifest_that_cannot_be_read,
+                "RIVET_VALIDATE_UNVERIFIED",
+                1,
+            ),
+        ] {
+            let err = produced(arrange);
+            assert_eq!(crate::error::error_code(&err), Some(code), "{err}");
+            assert_eq!(crate::error::classify_exit(&err), exit, "{err}");
+        }
+        for status in ["success", "skipped"] {
+            let dir = tempfile::tempdir().unwrap();
+            pass::marker_without_a_manifest(dir.path());
+            let local = crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let err = validate_run_gate(&pass::manifest_pass_over(local, status, None));
+            assert_eq!(
+                crate::error::classify_exit(&err.unwrap_err()),
+                3,
+                "{status}"
+            );
+        }
+        let said = produced(pass::marker_without_a_manifest).to_string();
+        assert!(
+            said.ends_with(
+                "run the export again to write the prefix anew. The export completed; `rivet \
+                 validate` re-checks the prefix part by part."
+            ),
+            "{said}"
         );
-        assert_eq!(crate::error::classify_exit(&err), 1);
 
         s.manifest_verification = None;
         let err = validate_run_gate(&s).unwrap_err();

@@ -138,14 +138,14 @@ impl FanIn {
     }
 }
 
-/// The end of a drained fan-in: `Ok` (and validated) without a failure, else every failure in label order.
+/// The end of a drained fan-in: `Ok` (validated when parts landed) without a failure, else every failure in label order.
 pub(crate) fn settle_units(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     errors: Vec<(String, anyhow::Error)>,
     on_err: impl FnOnce(&[String]) -> anyhow::Error,
 ) -> Result<()> {
-    if errors.is_empty() {
+    if errors.is_empty() && !summary.manifest_parts.is_empty() {
         mark_validated(plan, summary);
     }
     unit_result(errors, on_err)
@@ -513,6 +513,33 @@ mod tests {
                 "validate={validate}"
             );
         }
+    }
+
+    /// A run that holds no part checked no file and records no verdict; a resumed run's carried part keeps it.
+    #[test]
+    fn a_drain_records_a_verdict_only_for_a_run_that_holds_a_part() {
+        let mut plan = test_plan();
+        plan.validate = true;
+        let mut summary = test_summary(&plan);
+        FanIn::default()
+            .finish(&plan, &mut summary, None, None, chunk_kind, bail)
+            .unwrap();
+        assert_eq!(summary.validated, None);
+        assert_eq!(validations(&summary), 0);
+
+        summary.manifest_parts.push(crate::manifest::ManifestPart {
+            part_id: 1,
+            path: "carried.parquet".into(),
+            rows: 5,
+            size_bytes: 7,
+            content_fingerprint: "xxh3:1".into(),
+            content_md5: String::new(),
+            status: crate::manifest::PartStatus::Committed,
+        });
+        FanIn::default()
+            .finish(&plan, &mut summary, None, None, chunk_kind, bail)
+            .unwrap();
+        assert_eq!(summary.validated, Some(true));
     }
 
     fn validations(summary: &RunSummary) -> usize {
