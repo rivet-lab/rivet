@@ -63,6 +63,30 @@ impl Ledger {
         }
     }
 
+    /// Wait until no session but this one is left on the state DB: a killed run's last queued statement has landed before A's run is graded against a snapshot.
+    fn drained(&self) {
+        let Ledger::Postgres(db) = self else { return };
+        let mut client = db.client();
+        let t0 = std::time::Instant::now();
+        loop {
+            let others: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                    &[],
+                )
+                .expect("read the sessions of the state DB")
+                .get(0);
+            if others == 0 {
+                return;
+            }
+            assert!(
+                t0.elapsed().as_secs() < 30,
+                "fixture: {others} sessions of B's run are still on the state DB"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
     /// One integer read from the state DB.
     fn count(&self, cfg: &std::path::Path, sql: &str) -> i64 {
         match self {
@@ -180,6 +204,8 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
             assert!(!failed.status.success(), "fixture: B must fail");
         }
     }
+
+    ledger.drained();
 
     let sources = ledger.count(
         &cfg,
