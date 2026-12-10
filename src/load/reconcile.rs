@@ -81,7 +81,12 @@ pub fn select_load_uris(
             missing.join(", ")
         );
     }
-    Ok(select_load_keys(new, &all_parquet)
+    let keys = seeded!(
+        "load-takes-the-prefix-listing",
+        all_parquet.clone(),
+        select_load_keys(new, &all_parquet)
+    );
+    Ok(keys
         .into_iter()
         .map(|k| format!("{}://{bucket}/{k}", crate::load::scheme_of(gcs_prefix)))
         .collect())
@@ -1001,6 +1006,32 @@ mod tests {
             select_load_uris(&store, "gs://my-bucket/base", &new).unwrap(),
             vec!["gs://my-bucket/base/r1-000.parquet".to_string()],
             "the selected key, re-prefixed with the source bucket — never the manifest"
+        );
+    }
+
+    #[test]
+    fn select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans()
+    {
+        let (store, _g) = fs_store(&[
+            ("base/r1-000.parquet", b"a".to_vec()),
+            ("base/r1-001.parquet", b"b".to_vec()),
+            ("base/r2-000.parquet", b"c".to_vec()),
+            ("base/r2-001.parquet", b"d".to_vec()),
+            ("base/killed-000.parquet", b"e".to_vec()),
+            ("base/killed-001.parquet", b"f".to_vec()),
+        ]);
+        let new = vec![keyed_run(
+            "r2",
+            "base/manifest-r2.json",
+            &["r2-000.parquet", "r2-001.parquet"],
+        )];
+        assert_eq!(
+            select_load_uris(&store, "gs://my-bucket/base", &new).unwrap(),
+            vec![
+                "gs://my-bucket/base/r2-000.parquet".to_string(),
+                "gs://my-bucket/base/r2-001.parquet".to_string(),
+            ],
+            "the load takes the parts the last run's manifest names, never the prefix listing"
         );
     }
 

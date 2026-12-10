@@ -323,6 +323,8 @@ mod live_reserved_column;
 mod live_resume;
 #[path = "live/live_resume_identity.rs"]
 mod live_resume_identity;
+#[path = "live/live_resume_then_load.rs"]
+mod live_resume_then_load;
 #[path = "live/live_retry_and_faults.rs"]
 mod live_retry_and_faults;
 #[path = "live/live_rig_seams.rs"]

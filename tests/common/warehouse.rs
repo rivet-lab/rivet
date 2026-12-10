@@ -115,7 +115,7 @@ impl Warehouse {
             WarehouseKind::DuckDb => rig,
             WarehouseKind::ClickHouse => rig
                 .dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT)
-                .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk)),
+                .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk, "")),
             WarehouseKind::BigQuery => {
                 let bq = self.bq.as_ref().expect("a BigQuery dataset");
                 let layout = if layout.contains("base_buffer") {
@@ -134,19 +134,28 @@ impl Warehouse {
         }
     }
 
-    /// The ClickHouse `load:` line over `url`, keyed on `pk`.
-    fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
+    /// The ClickHouse `load:` line over `url`, keyed on `pk`, with `options` (`, gc_orphans: true`) before its closing brace.
+    fn clickhouse_load_line(&self, url: &str, pk: &str, options: &str) -> String {
         format!(
             "load: {{ target: clickhouse, url: \"{url}\", database: {}, \
-             user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
+             user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}]{options} }}",
             self.ch.as_ref().expect("a ClickHouse database").0
         )
+    }
+
+    /// `rig`'s ClickHouse `load:` line with `options` (`, gc_orphans: true`) added, over the same config and state.
+    pub fn add_clickhouse_load_options(&self, rig: &mut Rig, pk: &str, options: &str) {
+        assert_eq!(self.kind, WarehouseKind::ClickHouse);
+        rig.replace_top_line(
+            "load:",
+            &self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk, options),
+        );
     }
 
     /// `rig`'s ClickHouse `load:` line pointed at `url`, over the same config and state.
     pub fn repoint_clickhouse_url(&self, rig: &mut Rig, pk: &str, url: &str) {
         assert_eq!(self.kind, WarehouseKind::ClickHouse);
-        rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
+        rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk, ""));
     }
 
     /// Drop `table` and its change log when the cell ends, however it ends.

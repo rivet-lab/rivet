@@ -192,6 +192,34 @@ impl Rig {
         }
     }
 
+    /// Start `rivet run`, SIGKILL it once `new` parquet parts beyond `before` stand in its fake-gcs destination, and return the names of the parts it left; panics unless the run was alive when the signal went and the signal ended it.
+    pub fn killed_after_new_parts(&self, before: &[String], new: usize) -> Vec<String> {
+        use std::os::unix::process::ExitStatusExt as _;
+        let (bucket, prefix) = self.fake_gcs_destination();
+        let fresh = || -> Vec<String> {
+            let mut names: Vec<String> = crate::common::fake_gcs_names(&bucket, &prefix)
+                .into_iter()
+                .filter(|n| n.ends_with(".parquet") && !before.contains(n))
+                .collect();
+            names.sort();
+            names
+        };
+        let mut run = self.spawn_mid_run(&[], |_| fresh().len() >= new);
+        assert!(
+            run.try_wait().expect("try_wait").is_none(),
+            "kill: the run ended before the signal"
+        );
+        let rc = unsafe { libc::kill(run.id() as i32, libc::SIGKILL) };
+        assert_eq!(rc, 0, "kill: the signal was not delivered");
+        let status = run.wait().expect("reap the killed run");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "kill: the run was not ended by the signal: {status:?}"
+        );
+        fresh()
+    }
+
     /// [`Rig::stopped`], held to [`not_a_stop`], then the next plain run: it delivers the source or gives one coded refusal twice.
     pub fn stopped_then_run(&self, at: Parked, how: Stop, envs: &[(&str, &str)]) -> StoppedRun {
         let left = self.stopped(at, how, envs);
