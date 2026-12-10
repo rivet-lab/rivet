@@ -145,7 +145,8 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "A's first run must deliver:\n{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after its own run");
+    let complete = |when: &str| duckdb_assert_complete(&a_container, id_column, A_ROWS, when);
+    complete("A after its own run");
 
     let b = a
         .source_url(&b_url)
@@ -208,7 +209,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "A's complete prefix is complete whatever B's run did: want exit 5 with {ALREADY_COMPLETE}, got {:?}:\n{said}",
         resumed.status.code()
     );
-    duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after --resume");
+    complete("A after --resume");
 
     let applied = run_rivet_env(
         &["apply", cfg.to_str().unwrap(), "--resume"],
@@ -227,7 +228,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "apply --resume skips A's complete export whatever B's run did, got {:?}:\n{said}",
         applied.status.code()
     );
-    duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after apply --resume");
+    complete("A after apply --resume");
 }
 
 #[test]
@@ -320,7 +321,7 @@ fn checkpointed_b_failed_postgres_state_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle and oracle-latin1"]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
 fn snapshot_b_killed_sqlite_state_oracle() {
     another_sources_unfinished_run_is_not_this_sources(
         SqlEngine::Oracle,
@@ -332,7 +333,7 @@ fn snapshot_b_killed_sqlite_state_oracle() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle and oracle-latin1"]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
 fn checkpointed_b_failed_postgres_state_oracle() {
     another_sources_unfinished_run_is_not_this_sources(
         SqlEngine::Oracle,
