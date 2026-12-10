@@ -746,7 +746,13 @@ mod tests {
         };
         let delivery = write_manifest_staged(&dest, &m, Commit::Plain, &staging).unwrap();
         assert!(delivery.delivered(), "{delivery:?}");
-        assert!(delivery.marker_missing().is_some(), "{delivery:?}");
+        let said = delivery.marker_missing().unwrap_or_default();
+        assert!(
+            said.starts_with("_SUCCESS could not be written; the data is delivered: manifest.json names the 2 durable part(s)")
+                && said.contains("A rerun is safe")
+                && said.ends_with("no space left on the temp dir"),
+            "{said}"
+        );
         assert!(delivery.not_delivered().is_none());
         assert!(dir.path().join(MANIFEST_FILENAME).exists());
         assert!(

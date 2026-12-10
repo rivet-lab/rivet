@@ -294,6 +294,7 @@ fn grade_exit(
         && refusal::names_its_delivery(&String::from_utf8_lossy(stderr));
     let marker_missing = !status.success()
         && case.exports.len() == 1
+        && case.exports.iter().all(|e| s(e, "mode") != Some("cdc"))
         && case.verb == "run"
         && refusal::names_its_missing_marker(&String::from_utf8_lossy(stderr));
     if status.success() || delivered_unrecorded || marker_missing {

@@ -731,7 +731,7 @@ pub(crate) enum Verdict {
 /// The codes of a failure that the product raises only after the rows and the manifest are durable.
 const DELIVERED_UNRECORDED: &[&str] = &["RIVET_STATE_CURSOR_NOT_STORED"];
 
-/// The codes of a failure that the product raises after the run recorded its success and only `_SUCCESS` is missing.
+/// The codes of a failure that a batch run raises after it recorded its success and only `_SUCCESS` is missing; a stream records its own stop as failed, so it is graded as a failed run.
 const DELIVERED_UNMARKED: &[&str] = &["RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN"];
 
 /// Whether `stderr` ends the run on one of `codes`.
