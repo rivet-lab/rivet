@@ -18,6 +18,23 @@ seeds:
       mongo:
         na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
 
+  - name: reclaimed-chunk-failure-fails-the-run
+    class: "a checkpointed chunk whose attempt failed and that a re-claim in the same run completed still fails the run: every chunk is completed, the exit is RIVET_RUN_UNITS_FAILED and no manifest is written"
+    history: "issue #1092: incomplete_run_check returned the failure recorded before the re-claim once no chunk was pending; RED on release/0.34.1 2026-12-04 (PostgreSQL, a connection cut at the existing pg_after_snapshot_open pause, parallel 1 and 2)"
+    scope: source
+    switch: reclaimed-chunk-failure-fails-the-run
+    engines:
+      postgres:
+        cells: [a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres, a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres, "lib:only_the_failure_of_a_chunk_completed_later_is_dropped"]
+      mysql:
+        na: "no existing pause point holds a MySQL chunk read open for an outside cut; the decision is engine-independent (chunked/mod.rs without_completed_chunks), graded by the lib cell"
+      mssql:
+        na: "no existing pause point holds a SQL Server chunk read open for an outside cut; the decision is engine-independent, graded by the lib cell"
+      oracle:
+        na: "no existing pause point holds an Oracle chunk read open for an outside cut; the decision is engine-independent, graded by the lib cell"
+      mongo:
+        na: "a MongoDB export has no range-chunked checkpoint run (chunk_task rows), so no chunk is re-claimed"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"
@@ -6597,13 +6614,13 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
@@ -9330,3 +9347,20 @@ seeds:
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
         na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"
+
+  - name: prefix-verdict-keyed-by-export
+    class: "the prefix verdict reads the run history of its export by name alone, so another source's unfinished or failed run under the same export name makes this source's complete prefix read as partial: `--resume` re-exports beside the complete parts (exit 0) where it must refuse (exit 5, RIVET_DEST_ALREADY_COMPLETE)"
+    history: "2026-12-10 owner-approved defect: prefix_gate read newest_run, last_run_failed and the newest success by export name while run leases and run records are keyed by export and source since state v36; RED on release/0.34.1 d0895282 (PostgreSQL, four cells: exit 0 on a snapshot, exit 1 on a checkpointed export)"
+    scope: source
+    switch: prefix-verdict-keyed-by-export
+    engines:
+      postgres:
+        cells: [snapshot_b_killed_sqlite_state_postgres, snapshot_b_failed_postgres_state_postgres, checkpointed_b_killed_postgres_state_postgres, checkpointed_b_failed_sqlite_state_postgres, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", metrics_show_only_this_sources_runs_postgres_sqlite_state, state_files_list_only_this_sources_parts_postgres_sqlite_state, journal_names_only_this_sources_runs_postgres_sqlite_state, check_overlays_only_this_sources_measured_rows_postgres_sqlite_state, a_delivery_another_source_recorded_at_the_prefix_is_not_this_sources_delivery, a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor_postgres_state_postgres, "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+      mysql:
+        cells: [snapshot_b_killed_sqlite_state_mysql, checkpointed_b_failed_postgres_state_mysql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+      mssql:
+        cells: [snapshot_b_killed_sqlite_state_mssql, checkpointed_b_failed_postgres_state_mssql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+      oracle:
+        cells: [snapshot_b_killed_sqlite_state_oracle, checkpointed_b_failed_postgres_state_oracle, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+      mongo:
+        cells: [snapshot_b_killed_sqlite_state_mongo, snapshot_b_failed_postgres_state_mongo, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]

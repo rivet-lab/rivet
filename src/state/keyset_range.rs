@@ -244,7 +244,11 @@ mod tests {
         };
         s.commit_keyset_range("run-1", "exp", (0, None), &[part], "parquet", None)
             .unwrap_err();
-        assert!(s.get_files(Some("exp"), 10).unwrap().is_empty());
+        assert!(
+            s.get_files(Some(crate::state::RunScope::new("exp", "")), 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

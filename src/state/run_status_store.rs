@@ -55,9 +55,42 @@ pub(crate) struct RecordedRun {
     pub(crate) on_lease_loss: OnLeaseLoss,
 }
 
-/// The `run_status` rows of `?1` (export) reading `?2` (source) that are still `running`, or were recorded before sources were.
-const DEAD_RUN_ROWS: &str =
-    "export_name = ?1 AND status = 'running' AND (source = ?2 OR source IS NULL)";
+/// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
+fn own_runs() -> &'static str {
+    seeded!(
+        "prefix-verdict-keyed-by-export",
+        "export_name = ?1 AND (source = ?2 OR source IS NOT NULL OR source IS NULL)",
+        "export_name = ?1 AND (source = ?2 OR source IS NULL)"
+    )
+}
+
+/// A predicate over the `run_id` column `col` of a table without a source column: a row of a run in [`own_runs`], of no run, or of a run the ledger lost.
+pub(super) fn own_run_ids(col: &str) -> String {
+    format!(
+        "({col} IS NULL OR {col} IN (SELECT run_id FROM run_status WHERE {}) \
+         OR {col} NOT IN (SELECT run_id FROM run_status))",
+        own_runs()
+    )
+}
+
+/// The rows of [`own_runs`] that are still `running`.
+fn dead_run_rows() -> String {
+    format!("{} AND status = 'running'", own_runs())
+}
+
+/// One export of one source: the key a run lease, a dead run's row and a prefix verdict read the run history by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunScope<'a> {
+    pub export: &'a str,
+    pub source: &'a str,
+}
+
+impl<'a> RunScope<'a> {
+    /// The runs of `export` reading `source` (`SourceConfig::state_key`).
+    pub fn new(export: &'a str, source: &'a str) -> Self {
+        Self { export, source }
+    }
+}
 
 impl StateStore {
     /// Record an export run as `running` at its START.
@@ -132,11 +165,92 @@ impl StateStore {
             .next())
     }
 
-    /// Whether a run of `export` finished `success` at the destination `uri`.
-    pub fn has_recorded_success(&self, export: &str, uri: &str) -> Result<bool> {
+    /// The newest journaled run of `scope` and its status, or `None` when the ledger holds none.
+    pub fn newest_run(&self, scope: RunScope<'_>) -> Result<Option<(String, String)>> {
+        self.query_opt(
+            &format!(
+                "SELECT run_id, status FROM run_status WHERE {} ORDER BY started_at DESC LIMIT 1",
+                own_runs()
+            ),
+            &[scope.export.into(), scope.source.into()],
+            |r| (r.text(0), r.text(1)),
+        )
+    }
+
+    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts.
+    pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
+        let newest = self.query_opt(
+            &format!(
+                "SELECT status FROM export_metrics WHERE export_name = ?1 AND {} \
+                 ORDER BY id DESC LIMIT 1",
+                own_run_ids("run_id")
+            ),
+            &[scope.export.into(), scope.source.into()],
+            |r| r.text(0),
+        )?;
+        Ok(newest.as_deref() == Some("failed"))
+    }
+
+    /// The newest run of `scope` that finished `success` at the destination `uri`.
+    pub fn newest_success_run(&self, scope: RunScope<'_>, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(scope, uri, "")
+    }
+
+    /// The newest run of `scope` that finished `success` at `uri` and logged at least one part.
+    pub fn newest_delivering_run(&self, scope: RunScope<'_>, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(
+            scope,
+            uri,
+            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
+        )
+    }
+
+    /// The newest `success` run of `scope` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
+    fn newest_success_run_where(
+        &self,
+        scope: RunScope<'_>,
+        uri: &str,
+        extra: &str,
+    ) -> Result<Option<String>> {
         let recorded = self.query(
-            "SELECT DISTINCT prefix FROM run_status WHERE export_name = ?1 AND status = 'success'",
-            &[export.into()],
+            &format!(
+                "SELECT run_id, prefix FROM run_status WHERE {} \
+                 AND status = 'success' {extra} ORDER BY started_at DESC",
+                own_runs()
+            ),
+            &[scope.export.into(), scope.source.into()],
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let want = uri.trim_end_matches('/');
+        let newest = recorded.into_iter().find_map(|(run, p)| {
+            let p = p.trim_end_matches('/');
+            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
+        });
+        match newest {
+            Some(run) if self.was_loaded(&run)? => Ok(None),
+            other => Ok(other),
+        }
+    }
+
+    /// Whether `rivet load` recorded `run_id` as a source run it loaded.
+    fn was_loaded(&self, run_id: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1 LIMIT 1",
+                &[run_id.into()],
+                |_| (),
+            )?
+            .is_some())
+    }
+
+    /// Whether a run of `scope` finished `success` at the destination `uri`.
+    pub fn has_recorded_success(&self, scope: RunScope<'_>, uri: &str) -> Result<bool> {
+        let recorded = self.query(
+            &format!(
+                "SELECT DISTINCT prefix FROM run_status WHERE {} AND status = 'success'",
+                own_runs()
+            ),
+            &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
         )?;
         let want = uri.trim_end_matches('/');
@@ -144,6 +258,19 @@ impl StateStore {
             let p = p.trim_end_matches('/');
             p == want || crate::config::destination::anchors(p, want)
         }))
+    }
+
+    /// The source `run_id` reads, or `None` when the ledger holds no row for it or the row recorded none.
+    pub fn run_source_of(&self, run_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .query(
+                "SELECT source FROM run_status WHERE run_id = ?1",
+                &[run_id.into()],
+                |r| r.opt_text(0),
+            )?
+            .into_iter()
+            .next()
+            .flatten())
     }
 
     /// The destination prefix one run recorded at its start, or `None` when the ledger never saw it.
@@ -158,8 +285,10 @@ impl StateStore {
     /// The newest `running` row of `export_name`: the run a held run lease belongs to.
     pub fn newest_running_run(&self, export_name: &str, source: &str) -> Result<Option<String>> {
         self.query_opt(
-            "SELECT run_id FROM run_status WHERE export_name = ?1 AND status = 'running' \
-             AND (source = ?2 OR source IS NULL) ORDER BY started_at DESC LIMIT 1",
+            &format!(
+                "SELECT run_id FROM run_status WHERE {} AND status = 'running' ORDER BY started_at DESC LIMIT 1",
+                own_runs()
+            ),
             &[export_name.into(), source.into()],
             |r| r.text(0),
         )
@@ -238,9 +367,10 @@ impl StateStore {
         plan_id: &str,
     ) -> Result<bool> {
         let newest = self.query_opt(
-            "SELECT COALESCE(plan_id, '') FROM run_status WHERE export_name = ?1 \
-             AND (source = ?2 OR source IS NULL) AND status = 'success' \
-             ORDER BY started_at DESC LIMIT 1",
+            &format!(
+                "SELECT COALESCE(plan_id, '') FROM run_status WHERE {} AND status = 'success' ORDER BY started_at DESC LIMIT 1",
+                own_runs()
+            ),
             &[export_name.into(), source.into()],
             |r| r.text(0),
         )?;
@@ -259,7 +389,10 @@ impl StateStore {
     /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
     pub(crate) fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.query(
-            &format!("SELECT run_id, stops_on_lost_lease FROM run_status WHERE {DEAD_RUN_ROWS}"),
+            &format!(
+                "SELECT run_id, stops_on_lost_lease FROM run_status WHERE {}",
+                dead_run_rows()
+            ),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
@@ -280,15 +413,17 @@ impl StateStore {
                 &format!(
                     "UPDATE export_metrics SET status = 'interrupted' \
                      WHERE export_name = ?1 AND status = 'running' AND ( \
-                         run_id IN (SELECT run_id FROM run_status WHERE {DEAD_RUN_ROWS}) \
+                         run_id IN (SELECT run_id FROM run_status WHERE {}) \
                          OR run_id IS NULL \
-                         OR run_id NOT IN (SELECT run_id FROM run_status))"
+                         OR run_id NOT IN (SELECT run_id FROM run_status))",
+                    dead_run_rows()
                 ),
                 &[export_name.into(), source.into()],
             )?;
             self.execute(
                 &format!(
-                    "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {DEAD_RUN_ROWS}"
+                    "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {}",
+                    dead_run_rows()
                 ),
                 &[export_name.into(), source.into(), finished_at.into()],
             )
@@ -452,6 +587,109 @@ mod tests {
         );
     }
 
+    /// Two sources sharing one export name in one state store: every reader of the run history sees its own source's runs and the runs of no source, never the other source's.
+    #[test]
+    fn every_reader_of_a_run_history_reads_only_its_own_sources_runs() {
+        use crate::journal::{RunEvent, RunJournal};
+        let s = StateStore::open_in_memory().unwrap();
+        let (a, b) = ("pg://a/db", "pg://b/db");
+        for (run, source, out) in [
+            ("run_a", Some(a), "file:///out_a"),
+            ("run_b", Some(b), "file:///out_b"),
+            ("run_old", None, "file:///out_old"),
+        ] {
+            s.begin_run(run, "orders", out, "2026-01-01T00:00:00Z")
+                .unwrap();
+            if let Some(source) = source {
+                s.record_run_source(run, source).unwrap();
+            }
+            s.finish_run(run, "success", "2026-01-01T00:01:00Z")
+                .unwrap();
+            s.record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: run.into(),
+                status: "success".into(),
+                total_rows: 7,
+                ..Default::default()
+            })
+            .unwrap();
+            s.record_file(crate::state::FilePart {
+                run_id: run,
+                export_name: "orders",
+                file_name: &format!("{run}.parquet"),
+                rows: 7,
+                bytes: 70,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+            })
+            .unwrap();
+            let mut j = RunJournal::new(run, "orders");
+            j.record(RunEvent::RunCompleted {
+                status: "success".into(),
+                error_message: None,
+                duration_ms: 1,
+            });
+            s.store_journal(&j).unwrap();
+        }
+        let of_a = RunScope::new("orders", a);
+        let ids = |rows: Vec<crate::state::ExportMetric>| {
+            let mut v: Vec<String> = rows.into_iter().filter_map(|m| m.run_id).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(
+            ids(s.get_metrics(Some(of_a), 10).unwrap()),
+            ["run_a", "run_old"]
+        );
+        let last = |source| {
+            s.get_last_success_metric(RunScope::new("orders", source))
+                .unwrap()
+        };
+        assert_eq!(last(a).and_then(|m| m.run_id).as_deref(), Some("run_old"));
+        assert_eq!(last(b).and_then(|m| m.run_id).as_deref(), Some("run_old"));
+        s.record_metric_full(&crate::state::MetricRow {
+            export_name: "orders".into(),
+            run_id: "run_b".into(),
+            status: "success".into(),
+            total_rows: 9,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(last(b).and_then(|m| m.run_id).as_deref(), Some("run_b"));
+        assert_eq!(last(a).and_then(|m| m.run_id).as_deref(), Some("run_old"));
+        let mut files: Vec<String> = s
+            .get_files(Some(of_a), 10)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.run_id)
+            .collect();
+        files.sort();
+        assert_eq!(files, ["run_a", "run_old"]);
+        let mut journals: Vec<String> = s
+            .recent_journals(of_a, 10)
+            .unwrap()
+            .into_iter()
+            .map(|j| j.run_id)
+            .collect();
+        journals.sort();
+        assert_eq!(journals, ["run_a", "run_old"]);
+        assert_eq!(
+            s.get_metrics(None, 10).unwrap().len(),
+            4,
+            "no scope reads every run"
+        );
+        assert!(s.has_recorded_success(of_a, "file:///out_a").unwrap());
+        assert!(s.has_recorded_success(of_a, "file:///out_old").unwrap());
+        assert!(
+            !s.has_recorded_success(of_a, "file:///out_b").unwrap(),
+            "source B's delivery is not a delivery of source A"
+        );
+        assert_eq!(s.run_source_of("run_b").unwrap().as_deref(), Some(b));
+        assert_eq!(s.run_source_of("run_old").unwrap(), None);
+        assert_eq!(s.run_source_of("ghost").unwrap(), None);
+    }
+
     /// The runs `dead_runs` names are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
     #[test]
     fn the_dead_runs_named_are_the_dead_runs_closed() {
@@ -574,6 +812,90 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("orders_4")
+        );
+    }
+
+    fn seed_run(s: &StateStore, run: &str, source: Option<&str>, status: &str, at: &str) {
+        s.begin_run(run, "orders", "file:///out", at).unwrap();
+        if let Some(source) = source {
+            s.record_run_source(run, source).unwrap();
+        }
+        if status != "running" {
+            s.finish_run(run, status, at).unwrap();
+        }
+    }
+
+    fn seed_metric(s: &StateStore, run: &str, status: &str) {
+        s.execute(
+            "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, \
+             status, mode, format, files_produced, files_committed, bytes_written, retries) \
+             VALUES ('orders', ?1, '2026-01-01T00:00:00Z', 0, 0, ?2, 'full', 'parquet', 0, 0, 0, 0)",
+            &[run.into(), status.into()],
+        )
+        .unwrap();
+    }
+
+    /// Another source's newer unfinished or failed run is not this source's newest run, its failure, or its success; its own history, a row of no recorded source and a single source read as before.
+    #[test]
+    fn a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source() {
+        let a = RunScope::new("orders", "pg://a/db");
+        let b = RunScope::new("orders", "pg://b/db");
+        let s = StateStore::open_in_memory().unwrap();
+        seed_run(&s, "a1", Some(a.source), "success", "2026-01-01T00:00:00Z");
+        seed_metric(&s, "a1", "success");
+        seed_run(&s, "b1", Some(b.source), "running", "2026-01-02T00:00:00Z");
+        seed_run(&s, "b2", Some(b.source), "failed", "2026-01-03T00:00:00Z");
+        seed_metric(&s, "b2", "failed");
+        let a_newest = s.newest_run(a).unwrap();
+        assert_eq!(a_newest, Some(("a1".into(), "success".into())));
+        assert_eq!(
+            s.newest_run(b).unwrap(),
+            Some(("b2".into(), "failed".into()))
+        );
+        assert!(!s.last_run_failed(a).unwrap(), "b's failure is not a's");
+        assert!(s.last_run_failed(b).unwrap());
+        assert_eq!(
+            s.newest_success_run(a, "file:///out").unwrap().as_deref(),
+            Some("a1")
+        );
+        assert_eq!(s.newest_success_run(b, "file:///out").unwrap(), None);
+
+        seed_run(&s, "a2", Some(a.source), "running", "2026-01-04T00:00:00Z");
+        assert_eq!(
+            s.newest_run(a).unwrap(),
+            Some(("a2".into(), "running".into())),
+            "a's own unfinished run is still its newest"
+        );
+        seed_metric(&s, "a2", "failed");
+        assert!(
+            s.last_run_failed(a).unwrap(),
+            "a's own failure still counts"
+        );
+
+        seed_run(&s, "old", None, "failed", "2026-01-05T00:00:00Z");
+        seed_metric(&s, "old", "failed");
+        for scope in [a, b] {
+            assert_eq!(
+                s.newest_run(scope).unwrap(),
+                Some(("old".into(), "failed".into())),
+                "a pre-source row is every source's newest"
+            );
+            assert!(s.last_run_failed(scope).unwrap());
+        }
+    }
+
+    /// A metric row whose run has no status row still counts toward `last_run_failed`, as it did before sources were scoped.
+    #[test]
+    fn a_failed_metric_of_a_run_the_ledger_never_recorded_counts_for_every_source() {
+        let s = StateStore::open_in_memory().unwrap();
+        seed_metric(&s, "ghost", "failed");
+        assert!(
+            s.last_run_failed(RunScope::new("orders", "pg://a/db"))
+                .unwrap()
+        );
+        assert!(
+            !s.last_run_failed(RunScope::new("users", "pg://a/db"))
+                .unwrap()
         );
     }
 

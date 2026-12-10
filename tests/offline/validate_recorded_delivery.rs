@@ -30,6 +30,20 @@ fn record_run(cfg: &Path, export: &str, run_id: &str, prefix: &str, status: &str
         .unwrap();
 }
 
+/// [`record_run`] stamped with the source `source`, as the run-start path does.
+fn record_run_of(cfg: &Path, export: &str, run_id: &str, prefix: &str, source: &str) {
+    record_run(cfg, export, run_id, prefix, "success");
+    let state = StateStore::open(cfg.to_str().unwrap()).unwrap();
+    state.record_run_source(run_id, source).unwrap();
+}
+
+fn source_of(cfg: &Path) -> String {
+    rivet::config::Config::load(cfg.to_str().unwrap())
+        .unwrap()
+        .source
+        .state_key()
+}
+
 fn validate(cfg: &Path, extra: &[&str]) -> Output {
     std::process::Command::new(RIVET_BIN)
         .args(["validate", "--config", cfg.to_str().unwrap()])
@@ -318,4 +332,27 @@ fn a_pinned_prefix_with_no_manifest_keeps_its_own_refusal() {
         "{}",
         text(&o)
     );
+}
+
+#[test]
+fn a_delivery_another_source_recorded_at_the_prefix_is_not_this_sources_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("out");
+    let cfg = write_cfg(dir.path(), &prefix);
+    record_run_of(&cfg, "orders", "b1", &uri(&prefix), "mysql://other-host/db");
+    let o = validate(&cfg, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("legacy_run"), "{}", text(&o));
+    assert!(!text(&o).contains(CODE), "{}", text(&o));
+}
+
+#[test]
+fn a_delivery_this_source_recorded_at_the_prefix_is_still_a_lost_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("out");
+    let cfg = write_cfg(dir.path(), &prefix);
+    record_run_of(&cfg, "orders", "a1", &uri(&prefix), &source_of(&cfg));
+    let o = validate(&cfg, &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains(CODE), "{}", text(&o));
 }

@@ -310,6 +310,8 @@ mod live_pool_safety;
 mod live_pool_toxiproxy;
 #[path = "live/live_pooled_reads.rs"]
 mod live_pooled_reads;
+#[path = "live/live_prefix_verdict_two_sources.rs"]
+mod live_prefix_verdict_two_sources;
 #[path = "live/live_quality_gate.rs"]
 mod live_quality_gate;
 #[path = "live/live_reconcile_repair.rs"]
@@ -324,6 +326,8 @@ mod live_resume_identity;
 mod live_retry_and_faults;
 #[path = "live/live_rig_seams.rs"]
 mod live_rig_seams;
+#[path = "live/live_run_history_two_sources.rs"]
+mod live_run_history_two_sources;
 #[path = "live/live_sabotage.rs"]
 mod live_sabotage;
 #[path = "live/live_sabotage_ops.rs"]

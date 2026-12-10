@@ -1,6 +1,7 @@
 use crate::error::Result;
 
-use super::{ProgressKey, StateStore};
+use super::run_status_store::own_run_ids;
+use super::{ProgressKey, RunScope, StateStore};
 
 /// Whether `table` is none of the `captured` tables (a bare name may be the qualified one).
 pub(crate) fn joins_capture(captured: &[String], table: &str) -> bool {
@@ -68,13 +69,16 @@ impl StateStore {
         })
     }
 
-    /// Whether the state DB holds any delivery of the CDC export `export_name`.
-    pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
+    /// Whether the state DB holds a delivery of the CDC export of `scope`: a snapshot or a part logged by its source's runs.
+    pub fn cdc_delivery_recorded(&self, scope: RunScope<'_>) -> Result<bool> {
+        let own = own_run_ids("run_id");
         Ok(self
             .query_opt(
-                "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1) \
-                      + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1)",
-                &[export_name.into()],
+                &format!(
+                    "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1 AND {own}) \
+                          + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1 AND {own})"
+                ),
+                &[scope.export.into(), scope.source.into()],
                 |r| r.i64(0),
             )?
             .unwrap_or(0)
@@ -248,18 +252,41 @@ mod tests {
         );
     }
 
+    /// A delivery logged by another source's run under the same export name is not this source's delivery.
+    #[test]
+    fn a_delivery_recorded_by_another_sources_run_is_not_this_sources() {
+        let s = StateStore::open_in_memory().unwrap();
+        let (a, b) = ("pg://a/db", "pg://b/db");
+        s.begin_run("rb", "e", "file:///out", "2026-01-01T00:00:00Z")
+            .unwrap();
+        s.record_run_source("rb", b).unwrap();
+        s.record_file(crate::state::FilePart {
+            run_id: "rb",
+            export_name: "e",
+            file_name: "cdc-0",
+            rows: 1,
+            bytes: 1,
+            format: "parquet",
+            compression: None,
+            cursor_high: None,
+        })
+        .unwrap();
+        assert!(s.cdc_delivery_recorded(RunScope::new("e", b)).unwrap());
+        assert!(!s.cdc_delivery_recorded(RunScope::new("e", a)).unwrap());
+    }
+
     /// A finished baseline or a durable part of the export is a delivery; a captured set alone is not.
     #[test]
     fn a_baseline_or_a_durable_part_is_a_recorded_delivery() {
         let s = StateStore::open_in_memory().unwrap();
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(!s.cdc_delivery_recorded(RunScope::new("e", "")).unwrap());
         s.record_captured_tables(&ProgressKey::cdc("e", "pg://h/db", &names(&["a"])), "b/out")
             .unwrap();
-        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        assert!(!s.cdc_delivery_recorded(RunScope::new("e", "")).unwrap());
         s.mark_snapshot_done("e", "a", "b/out/snapshot", "r1")
             .unwrap();
-        assert!(s.cdc_delivery_recorded("e").unwrap());
-        assert!(!s.cdc_delivery_recorded("other").unwrap());
+        assert!(s.cdc_delivery_recorded(RunScope::new("e", "")).unwrap());
+        assert!(!s.cdc_delivery_recorded(RunScope::new("other", "")).unwrap());
         let t = StateStore::open_in_memory().unwrap();
         t.record_file(crate::state::FilePart {
             run_id: "r1",
@@ -272,8 +299,8 @@ mod tests {
             cursor_high: None,
         })
         .unwrap();
-        assert!(t.cdc_delivery_recorded("e").unwrap());
-        assert!(!t.cdc_delivery_recorded("other").unwrap());
+        assert!(t.cdc_delivery_recorded(RunScope::new("e", "")).unwrap());
+        assert!(!t.cdc_delivery_recorded(RunScope::new("other", "")).unwrap());
     }
 
     #[test]

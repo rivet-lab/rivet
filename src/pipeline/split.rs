@@ -8,7 +8,7 @@ use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
 use crate::error::Result;
 use crate::pipeline::pool::{PoolItem, PredictedFrom};
 use crate::pipeline::summary::RunSummary;
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 /// The N half-open key windows `(lo, hi]` that partition the whole key span, given `n - 1` interior boundary values (ascending).
 fn windows(bounds: &[String]) -> Vec<(Option<String>, Option<String>)> {
@@ -116,7 +116,7 @@ pub(crate) fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
+    let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
@@ -510,6 +510,7 @@ pub(crate) fn realize(
 
 /// Drop the split units whose Success manifest copy is already in the shared prefix.
 pub(crate) fn skip_completed(
+    config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
@@ -529,17 +530,22 @@ pub(crate) fn skip_completed(
             }
             !done
         }
-        None => crate::pipeline::finalize::needs_run(e, true, "apply --pool", state),
+        None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
     });
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
-pub(crate) fn unit_resume(export: &ExportConfig, resume: bool, state: &StateStore) -> bool {
+pub(crate) fn unit_resume(
+    source: &str,
+    export: &ExportConfig,
+    resume: bool,
+    state: &StateStore,
+) -> bool {
     match export.split {
         Some(_) => {
             resume
                 && state
-                    .has_resumable_checkpoint(&export.name)
+                    .has_resumable_checkpoint(RunScope::new(&export.name, source))
                     .unwrap_or(false)
         }
         None => resume,
@@ -631,6 +637,26 @@ mod tests {
         }
     }
 
+    /// A split over a relation the source does not hold is refused as SOURCE_TABLE_NOT_FOUND rather than realizing no split.
+    #[test]
+    fn a_split_over_a_missing_relation_is_not_found() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, _queries) = answering_server(Answer::Error("42P01"));
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: {url}\nexports:\n\
+             \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+             \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
+        ))
+        .unwrap();
+        let err = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
+            "{err:#}"
+        );
+    }
+
     #[test]
     fn a_split_unit_resumes_only_with_a_checkpoint_and_a_plain_export_keeps_the_flag() {
         let state = StateStore::open_in_memory().unwrap();
@@ -639,15 +665,18 @@ mod tests {
         giant.mode = ExportMode::Chunked;
         giant.chunk_by_key = Some("id".into());
         let unit = synthesize(&giant, "id", &["10".into()]).remove(0);
-        assert!(unit_resume(&plain, true, &state));
-        assert!(!unit_resume(&plain, false, &state));
+        assert!(unit_resume("", &plain, true, &state));
+        assert!(!unit_resume("", &plain, false, &state));
         assert!(
-            !unit_resume(&unit, true, &state),
+            !unit_resume("", &unit, true, &state),
             "a never-started unit runs fresh"
         );
         state.create_chunk_run("r0", &unit.name, "h", 3).unwrap();
-        assert!(unit_resume(&unit, true, &state), "a crashed unit resumes");
-        assert!(!unit_resume(&unit, false, &state));
+        assert!(
+            unit_resume("", &unit, true, &state),
+            "a crashed unit resumes"
+        );
+        assert!(!unit_resume("", &unit, false, &state));
     }
 
     /// A unit forced fresh (or re-sampled) must not leave its crashed chunk run in_progress.
@@ -780,6 +809,7 @@ mod tests {
             seeds: HashMap::new(),
         };
         skip_completed(
+            &crate::pipeline::finalize::tests::pg_config(),
             Some(&realized),
             &mut effective,
             &crate::state::StateStore::open_in_memory().unwrap(),
