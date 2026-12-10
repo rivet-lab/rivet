@@ -149,10 +149,13 @@ jobs:
         run: |
           mkdir -p out/verdict
           set +e
-          (while sleep 60; do echo "$(date -u +%T) $(free -m | awk 'NR==2{print $3, $7}')" >> out/mem.log; docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>/dev/null | sort -k2 -h | tail -4 >> out/containers.log; done) &
+          set -m
+          make seeded-recall SEEDED_ARGS="--seeds $SEEDS --archive out/build/seeded-build.tar.zst" > >(tee out/recall.txt) 2>&1 &
+          mk=$!
+          (while sleep 30; do avail=$(free -m | awk 'NR==2{print $7}'); echo "$(date -u +%T) $(free -m | awk 'NR==2{print $3, $7}')" >> out/mem.log; docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>/dev/null | sort -k2 -h | tail -4 >> out/containers.log; if [ "$avail" -lt 800 ]; then { date -u +%T; ps -eo pid,rss,etime,args --sort=-rss | head -12 | cut -c1-200; } > out/oom-ps.txt; echo "recall killed: $avail MB available" | tee -a out/recall.txt; kill -TERM -- "-$mk"; sleep 20; kill -KILL -- "-$mk"; fi; done) &
           sampler=$!
-          make seeded-recall SEEDED_ARGS="--seeds $SEEDS --archive out/build/seeded-build.tar.zst" 2>&1 | tee out/recall.txt
-          rc=${PIPESTATUS[0]}
+          wait "$mk"
+          rc=$?
           kill "$sampler"
           echo "$rc" > out/verdict/exit-code.txt
           cp target/seeded/recall-runs.jsonl out/verdict/record.jsonl
