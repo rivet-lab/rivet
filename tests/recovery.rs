@@ -397,7 +397,7 @@ fn f5_full_resume_sequence_completes_interrupted_run() {
 
     // Resume: detect in-progress run.
     let (found_run_id, _plan_hash, status, _) = state
-        .get_latest_chunk_run("logs")
+        .get_latest_chunk_run(rivet::state::RunScope::new("logs", "pg://tests/recovery"))
         .unwrap()
         .expect("the interrupted run");
     assert_eq!(status, "in_progress", "the interrupted run is detected");
@@ -438,7 +438,10 @@ fn f5_full_resume_sequence_completes_interrupted_run() {
     state.finalize_chunk_run_completed("run-r2").unwrap();
 
     // Verify final run status.
-    let run = state.get_latest_chunk_run("logs").unwrap().unwrap();
+    let run = state
+        .get_latest_chunk_run(rivet::state::RunScope::new("logs", "pg://tests/recovery"))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         run.2, "completed",
         "chunk run status must be 'completed' after finalization"

@@ -9192,3 +9192,20 @@ seeds:
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
         na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"
+
+  - name: prefix-verdict-keyed-by-export
+    class: "the prefix verdict reads the run history of its export by name alone, so another source's unfinished or failed run under the same export name makes this source's complete prefix read as partial: `--resume` re-exports beside the complete parts (exit 0) where it must refuse (exit 5, RIVET_DEST_ALREADY_COMPLETE)"
+    history: "2026-12-10 owner-approved defect: prefix_gate read newest_run, last_run_failed and the newest success by export name while run leases and run records are keyed by export and source since state v36; RED on release/0.34.1 d0895282 (PostgreSQL, four cells: exit 0 on a snapshot, exit 1 on a checkpointed export)"
+    scope: source
+    switch: prefix-verdict-keyed-by-export
+    engines:
+      postgres:
+        cells: [snapshot_b_killed_sqlite_state_postgres, snapshot_b_failed_postgres_state_postgres, checkpointed_b_killed_postgres_state_postgres, checkpointed_b_failed_sqlite_state_postgres, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+      mysql:
+        cells: [snapshot_b_killed_sqlite_state_mysql, checkpointed_b_failed_postgres_state_mysql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+      mssql:
+        cells: [snapshot_b_killed_sqlite_state_mssql, checkpointed_b_failed_postgres_state_mssql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+      oracle:
+        cells: [snapshot_b_killed_sqlite_state_oracle, checkpointed_b_failed_postgres_state_oracle, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+      mongo:
+        cells: [snapshot_b_killed_sqlite_state_mongo, snapshot_b_failed_postgres_state_mongo, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]

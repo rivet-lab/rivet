@@ -313,6 +313,8 @@ mod live_pool_safety;
 mod live_pool_toxiproxy;
 #[path = "live/live_pooled_reads.rs"]
 mod live_pooled_reads;
+#[path = "live/live_prefix_verdict_two_sources.rs"]
+mod live_prefix_verdict_two_sources;
 #[path = "live/live_quality_gate.rs"]
 mod live_quality_gate;
 #[path = "live/live_reconcile_repair.rs"]
