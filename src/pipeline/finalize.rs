@@ -110,6 +110,18 @@ fn apply_quality_gate(
     )
 }
 
+/// The parts the manifest declares: every part the run committed.
+fn declared_parts(
+    parts: &[crate::manifest::ManifestPart],
+) -> impl Iterator<Item = &crate::manifest::ManifestPart> {
+    let kept = seeded!(
+        "last-part-left-out-of-the-manifest",
+        parts.len().saturating_sub(1),
+        parts.len()
+    );
+    parts.iter().take(kept)
+}
+
 /// ADR-0028, the FAILURE half of the seam (bughunt 2026-08-21, MED).
 pub(super) fn finalize_export_records(summary: &mut RunSummary) {
     let ledger = std::mem::take(&mut summary.ledger);
@@ -315,7 +327,7 @@ fn write_run_manifest(
         destination_uri_for_manifest(&plan.destination),
     );
     builder.set_split_window(plan.split_window.clone());
-    for part in &summary.manifest_parts {
+    for part in declared_parts(&summary.manifest_parts) {
         builder.record_part(
             part.part_id,
             part.path.clone(),

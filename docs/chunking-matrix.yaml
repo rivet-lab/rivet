@@ -5,6 +5,8 @@
 # Rows = a chunking scenario (strategy or guard × table shape). Columns = engine.
 # Each cell is exactly one of:
 #   { test: <fn_name> }   a live/unit test fn that pins this cell (guard greps for `fn <name>`)
+#   { guarantee: <Id> }   a variant of `Guarantee` in tests/scenarios/src/lib.rs that a
+#                         boundary body declares (the guard resolves the id there)
 #   { gap:  "<why>"   }   an ADMITTED hole — allowed, but counted and ratcheted (no NEW gaps)
 #   { na:   "<why>"   }   not applicable to this engine by design (not counted)
 #
@@ -277,7 +279,7 @@ scenarios:
     postgres: { test: chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mysql:    { test: mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mssql:    { test: mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mongo:    { test: mongo_crash_after_file_write_recovers_without_loss }
+    mongo:    { na: "Mongo has no SQL-style range chunk; its crash recovery is graded by the batch_crash_after_file_write row of docs/resilience-matrix.yaml" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   # ── other strategies ──────────────────────────────────────────────────────

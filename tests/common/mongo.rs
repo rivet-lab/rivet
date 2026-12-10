@@ -211,6 +211,14 @@ impl MongoTest {
         self.insert_many(name, docs);
     }
 
+    /// Append `n` docs `{_id: first..first+n, v: "row<i>"}` (integer `_id`) to `name`, keeping what it holds.
+    pub fn append_int_id(&self, name: &str, first: i64, n: i64) {
+        let docs = (first..first + n)
+            .map(|i| doc! { "_id": i, "v": format!("row{i}") })
+            .collect();
+        self.insert_many(name, docs);
+    }
+
     /// Fresh collection of `n` docs with string `_id` `sku-00001`…
     pub fn seed_string_id(&self, name: &str, n: i64) {
         self.drop_collection(name);

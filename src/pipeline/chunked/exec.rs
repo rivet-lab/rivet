@@ -70,12 +70,7 @@ pub(crate) fn run_chunked_sequential(
             src,
             plan,
             cp,
-            ChunkSpec {
-                index: chunk_index,
-                start: *start,
-                end: *end,
-                write_fault: true,
-            },
+            ChunkSpec::new(chunk_index, *start, *end, true),
             ChunkDest::Fresh,
             (&pb.handle(), &streamed_rows),
             Fingerprint::Summary(summary),

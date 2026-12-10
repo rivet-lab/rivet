@@ -15,40 +15,98 @@ use crate::plan::{ChunkedPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
-/// A crash point of the unit order: variant `X` is the hook `after_<x>` of `RIVET_TEST_PANIC_AT`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UnitPhase {
-    /// The source stream is drained and the writer is not finished.
-    SourceRead,
-    /// A part is durable at the destination and not yet in the manifest.
-    FileWrite,
-    /// The part is in the manifest and the cursor is not advanced.
-    ManifestUpdate,
-    /// The cursor is advanced and the run's last metric is not written.
-    CursorCommit,
+/// The one table of crash points of the unit order, handed to `$callback` with `$carry` as `[$carry] <rows>`; the enum, its `ALL`, its hooks and the crash cells all unfold from it.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! for_each_unit_phase {
+    ($callback:ident $(, $carry:tt)*) => {
+        $callback! {
+            [$($carry)*]
+            /// The source stream is drained and the writer is not finished.
+            SourceRead => after_source_read, parks: true;
+            /// A part is durable at the destination and not yet in the manifest.
+            FileWrite => after_file_write, parks: false;
+            /// The part is in the manifest and the cursor is not advanced.
+            ManifestUpdate => after_manifest_update, parks: false;
+            /// The cursor is advanced and the run's last metric is not written.
+            CursorCommit => after_cursor_commit, parks: false;
+        }
+    };
 }
 
+/// The one table of batch runners that order their units through the driver, in the shape of [`for_each_unit_phase`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! for_each_batch_runner {
+    ($callback:ident $(, $carry:tt)*) => {
+        $callback! {
+            [$($carry)*]
+            /// One unit for the whole run: a full or incremental export.
+            Single => single;
+            /// Key-range chunks, one after another.
+            ChunkedSequential => chunked_sequential;
+            /// Key-range chunks across `parallel` workers.
+            ChunkedParallel => chunked_parallel;
+        }
+    };
+}
+
+macro_rules! define_unit_phase {
+    ([] $($(#[$doc:meta])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
+        /// A crash point of the unit order: variant `X` is the hook `after_<x>` of `RIVET_TEST_PANIC_AT`.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum UnitPhase {
+            $($(#[$doc])* $variant),+
+        }
+
+        impl UnitPhase {
+            /// Every phase, in table order; the crash cells unfold this list.
+            pub const ALL: &'static [UnitPhase] = &[$(UnitPhase::$variant),+];
+
+            /// The `RIVET_TEST_PANIC_AT` hook of this phase.
+            pub const fn hook(self) -> &'static str {
+                match self {
+                    $(UnitPhase::$variant => stringify!($hook)),+
+                }
+            }
+
+            /// Whether a run can be parked here by `RIVET_TEST_BLOCK_AT`.
+            pub const fn blocks(self) -> bool {
+                match self {
+                    $(UnitPhase::$variant => $parks),+
+                }
+            }
+        }
+    };
+}
+
+for_each_unit_phase!(define_unit_phase);
+
+macro_rules! define_batch_runner {
+    ([] $($(#[$doc:meta])* $variant:ident => $label:ident;)+) => {
+        /// A batch runner whose units the driver orders; the crash cells unfold this list.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum BatchRunner {
+            $($(#[$doc])* $variant),+
+        }
+
+        impl BatchRunner {
+            /// Every runner on the driver, in table order.
+            pub const ALL: &'static [BatchRunner] = &[$(BatchRunner::$variant),+];
+
+            /// The name a cell module and a ledger key carry for this runner.
+            pub const fn label(self) -> &'static str {
+                match self {
+                    $(BatchRunner::$variant => stringify!($label)),+
+                }
+            }
+        }
+    };
+}
+
+for_each_batch_runner!(define_batch_runner);
+
 impl UnitPhase {
-    /// The `RIVET_TEST_PANIC_AT` hook of this phase.
-    const fn hook(self) -> &'static str {
-        match self {
-            UnitPhase::SourceRead => "after_source_read",
-            UnitPhase::FileWrite => "after_file_write",
-            UnitPhase::ManifestUpdate => "after_manifest_update",
-            UnitPhase::CursorCommit => "after_cursor_commit",
-        }
-    }
-
-    /// Whether a run can be parked here by `RIVET_TEST_BLOCK_AT`.
-    const fn blocks(self) -> bool {
-        match self {
-            UnitPhase::SourceRead => true,
-            UnitPhase::FileWrite => false,
-            UnitPhase::ManifestUpdate => false,
-            UnitPhase::CursorCommit => false,
-        }
-    }
-
     /// Reach this phase: every test hook armed for it fires here, and nowhere else.
     pub(super) fn reach(self) {
         #[cfg(test)]
@@ -98,6 +156,11 @@ pub(super) fn drive_unit(
         super::summary::run_scoped_stamp(&summary.run_id, &plan.export_name)
     );
 
+    if seeded!("cursor-stored-before-the-part-is-written", true, false)
+        && let (Some(v), Some(st)) = (&sink.last_cursor_value, state)
+    {
+        st.update_with_column(&plan.progress_key(), v)?;
+    }
     let (parts, wrote) = super::commit::write_sink_parts(
         dest.as_ref(),
         &mut sink,
@@ -183,6 +246,18 @@ pub(super) struct ChunkSpec {
     pub(super) start: i64,
     pub(super) end: i64,
     pub(super) write_fault: bool,
+}
+
+impl ChunkSpec {
+    /// The chunk `index` over `start..=end`, with the `chunk_write` hook armed before its write where `write_fault`.
+    pub(super) fn new(index: i64, start: i64, end: i64, write_fault: bool) -> Self {
+        Self {
+            index,
+            start,
+            end,
+            write_fault,
+        }
+    }
 }
 
 /// Where a chunk's parts land: a destination opened for the chunk, or the run's shared one.
@@ -527,24 +602,6 @@ mod tests {
     use crate::plan::test_support::test_plan;
     use std::collections::BTreeSet;
 
-    /// The next phase of the chain `every_phase` walks; exhaustive, so a new variant must join it.
-    const fn after(phase: UnitPhase) -> Option<UnitPhase> {
-        match phase {
-            UnitPhase::SourceRead => Some(UnitPhase::FileWrite),
-            UnitPhase::FileWrite => Some(UnitPhase::ManifestUpdate),
-            UnitPhase::ManifestUpdate => Some(UnitPhase::CursorCommit),
-            UnitPhase::CursorCommit => None,
-        }
-    }
-
-    fn every_phase() -> Vec<UnitPhase> {
-        let mut all = vec![UnitPhase::SourceRead];
-        while let Some(next) = all.last().copied().and_then(after) {
-            all.push(next);
-        }
-        all
-    }
-
     /// The hook names the env-surface pin list declares for the unit driver under `call`.
     fn pinned_hooks(call: &str) -> BTreeSet<String> {
         let pins = include_str!("../../tests/offline/harness_env_hygiene_guard.rs");
@@ -557,7 +614,7 @@ mod tests {
 
     #[test]
     fn a_phase_hook_is_the_env_pin_the_crash_cells_arm_and_only_the_pinned_parking_phase_parks() {
-        let phases = every_phase();
+        let phases = UnitPhase::ALL;
         let hooks: Vec<&str> = phases.iter().map(|p| p.hook()).collect();
         let named: BTreeSet<String> = hooks.iter().map(|h| (*h).to_string()).collect();
         assert_eq!(
@@ -575,13 +632,45 @@ mod tests {
             parking.is_subset(&named),
             "a parking point is a phase hook: {parking:?}"
         );
-        for phase in phases {
+        for &phase in phases {
             assert_eq!(
                 phase.blocks(),
                 parking.contains(phase.hook()),
                 "{phase:?} parks exactly when its hook is a pinned block point"
             );
         }
+    }
+
+    #[test]
+    fn every_phase_is_listed_once_and_its_hook_is_after_its_snake_case_name() {
+        let names: Vec<String> = UnitPhase::ALL.iter().map(|p| format!("{p:?}")).collect();
+        let distinct: BTreeSet<&String> = names.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            names.len(),
+            "no phase is listed twice: {names:?}"
+        );
+        for (phase, name) in UnitPhase::ALL.iter().zip(&names) {
+            let mut snake = String::new();
+            for (i, ch) in name.chars().enumerate() {
+                if ch.is_ascii_uppercase() && i > 0 {
+                    snake.push('_');
+                }
+                snake.push(ch.to_ascii_lowercase());
+            }
+            assert_eq!(phase.hook(), format!("after_{snake}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_runner_is_listed_once_under_its_own_label() {
+        let labels: BTreeSet<&str> = BatchRunner::ALL.iter().map(|r| r.label()).collect();
+        assert_eq!(labels.len(), BatchRunner::ALL.len(), "{labels:?}");
+        assert_eq!(
+            BatchRunner::ALL.first().map(|r| r.label()),
+            Some("single"),
+            "the single runner leads the list"
+        );
     }
 
     use crate::pipeline::progress::ChunkProgress;

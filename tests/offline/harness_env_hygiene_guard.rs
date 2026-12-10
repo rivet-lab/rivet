@@ -322,7 +322,7 @@ fn product_env_surface() -> BTreeMap<String, String> {
                 let at = || format!("{rel}:{}", line(c.get(0).unwrap().start()));
                 let args = squash(&c[2]);
                 if rel == UNIT_PHASE_FILE && args == "self.hook(" {
-                    for name in phase_hooks_of(&text, &c[1] == "maybe_block_at") {
+                    for name in phase_hooks_of(&c[1] == "maybe_block_at") {
                         out.entry(format!("{rel} {} \"{name}\"", &c[1]))
                             .or_insert_with(at);
                     }

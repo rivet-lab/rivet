@@ -297,7 +297,11 @@ pub(super) fn run_single_export(
         plan.catalog_query.as_deref()
     ))
     .with_incremental(plan.strategy.incremental_plan())
-    .with_cursor(cursor);
+    .with_cursor(seeded!(
+        "incremental-read-ignores-the-stored-cursor",
+        None,
+        cursor
+    ));
 
     let Some(sealed) = super::unit_driver::drive_unit(src, plan, summary, state, &request)? else {
         return Ok(());
