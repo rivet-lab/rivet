@@ -143,7 +143,7 @@ fn another_sources_unfinished_run_is_not_this_sources(
 }
 
 /// A's declared parts hold `A_ROWS` rows over `A_ROWS` distinct `column` values.
-fn assert_complete(a: &Rig, column: &str, when: &str) {
+fn assert_a_parts_whole(a: &Rig, column: &str, when: &str) {
     let batches = a.read_declared_parts();
     let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut ids = std::collections::BTreeSet::new();
@@ -191,7 +191,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "A's first run must deliver:\n{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    assert_complete(&a, id_column, "A after its own run");
+    assert_a_parts_whole(&a, id_column, "A after its own run");
 
     let b = a
         .source_url(&b_url)
@@ -256,7 +256,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "A's complete prefix is complete whatever B's run did: want exit 5 with {ALREADY_COMPLETE}, got {:?}:\n{said}",
         resumed.status.code()
     );
-    assert_complete(&a, id_column, "A after --resume");
+    assert_a_parts_whole(&a, id_column, "A after --resume");
 
     let applied = run_rivet_env(
         &["apply", cfg.to_str().unwrap(), "--resume"],
@@ -275,7 +275,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "apply --resume skips A's complete export whatever B's run did, got {:?}:\n{said}",
         applied.status.code()
     );
-    assert_complete(&a, id_column, "A after apply --resume");
+    assert_a_parts_whole(&a, id_column, "A after apply --resume");
 }
 
 #[test]
