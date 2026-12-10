@@ -401,6 +401,15 @@ scenarios:
     mongo_parallel: { test: run_journals_a_run_whose_manifest_never_landed_as_failed_mongo }
     cdc:            { na: "a CDC drain writes its own manifests and then its own journal row (cdc_job.rs), with no later manifest verdict that could flip the status" }
 
+  - id: failed_success_write_leaves_no_success_manifest
+    what: "a run whose `_SUCCESS` write failed rewrites the success manifests it landed as `failed` and removes `_SUCCESS`, so no loader reads the run as delivered (ADR-0012, issue #1437); the writer is `write_manifest_inner`, reached by every runner through `finalize_manifest`."
+    single:         { test: a_failed_success_write_leaves_no_success_manifest_postgres }
+    chunked:        { na: "the manifest is written by the shared finalize after the runner returns, so the cell on `single` drives the one writer every runner reaches (ADR-0028); no chunked loop writes a manifest" }
+    chunked_checkpoint: { na: "the manifest is written by the shared finalize after the runner returns, so the cell on `single` drives the one writer every runner reaches (ADR-0028); no checkpoint loop writes a manifest" }
+    keyset:         { na: "the manifest is written by the shared finalize after the runner returns, so the cell on `single` drives the one writer every runner reaches (ADR-0028); no keyset loop writes a manifest" }
+    mongo_parallel: { test: a_failed_success_write_leaves_no_success_manifest_mongo }
+    cdc:            { na: "a CDC drain writes its manifests through the same write_manifest, graded by the lib cells a_failed_marker_write_withdraws_the_success_manifest and a_failed_run_copy_write_withdraws_the_canonical_success_manifest; a live CDC cell for the same failure is owned by issue #1353" }
+
   - id: cursor_ownership_guard
     what: "a persisted cursor records its column/key on write (export_state.cursor_column, v26) and a run on another column refuses it instead of matching nothing"
     single:         { test: incremental_cursor_change_mysql }

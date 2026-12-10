@@ -327,6 +327,19 @@ pub fn write_manifest_marker_held(
     Ok((outcome, body))
 }
 
+/// The success-bearing objects of one manifest write that reached the destination.
+#[derive(Default)]
+struct Landed {
+    canonical: bool,
+    run_copy: bool,
+}
+
+impl Landed {
+    fn any(&self) -> bool {
+        self.canonical || self.run_copy
+    }
+}
+
 fn write_manifest_inner(
     dest: &dyn Destination,
     manifest: &RunManifest,
@@ -350,24 +363,103 @@ fn write_manifest_inner(
     if write_canonical && (retire_marker || !matches!(manifest.status, ManifestStatus::Success)) {
         dest.remove(SUCCESS_FILENAME)?;
     }
-    if write_canonical {
-        dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
-    }
-    dest.write(
+    let mut landed = Landed::default();
+    let written = put_manifest_objects(
+        dest,
+        manifest,
+        &bytes,
         manifest_tmp.path(),
-        &run_unique_manifest_name(&manifest.run_id),
-    )?;
+        write_canonical,
+        emit_success_marker,
+        &mut landed,
+    );
+    match written {
+        Ok(()) => Ok(WriteOutcome::Written {
+            success_marker: emit_success_marker,
+        }),
+        Err(cause) => Err(withdraw_success(dest, manifest, &landed, cause)),
+    }
+}
+
+/// Write the canonical manifest, the run copy and the marker in that order, recording each success-bearing object that landed.
+fn put_manifest_objects(
+    dest: &dyn Destination,
+    manifest: &RunManifest,
+    bytes: &[u8],
+    manifest_path: &Path,
+    write_canonical: bool,
+    emit_success_marker: bool,
+    landed: &mut Landed,
+) -> Result<()> {
+    let success = matches!(manifest.status, ManifestStatus::Success);
+    if write_canonical {
+        dest.write(manifest_path, MANIFEST_FILENAME)?;
+        landed.canonical = success;
+    }
+    dest.write(manifest_path, &run_unique_manifest_name(&manifest.run_id))?;
+    landed.run_copy = success;
 
     if emit_success_marker {
-        let marker_body = success_marker_body(&bytes);
+        let marker_body = success_marker_body(bytes);
         let success_tmp = tempfile::NamedTempFile::new()?;
         std::fs::write(success_tmp.path(), marker_body.as_bytes())?;
         dest.write(success_tmp.path(), SUCCESS_FILENAME)?;
     }
+    Ok(())
+}
 
-    Ok(WriteOutcome::Written {
-        success_marker: emit_success_marker,
-    })
+/// The write failed after a success manifest landed: rewrite what landed as a failed run's and drop `_SUCCESS`, so no reader takes the run as delivered.
+fn withdraw_success(
+    dest: &dyn Destination,
+    manifest: &RunManifest,
+    landed: &Landed,
+    cause: anyhow::Error,
+) -> anyhow::Error {
+    if !landed.any()
+        || seeded!(
+            "failed-success-write-keeps-the-success-manifest",
+            true,
+            false
+        )
+    {
+        return cause;
+    }
+    let failed = RunManifest {
+        status: ManifestStatus::Failed,
+        ..manifest.clone()
+    };
+    let copy = run_unique_manifest_name(&manifest.run_id);
+    let mut left = Vec::new();
+    let rewrites = [
+        (landed.canonical, MANIFEST_FILENAME.to_string()),
+        (landed.run_copy, copy),
+    ];
+    for (landed_here, key) in rewrites {
+        if landed_here && rewrite_manifest(dest, &failed, &key).is_err() {
+            left.push(key);
+        }
+    }
+    if dest.remove(SUCCESS_FILENAME).is_err() {
+        left.push(SUCCESS_FILENAME.to_string());
+    }
+    if left.is_empty() {
+        return cause;
+    }
+    let names = left.join(", ");
+    cause.context(format!(
+        "the run failed after its success manifest was written and withdrawing it did not \
+         complete, so {names} may still read as a delivered run (a manifest listed there still \
+         says status success): delete {names} or run the export again before a load reads this \
+         prefix"
+    ))
+}
+
+/// Write `manifest` as the object `key`.
+fn rewrite_manifest(dest: &dyn Destination, manifest: &RunManifest, key: &str) -> Result<()> {
+    let tmp = tempfile::NamedTempFile::new()?;
+    std::fs::write(tmp.path(), serde_json::to_vec_pretty(manifest)?)?;
+    dest.write(tmp.path(), key)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -980,7 +1072,9 @@ mod tests {
 
     fn status_at(dir: &Path, key: &str) -> ManifestStatus {
         let bytes = std::fs::read(dir.join(key)).unwrap();
-        serde_json::from_slice::<RunManifest>(&bytes).unwrap().status
+        serde_json::from_slice::<RunManifest>(&bytes)
+            .unwrap()
+            .status
     }
 
     /// A failed `_SUCCESS` write leaves `manifest.json` and the run copy as a failed run's, naming the same parts.
@@ -992,12 +1086,21 @@ mod tests {
         std::fs::create_dir(dir.path().join(SUCCESS_FILENAME)).unwrap();
         write_manifest(&dest, &m).unwrap_err();
         let copy = run_unique_manifest_name(&m.run_id);
-        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Failed);
+        assert_eq!(
+            status_at(dir.path(), MANIFEST_FILENAME),
+            ManifestStatus::Failed
+        );
         assert_eq!(status_at(dir.path(), &copy), ManifestStatus::Failed);
         let left: RunManifest =
             serde_json::from_slice(&std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap())
                 .unwrap();
-        assert_eq!(left, RunManifest { status: ManifestStatus::Failed, ..m });
+        assert_eq!(
+            left,
+            RunManifest {
+                status: ManifestStatus::Failed,
+                ..m
+            }
+        );
     }
 
     /// A failed run-copy write after a landed success `manifest.json` withdraws it too.
@@ -1008,7 +1111,10 @@ mod tests {
         let m = build_manifest(ManifestStatus::Success);
         std::fs::create_dir(dir.path().join(run_unique_manifest_name(&m.run_id))).unwrap();
         write_manifest(&dest, &m).unwrap_err();
-        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Failed);
+        assert_eq!(
+            status_at(dir.path(), MANIFEST_FILENAME),
+            ManifestStatus::Failed
+        );
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
     }
 
@@ -1017,14 +1123,24 @@ mod tests {
     fn a_failed_mid_roll_write_leaves_the_canonical_pair_of_the_earlier_run() {
         let dir = tempfile::tempdir().unwrap();
         let dest = local_dest(dir.path());
-        write_manifest(&dest, &build_manifest_with_run(ManifestStatus::Success, "run_A")).unwrap();
+        write_manifest(
+            &dest,
+            &build_manifest_with_run(ManifestStatus::Success, "run_A"),
+        )
+        .unwrap();
         let canonical = std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap();
         let marker = std::fs::read(dir.path().join(SUCCESS_FILENAME)).unwrap();
         let b = build_manifest_with_run(ManifestStatus::Success, "run_B");
         std::fs::create_dir(dir.path().join(run_unique_manifest_name("run_B"))).unwrap();
         write_manifest_without_success_marker(&dest, &b).unwrap_err();
-        assert_eq!(std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap(), canonical);
-        assert_eq!(std::fs::read(dir.path().join(SUCCESS_FILENAME)).unwrap(), marker);
+        assert_eq!(
+            std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap(),
+            canonical
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(SUCCESS_FILENAME)).unwrap(),
+            marker
+        );
     }
 
     /// A failed run's own manifest write that fails is reported as it was: nothing is rewritten.
@@ -1036,7 +1152,10 @@ mod tests {
         std::fs::create_dir(dir.path().join(run_unique_manifest_name(&m.run_id))).unwrap();
         let err = write_manifest(&dest, &m).unwrap_err();
         assert!(!format!("{err:#}").contains("withdraw"), "{err:#}");
-        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Failed);
+        assert_eq!(
+            status_at(dir.path(), MANIFEST_FILENAME),
+            ManifestStatus::Failed
+        );
     }
 
     /// Writes from the `from`th on fail; every other call goes to the local destination.
@@ -1052,7 +1171,9 @@ mod tests {
             local_path: &Path,
             remote_key: &str,
         ) -> Result<crate::destination::WriteOutcome> {
-            let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = self
+                .writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if n >= self.from {
                 anyhow::bail!("injected write failure for {remote_key}");
             }
@@ -1066,7 +1187,7 @@ mod tests {
         }
     }
 
-    /// A withdrawal that cannot land says `manifest.json` still reads success and what removes it.
+    /// A withdrawal that cannot land names the objects that may still read as delivered and the remedy.
     #[test]
     fn a_withdrawal_that_cannot_land_says_the_manifest_still_reads_success() {
         let dir = tempfile::tempdir().unwrap();
@@ -1078,12 +1199,17 @@ mod tests {
         let err = write_manifest(&dest, &build_manifest(ManifestStatus::Success)).unwrap_err();
         let said = format!("{err:#}");
         assert!(
-            said.contains("manifest.json still says status success")
-                && said.contains("delete manifest.json")
+            said.contains("withdrawing it did not complete, so manifest.json, manifest-")
+                && said.contains("may still read as a delivered run")
+                && said.contains("delete manifest.json, manifest-")
+                && said.contains("or run the export again before a load reads this prefix")
                 && said.contains("injected write failure for _SUCCESS"),
             "{said}"
         );
-        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Success);
+        assert_eq!(
+            status_at(dir.path(), MANIFEST_FILENAME),
+            ManifestStatus::Success
+        );
     }
 
     #[test]

@@ -383,8 +383,8 @@ fn write_run_manifest(
         }
         Err(e) => {
             let why = format!(
-                "the manifest write FAILED, so the prefix has {} durable part(s) that no manifest \
-                 names — a manifest-authoritative `rivet load` will not read them: {e:#}",
+                "the manifest write FAILED, so the prefix has {} durable part(s) that no success \
+                 manifest names — a manifest-authoritative `rivet load` will not read them: {e:#}",
                 manifest.part_count
             );
             log::error!("{} '{}': {}", kind, summary.export_name, why);

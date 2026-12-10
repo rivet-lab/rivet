@@ -1669,7 +1669,7 @@ pub mod codes {
     pub const DEST_MANIFEST_NOT_WRITTEN: Code = environment(
         "RIVET_DEST_MANIFEST_NOT_WRITTEN",
         Retry::ByCause,
-        "restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there",
+        "restore write access to the destination prefix and run again; until a run completes, no success manifest names the parts already there",
     );
     /// A control artifact the destination listed a moment earlier is gone.
     pub const DEST_OBJECT_NOT_FOUND: Code = environment(

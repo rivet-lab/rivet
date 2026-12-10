@@ -334,7 +334,10 @@ fn manifest_statuses(dir: &Path) -> Vec<(String, String)> {
             let doc: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&p).expect("read manifest")).expect("json");
             let status = doc["status"].as_str().expect("status").to_string();
-            (p.file_name().expect("name").to_string_lossy().into_owned(), status)
+            (
+                p.file_name().expect("name").to_string_lossy().into_owned(),
+                status,
+            )
         })
         .collect();
     found.sort();
