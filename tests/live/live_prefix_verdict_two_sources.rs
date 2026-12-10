@@ -81,6 +81,17 @@ impl Ledger {
     }
 }
 
+/// What one cell needs of its engine: A's rig and URL, B's URL, A's key column and where A's parts land for DuckDB.
+struct Sources {
+    a: Rig,
+    a_url: String,
+    b_url: String,
+    id_column: &'static str,
+    a_host: std::path::PathBuf,
+    a_container: String,
+    fault: &'static str,
+}
+
 /// Source A delivered and finished; source B (same export name, another database, its own destination) was then killed or failed; A is asked to resume.
 fn another_sources_unfinished_run_is_not_this_sources(
     engine: SqlEngine,
@@ -93,16 +104,38 @@ fn another_sources_unfinished_run_is_not_this_sources(
     let (table, _guard) = engine.range_table("prefix_two");
     engine.insert(&table, 1..=A_ROWS, 180, Some(10));
     other.table_with(&table, 1..=B_ROWS);
-
-    let id_column = if engine.folds_upper() { "ID" } else { "id" };
     let (a_host, a_container) = live_shared_workdir("prefix_two_sources_a");
+    two_sources(
+        Sources {
+            a: shape.stage(engine, engine.rig(&table)),
+            a_url: engine.url().to_string(),
+            b_url: other.url(),
+            id_column: if engine.folds_upper() { "ID" } else { "id" },
+            a_host,
+            a_container,
+            fault: shape.fault(),
+        },
+        fate,
+        ledger,
+    );
+}
+
+/// The cell body every engine shares: A delivers, B dies, A resumes and is refused as complete.
+fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
+    let Sources {
+        a,
+        a_url,
+        b_url,
+        id_column,
+        a_host,
+        a_container,
+        fault,
+    } = cell;
     let b_dest = tempfile::tempdir().unwrap();
     let url = ledger.url();
     let envs = [("RIVET_STATE_URL", url.as_str())];
 
-    let a = shape
-        .stage(engine, engine.rig(&table))
-        .dest_path(a_host.clone());
+    let a = a.dest_path(a_host.clone());
     let export = a.export_name().to_string();
     let cfg = a.config_path();
 
@@ -111,7 +144,7 @@ fn another_sources_unfinished_run_is_not_this_sources(
     duckdb_assert_complete(&a_container, id_column, A_ROWS, "A after its own run");
 
     let b = a
-        .source_url(&other.url())
+        .source_url(&b_url)
         .dest_path(b_dest.path().to_path_buf())
         .source_line("tuning:")
         .source_line("  batch_size: 10")
@@ -138,7 +171,7 @@ fn another_sources_unfinished_run_is_not_this_sources(
             assert!(!owner.wait().unwrap().success(), "fixture: B was killed");
         }
         Fate::Failed => {
-            let failed = b.run_args_env(&[], &[envs[0], ("RIVET_TEST_ERROR_AT", shape.fault())]);
+            let failed = b.run_args_env(&[], &[envs[0], ("RIVET_TEST_ERROR_AT", fault)]);
             assert!(!failed.status.success(), "fixture: B must fail");
         }
     }
@@ -159,7 +192,7 @@ fn another_sources_unfinished_run_is_not_this_sources(
         "fixture: B's run is on the ledger unfinished"
     );
 
-    let a = b.source_url(engine.url()).dest_path(a_host.clone());
+    let a = b.source_url(&a_url).dest_path(a_host.clone());
     let resumed = a.run_args_env(&["--resume"], &envs);
     let said = format!(
         "{}{}",
@@ -264,3 +297,51 @@ engine_cells!(
     snapshot_b_killed_sqlite_state_oracle,
     checkpointed_b_failed_postgres_state_oracle
 );
+
+const MONGO_PORT: u16 = 27017;
+
+fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
+    require_alive(LiveService::Mongo);
+    let (db_a, db_b) = (unique_name("prefix_two_a"), unique_name("prefix_two_b"));
+    let _guards = [
+        MongoDbGuard {
+            port: MONGO_PORT,
+            db: db_a.clone(),
+        },
+        MongoDbGuard {
+            port: MONGO_PORT,
+            db: db_b.clone(),
+        },
+    ];
+    MongoTest::connect(MONGO_PORT, &db_a).seed_int_id("t", A_ROWS);
+    MongoTest::connect(MONGO_PORT, &db_b).seed_int_id("t", B_ROWS);
+    let (a_host, a_container) = live_shared_workdir("prefix_two_sources_a");
+    two_sources(
+        Sources {
+            a: Rig::mongo_batch("t").export_named("prefix_two_mongo"),
+            a_url: MongoTest::url(MONGO_PORT, &db_a),
+            b_url: MongoTest::url(MONGO_PORT, &db_b),
+            id_column: "_id",
+            a_host,
+            a_container,
+            fault: "sink_part_write:0",
+        },
+        fate,
+        ledger,
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn snapshot_b_killed_sqlite_state_mongo() {
+    mongo_source_a_is_not_disturbed_by_source_b(Fate::Killed, Ledger::Sqlite);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn snapshot_b_failed_postgres_state_mongo() {
+    mongo_source_a_is_not_disturbed_by_source_b(
+        Fate::Failed,
+        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
+    );
+}
