@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod bigquery;
 mod canon;
+mod cells;
 mod clickhouse;
+mod destination;
 mod duckdb;
 mod env;
 mod forward;
@@ -26,6 +28,7 @@ mod sf_reader;
 mod snowflake;
 mod sql_engine;
 mod state;
+mod state_db;
 mod storage;
 mod tls_stub;
 mod toxi;
@@ -34,7 +37,9 @@ mod warehouse;
 
 pub use bigquery::*;
 pub use canon::*;
+pub use cells::*;
 pub use clickhouse::*;
+pub use destination::*;
 pub use duckdb::*;
 pub use env::*;
 pub use forward::*;

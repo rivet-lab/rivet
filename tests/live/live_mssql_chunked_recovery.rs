@@ -25,86 +25,15 @@ use crate::common::*;
 
 // ─── State-DB inspection helpers (identical to the MySQL/PG twin) ────────────
 
-fn open_state_db(cfg: &std::path::Path) -> rusqlite::Connection {
-    let db = cfg.parent().unwrap().join(".rivet_state.db");
-    rusqlite::Connection::open(db).expect("open state db")
-}
-
-fn chunk_run_id(cfg: &std::path::Path, export: &str) -> Option<String> {
-    open_state_db(cfg)
-        .query_row(
-            "SELECT run_id FROM chunk_run WHERE export_name = ?1 ORDER BY created_at DESC LIMIT 1",
-            [export],
-            |r| r.get(0),
-        )
-        .ok()
-}
-
-fn chunk_task_status(cfg: &std::path::Path, run_id: &str, chunk_index: i64) -> Option<String> {
-    open_state_db(cfg)
-        .query_row(
-            "SELECT status FROM chunk_task WHERE run_id = ?1 AND chunk_index = ?2",
-            rusqlite::params![run_id, chunk_index],
-            |r| r.get(0),
-        )
-        .ok()
-}
-
-fn chunk_run_status(cfg: &std::path::Path, export: &str) -> Option<String> {
-    open_state_db(cfg)
-        .query_row(
-            "SELECT status FROM chunk_run WHERE export_name = ?1 ORDER BY created_at DESC LIMIT 1",
-            [export],
-            |r| r.get(0),
-        )
-        .ok()
-}
-
-fn manifest_count(cfg: &std::path::Path, export: &str) -> i64 {
-    open_state_db(cfg)
-        .query_row(
-            "SELECT COUNT(*) FROM file_log WHERE export_name = ?1",
-            [export],
-            |r| r.get(0),
-        )
-        .unwrap_or(0)
-}
-
-fn manifest_total_rows(cfg: &std::path::Path, export: &str) -> i64 {
-    open_state_db(cfg)
-        .query_row(
-            "SELECT COALESCE(SUM(row_count), 0) FROM file_log WHERE export_name = ?1",
-            [export],
-            |r| r.get(0),
-        )
-        .unwrap_or(0)
-}
-
-fn chunk_task_status_counts(cfg: &std::path::Path, run_id: &str) -> (i64, i64, i64, i64) {
-    open_state_db(cfg)
-        .query_row(
-            "SELECT
-                COUNT(*) FILTER (WHERE status = 'completed'),
-                COUNT(*) FILTER (WHERE status = 'running'),
-                COUNT(*) FILTER (WHERE status = 'pending'),
-                COUNT(*) FILTER (WHERE status = 'failed')
-             FROM chunk_task WHERE run_id = ?1",
-            [run_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .expect("aggregate chunk_task statuses")
-}
-
 // ─── C1: sequential — crash after chunk 0 complete → resume skips chunk 0 ────
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export() {
+fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: &StateCell) {
     require_alive(LiveService::Mssql);
 
     let table = seed_mssql_numeric_table(150);
     let export = unique_name("ms_c1_crash_complete");
-    let rig = Rig::mssql_batch(&export)
+    let rig = state
+        .rig(Rig::mssql_batch(&export))
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -123,14 +52,17 @@ fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export() {
         String::from_utf8_lossy(&crash.stderr)
     );
 
-    let run_id = chunk_run_id(&cfg, &export).expect("chunk_run must exist after crash");
+    let run_id = state
+        .db(&cfg)
+        .chunk_run_id(&export)
+        .expect("chunk_run must exist after crash");
     assert_eq!(
-        chunk_task_status(&cfg, &run_id, 0).as_deref(),
+        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
         Some("completed"),
         "chunk 0 must be 'completed' in state DB after crash at after_chunk_complete:0"
     );
     assert_eq!(
-        chunk_task_status(&cfg, &run_id, 1).as_deref(),
+        state.db(&cfg).chunk_task_status(&run_id, 1).as_deref(),
         Some("pending"),
         "chunk 1 must still be 'pending' after crash"
     );
@@ -143,17 +75,17 @@ fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export() {
     );
 
     assert_eq!(
-        chunk_run_status(&cfg, &export).as_deref(),
+        state.db(&cfg).chunk_run_status(&export).as_deref(),
         Some("completed"),
         "chunk_run must be 'completed' after successful resume"
     );
     assert_eq!(
-        manifest_count(&cfg, &export),
+        state.db(&cfg).manifest_count(&export),
         3,
         "3 chunks × 1 run each = 3 manifest entries; chunk 0 must not be re-run"
     );
     assert_eq!(
-        manifest_total_rows(&cfg, &export),
+        state.db(&cfg).manifest_total_rows(&export),
         150,
         "total manifest rows must equal seeded row count (no duplicates)"
     );
@@ -172,14 +104,15 @@ fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export() {
 
 // ─── C2: sequential — crash after chunk 0 file (before commit) → re-runs ─────
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce() {
+fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce(
+    state: &StateCell,
+) {
     require_alive(LiveService::Mssql);
 
     let table = seed_mssql_numeric_table(150);
     let export = unique_name("ms_c2_crash_file");
-    let rig = Rig::mssql_batch(&export)
+    let rig = state
+        .rig(Rig::mssql_batch(&export))
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -198,14 +131,17 @@ fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleas
         String::from_utf8_lossy(&crash.stderr)
     );
 
-    let run_id = chunk_run_id(&cfg, &export).expect("chunk_run must exist after crash");
+    let run_id = state
+        .db(&cfg)
+        .chunk_run_id(&export)
+        .expect("chunk_run must exist after crash");
     assert_eq!(
-        chunk_task_status(&cfg, &run_id, 0).as_deref(),
+        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
         Some("running"),
         "chunk 0 must be 'running' after crash at after_chunk_file:0 (complete_chunk_task never called)"
     );
     assert_eq!(
-        manifest_count(&cfg, &export),
+        state.db(&cfg).manifest_count(&export),
         1,
         "exactly 1 manifest entry must exist after crash (chunk 0 file was recorded)"
     );
@@ -222,19 +158,19 @@ fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleas
     );
 
     assert_eq!(
-        chunk_run_status(&cfg, &export).as_deref(),
+        state.db(&cfg).chunk_run_status(&export).as_deref(),
         Some("completed"),
         "chunk_run must be 'completed' after resume"
     );
     // chunk 0 ran twice (pre-crash + post-resume), chunks 1 and 2 once each:
     // 2 + 1 + 1 = 4 manifest entries; 50 * 4 = 200 rows (chunk 0 counted twice).
     assert_eq!(
-        manifest_count(&cfg, &export),
+        state.db(&cfg).manifest_count(&export),
         4,
         "chunk 0 ran twice (at-least-once) + chunks 1 and 2 = 4 manifest entries"
     );
     assert_eq!(
-        manifest_total_rows(&cfg, &export),
+        state.db(&cfg).manifest_total_rows(&export),
         200,
         "50 rows × 4 manifest entries = 200 (chunk 0 counted twice due to at-least-once)"
     );
@@ -258,9 +194,9 @@ fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleas
 
 // ─── C3: parallel checkpoint — panic during worker → clean resume ────────────
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates() {
+fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates(
+    state: &StateCell,
+) {
     // MSSQL twin of `mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates`.
     // See the PG twin's module doc-comment for the load-bearing invariants
     // (std::thread::scope panic propagation, non-deterministic pre-crash
@@ -273,7 +209,8 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 
     let table = seed_mssql_numeric_table(ROW_COUNT);
     let export = unique_name("ms_c3_parallel_crash_complete");
-    let rig = Rig::mssql_batch(&export)
+    let rig = state
+        .rig(Rig::mssql_batch(&export))
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -293,19 +230,22 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
         String::from_utf8_lossy(&crash.stderr)
     );
 
-    let run_id = chunk_run_id(&cfg, &export).expect("chunk_run must exist after crash");
+    let run_id = state
+        .db(&cfg)
+        .chunk_run_id(&export)
+        .expect("chunk_run must exist after crash");
     assert_eq!(
-        chunk_task_status(&cfg, &run_id, 0).as_deref(),
+        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
         Some("completed"),
         "chunk 0 must be 'completed' — panic fires AFTER complete_chunk_task succeeded"
     );
     assert_ne!(
-        chunk_run_status(&cfg, &export).as_deref(),
+        state.db(&cfg).chunk_run_status(&export).as_deref(),
         Some("completed"),
         "chunk_run must NOT be 'completed' — finalize_chunk_run_completed never ran"
     );
     let (_completed_pre, _running_pre, _pending_pre, failed_pre) =
-        chunk_task_status_counts(&cfg, &run_id);
+        state.db(&cfg).chunk_task_status_counts(&run_id);
     assert_eq!(
         failed_pre, 0,
         "no chunk_task should be 'failed' from a panic; got failed={failed_pre}"
@@ -323,13 +263,13 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
     );
 
     assert_eq!(
-        chunk_run_status(&cfg, &export).as_deref(),
+        state.db(&cfg).chunk_run_status(&export).as_deref(),
         Some("completed"),
         "chunk_run must be 'completed' after parallel resume finalizes it"
     );
 
     let (completed_post, running_post, pending_post, failed_post) =
-        chunk_task_status_counts(&cfg, &run_id);
+        state.db(&cfg).chunk_task_status_counts(&run_id);
     assert_eq!(
         completed_post, EXPECTED_CHUNKS,
         "after resume all {EXPECTED_CHUNKS} chunk_tasks must be 'completed' (got completed={completed_post}, running={running_post}, pending={pending_post}, failed={failed_post})"
@@ -339,12 +279,12 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
     assert_eq!(failed_post, 0, "no chunk_task should be 'failed'");
 
     assert_eq!(
-        manifest_total_rows(&cfg, &export),
+        state.db(&cfg).manifest_total_rows(&export),
         ROW_COUNT,
         "total manifest rows must equal seeded count — no double-counting of completed chunks"
     );
     assert_eq!(
-        manifest_count(&cfg, &export),
+        state.db(&cfg).manifest_count(&export),
         EXPECTED_CHUNKS,
         "exactly {EXPECTED_CHUNKS} manifest entries expected: no chunk re-recorded"
     );
@@ -371,9 +311,9 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 
 // ─── C4: parallel — stuck-running recovery via at-least-once ─────────────────
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk() {
+fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(
+    state: &StateCell,
+) {
     require_alive(LiveService::Mssql);
 
     const ROW_COUNT: i64 = 150;
@@ -382,7 +322,8 @@ fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
 
     let table = seed_mssql_numeric_table(ROW_COUNT);
     let export = unique_name("ms_c4_parallel_stuck_running");
-    let mut rig = Rig::mssql_batch(&export)
+    let mut rig = state
+        .rig(Rig::mssql_batch(&export))
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -402,14 +343,17 @@ fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
         String::from_utf8_lossy(&crash.stderr)
     );
 
-    let run_id = chunk_run_id(&cfg, &export).expect("chunk_run must exist after crash");
+    let run_id = state
+        .db(&cfg)
+        .chunk_run_id(&export)
+        .expect("chunk_run must exist after crash");
     assert_eq!(
-        chunk_task_status(&cfg, &run_id, 0).as_deref(),
+        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
         Some("running"),
         "chunk 0 must be 'running' after crash at after_chunk_file:0 (complete_chunk_task never called)"
     );
     assert_eq!(
-        manifest_count(&cfg, &export),
+        state.db(&cfg).manifest_count(&export),
         1,
         "exactly 1 manifest entry must exist after crash (chunk 0 file was recorded before panic)"
     );
@@ -434,13 +378,13 @@ fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
     );
 
     assert_eq!(
-        chunk_run_status(&cfg, &export).as_deref(),
+        state.db(&cfg).chunk_run_status(&export).as_deref(),
         Some("completed"),
         "chunk_run must be 'completed' after resume"
     );
 
     let (completed_post, running_post, pending_post, failed_post) =
-        chunk_task_status_counts(&cfg, &run_id);
+        state.db(&cfg).chunk_task_status_counts(&run_id);
     assert_eq!(
         completed_post, EXPECTED_CHUNKS,
         "all {EXPECTED_CHUNKS} chunk_tasks must be 'completed' (got completed={completed_post}, running={running_post}, pending={pending_post}, failed={failed_post})"
@@ -450,13 +394,13 @@ fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
     assert_eq!(failed_post, 0);
 
     assert_eq!(
-        manifest_count(&cfg, &export),
+        state.db(&cfg).manifest_count(&export),
         EXPECTED_CHUNKS + 1,
         "{} entries expected (chunk 0 recorded twice due to at-least-once)",
         EXPECTED_CHUNKS + 1
     );
     assert_eq!(
-        manifest_total_rows(&cfg, &export),
+        state.db(&cfg).manifest_total_rows(&export),
         ROW_COUNT + CHUNK_SIZE,
         "total manifest rows must equal seeded + one chunk (chunk 0 counted twice)"
     );
@@ -480,3 +424,7 @@ fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
         parquet_files.len()
     );
 }
+boundary_cells!(fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export);
+boundary_cells!(fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce);
+boundary_cells!(fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates);
+boundary_cells!(fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk);

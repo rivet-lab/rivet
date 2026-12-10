@@ -20,6 +20,8 @@
 #
 # Columns are PIPELINE SHAPES, not source engines. A cell is EXACTLY one of:
 #   test: <fn>  — a test guards it (the guard asserts <fn> exists in src/ or tests/).
+#   guarantee: <Id> — a variant of `Guarantee` in tests/scenarios/src/lib.rs that a
+#                 boundary body declares (the guard resolves the id there).
 #   na:   <why> — the invariant is structurally absent for this shape (e.g. no
 #                 mid-run manifest write, or state is re-read from chunk_task).
 #   gap:  <why> — a real invariant for this shape that SHOULD be tested, isn't.
@@ -29,17 +31,17 @@ engines: [incremental, chunked, keyset, cdc]
 scenarios:
   - id: manifest_durable_before_state_advance
     what: "the destination manifest covering a run's parts is durable BEFORE the delivery position (cursor / slot-ack / chunk_task / keyset cursor) advances past them — or, where state advances first (chunked/keyset), a resume RECONSTRUCTS a complete manifest before finalize."
-    incremental: { test: crash_after_cursor_commit_is_recoverable_via_a_manifest_driven_read }
     # Round-4 corrected a FALSE na here: chunk_task DOES advance (completed) before
     # any destination manifest, so the advance-past-unmanifested-parts window is real;
     # the fix reconstructs the committed chunks into the finalize manifest on resume.
+    incremental: { guarantee: ManifestDurableBeforeStateAdvance }
     chunked:     { test: chunked_crash_resume_writes_a_complete_destination_manifest }
     keyset:      { test: keyset_checkpoint_crash_resume_writes_a_complete_destination_manifest }
     cdc:         { test: roast_manifest_is_durable_before_the_slot_is_acked }
 
   - id: manifest_driven_recovery
     what: "a crash at the state-advance boundary recovers with ZERO loss when read MANIFEST-DRIVEN (only parts a Success manifest declares, as `rivet load` reads) — the parquet-glob / file_log path masks the orphan class."
-    incremental: { test: crash_after_cursor_commit_is_recoverable_via_a_manifest_driven_read }
+    incremental: { guarantee: ManifestDrivenRecovery }
     # Round-4: the prior na ("no mid-run orphan window") was live-disproven — a
     # chunked crash before the terminal manifest + resume orphaned the pre-crash
     # chunk from the destination manifest (silent ~33% loss). Now fixed + asserted

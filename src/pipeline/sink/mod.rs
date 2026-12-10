@@ -673,6 +673,9 @@ impl ExportSink {
         for (offset, len) in piece_ranges(n, step) {
             self.on_piece(&dest_batch.slice(offset, len))?;
         }
+        if n > 0 && seeded!("last-row-of-a-batch-written-twice", true, false) {
+            self.on_piece(&dest_batch.slice(n - 1, 1))?;
+        }
         Ok(())
     }
 

@@ -101,14 +101,16 @@ impl StateStore {
         prefix: &str,
         started_at: &str,
     ) -> Result<()> {
-        let (stamp, params) = match &self.state_ref {
+        let (stamp, status_slot, mut params) = match &self.state_ref {
             super::StateRef::Postgres(_) => (
                 "to_char(clock_timestamp() AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')",
+                "?4",
                 vec![run_id.into(), export_name.into(), prefix.into()],
             ),
             super::StateRef::Sqlite(_) => (
                 "?4",
+                "?5",
                 vec![
                     run_id.into(),
                     export_name.into(),
@@ -117,11 +119,12 @@ impl StateStore {
                 ],
             ),
         };
+        params.push(seeded!("run-recorded-success-at-its-start", "success", "running").into());
         self.execute(
             &format!(
                 "INSERT INTO run_status
                    (run_id, export_name, prefix, status, started_at, finished_at, stops_on_lost_lease)
-                 VALUES (?1, ?2, ?3, 'running', {stamp}, NULL, {STOPS_ON_LOST_LEASE})
+                 VALUES (?1, ?2, ?3, {status_slot}, {stamp}, NULL, {STOPS_ON_LOST_LEASE})
                  ON CONFLICT(run_id) DO UPDATE SET
                      export_name = excluded.export_name,
                      prefix      = excluded.prefix,

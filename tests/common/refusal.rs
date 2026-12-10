@@ -13,6 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::state_db::StateAt;
+
 /// The env a raw run sets to the comma-separated [`Leftover`] kinds its failure may leave.
 pub const FAILED_RUN_LEAVES_ENV: &str = "RIVET_TEST_FAILED_RUN_LEAVES";
 
@@ -259,13 +261,6 @@ enum Tag {
 
 /// One file's fingerprint: length, content hash (length and mtime past [`MAX_HASHED_BYTES`]), and what it is.
 type Print = (u64, u64, Tag);
-
-/// Where a run keeps its state.
-#[derive(Clone, Debug)]
-pub(crate) enum StateAt {
-    Sqlite(PathBuf),
-    Postgres(String),
-}
 
 /// What the oracle fingerprints around one invocation.
 pub(crate) struct Scope {

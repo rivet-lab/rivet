@@ -95,6 +95,11 @@ pub(super) fn drive_unit(
         super::summary::run_scoped_stamp(&summary.run_id, &plan.export_name)
     );
 
+    if seeded!("cursor-stored-before-the-part-is-written", true, false)
+        && let (Some(v), Some(st)) = (&sink.last_cursor_value, state)
+    {
+        st.update_with_column(&plan.progress_key(), v)?;
+    }
     let (parts, wrote) = super::commit::write_sink_parts(
         dest.as_ref(),
         &mut sink,
