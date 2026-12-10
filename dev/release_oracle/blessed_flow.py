@@ -121,8 +121,8 @@ class Cell:
         with invisible holes is the thing this module exists to replace.
         """
         if self.pipeline == "cdc" and self.engine == "oracle":
-            return ("Oracle CDC is a bounded drain to files whose `load:` leg is refused at config load, and the "
-                    "gate's CDC stand (cdc._ENGINES) has no Oracle fixture; the drain is graded by live_cdc_oracledb")
+            return ("the gate's CDC stand (cdc._ENGINES) has no Oracle fixture; the drain is graded by "
+                    "live_cdc_oracledb and the load by live_three_cycles")
         if self.pipeline == "cdc" and self.engine == "mongo" and self.store != "local":
             return "mongo CDC to an object store is covered by the cdc_e2e cells; not duplicated here"
         if self.lifecycle == "resume" and self.pipeline == "cdc":

@@ -18,8 +18,6 @@ src/config/cdc.rs::Config::validate_export_cdc: compare SourceType::Oracle	2026-
 src/config/cdc.rs::Config::validate_export_cdc_mode: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::Config::validate_export_cdc_mode: compare SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::baseline_checkpoint_refusal: compare SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/load.rs::cdc_refusal_into: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/load.rs::cdc_refusal_into: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/source.rs::SourceConfig::build_url_from_fields: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/source.rs::SourceConfig::build_url_from_fields: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/source.rs::SourceConfig::build_url_from_fields: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
@@ -58,20 +56,24 @@ src/init/postgres.rs::introspect: arg SourceType::Postgres	2026-12-08 engine dec
 src/init/postgres.rs::introspect: arg SqlEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::Oracle	2026-12-10 the fifth engine of a match whose siblings stay; leaves with them when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::SqlServer	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arg SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arg SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arg SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::SourceEngine::source_type: arg SourceType::Oracle	2026-12-10 the fifth engine of a match whose siblings stay; leaves with them when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arg SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arm SourceEngine::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arm SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/cdc.rs::SourceEngine::source_type: arm SourceEngine::Oracle	2026-12-10 the fifth engine of a match whose siblings stay; leaves with them when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arm SourceEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::SourceEngine::source_type: arm SourceEngine::SqlServer	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/cdc.rs::trusts_buffer_days: compare SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/orchestrate.rs::refuse_mixed_mongo_ids: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/plan.rs::source_engine: arg SourceEngine::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/plan.rs::source_engine: arg SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+src/load/plan.rs::source_engine: arg SourceEngine::Oracle	2026-12-10 the fifth engine of a match whose siblings stay; leaves with them when a trait step, the dialect module or a capability answer takes it
 src/load/plan.rs::source_engine: arg SourceEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/plan.rs::source_engine: arg SourceEngine::SqlServer	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/load/plan.rs::source_engine: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

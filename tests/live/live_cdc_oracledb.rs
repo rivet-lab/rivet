@@ -22,16 +22,6 @@ fn rig(t: &OracleTable, ckpt: &Path, out: &Path) -> Rig {
         .dest_path(out.to_path_buf())
 }
 
-/// Run several statements in ONE transaction on one connection.
-fn ora_tx(stmts: &[String]) {
-    let conn = ora_conn();
-    for s in stmts {
-        conn.execute(s, &[])
-            .unwrap_or_else(|e| panic!("{s}: {e:?}"));
-    }
-    conn.commit().unwrap();
-}
-
 /// Three `(id, v)` capture tables and their config spellings (`RIVET.<name>`).
 fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
     let tables: Vec<OracleTable> = ["a", "b", "c"]

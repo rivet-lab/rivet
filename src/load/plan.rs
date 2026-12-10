@@ -1247,11 +1247,7 @@ pub fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine
         SourceType::Mysql => Ok(SourceEngine::MySql),
         SourceType::Mssql => Ok(SourceEngine::SqlServer),
         SourceType::Mongo => Ok(SourceEngine::Mongo),
-        SourceType::Oracle => crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "{}",
-            crate::config::load::ORACLE_CDC_NOT_LOADABLE
-        ),
+        SourceType::Oracle => Ok(SourceEngine::Oracle),
     }
 }
 

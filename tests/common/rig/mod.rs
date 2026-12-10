@@ -1250,6 +1250,17 @@ impl CdcScenario {
         }
     }
 
+    /// Execute `stmts` against the scenario's table as ONE committed transaction (Oracle only).
+    #[cfg(feature = "oracle")]
+    pub fn transaction(&mut self, stmts: &[String]) {
+        match &self.exec {
+            ScnExec::Oracle => super::ora_tx(stmts),
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } | ScnExec::Mongo(_) => {
+                panic!("a transaction of several statements is wired for Oracle scenarios only")
+            }
+        }
+    }
+
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
         match &mut self.exec {
@@ -1273,7 +1284,27 @@ impl CdcScenario {
     pub fn pk(&self) -> &'static str {
         match self.exec {
             ScnExec::Mongo(_) => "_id",
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => "ID",
             _ => "id",
+        }
+    }
+
+    /// The warehouse table a load of this scenario's export creates (a schema-qualified Oracle name folds `.` to `_`).
+    pub fn loaded_table(&self) -> String {
+        match self.exec {
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => format!("RIVET_{}", self.table),
+            _ => self.table.clone(),
+        }
+    }
+
+    /// The value column as the catalog and the warehouse spell it (Oracle folds bare names up).
+    pub fn value_column(&self) -> &'static str {
+        match self.exec {
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => "V",
+            _ => "v",
         }
     }
 

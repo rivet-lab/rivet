@@ -11,6 +11,8 @@ use crate::common::*;
 const FIRST: i64 = 20;
 /// The rows the third cycle adds.
 const DELTA: std::ops::RangeInclusive<i64> = 21..=25;
+/// The changes the ordering cell makes: nine in its second run, three in its third.
+const CHANGES: i64 = 9 + 3;
 
 /// A batch pipeline of the cycle; each has its own idea of a cycle that meets no change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +225,7 @@ fn three_cdc_cycles(
     };
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
     let mut scn = scenario(&shape);
-    let table = scn.table.clone();
+    let table = scn.loaded_table();
     w.adopt(&table);
     let key = scn.pk();
     scn.settle();
@@ -275,9 +277,9 @@ fn three_cdc_cycles(
             source.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             "the live keys must be the source's: the deleted key gone, the new ones there"
         );
-        if key == "id" {
+        if key != "_id" {
             assert_eq!(
-                w.pairs(&scn.rig, &table, "id", "v", true, false),
+                w.pairs(&scn.rig, &table, key, scn.value_column(), true, false),
                 source,
                 "the live values must be the source's: the update must have landed"
             );
@@ -304,12 +306,84 @@ fn three_cdc_cycles(
     }
 }
 
+/// A CDC stream whose keys change several times inside one transaction, in two commits of one run and across runs, into `kind`: the live rows must be the source's, the log must hold every change once.
+#[cfg(feature = "oracle")]
+fn ordered_changes_of_one_key(
+    kind: WarehouseKind,
+    scenario: impl FnOnce(&dyn Fn(Rig, &str) -> Rig) -> CdcScenario,
+) {
+    let Some(mut w) = Warehouse::of(kind, "ord_cdc") else {
+        return;
+    };
+    let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
+    let mut scn = scenario(&shape);
+    let source_table = scn.table.clone();
+    let table = scn.loaded_table();
+    w.adopt(&table);
+    let key = scn.pk();
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+
+    scn.transaction(&[
+        format!("UPDATE {source_table} SET v = 101 WHERE id = 1"),
+        format!("UPDATE {source_table} SET v = 102 WHERE id = 1"),
+        format!("DELETE FROM {source_table} WHERE id = 1"),
+        format!("INSERT INTO {source_table} (id, v) VALUES (1, 103)"),
+        format!("UPDATE {source_table} SET v = 104 WHERE id = 1"),
+        format!("UPDATE {source_table} SET v = 201 WHERE id = 2"),
+        format!("DELETE FROM {source_table} WHERE id = 2"),
+    ]);
+    scn.transaction(&[format!("UPDATE {source_table} SET v = 501 WHERE id = 5")]);
+    scn.transaction(&[format!("UPDATE {source_table} SET v = 502 WHERE id = 5")]);
+    scn.rig.run_ok();
+    let said = w.load(&scn.rig);
+    assert!(said.contains("LOAD OK"), "run 2 must load:\n{said}");
+
+    scn.transaction(&[
+        format!("UPDATE {source_table} SET v = 105 WHERE id = 1"),
+        format!("INSERT INTO {source_table} (id, v) VALUES (2, 202)"),
+    ]);
+    scn.transaction(&[format!("DELETE FROM {source_table} WHERE id = 5")]);
+    scn.rig.run_ok();
+    let said = w.load(&scn.rig);
+    assert!(said.contains("LOAD OK"), "run 3 must load:\n{said}");
+
+    let source = scn.id_v_pairs();
+    assert_eq!(source.len() as i64, FIRST - 1, "the source after the churn");
+    assert_eq!(
+        w.pairs(&scn.rig, &table, key, scn.value_column(), true, false),
+        source,
+        "{kind:?}: the live rows must be the source's, the last change of each key winning"
+    );
+    let (log, keys) = w.log_rows(&scn.rig, &table, key, false);
+    assert_eq!(keys, FIRST, "{kind:?}: the log holds every key");
+    if kind == WarehouseKind::ClickHouse {
+        assert!(
+            (FIRST..=FIRST + CHANGES).contains(&log),
+            "{kind:?}: a merge may collapse the log by key, never lose one: {log}"
+        );
+    } else {
+        assert_eq!(
+            log,
+            FIRST + CHANGES,
+            "{kind:?}: the log holds the snapshot and every change once"
+        );
+    }
+}
+
 #[cfg(feature = "oracle")]
 /// Oracle's CDC stream, three cycles into `kind`.
 fn three_oracle_cdc_cycles(kind: WarehouseKind) {
-    let _serial = cross_process_serial("oracle_cdc");
     three_cdc_cycles(kind, |shape| {
-        seeded(CdcScenario::oracle_with("cyc_cdc", |r, _| shape(r, "id")))
+        seeded(CdcScenario::oracle_with("cyc_cdc", |r, _| shape(r, "ID")))
+    });
+}
+
+#[cfg(feature = "oracle")]
+/// Oracle's CDC stream, ordered changes of one key into `kind`.
+fn ordered_oracle_cdc_changes(kind: WarehouseKind) {
+    ordered_changes_of_one_key(kind, |shape| {
+        seeded(CdcScenario::oracle_with("ord_cdc", |r, _| shape(r, "ID")))
     });
 }
 
@@ -784,6 +858,7 @@ fn cdc_into_duckdb_three_cycles_mongo() {
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + the duckdb validator"]
 fn cdc_into_duckdb_three_cycles_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
     three_oracle_cdc_cycles(WarehouseKind::DuckDb);
 }
 
@@ -914,6 +989,7 @@ fn cdc_into_snowflake_three_cycles_mongo() {
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + clickhouse + fake-gcs"]
 fn cdc_into_clickhouse_three_cycles_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
     three_oracle_cdc_cycles(WarehouseKind::ClickHouse);
 }
 
@@ -921,6 +997,7 @@ fn cdc_into_clickhouse_three_cycles_oracle() {
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
     three_oracle_cdc_cycles(WarehouseKind::BigQuery);
 }
 
@@ -928,5 +1005,30 @@ fn cdc_into_bigquery_three_cycles_oracle() {
 #[test]
 #[ignore = "live: requires the oracle service (LogMiner) + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
     three_oracle_cdc_cycles(WarehouseKind::Snowflake);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires the oracle service (LogMiner) + clickhouse + fake-gcs"]
+fn cdc_orders_one_key_into_clickhouse_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
+    ordered_oracle_cdc_changes(WarehouseKind::ClickHouse);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires the oracle service (LogMiner) + BigQuery creds"]
+fn cdc_orders_one_key_into_bigquery_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
+    ordered_oracle_cdc_changes(WarehouseKind::BigQuery);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires the oracle service (LogMiner) + Snowflake creds"]
+fn cdc_orders_one_key_into_snowflake_oracle() {
+    let _serial = cross_process_serial("oracle_cdc");
+    ordered_oracle_cdc_changes(WarehouseKind::Snowflake);
 }

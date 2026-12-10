@@ -40,6 +40,8 @@ pub enum SourceEngine {
     SqlServer,
     /// `{"_data":"826A4E0001...","ct":N,"ord":N}`.
     Mongo,
+    /// `{"low_water":"..","commit_scn":".."}` — order by the commit SCN, a decimal string.
+    Oracle,
 }
 
 impl SourceEngine {
@@ -51,6 +53,7 @@ impl SourceEngine {
             Self::Postgres => SourceType::Postgres,
             Self::SqlServer => SourceType::Mssql,
             Self::Mongo => SourceType::Mongo,
+            Self::Oracle => SourceType::Oracle,
         }
     }
 }
@@ -147,6 +150,7 @@ impl SourceEngine {
             SourceEngine::Postgres => &order::POSTGRES,
             SourceEngine::SqlServer => &order::SQL_SERVER,
             SourceEngine::Mongo => &order::MONGO,
+            SourceEngine::Oracle => &order::ORACLE,
         }
     }
 
@@ -814,12 +818,18 @@ mod tests {
     use super::*;
 
     const WAREHOUSES: [Warehouse; 2] = [Warehouse::BigQuery, Warehouse::Snowflake];
-    const ENGINES: [SourceEngine; 4] = [
+    const ENGINES: [SourceEngine; 5] = [
         SourceEngine::MySql,
         SourceEngine::Postgres,
         SourceEngine::SqlServer,
         SourceEngine::Mongo,
+        SourceEngine::Oracle,
     ];
+
+    #[test]
+    fn every_order_row_has_an_engine() {
+        assert_eq!(ENGINES.len(), order::ROWS.len());
+    }
 
     #[test]
     fn every_warehouse_and_engine_orders_by_seq_last_and_drops_meta_columns() {

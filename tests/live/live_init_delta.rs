@@ -1200,12 +1200,10 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 }
 
 #[cfg(feature = "oracle")]
-/// Oracle CDC does not load yet (ADR-0037): init writes no `load:` block even with a
-/// warehouse named, says why, and the config it writes passes `check` and captures the
-/// baseline to Parquet.
+/// Oracle CDC loads like every CDC engine: init writes the `load:` block when a warehouse is named and the config it writes passes `check` and captures the baseline to Parquet.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
+fn a_generated_oracle_cdc_config_has_a_load_block_and_runs_to_parquet() {
     let _serial = cross_process_serial("oracle_cdc");
     let t = crate::live_cdc_oracledb::cdc_table(
         "init_cdc_ora",
@@ -1238,7 +1236,6 @@ fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
         (said, generated)
     };
 
-    // A warehouse named: no `load:` block, the reason in the file, no load promised.
     let wh = tempfile::tempdir().expect("config dir");
     let (said, generated) = init(
         wh.path(),
@@ -1252,13 +1249,11 @@ fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
         ],
     );
     assert!(
-        !said.contains("rivet load    -c") && said.contains("No `load:` block"),
-        "init's next steps must not promise a load:\n{said}"
+        said.contains("rivet load    -c") && !said.contains("No `load:` block"),
+        "init's next steps must promise a load:\n{said}"
     );
     assert!(
-        !generated.contains("\nload:")
-            && generated.contains("ADR-0037")
-            && generated.contains("initial: snapshot"),
+        generated.contains("\nload:") && generated.contains("initial: snapshot"),
         "{generated}"
     );
 

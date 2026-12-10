@@ -55,7 +55,7 @@ rivet init --source-env DATABASE_URL --mode cdc -o cdc.yaml   # MySQL / PostgreS
 rivet run  -c cdc.yaml                                        # first run: baseline snapshot; every run: drain to the log's current end, then exit
 ```
 
-Every CDC scaffold takes a first-run baseline. MySQL and PostgreSQL `public` take the baseline through batch recipes (`cdc.backfill: auto`): two or more tables get one stream with a recipe per table, and a single table that can be paged by a key gets one CDC export plus its recipe. SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table that cannot be paged get one export per table with `cdc.initial: snapshot`. Oracle CDC does not load into a warehouse yet (ADR-0037): init writes no `load:` block for it and says why in the file.
+Every CDC scaffold takes a first-run baseline. MySQL and PostgreSQL `public` take the baseline through batch recipes (`cdc.backfill: auto`): two or more tables get one stream with a recipe per table, and a single table that can be paged by a key gets one CDC export plus its recipe. SQL Server, MongoDB, Oracle, a non-`public` PostgreSQL schema or a single table that cannot be paged get one export per table with `cdc.initial: snapshot`. Oracle CDC loads like the other engines: init writes the `load:` block for it when a warehouse is named.
 
 **All the way into the warehouse** — generate the config with a bucket and a dataset, then one cycle per schedule tick:
 
