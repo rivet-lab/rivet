@@ -12,6 +12,8 @@ const NAMED_FOR_A_FAILURE: [&str; 3] = ["login_timeouts", "dns_zones", "deadlock
 const NAMED_PLAINLY: [&str; 2] = ["users", "orders_archive"];
 const COLUMNS_NAMED_FOR_A_FAILURE: [&str; 3] = ["login_timeout", "dns_cache", "deadlock_flag"];
 const COLUMNS_NAMED_PLAINLY: [&str; 2] = ["amount", "region_code"];
+const FUNCTIONS_NAMED_FOR_A_RESOLVER: [&str; 3] = ["dns_log", "addns", "dnsrecords"];
+const UNRESOLVABLE_HOST: &str = "rivet-no-such-host.invalid";
 
 /// Run `check`; a panic in it is recorded in `gaps` under `label`, its first line only.
 fn probe(gaps: &mut Vec<String>, label: &str, check: impl FnOnce()) {
@@ -100,6 +102,53 @@ fn missing_collection_exits_by_its_code(names: &[&str]) {
         });
     }
     no_gaps(gaps, names.len(), "absent collection names");
+}
+
+/// A function no catalog holds, named for a resolver, fails the read with exit 1 and no retry.
+fn an_unknown_function_is_not_retried(engine: SqlEngine, names: &[&str]) {
+    engine.alive();
+    let (table, _guard) = engine.table("sc_fn");
+    let id = engine.col("id");
+    let mut gaps = Vec::new();
+    for word in names {
+        probe(&mut gaps, word, || {
+            let function = absent_name(word);
+            let out = engine
+                .rig("sc_fn")
+                .query(&format!("SELECT {function}({id}) AS x FROM {table}"))
+                .run();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains("retry 1/"), "{function} was retried\n{said}");
+            assert_eq!(out.status.code(), Some(1), "{function}\n{said}");
+        });
+    }
+    no_gaps(gaps, names.len(), "unknown function names");
+}
+
+/// A SQL source whose host does not resolve ends the run retryable.
+fn an_unresolvable_sql_host_exits_retryable(engine: SqlEngine) {
+    engine.alive();
+    let rig = engine
+        .rig("sc_dns")
+        .source_url(&engine.url().replace("127.0.0.1", UNRESOLVABLE_HOST));
+    let rig = if matches!(engine, SqlEngine::Mssql) {
+        rig
+    } else {
+        rig.source_line("tls: { mode: disable }")
+    };
+    an_unresolvable_host_exits_retryable(rig);
+}
+
+/// A source host that does not resolve ends the run retryable, by its code, naming the host.
+fn an_unresolvable_host_exits_retryable(rig: Rig) {
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
+    assert!(
+        said.contains(&format!("cannot resolve host `{UNRESOLVABLE_HOST}`")),
+        "{said}"
+    );
 }
 
 #[test]
@@ -262,5 +311,68 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
         out.status.code(),
         Some(2),
         "a lock wait that timed out clears when the lock does: retryable\n{said}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
+    an_unknown_function_is_not_retried(SqlEngine::Pg, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn an_unresolvable_source_host_exits_retryable_postgres() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mysql() {
+    an_unknown_function_is_not_retried(SqlEngine::Mysql, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn an_unresolvable_source_host_exits_retryable_mysql() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
+    an_unknown_function_is_not_retried(SqlEngine::Mssql, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn an_unresolvable_source_host_exits_retryable_mssql() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
+    an_unknown_function_is_not_retried(SqlEngine::Oracle, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn an_unresolvable_source_host_exits_retryable_oracle() {
+    an_unresolvable_sql_host_exits_retryable(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo"]
+fn an_unresolvable_source_host_exits_retryable_mongo() {
+    require_alive(LiveService::Mongo);
+    an_unresolvable_host_exits_retryable(
+        Rig::mongo_batch("sc_dns")
+            .source_url(&format!(
+                "mongodb://{UNRESOLVABLE_HOST}:27017/rivet?serverSelectionTimeoutMS=2000"
+            ))
+            .source_line("tls: { mode: disable }"),
     );
 }
