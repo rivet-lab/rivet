@@ -7,6 +7,88 @@ pub(crate) const PROBE_BATCH_SIZE: usize = 500;
 
 pub(crate) use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
 
+/// Lower bound on the measured Arrow row width for the engines that read rows into a buffer first.
+pub(crate) const MIN_ARROW_ROW_BYTES: usize = 64;
+
+const BYTES_PER_MB: usize = 1024 * 1024;
+
+/// What the first batch measured: its Arrow bytes and its row count.
+#[derive(Clone, Copy)]
+pub(crate) struct FirstBatch {
+    pub(crate) arrow_bytes: usize,
+    pub(crate) rows: usize,
+}
+
+impl FirstBatch {
+    /// The first batch as the sink is about to receive it.
+    pub(crate) fn of(batch: &arrow::record_batch::RecordBatch) -> Self {
+        Self {
+            arrow_bytes: SourceTuning::batch_memory_bytes(batch),
+            rows: batch.num_rows(),
+        }
+    }
+}
+
+/// A server-side memory ceiling the engine reports, read at its own estimate of a row's width.
+pub(crate) struct ServerLimit {
+    pub(crate) bytes: usize,
+    pub(crate) width_percent: usize,
+    pub(crate) min_row_bytes: usize,
+}
+
+/// The engine's inputs to the memory-cap rule: its floor, its row-width floor, its budget and its server ceiling.
+pub(crate) struct CapRule {
+    pub(crate) floor_rows: usize,
+    pub(crate) min_arrow_row_bytes: usize,
+    pub(crate) budget_mb: Option<usize>,
+    pub(crate) server: Option<ServerLimit>,
+}
+
+impl CapRule {
+    /// The rule of an engine with no server ceiling: the budget (the default one when unset) at the measured width.
+    pub(crate) fn budgeted(floor_rows: usize, budget_mb: Option<usize>) -> Self {
+        Self {
+            floor_rows,
+            min_arrow_row_bytes: MIN_ARROW_ROW_BYTES,
+            budget_mb: Some(budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB)),
+            server: None,
+        }
+    }
+
+    /// Rows that fit every limit at the measured width, each limit floored at `floor_rows`; `None` when the batch has no measurable width.
+    fn rows_for(&self, first: FirstBatch) -> Option<usize> {
+        let arrow_row = first
+            .arrow_bytes
+            .checked_div(first.rows)?
+            .max(self.min_arrow_row_bytes);
+        let budget = match self.budget_mb {
+            Some(mb) => Some(fit(
+                mb.saturating_mul(BYTES_PER_MB),
+                arrow_row,
+                self.floor_rows,
+            )?),
+            None => None,
+        };
+        let server = match &self.server {
+            Some(s) => {
+                let width = (arrow_row.saturating_mul(s.width_percent) / 100).max(s.min_row_bytes);
+                Some(fit(s.bytes, width, self.floor_rows)?)
+            }
+            None => None,
+        };
+        match (budget, server) {
+            (Some(b), Some(s)) => Some(b.min(s)),
+            (Some(one), None) | (None, Some(one)) => Some(one),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Rows of `row_bytes` that fit `bytes`, never below `floor`.
+fn fit(bytes: usize, row_bytes: usize, floor: usize) -> Option<usize> {
+    Some(bytes.checked_div(row_bytes)?.max(floor))
+}
+
 /// Owns the batch-size state machine shared by all engine export loops.
 pub(crate) struct AdaptiveBatchController {
     effective: usize,
@@ -55,8 +137,37 @@ impl AdaptiveBatchController {
         self.effective
     }
 
-    /// One-shot, applied after the first (probe) batch.
-    pub(crate) fn apply_memory_cap(&mut self, memory_target: usize) -> Option<usize> {
+    /// One-shot cap from the first batch's measured row width: the smallest row count that every limit of `rule` allows.
+    pub(crate) fn cap_from_first_batch(
+        &mut self,
+        first: FirstBatch,
+        rule: &CapRule,
+    ) -> Option<usize> {
+        if self.cap_applied {
+            return None;
+        }
+        let target = rule.rows_for(first)?;
+        let new = self.apply_memory_cap(target);
+        if let Some(rows) = new {
+            log::info!(
+                "memory cap: arrow row width from {} B over {} row(s), budget {:?} MB, server limit {:?} B → batch_size → {} (configured={})",
+                first.arrow_bytes,
+                first.rows,
+                rule.budget_mb,
+                rule.server.as_ref().map(|s| s.bytes),
+                rows,
+                self.configured
+            );
+        }
+        new
+    }
+
+    /// One-shot cap from a schema-derived row estimate, never below the batch size already requested.
+    pub(crate) fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
+        self.apply_memory_cap(estimate.max(self.effective))
+    }
+
+    fn apply_memory_cap(&mut self, memory_target: usize) -> Option<usize> {
         if self.cap_applied {
             return None;
         }
@@ -144,6 +255,128 @@ mod tests {
         let mut c = AdaptiveBatchController::new(&tuning(false, 0), 5_000);
         assert_eq!(c.apply_memory_cap(1_000_000), Some(5_000));
         assert_eq!(c.target(), 5_000);
+    }
+
+    fn first(arrow_bytes: usize, rows: usize) -> FirstBatch {
+        FirstBatch { arrow_bytes, rows }
+    }
+
+    fn cap(rule: &CapRule, arrow_bytes: usize, rows: usize) -> Option<usize> {
+        AdaptiveBatchController::new(&tuning(false, 0), usize::MAX)
+            .cap_from_first_batch(first(arrow_bytes, rows), rule)
+    }
+
+    #[test]
+    fn a_budgeted_rule_fits_the_budget_at_the_measured_width() {
+        let rule = CapRule::budgeted(500, Some(16));
+        assert_eq!(cap(&rule, 1_000_000, 1_000), Some(16_777));
+        assert_eq!(
+            cap(&CapRule::budgeted(700, Some(16)), 1 << 30, 100),
+            Some(700),
+            "floored"
+        );
+        assert_eq!(cap(&rule, 100, 100), Some(262_144), "width floored at 64 B");
+    }
+
+    #[test]
+    fn an_unset_budget_is_the_default_budget() {
+        let rule = CapRule::budgeted(1, None);
+        assert_eq!(rule.budget_mb, Some(DEFAULT_BATCH_TARGET_MB));
+        assert_eq!(cap(&rule, 64_000, 1_000), Some(1_048_576));
+        assert_eq!(
+            cap(&CapRule::budgeted(1, Some(1)), 64_000, 1_000),
+            Some(16_384)
+        );
+    }
+
+    #[test]
+    fn each_engine_floor_holds_on_a_row_wider_than_the_budget() {
+        let wide = 1 << 30;
+        assert_eq!(cap(&CapRule::budgeted(1, Some(1)), wide, 1), Some(1));
+        assert_eq!(
+            cap(&CapRule::budgeted(PROBE_BATCH_SIZE, Some(1)), wide, 1),
+            None,
+            "the probe size is the floor"
+        );
+        assert_eq!(
+            cap(&CapRule::budgeted(PROBE_BATCH_SIZE + 1, Some(1)), wide, 1),
+            Some(501)
+        );
+    }
+
+    #[test]
+    fn a_server_limit_and_the_budget_take_the_smaller_row_count() {
+        let rule = |mb| CapRule {
+            floor_rows: 100,
+            min_arrow_row_bytes: 1,
+            budget_mb: mb,
+            server: Some(ServerLimit {
+                bytes: 2_936_012,
+                width_percent: 120,
+                min_row_bytes: 64,
+            }),
+        };
+        assert_eq!(cap(&rule(None), 1_000_000, 1_000), Some(2_446));
+        assert_eq!(cap(&rule(Some(2)), 1_000_000, 1_000), Some(2_097));
+        assert_eq!(cap(&rule(Some(64)), 1_000_000, 1_000), Some(2_446));
+        assert_eq!(
+            cap(&rule(None), 10, 10),
+            Some(45_875),
+            "server width floored at 64 B"
+        );
+        assert_eq!(
+            cap(&rule(Some(1)), 1_000_000_000, 10),
+            Some(100),
+            "each leg floored"
+        );
+    }
+
+    #[test]
+    fn an_empty_first_batch_measures_nothing_and_keeps_the_cap_open() {
+        let rule = CapRule::budgeted(1, Some(16));
+        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 20_000);
+        assert_eq!(c.cap_from_first_batch(first(0, 0), &rule), None);
+        assert_eq!(
+            c.cap_from_first_batch(first(1_000_000, 1_000), &rule),
+            Some(16_777)
+        );
+        assert_eq!(
+            c.cap_from_first_batch(first(1_000_000, 1_000), &CapRule::budgeted(1, Some(1))),
+            None
+        );
+        assert_eq!(c.target(), 16_777);
+    }
+
+    #[test]
+    fn a_rule_without_a_width_floor_refuses_a_zero_width_batch() {
+        let rule = CapRule {
+            floor_rows: 1,
+            min_arrow_row_bytes: 0,
+            budget_mb: Some(1),
+            server: None,
+        };
+        assert_eq!(cap(&rule, 0, 10), None);
+    }
+
+    #[test]
+    fn a_rule_with_no_limit_caps_nothing() {
+        let rule = CapRule {
+            floor_rows: 1,
+            min_arrow_row_bytes: 1,
+            budget_mb: None,
+            server: None,
+        };
+        assert_eq!(cap(&rule, 1_000, 10), None);
+    }
+
+    #[test]
+    fn an_estimate_cap_never_goes_below_the_requested_batch() {
+        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 50_000);
+        assert_eq!(c.cap_to_estimate(10), None, "the probe size stays");
+        assert_eq!(c.target(), PROBE_BATCH_SIZE);
+        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 50_000);
+        assert_eq!(c.cap_to_estimate(9_000), Some(9_000));
+        assert_eq!(c.cap_to_estimate(100), None, "one shot");
     }
 
     #[test]

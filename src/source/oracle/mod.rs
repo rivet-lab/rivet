@@ -14,7 +14,7 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::types::{ColumnOverrides, RivetType, TypeMapping};
@@ -701,7 +701,6 @@ impl OracleSource {
 
         let mut buf: Vec<Row> = Vec::with_capacity(probe_rows);
         let mut emitted = false;
-        let mut cap_applied = false;
         let mut emit = |buf: &mut Vec<Row>, ctl: &mut AdaptiveBatchController| -> Result<()> {
             let batch = arrow_convert::rows_to_batch(
                 buf,
@@ -714,20 +713,10 @@ impl OracleSource {
             let n = buf.len();
             buf.clear();
             sink.on_batch(&batch)?;
-            if !cap_applied && n > 0 {
-                let per_row = (batch.get_array_memory_size() / n).max(64);
-                let target_mb = request
-                    .tuning
-                    .batch_size_memory_mb
-                    .unwrap_or(DEFAULT_BATCH_TARGET_MB);
-                let safe = ((target_mb * 1024 * 1024) / per_row).max(1);
-                if let Some(new) = ctl.apply_memory_cap(safe) {
-                    log::info!(
-                        "Oracle batch cap: arrow≈{per_row} B/row, target={target_mb} MB → batch_size → {new}"
-                    );
-                }
-                cap_applied = true;
-            }
+            ctl.cap_from_first_batch(
+                FirstBatch::of(&batch),
+                &CapRule::budgeted(1, request.tuning.batch_size_memory_mb),
+            );
             ctl.after_batch(|| None);
             ctl.throttle(n);
             Ok(())

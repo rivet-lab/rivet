@@ -1,0 +1,1 @@
+- **The memory cap on the batch size is one rule in the shared pacer, not four copies in the engines.** Postgres, MySQL, SQL Server and Oracle each computed their own cap; they now call one function with their floor. Batch sizes, probe and floors are unchanged. The log line that reports the cap (`memory cap: ...`) is now worded the same on every engine. **What to do:** nothing.

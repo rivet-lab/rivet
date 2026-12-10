@@ -21,7 +21,7 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{
-    AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE,
+    AdaptiveBatchController, CapRule, FirstBatch, PROBE_BATCH_SIZE,
 };
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
@@ -560,7 +560,6 @@ impl Source for MssqlSource {
         let overrides = request.column_overrides.clone();
         let mut ctl =
             AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
-        let mut cap_applied = false;
         let lock_timeout_ms = request.tuning.lock_timeout_s.saturating_mul(1000);
         let stmt_timeout = (request.tuning.statement_timeout_s > 0)
             .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
@@ -582,37 +581,53 @@ impl Source for MssqlSource {
             if lock_timeout_ms > 0 {
                 session_set(client, &format!("SET LOCK_TIMEOUT {lock_timeout_ms}"))
                     .await
-                    .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: SET LOCK_TIMEOUT failed", e))?;
+                    .map_err(|e| {
+                        crate::error::coded_driver(
+                            crate::error::codes::SOURCE_QUERY_FAILED,
+                            "mssql: SET LOCK_TIMEOUT failed",
+                            e,
+                        )
+                    })?;
             }
             if snapshot_read {
                 session_set(client, "SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
                     .await
-                    .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed", e))?;
+                    .map_err(|e| {
+                        crate::error::coded_driver(
+                            crate::error::codes::SOURCE_QUERY_FAILED,
+                            "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed",
+                            e,
+                        )
+                    })?;
             }
 
             let started = std::time::Instant::now();
-            let mut stream = client
-                .query(sql.as_str(), &[])
-                .await
-                .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: query failed", e))?;
+            let mut stream = client.query(sql.as_str(), &[]).await.map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    "mssql: query failed",
+                    e,
+                )
+            })?;
 
             let mut columns: Vec<tiberius::Column> = Vec::new();
             let mut buf: Vec<tiberius::Row> = Vec::with_capacity(ctl.target());
             let mut schema: Option<SchemaRef> = None;
             let max_value_bytes = request.tuning.max_value_bytes();
 
-            while let Some(item) = stream
-                .try_next()
-                .await
-                .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: streaming rows failed", e))?
-            {
+            while let Some(item) = stream.try_next().await.map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    "mssql: streaming rows failed",
+                    e,
+                )
+            })? {
                 if let Some(budget) = stmt_timeout
                     && started.elapsed() > budget
                 {
-                    return Err(crate::source::StatementDurationTimeout::mssql(
-                        budget.as_secs(),
-                    )
-                    .into());
+                    return Err(
+                        crate::source::StatementDurationTimeout::mssql(budget.as_secs()).into(),
+                    );
                 }
                 match item {
                     QueryItem::Metadata(meta) if columns.is_empty() => {
@@ -644,24 +659,17 @@ impl Source for MssqlSource {
                             )?;
                             let n = buf.len();
                             buf.clear();
-                            if !cap_applied && n > 0 {
-                                let arrow_per_row = (arrow_bytes / n).max(64);
-                                let target_mb = request
-                                    .tuning
-                                    .batch_size_memory_mb
-                                    .unwrap_or(DEFAULT_BATCH_TARGET_MB);
-                                let safe = ((target_mb * 1024 * 1024) / arrow_per_row)
-                                    .max(PROBE_BATCH_SIZE);
-                                if let Some(new) = ctl.apply_memory_cap(safe) {
-                                    log::info!(
-                                        "MSSQL batch cap: arrow≈{} B/row, target={} MB → batch_size → {}",
-                                        arrow_per_row,
-                                        target_mb,
-                                        new
-                                    );
-                                    buf.reserve(new.saturating_sub(buf.capacity()));
-                                }
-                                cap_applied = true;
+                            if let Some(new) = ctl.cap_from_first_batch(
+                                FirstBatch {
+                                    arrow_bytes,
+                                    rows: n,
+                                },
+                                &CapRule::budgeted(
+                                    PROBE_BATCH_SIZE,
+                                    request.tuning.batch_size_memory_mb,
+                                ),
+                            ) {
+                                buf.reserve(new.saturating_sub(buf.capacity()));
                             }
                             ctl.after_batch(|| None);
                             ctl.throttle(n);
@@ -684,7 +692,13 @@ impl Source for MssqlSource {
             if snapshot_read {
                 session_set(client, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     .await
-                    .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: resetting the isolation level failed", e))?;
+                    .map_err(|e| {
+                        crate::error::coded_driver(
+                            crate::error::codes::SOURCE_QUERY_FAILED,
+                            "mssql: resetting the isolation level failed",
+                            e,
+                        )
+                    })?;
             }
             Ok::<_, anyhow::Error>(())
         })?;

@@ -25,7 +25,7 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{
-    AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE,
+    AdaptiveBatchController, CapRule, FirstBatch, PROBE_BATCH_SIZE,
 };
 use crate::source::query::build_export_query;
 use crate::tuning::SourceTuning;
@@ -745,7 +745,6 @@ fn mysql_run_export(
     })?;
     let mut row_buf: Vec<mysql::Row> = Vec::with_capacity(ctl.target());
     let mut total_rows: usize = 0;
-    let mut memory_cap_applied = false;
     let max_value_bytes = tuning.max_value_bytes();
 
     for row_result in row_set {
@@ -759,27 +758,13 @@ fn mysql_run_export(
             for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
                 sink.note_nulled(&column, n);
             }
-            let batch_rows = row_buf.len();
             row_buf.clear();
 
-            if !memory_cap_applied && batch_rows > 0 {
-                let arrow_bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
-                let arrow_per_row = (arrow_bytes / batch_rows).max(64);
-                let target_mb = tuning
-                    .batch_size_memory_mb
-                    .unwrap_or(DEFAULT_BATCH_TARGET_MB);
-                let safe = ((target_mb * 1024 * 1024) / arrow_per_row).max(PROBE_BATCH_SIZE);
-                if let Some(new) = ctl.apply_memory_cap(safe) {
-                    log::info!(
-                        "MySQL row_buf cap: arrow≈{} B/row, target={} MB → batch_size → {} (configured={})",
-                        arrow_per_row,
-                        target_mb,
-                        new,
-                        configured_batch_size
-                    );
-                    row_buf.reserve(new.saturating_sub(row_buf.capacity()));
-                }
-                memory_cap_applied = true;
+            if let Some(new) = ctl.cap_from_first_batch(
+                FirstBatch::of(&batch),
+                &CapRule::budgeted(PROBE_BATCH_SIZE, tuning.batch_size_memory_mb),
+            ) {
+                row_buf.reserve(new.saturating_sub(row_buf.capacity()));
             }
 
             sink.on_batch(&batch)?;
