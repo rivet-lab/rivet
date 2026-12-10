@@ -9192,3 +9192,19 @@ seeds:
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
         na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"
+
+  - name: load-loads-the-parts-it-finds
+    class: "`rivet load` refuses a run only when none of the parts its manifest names is under the prefix, so a run that lost one part loads the rest, the warehouse holds a partial table and the count gate refuses after the write (exit 3) instead of the load refusing before it (exit 5)"
+    history: "2026-12-10 - owner report on release-into-main 4cbfdcd9: PostgreSQL export of 3000000 rows, one part deleted, `rivet load` printed expected_rows=3000000, loaded 2820000 into ClickHouse and exited 3"
+    scope: target
+    switch: load-loads-the-parts-it-finds
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
