@@ -113,7 +113,7 @@ pub struct Rig {
     bin: Option<PathBuf>,
     /// The most files an invocation of this rig may hold open (`RLIMIT_NOFILE`).
     open_files: Option<u64>,
-    /// The Postgres state this rig's invocations use instead of the backend under test (see `Rig::on_postgres_state`).
+    /// The state this rig's invocations use instead of the backend under test (see `Rig::on_state`).
     state: Option<String>,
     oracle_off: Option<String>,
     /// A product defect the oracle must keep catching (see `Rig::oracle_known_defect`).
@@ -520,12 +520,6 @@ impl Rig {
     /// Cap the files each invocation of this rig may hold open.
     pub fn open_files(mut self, most: u64) -> Self {
         self.open_files = Some(most);
-        self
-    }
-
-    /// Keep this rig's state in the Postgres database at `url` whatever backend the gate grades: for a cell whose subject exists only on a Postgres state.
-    pub fn on_postgres_state(mut self, url: String) -> Self {
-        self.state = Some(url);
         self
     }
 

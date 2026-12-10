@@ -13,6 +13,7 @@ Two numbers, both shrink-only:
     python3 dev/pytools/test_checks.py              # grade the tree
     python3 dev/pytools/test_checks.py --list-weak  # the WEAK_ONLY tests, one per line
     python3 dev/pytools/test_checks.py --self-test
+    python3 dev/pytools/test_checks.py --cell-bodies < FILE.rs   # the fns a `state_cells!(fn ..)` expands into tests, one per line
 """
 
 from __future__ import annotations
@@ -121,7 +122,7 @@ SCRUB = re.compile(
     re.S,
 )
 FN = re.compile(r"((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
-CELL_BODY = re.compile(r"\bboundary_cells!\(\s*(?:\w+\s*,\s*)?fn\s+(\w+)")
+CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
     r"|\.expect_err\(|\.unwrap_err\("
@@ -287,7 +288,7 @@ mod tests {
 }
 ''',
         "tests/b.rs": "fn rig_check() { assert!(true) }\n#[test]\nfn via_rig() { rig_check(); }\n#[test]\nfn weak_but_delegates() { assert!(x.is_ok()); rig_check(); }\n",
-        "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nboundary_cells!(fn cell_checks);\nboundary_cells!(named, fn cell_nothing, per engine);\n",
+        "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
     }
     got = scan(fixture)
     assert got["tests"] == 16, got["tests"]
@@ -308,6 +309,9 @@ mod tests {
 def main(argv: list[str]) -> int:
     if "--self-test" in argv:
         return self_test()
+    if "--cell-bodies" in argv:
+        print("\n".join(CELL_BODY.findall(scrub(sys.stdin.read()))))
+        return 0
     found = scan(tree(ROOT))
     if "--list-weak" in argv:
         print("\n".join(sorted(found["weak_only"])))

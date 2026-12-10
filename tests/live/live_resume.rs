@@ -46,8 +46,7 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
 
     let export_name = unique_name("state_wf_exp");
     let out = tempfile::tempdir().unwrap();
-    let rig = StateCell::new(StateBackend::Sqlite)
-        .rig(Rig::pg_batch(&export_name))
+    let rig = Rig::pg_batch(&export_name)
         .query(&format!("SELECT id, updated_at FROM {table_name}"))
         .mode("incremental")
         .export_line("cursor_column: updated_at")

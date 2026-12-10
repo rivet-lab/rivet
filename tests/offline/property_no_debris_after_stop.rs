@@ -79,7 +79,10 @@ fn every_hook_is_found_in_the_code_and_belongs_to_a_family() {
 
 #[test]
 fn the_crash_phase_axis_is_the_unit_phase_enum() {
-    let variants = enum_variants(&root(), UNIT_PHASE_FILE, "UnitPhase");
+    let variants: BTreeSet<String> = rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .map(|p| format!("{p:?}"))
+        .collect();
     let census: BTreeSet<String> = PHASE_SITES.iter().map(|p| p.0.to_string()).collect();
     assert_eq!(
         variants, census,
@@ -94,26 +97,22 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
         expected,
         "every UnitPhase is reached at exactly its PHASE_SITES (variant, file, fn), and no other use of `reach` exists"
     );
-    let driver = std::fs::read_to_string(root().join(UNIT_PHASE_FILE)).unwrap();
     let named: BTreeMap<String, String> = variants
         .iter()
         .map(|v| (v.clone(), phase_hook(v)))
         .collect();
-    assert_eq!(
-        unit_phase_arms(&driver, "hook"),
-        named,
-        "`UnitPhase::hook` names every phase `after_<snake_case variant>` in one exhaustive arm each, no `_` arm"
-    );
-    let blocks = unit_phase_arms(&driver, "blocks");
-    assert_eq!(
-        blocks.keys().cloned().collect::<BTreeSet<_>>(),
-        variants,
-        "`UnitPhase::blocks` decides every phase in one arm each, no `_` arm"
-    );
-    let parking: Vec<&str> = blocks
+    let typed: BTreeMap<String, String> = rivet::pipeline::UnitPhase::ALL
         .iter()
-        .filter(|(_, b)| *b == "true")
-        .map(|(v, _)| v.as_str())
+        .map(|p| (format!("{p:?}"), p.hook().to_string()))
+        .collect();
+    assert_eq!(
+        typed, named,
+        "`UnitPhase::hook` names every phase `after_<snake_case variant>`"
+    );
+    let parking: Vec<String> = rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .filter(|p| p.blocks())
+        .map(|p| format!("{p:?}"))
         .collect();
     assert_eq!(
         parking,

@@ -140,6 +140,15 @@ impl StateStore {
         )
     }
 
+    /// Each part `run_id` logged, in write order, with the high-water key its keyset page recorded.
+    pub fn page_cursor_highs(&self, run_id: &str) -> Result<Vec<(String, Option<String>)>> {
+        self.query(
+            "SELECT file_name, cursor_high FROM file_log WHERE run_id = ?1 ORDER BY id ASC",
+            &[run_id.into()],
+            |r| (r.text(0), r.opt_text(1)),
+        )
+    }
+
     /// v25: the high-water key of the LAST committed keyset page for `run_id`.
     pub fn last_committed_cursor_high(&self, run_id: &str) -> Result<Option<String>> {
         let rows = self.query(

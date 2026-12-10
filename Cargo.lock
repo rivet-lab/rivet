@@ -3943,6 +3943,9 @@ dependencies = [
 [[package]]
 name = "rivet-scenarios"
 version = "0.0.0"
+dependencies = [
+ "rivet-cli",
+]
 
 [[package]]
 name = "rsa"

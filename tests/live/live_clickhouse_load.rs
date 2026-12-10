@@ -4053,7 +4053,7 @@ fn five_configs_with_one_table_name_on_one_state_each_load_by_their_own_key() {
         let rig = (src.rig)(&tbl)
             .query(&format!("SELECT {k}, v FROM {tbl}", k = src.key))
             .export_named(&tbl)
-            .on_postgres_state(state.clone())
+            .on_state(state.clone())
             .dest_gcs(BUCKET, &unique_name("chsame"), FAKE_GCS_ENDPOINT)
             .top_line(&format!(
                 "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \

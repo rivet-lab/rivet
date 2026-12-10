@@ -361,7 +361,7 @@ pub fn this_trees_state_schema() -> i64 {
 pub fn state_url_under_test() -> Option<String> {
     std::env::var("RIVET_GATE_STATE_URL")
         .ok()
-        .filter(|u| u.starts_with("postgres"))
+        .filter(|u| StateBackend::of_url(u) == StateBackend::Postgres)
 }
 
 /// The state backend as the DuckDB container reaches it: the stand's published `127.0.0.1:5433` is the `postgres-state` service's own port inside the compose network.
@@ -371,41 +371,23 @@ pub fn state_url_in_container(url: &str) -> String {
 
 /// `INSTALL`, `LOAD` and `ATTACH` of a run's state backend as `alias`: a Postgres URL when the gate grades one, else a SQLite file in the container.
 pub fn state_attach_sql(state_db: &str, alias: &str) -> String {
-    if state_db.starts_with("postgres") {
-        format!(
+    match StateBackend::of_url(state_db) {
+        StateBackend::Postgres => format!(
             "INSTALL postgres; LOAD postgres; ATTACH '{}' AS {alias} (TYPE postgres, READ_ONLY);",
             state_url_in_container(state_db)
-        )
-    } else {
-        format!(
+        ),
+        StateBackend::Sqlite => format!(
             "INSTALL sqlite; LOAD sqlite; ATTACH '{state_db}' AS {alias} (TYPE sqlite, READ_ONLY);"
-        )
+        ),
     }
-}
-
-/// The SQLite file a rivet child spawned with `envs` uses when its `RIVET_STATE_URL` is `sqlite:<path>` (a relative path anchored to `config_dir`, as rivet anchors it).
-pub fn sqlite_state_for(
-    envs: &[(&str, &str)],
-    config_dir: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    let url = envs.iter().rev().find(|(k, _)| *k == "RIVET_STATE_URL")?.1;
-    let path = url.strip_prefix("sqlite:")?;
-    let path = std::path::Path::new(path.strip_prefix("//").unwrap_or(path));
-    Some(if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        config_dir.join(path)
-    })
 }
 
 /// The Postgres state a rivet child spawned with `envs` uses (the last `RIVET_STATE_URL` wins, as in the child's environment), else the backend under test; `None` is SQLite.
 pub fn state_url_for(envs: &[(&str, &str)]) -> Option<String> {
-    envs.iter()
-        .rev()
-        .find(|(k, _)| *k == "RIVET_STATE_URL")
-        .map(|(_, v)| v.to_string())
-        .or_else(state_url_under_test)
-        .filter(|u| u.starts_with("postgres"))
+    match StateAt::resolve(envs, std::path::Path::new("")) {
+        StateAt::Postgres(url) => Some(url),
+        StateAt::Sqlite(_) => None,
+    }
 }
 
 /// Every metrics row `(name, status, duration_ms, total_rows)`, oldest first, of the exports named in `names` and of their `<name>#<n>` split units, from the backend the run used.

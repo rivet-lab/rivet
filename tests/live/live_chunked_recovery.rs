@@ -3,7 +3,7 @@
 //! These tests inject process panics at specific points in the sequential
 //! checkpoint loop and verify that `--resume` produces correct final state.
 //!
-//! Every test is a plain fn over a `StateCell`, expanded by `boundary_cells!(fn ..)` into one cell per state backend (`<name>::sqlite`, `<name>::postgres`).
+//! Every test is a plain fn over a `StateCell`, expanded by `state_cells!(fn ..)` into one cell per state backend (`<name>::sqlite`, `<name>::postgres`).
 //!
 //! ## Fault points
 //!
@@ -1941,32 +1941,115 @@ fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success(state
     );
 }
 
-boundary_cells!(fn chunked_crash_after_first_chunk_complete_resume_finishes_export);
-boundary_cells!(fn chunked_crash_resume_writes_a_complete_destination_manifest);
-boundary_cells!(fn chunk_checkpoint_resume_closes_the_ledger_row_it_opened);
-boundary_cells!(fn chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce);
-boundary_cells!(fn parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates);
-boundary_cells!(fn parallel_chunked_resume_reports_cumulative_total_rows_not_just_this_run);
-boundary_cells!(fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail);
-boundary_cells!(fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk);
-boundary_cells!(fn chunked_sequential_checkpoint_validate_records_validated_metric);
-boundary_cells!(fn a_failed_chunk_must_fail_the_run_not_ship_a_short_export);
-boundary_cells!(fn a_failed_chunk_must_fail_the_parallel_run_not_ship_a_short_export);
-boundary_cells!(fn a_failed_chunk_must_fail_the_plain_parallel_run_not_ship_a_short_export);
-boundary_cells!(fn chunked_resume_reexports_a_chunk_whose_part_was_deleted_between_attempts);
-boundary_cells!(fn a_retried_chunk_write_does_not_count_its_rows_twice);
-boundary_cells!(fn a_transient_error_after_resume_adopts_parts_is_retried_not_refused);
-boundary_cells!(fn a_resume_after_a_failed_run_reports_the_rows_it_adopted);
-boundary_cells!(fn a_crashed_range_checkpoint_run_recovers_on_a_plain_rerun);
-boundary_cells!(fn a_crashed_keyset_checkpoint_run_recovers_on_a_plain_rerun);
-boundary_cells!(fn a_live_range_checkpoint_run_refuses_a_concurrent_run);
-boundary_cells!(fn a_live_keyset_checkpoint_run_refuses_a_concurrent_run);
-boundary_cells!(fn a_failed_parallel_checkpoint_chunk_counts_its_durable_part);
-boundary_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_parallel_checkpoint);
-boundary_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_sequential_checkpoint);
-boundary_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_plain_parallel);
-boundary_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_plain_sequential);
-boundary_cells!(fn a_part_write_failing_mid_page_counts_the_earlier_parts_sequential_keyset);
-boundary_cells!(fn a_failed_rerun_retires_the_prior_success_marker_local);
-boundary_cells!(fn a_failed_rerun_retires_the_prior_success_marker_s3);
-boundary_cells!(fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success);
+/// A chunk whose connection is cut is failed, re-claimed in the same run and completed: the run exits 0 and its manifest declares the source.
+fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32, state: &StateCell) {
+    require_alive(LiveService::Postgres);
+    let table = seed_pg_numeric_table(40);
+    let export_name = unique_name("reclaim_chunk");
+    let rig = state
+        .rig(Rig::pg_batch(&export_name))
+        .source_url(&format!("{POSTGRES_URL}?application_name={export_name}"))
+        .query(&format!("SELECT id, name FROM {}", table.name()))
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 10")
+        .export_line("chunk_checkpoint: true")
+        .export_line(&format!("parallel: {parallel}"))
+        .export_line("chunk_max_attempts: 3")
+        .export_line("tuning: {max_retries: 0}");
+    let marker = std::env::temp_dir().join(format!("rivet-{export_name}.paused"));
+    let _ = std::fs::remove_file(&marker);
+    let marker_env = marker.to_string_lossy().into_owned();
+    let run = rig.spawn_args_env(
+        &["--export", &export_name],
+        &[
+            ("RIVET_TEST_PAUSE_AT", "pg_after_snapshot_open:3000"),
+            ("RIVET_TEST_PAUSE_MARKER", &marker_env),
+        ],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !marker.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never paused after its first fetch"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let cut = pg_connect()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE application_name = $1 AND state = 'idle in transaction'",
+            &[&export_name],
+        )
+        .expect("cut the paused chunk's connection")
+        .len();
+    let out = run.wait_with_output().expect("reap the run");
+    let _ = std::fs::remove_file(&marker);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(cut >= 1, "fixture: no paused connection was cut\n{said}");
+    assert!(
+        said.contains("chunk 0 failed"),
+        "fixture: the cut chunk failed before it was re-claimed\n{said}"
+    );
+    assert!(
+        out.status.success(),
+        "every chunk completed after the re-claim, so the run succeeds; stderr:\n{said}"
+    );
+    let expected: std::collections::BTreeSet<i64> = pg_connect()
+        .query(&format!("SELECT id::bigint FROM {}", table.name()), &[])
+        .expect("read the source")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        dir_manifest_copy_id_set(&rig.out_dir()),
+        expected,
+        "the manifest declares every source row"
+    );
+    assert_eq!(
+        dir_manifest_copy_total_rows(&rig.out_dir()),
+        expected.len() as i64,
+        "the manifest declares every source row once"
+    );
+}
+
+fn a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres(state: &StateCell) {
+    a_chunk_reclaimed_in_the_run_completes_it(1, state);
+}
+
+fn a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres(state: &StateCell) {
+    a_chunk_reclaimed_in_the_run_completes_it(2, state);
+}
+
+state_cells!(fn a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres);
+state_cells!(fn a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres);
+
+state_cells!(fn chunked_crash_after_first_chunk_complete_resume_finishes_export);
+state_cells!(fn chunked_crash_resume_writes_a_complete_destination_manifest);
+state_cells!(fn chunk_checkpoint_resume_closes_the_ledger_row_it_opened);
+state_cells!(fn chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce);
+state_cells!(fn parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates);
+state_cells!(fn parallel_chunked_resume_reports_cumulative_total_rows_not_just_this_run);
+state_cells!(fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail);
+state_cells!(fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk);
+state_cells!(fn chunked_sequential_checkpoint_validate_records_validated_metric);
+state_cells!(fn a_failed_chunk_must_fail_the_run_not_ship_a_short_export);
+state_cells!(fn a_failed_chunk_must_fail_the_parallel_run_not_ship_a_short_export);
+state_cells!(fn a_failed_chunk_must_fail_the_plain_parallel_run_not_ship_a_short_export);
+state_cells!(fn chunked_resume_reexports_a_chunk_whose_part_was_deleted_between_attempts);
+state_cells!(fn a_retried_chunk_write_does_not_count_its_rows_twice);
+state_cells!(fn a_transient_error_after_resume_adopts_parts_is_retried_not_refused);
+state_cells!(fn a_resume_after_a_failed_run_reports_the_rows_it_adopted);
+state_cells!(fn a_crashed_range_checkpoint_run_recovers_on_a_plain_rerun);
+state_cells!(fn a_crashed_keyset_checkpoint_run_recovers_on_a_plain_rerun);
+state_cells!(fn a_live_range_checkpoint_run_refuses_a_concurrent_run);
+state_cells!(fn a_live_keyset_checkpoint_run_refuses_a_concurrent_run);
+state_cells!(fn a_failed_parallel_checkpoint_chunk_counts_its_durable_part);
+state_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_parallel_checkpoint);
+state_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_sequential_checkpoint);
+state_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_plain_parallel);
+state_cells!(fn a_part_write_failing_mid_chunk_counts_the_earlier_parts_plain_sequential);
+state_cells!(fn a_part_write_failing_mid_page_counts_the_earlier_parts_sequential_keyset);
+state_cells!(fn a_failed_rerun_retires_the_prior_success_marker_local);
+state_cells!(fn a_failed_rerun_retires_the_prior_success_marker_s3);
+state_cells!(fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success);

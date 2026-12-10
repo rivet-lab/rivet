@@ -26,18 +26,14 @@ pub enum StateBackend {
 }
 
 impl StateBackend {
-    /// Every backend, in `slot` order; a variant added to this enum or to [`StateRef`] stops the build here.
-    pub const ALL: [StateBackend; 2] = {
-        const fn slot(b: StateBackend) -> usize {
-            match b {
-                StateBackend::Sqlite => 0,
-                StateBackend::Postgres => 1,
-            }
+    /// The backend a `RIVET_STATE_URL` value selects: a `postgres` URL is Postgres, an empty or `sqlite:` value is SQLite.
+    pub fn of_url(url: &str) -> Self {
+        if url.starts_with("postgres") {
+            StateBackend::Postgres
+        } else {
+            StateBackend::Sqlite
         }
-        let all = [StateBackend::Sqlite, StateBackend::Postgres];
-        assert!(slot(all[0]) == 0 && slot(all[1]) == 1);
-        all
-    };
+    }
 
     /// The word a verdict line names it by.
     pub const fn label(self) -> &'static str {
@@ -72,15 +68,34 @@ impl StateAt {
         StateBackend::from(&self.state_ref())
     }
 
-    /// The state a rivet child spawned with `envs` in `config_dir` uses: the last `RIVET_STATE_URL` (`sqlite:<path>` or Postgres; empty pins SQLite), else the backend under test, else `.rivet_state.db` beside the config.
-    pub fn resolve(envs: &[(&str, &str)], config_dir: &Path) -> StateAt {
-        if let Some(file) = super::state::sqlite_state_for(envs, config_dir) {
-            return StateAt::Sqlite(file);
+    /// The state a `RIVET_STATE_URL` value names for a run in `config_dir`: `sqlite:<path>` (a relative path anchored there, as rivet anchors it) or empty is SQLite, a `postgres` URL is Postgres.
+    pub fn from_url(url: &str, config_dir: &Path) -> StateAt {
+        match StateBackend::of_url(url) {
+            StateBackend::Postgres => StateAt::Postgres(url.to_string()),
+            StateBackend::Sqlite => match url.strip_prefix("sqlite:") {
+                Some(path) => {
+                    let path = Path::new(path.strip_prefix("//").unwrap_or(path));
+                    StateAt::Sqlite(if path.is_absolute() {
+                        path.to_path_buf()
+                    } else {
+                        config_dir.join(path)
+                    })
+                }
+                None => StateAt::Sqlite(config_dir.join(".rivet_state.db")),
+            },
         }
-        super::state::state_url_for(envs).map_or_else(
-            || StateAt::Sqlite(config_dir.join(".rivet_state.db")),
-            StateAt::Postgres,
-        )
+    }
+
+    /// The state a rivet child spawned with `envs` in `config_dir` uses: the last `RIVET_STATE_URL` (empty pins SQLite), else the backend under test, else `.rivet_state.db` beside the config.
+    pub fn resolve(envs: &[(&str, &str)], config_dir: &Path) -> StateAt {
+        let url = envs
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == "RIVET_STATE_URL")
+            .map(|(_, v)| v.to_string())
+            .or_else(super::state::state_url_under_test)
+            .unwrap_or_default();
+        StateAt::from_url(&url, config_dir)
     }
 }
 
