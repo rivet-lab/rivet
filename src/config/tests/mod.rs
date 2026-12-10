@@ -8,6 +8,7 @@ mod destination_credential;
 mod goldens;
 mod parse_helpers;
 mod secops;
+mod source_state_key_golden;
 mod validation;
 
 use super::*;

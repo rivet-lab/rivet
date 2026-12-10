@@ -1161,6 +1161,7 @@ struct Evasions<'s> {
     enums: &'s [EngineEnum],
     traits: &'s TraitSets,
     in_fn: usize,
+    impl_self: Option<String>,
     found: Vec<String>,
 }
 
@@ -1220,6 +1221,17 @@ impl Evasions<'_> {
         };
         n.visit_type(t);
         n.found
+    }
+
+    /// Whether `i` is `ALL`, the array of every engine, in the inherent impl of the dispatch enum itself: the one const that names the engine axis.
+    fn is_engine_axis(&self, i: &syn::ImplItemConst) -> bool {
+        let Type::Array(a) = &i.ty else { return false };
+        let Type::Path(elem) = &*a.elem else {
+            return false;
+        };
+        i.ident == "ALL"
+            && self.impl_self.as_deref() == Some(ENGINE_ENUM_OF_DIRS)
+            && elem.path.is_ident(ENGINE_ENUM_OF_DIRS)
     }
 
     /// Records one refusal.
@@ -1344,8 +1356,18 @@ impl<'ast> Visit<'ast> for Evasions<'_> {
         visit::visit_item_static(self, i);
     }
 
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let outer = self.impl_self.take();
+        self.impl_self = match (&*i.self_ty, &i.trait_) {
+            (Type::Path(p), None) => p.path.get_ident().map(ToString::to_string),
+            _ => None,
+        };
+        visit::visit_item_impl(self, i);
+        self.impl_self = outer;
+    }
+
     fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
-        if self.names_enum(&i.ty) {
+        if self.names_enum(&i.ty) && !self.is_engine_axis(i) {
             self.refuse(
                 "associated const of an engine enum type:",
                 &i.ident.to_string(),
@@ -1384,6 +1406,7 @@ fn read_evasions(
         enums,
         traits,
         in_fn: 0,
+        impl_self: None,
         found: Vec::new(),
     };
     e.visit_file(ast);
@@ -1758,6 +1781,12 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "const MY: SourceType = SourceType::Mysql;",
         "static ST: [SourceType; 1] = [SourceType::Mysql];",
         "impl A { const E: SourceType = SourceType::Mysql; }",
+        "impl SourceType { const E: SourceType = SourceType::Mysql; }",
+        "impl SourceType { const ALL: Vec<SourceType> = Vec::new(); }",
+        "impl SourceType { const ALL: [[SourceType; 1]; 1] = [[SourceType::Mysql]]; }",
+        "impl Other { const ALL: [SourceType; 1] = [SourceType::Mysql]; }",
+        "impl T for SourceType { const ALL: [SourceType; 1] = [SourceType::Mysql]; }",
+        "impl SourceType { const OTHER: [SourceType; 1] = [SourceType::Mysql]; }",
         "trait T { const E: SourceType; }",
         "impl T for A { type Kind = SourceType; }",
         "fn f(t: SourceType) -> bool { t == <SourceType>::Mysql }",
@@ -1797,6 +1826,7 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "use crate::config::Other as O;",
         "type Q = Other;",
         "const N: u8 = 1;",
+        "impl SourceType { const ALL: [SourceType; 2] = [SourceType::Mysql, SourceType::Postgres]; }",
         "fn f(x: u8) -> u8 { <u8 as From<u8>>::from(x) }",
         "#[cfg(test)] type St = SourceType;",
     ] {
