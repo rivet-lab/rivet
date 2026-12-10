@@ -344,6 +344,7 @@ fn checkpointed_b_failed_postgres_state_oracle() {
 }
 
 const MONGO_PORT: u16 = 27017;
+const MONGO_B_ROWS: i64 = 100_000;
 
 fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
     require_alive(LiveService::Mongo);
@@ -359,7 +360,7 @@ fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
         },
     ];
     MongoTest::connect(MONGO_PORT, &db_a).seed_int_id("t", A_ROWS);
-    MongoTest::connect(MONGO_PORT, &db_b).seed_int_id("t", B_ROWS);
+    MongoTest::connect(MONGO_PORT, &db_b).seed_int_id("t", MONGO_B_ROWS);
     let (a_host, a_container) = live_shared_workdir(&format!("prefix_two_a_{db_a}"));
     two_sources(
         Sources {
