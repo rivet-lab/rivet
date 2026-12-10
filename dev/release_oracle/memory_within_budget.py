@@ -2,7 +2,8 @@
 
 The canonical seed holds `wide_rows` (200 rows of 1 MiB each, in the engine's large text or binary type). The
 cell reads the table back through the server's own client (a per-row length and md5) and refuses a stand that
-holds anything else, runs the built binary from a config that sets `tuning.batch_size_memory_mb: BUDGET_MB`
+holds anything else, runs the built binary from a config that sets `source.tuning.batch_size_memory_mb: BUDGET_MB`
+(`max_batch_memory_mb` for MongoDB, the only budget key it honors)
 under `/usr/bin/time`, and compares the peak resident set with the engine's batch ceiling of
 `guarantees.RSS_CEILING_MIB`. The delivered parts are read back by DuckDB, never by rivet's own counters.
 
@@ -31,7 +32,9 @@ ROWS = 200
 BLOCK_TAIL = "abcdefghijklmnopqrstuvwx"
 REPEATS = 32768
 BUDGET_MB = 32
-IDS = {"mongo": "_id"}
+OVER = "peak RSS above the engine's batch ceiling"
+BUDGET_KEY = {"mongo": "max_batch_memory_mb"}
+COLUMNS = {"mongo": ("_id", "json_extract_string(document, '$.payload')")}
 _ROW = re.compile(r"^(\d+) (\d+) ([0-9a-f]{32})$")
 Rows = dict[int, tuple[int, str]]
 
@@ -111,19 +114,25 @@ def _mongo_rows(url: str) -> Rows | str:
 
 
 def config(engine: str, out: Path) -> str:
-    """The run's config: `wide_rows` in full mode to Parquet under `out`, with `tuning.batch_size_memory_mb: BUDGET_MB`."""
+    """The run's config: `wide_rows` in full mode to Parquet under `out`, with `source.tuning.<budget key>: BUDGET_MB`, the key the engine honors (`BUDGET_KEY`)."""
     tls = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
     return (f"source:\n  type: {engine}\n  url_env: RIVET_MEMORY_URL{tls}\n"
-            f"tuning:\n  batch_size_memory_mb: {BUDGET_MB}\n"
+            f"  tuning:\n    {BUDGET_KEY.get(engine, 'batch_size_memory_mb')}: {BUDGET_MB}\n"
             f"exports:\n  - name: {TABLE}\n    table: {TABLE}\n    mode: full\n    format: parquet\n"
             f"    destination: {{type: local, path: {out}/}}\n")
+
+
+def delivery_sql(engine: str) -> str:
+    """The DuckDB select of `(id, byte length, md5)` over the delivered relation `{parts}`, in the engine's column shape."""
+    key, body = COLUMNS.get(engine, ("id", "payload"))
+    return f"SELECT CAST({key} AS BIGINT), octet_length(CAST({body} AS BLOB)), md5({body}) FROM {{parts}}"
 
 
 def delivered(engine: str, out: Path) -> Rows | str:
     """The rows of the parts the run's manifests declare, read by DuckDB; the reason when it read none."""
     from .upgrade import _declared
 
-    got = _declared(out, f"SELECT CAST({IDS.get(engine, 'id')} AS BIGINT), octet_length(CAST(payload AS BLOB)), md5(payload) FROM {{parts}}")
+    got = _declared(out, delivery_sql(engine))
     return {int(i): (int(n), str(h)) for i, n, h in got} if got else "no declared part"
 
 
@@ -163,17 +172,17 @@ def _cell(led: Ledger, engine: str) -> None:
             led.failed(engine, "-", SCEN, TABLE, message(engine, "the delivered rows differ from the source"),
                        got if isinstance(got, str) else why)
         elif grade(engine, s.rss):
-            led.failed(engine, "-", SCEN, TABLE, message(engine, "peak RSS over the engine's batch ceiling"), shown)
+            led.failed(engine, "-", SCEN, TABLE, message(engine, OVER), shown)
         else:
             led.passed(engine, "-", SCEN, TABLE, message(engine, f"{shown}, {ROWS} rows equal the source"), shown)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def verify_memory_within_budget(led: Ledger) -> None:
+def verify_memory_within_budget(led: Ledger, engines: tuple[str, ...] = ENGINES) -> None:
     """`wide_rows` on every engine: delivered whole, and under the engine's batch ceiling at a BUDGET_MB budget."""
-    led.phase(f"Memory within budget (1 MiB rows, tuning.batch_size_memory_mb {BUDGET_MB}, peak RSS per engine)")
-    run_lanes(led, [(e, lambda sub, e=e: _cell(sub, e), (e, "-", SCEN, TABLE)) for e in ENGINES], workers=len(ENGINES))
+    led.phase(f"Memory within budget (1 MiB rows, a {BUDGET_MB} MB budget, peak RSS per engine)")
+    run_lanes(led, [(e, lambda sub, e=e: _cell(sub, e), (e, "-", SCEN, TABLE)) for e in engines], workers=len(ENGINES))
 
 
 def self_test() -> None:
@@ -195,9 +204,26 @@ def self_test() -> None:
         assert not grade(engine, ceiling * MIB), f"{engine}: a peak at its ceiling holds"
         assert grade(engine, ceiling * MIB + 1) and grade(engine, 1 << 30), f"{engine}: a peak over its ceiling fails"
         assert grade(engine, None) and grade(engine, 0), f"{engine}: a run that gave no measurement fails"
-        assert f"batch_size_memory_mb: {BUDGET_MB}" in config(engine, Path("/o")) and f"type: {engine}" in config(engine, Path("/o"))
+        key = BUDGET_KEY.get(engine, "batch_size_memory_mb")
+        assert f"    {key}: {BUDGET_MB}\n" in config(engine, Path("/o")) and f"type: {engine}" in config(engine, Path("/o"))
+    _delivery_reads_every_shape(want)
     assert message("mysql", "x") == "memory_within_budget[mysql]: x"
     print(f"memory_within_budget self-test: ok ({ROWS} rows of {1 << 20} bytes, budget {BUDGET_MB} MB)")
+
+
+def _delivery_reads_every_shape(want: Rows) -> None:
+    """`delivery_sql` reads the id, byte length and md5 of a text column, a binary column and a Mongo JSON document alike."""
+    import duckdb
+
+    i = 3
+    text = payload(i).decode()
+    shapes = {"postgres": "SELECT 3::BIGINT AS id, $1::VARCHAR AS payload", "oracle": "SELECT 3::DECIMAL(10,0) AS id, $1::BLOB AS payload",
+              "mongo": "SELECT '3' AS _id, json_object('_id', 3, 'payload', $1::VARCHAR)::JSON AS document"}
+    for engine, sql in shapes.items():
+        with duckdb.connect() as con:
+            con.execute(f"CREATE TABLE t AS {sql}", [text])
+            got = {int(a): (int(b), str(c)) for a, b, c in con.execute(delivery_sql(engine).format(parts="t")).fetchall()}
+        assert got == {i: want[i]}, f"{engine}: the delivered shape reads back as {got}"
 
 
 if __name__ == "__main__":
@@ -205,5 +231,5 @@ if __name__ == "__main__":
         self_test()
         raise SystemExit(0)
     _led = Ledger()
-    verify_memory_within_budget(_led)
+    verify_memory_within_budget(_led, tuple(sys.argv[1:]) or ENGINES)
     raise SystemExit(_led.report())
