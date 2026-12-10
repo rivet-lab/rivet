@@ -4,7 +4,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::{CdcEngine, Position};
-use crate::state::{ProgressKey, RunScope, StateStore};
+use crate::state::{ProgressKey, StateStore};
 
 /// How to ask a server whether a slot exists.
 pub(super) trait SlotProbe {
@@ -52,7 +52,6 @@ pub(super) struct FirstRun {
     key: ProgressKey,
     destination: String,
     export: String,
-    source: String,
 }
 
 impl FirstRun {
@@ -99,9 +98,7 @@ impl FirstRun {
         );
         let destination = export.destination.state_key();
         if state.captured_tables(&key, &destination).ok()?.is_some()
-            || state
-                .cdc_delivery_recorded(RunScope::new(&export.name, &config.source.state_key()))
-                .ok()?
+            || state.cdc_delivery_recorded(&export.name).ok()?
         {
             return None;
         }
@@ -137,7 +134,6 @@ impl FirstRun {
             key,
             destination,
             export: export.name.clone(),
-            source: config.source.state_key(),
         })
     }
 
@@ -170,7 +166,7 @@ impl FirstRun {
         ) {
             return;
         }
-        match state.cdc_delivery_recorded(RunScope::new(&self.export, &self.source)) {
+        match state.cdc_delivery_recorded(&self.export) {
             Ok(false) => {}
             Ok(true) => return,
             Err(e) => {
@@ -647,7 +643,6 @@ mod tests {
             slot: Some("s_o".to_string()),
             checkpoint: Some(dir.path().join("cdc/o.ckpt")),
             key: key_of(&config, &export),
-            source: config.source.state_key(),
             destination: export.destination.state_key(),
             export: export.name.clone(),
         };

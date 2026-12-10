@@ -140,13 +140,7 @@ fn fresh_db_opens_and_is_functional_end_to_end() {
             .as_deref(),
         Some("2024-01-01T00:00:00Z")
     );
-    assert_eq!(
-        store
-            .get_files(Some(rivet::state::RunScope::new("orders", "")), 10)
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(store.get_files(Some("orders"), 10).unwrap().len(), 1);
 }
 
 #[test]

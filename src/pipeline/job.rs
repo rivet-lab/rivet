@@ -2374,12 +2374,7 @@ mod tests {
             (summary.export_name.as_str(), summary.status.as_str()),
             ("orders", "failed")
         );
-        assert!(
-            state
-                .get_metrics(Some(crate::state::RunScope::new("orders", "")), 1)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.

@@ -3,7 +3,6 @@ use crate::error::Result;
 #[cfg(test)]
 use super::StateConn;
 use super::StateStore;
-use super::run_status_store::{RunScope, own_run_ids};
 
 /// One row from `export_metrics`.
 #[derive(Debug)]
@@ -262,7 +261,7 @@ impl StateStore {
     /// [`Self::get_last_success_metric`], excluding one run_id.
     pub fn get_last_success_metric_excluding(
         &self,
-        scope: RunScope<'_>,
+        export_name: &str,
         exclude_run_id: &str,
     ) -> Result<Option<ExportMetric>> {
         let cols = METRIC_COLUMNS;
@@ -270,65 +269,52 @@ impl StateStore {
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
-                     WHERE export_name = ?1 AND status = 'success' AND {} \
-                       AND (run_id IS NULL OR run_id != ?3) \
-                     ORDER BY id DESC LIMIT 1",
-                    own_run_ids("run_id")
+                     WHERE export_name = ?1 AND status = 'success' \
+                       AND (run_id IS NULL OR run_id != ?2) \
+                     ORDER BY id DESC LIMIT 1"
                 ),
-                &[
-                    scope.export.into(),
-                    scope.source.into(),
-                    exclude_run_id.into(),
-                ],
+                &[export_name.into(), exclude_run_id.into()],
                 metric_from_row,
             )?
             .into_iter()
             .next())
     }
 
-    /// The most recent SUCCESS row of `scope`'s runs, regardless of how many failed/interrupted attempts sit between it and now.
-    pub fn get_last_success_metric(&self, scope: RunScope<'_>) -> Result<Option<ExportMetric>> {
+    /// The most recent SUCCESS row for `export_name`, regardless of how many failed/interrupted attempts sit between it and now.
+    pub fn get_last_success_metric(&self, export_name: &str) -> Result<Option<ExportMetric>> {
         let cols = METRIC_COLUMNS;
         Ok(self
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
-                     WHERE export_name = ?1 AND status = 'success' AND {} \
-                     ORDER BY id DESC LIMIT 1",
-                    own_run_ids("run_id")
+                     WHERE export_name = ?1 AND status = 'success' \
+                     ORDER BY id DESC LIMIT 1"
                 ),
-                &[scope.export.into(), scope.source.into()],
+                &[export_name.into()],
                 metric_from_row,
             )?
             .into_iter()
             .next())
     }
 
-    /// The newest `limit` metrics of `scope`'s runs, or of every export when no scope is given.
     pub fn get_metrics(
         &self,
-        scope: Option<RunScope<'_>>,
+        export_name: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ExportMetric>> {
         let extract = metric_from_row;
         let cols = METRIC_COLUMNS;
-        match scope {
-            Some(scope) => self.query(
+        match export_name {
+            Some(name) => self.query(
                 &format!(
-                    "SELECT {cols} FROM export_metrics WHERE export_name = ?1 AND {} \
-                     ORDER BY id DESC LIMIT ?3",
-                    own_run_ids("run_id")
+                    "SELECT {cols} FROM export_metrics WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
-                &[
-                    scope.export.into(),
-                    scope.source.into(),
-                    i64::try_from(limit).unwrap_or(i64::MAX).into(),
-                ],
+                &[name.into(), (limit as i64).into()],
                 extract,
             ),
             None => self.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
-                &[i64::try_from(limit).unwrap_or(i64::MAX).into()],
+                &[(limit as i64).into()],
                 extract,
             ),
         }
@@ -483,9 +469,7 @@ mod tests {
         })
         .unwrap();
 
-        let metrics = s
-            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
-            .unwrap();
+        let metrics = s.get_metrics(Some("orders"), 10).unwrap();
         assert_eq!(metrics.len(), 2);
         assert_eq!(metrics[0].status, "failed");
         assert_eq!(metrics[0].run_id.as_deref(), Some("run_002"));
@@ -518,9 +502,7 @@ mod tests {
         })
         .unwrap();
 
-        let got = s
-            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 1)
-            .unwrap();
+        let got = s.get_metrics(Some("orders"), 1).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].total_rows, 50_000);
         assert_eq!(got[0].run_id.as_deref(), Some("r1"));
@@ -630,9 +612,7 @@ mod tests {
             })
             .unwrap();
         }
-        let metrics = s
-            .get_metrics(Some(crate::state::RunScope::new("t", "")), 3)
-            .unwrap();
+        let metrics = s.get_metrics(Some("t"), 3).unwrap();
         assert_eq!(metrics.len(), 3);
     }
 }

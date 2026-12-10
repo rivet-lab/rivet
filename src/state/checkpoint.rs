@@ -47,20 +47,17 @@ impl StateStore {
         Ok(names)
     }
 
-    /// Whether `scope` has a resumable checkpoint: an in-progress chunk run or a held run id of its source, or of none.
-    pub fn has_resumable_checkpoint(&self, scope: RunScope<'_>) -> Result<bool> {
-        let in_progress = self
-            .query(
-                "SELECT source FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress'",
-                &[scope.export.into()],
-                |r| r.opt_text(0),
-            )?
-            .iter()
-            .any(|stored| chunk_run_is_of(scope.source, stored.as_deref()));
-        if in_progress {
+    /// Whether this export has a resumable checkpoint.
+    pub fn has_resumable_checkpoint(&self, export_name: &str) -> Result<bool> {
+        let in_progress = self.query_opt(
+            "SELECT 1 FROM chunk_run WHERE export_name = ?1 AND status = 'in_progress' LIMIT 1",
+            &[export_name.into()],
+            |r| r.i64(0),
+        )?;
+        if in_progress.is_some() {
             return Ok(true);
         }
-        self.has_resume_run_id(scope)
+        self.has_resume_run_id_in_any_scope(export_name)
     }
 
     /// Latest `in_progress` chunk run of `export_name` under `source`, or (`None`) the one that recorded no source.
@@ -604,36 +601,6 @@ impl StateStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Another source's in-progress chunk run is not a resumable checkpoint of this source; a run of no source is, for every source.
-    #[test]
-    fn a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none() {
-        let s = StateStore::open_in_memory().unwrap();
-        let (a, b) = ("pg://a/db", "pg://b/db");
-        assert!(
-            !s.has_resumable_checkpoint(RunScope::new("orders", a))
-                .unwrap()
-        );
-        s.insert_chunk_run("rb", "orders", Some(b), "h", 3).unwrap();
-        assert!(
-            s.has_resumable_checkpoint(RunScope::new("orders", b))
-                .unwrap()
-        );
-        assert!(
-            !s.has_resumable_checkpoint(RunScope::new("orders", a))
-                .unwrap(),
-            "source B's chunk run is not source A's checkpoint"
-        );
-        assert!(
-            !s.has_resumable_checkpoint(RunScope::new("other", b))
-                .unwrap()
-        );
-        s.insert_chunk_run("rold", "orders", None, "h", 3).unwrap();
-        assert!(
-            s.has_resumable_checkpoint(RunScope::new("orders", a))
-                .unwrap()
-        );
-    }
 
     fn store_on_disk() -> (tempfile::TempDir, StateStore) {
         let dir = tempfile::tempdir().expect("tempdir");

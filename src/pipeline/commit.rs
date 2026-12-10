@@ -788,9 +788,7 @@ pub(crate) mod tests {
             UnitId::Chunk(0),
         );
 
-        let files = state
-            .get_files(Some(crate::state::RunScope::new(&plan.export_name, "")), 16)
-            .unwrap();
+        let files = state.get_files(Some(&plan.export_name), 16).unwrap();
         assert_eq!(files.len(), 1, "I7: file_log must carry exactly one entry");
         assert_eq!(files[0].file_name, part.file_name);
         assert_eq!(files[0].row_count, part.rows);

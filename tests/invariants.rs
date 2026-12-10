@@ -255,9 +255,7 @@ fn i4_metric_records_terminal_status_success() {
         })
         .unwrap();
 
-    let m = &state
-        .get_metrics(Some(rivet::state::RunScope::new("exp", "")), 1)
-        .unwrap()[0];
+    let m = &state.get_metrics(Some("exp"), 1).unwrap()[0];
     assert_eq!(m.status, "success");
     assert_eq!(m.total_rows, 500);
     assert_ne!(
@@ -291,9 +289,7 @@ fn i4_metric_records_terminal_status_failed() {
         })
         .unwrap();
 
-    let m = &state
-        .get_metrics(Some(rivet::state::RunScope::new("exp", "")), 1)
-        .unwrap()[0];
+    let m = &state.get_metrics(Some("exp"), 1).unwrap()[0];
     assert_eq!(m.status, "failed");
     assert_eq!(m.error_message.as_deref(), Some("connection refused"));
     assert_ne!(m.status, "running");
@@ -308,9 +304,7 @@ fn i2_manifest_absent_before_record_file_is_called() {
     let state = StateStore::open_in_memory().unwrap();
 
     // Before any record_file call, manifest is empty.
-    let files = state
-        .get_files(Some(rivet::state::RunScope::new("exp", "")), 10)
-        .unwrap();
+    let files = state.get_files(Some("exp"), 10).unwrap();
     assert!(
         files.is_empty(),
         "manifest must be empty before any write is recorded"
@@ -329,9 +323,7 @@ fn i2_manifest_absent_before_record_file_is_called() {
         })
         .unwrap();
 
-    let files = state
-        .get_files(Some(rivet::state::RunScope::new("exp", "")), 10)
-        .unwrap();
+    let files = state.get_files(Some("exp"), 10).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].file_name, "exp_20240601.parquet");
 }
@@ -367,9 +359,7 @@ fn i2_distinct_files_produce_distinct_manifest_entries() {
         })
         .unwrap();
 
-    let files = state
-        .get_files(Some(rivet::state::RunScope::new("exp", "")), 10)
-        .unwrap();
+    let files = state.get_files(Some("exp"), 10).unwrap();
     assert_eq!(
         files.len(),
         2,
@@ -426,9 +416,7 @@ fn i7_prior_manifest_entries_survive_subsequent_record_file_calls() {
 
     // The first manifest entry must still be present — SQLite row-level durability
     // ensures each committed INSERT survives independent of any later call outcome.
-    let files = state
-        .get_files(Some(rivet::state::RunScope::new("exp", "")), 10)
-        .unwrap();
+    let files = state.get_files(Some("exp"), 10).unwrap();
     assert!(
         files.iter().any(|f| f.file_name == "exp_20240601.parquet"),
         "I7: prior committed manifest entry must survive any subsequent record_file call (fatal or not)"

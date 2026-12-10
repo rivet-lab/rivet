@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::types::CursorState;
 
 use super::row::StateParam;
-use super::{RunScope, RunShape, StateStore};
+use super::{RunShape, StateStore};
 
 /// How many exports one `reset_all` statement names.
 const RESET_BATCH: usize = 100;
@@ -1047,19 +1047,16 @@ impl StateStore {
         Ok(())
     }
 
-    /// Whether `scope`'s export holds an in-progress run_id under its source, or under none.
-    pub fn has_resume_run_id(&self, scope: RunScope<'_>) -> Result<bool> {
-        let prefixes = self.query(
-            "SELECT prefix FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
-            &[scope.export.into()],
-            |r| r.text(0),
-        )?;
-        Ok(prefixes.iter().any(|p| {
-            super::checkpoint::chunk_run_is_of(
-                scope.source,
-                Some(p.as_str()).filter(|p| !p.is_empty()),
-            )
-        }))
+    /// Whether this export name holds an in-progress run_id in any scope.
+    pub fn has_resume_run_id_in_any_scope(&self, export_name: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT COUNT(*) FROM export_state WHERE export_name = ?1 AND resume_run_id IS NOT NULL",
+                &[export_name.into()],
+                |r| r.i64(0),
+            )?
+            .unwrap_or(0)
+            > 0)
     }
 
     /// Null ONLY the persisted keyset high-water mark (`last_cursor_value`), leaving `resume_run_id` and the progression boundary intact.
@@ -3033,28 +3030,12 @@ mod tests {
     #[test]
     fn a_resume_run_id_in_any_scope_is_seen_until_every_scope_is_cleared() {
         let s = store();
-        assert!(
-            !s.has_resume_run_id(RunScope::new("orders", "pg/out"))
-                .unwrap()
-        );
+        assert!(!s.has_resume_run_id_in_any_scope("orders").unwrap());
         anchor(&s, "orders", "pg/out", "r1", "").unwrap();
-        assert!(
-            s.has_resume_run_id(RunScope::new("orders", "pg/out"))
-                .unwrap()
-        );
-        assert!(
-            !s.has_resume_run_id(RunScope::new("orders", "my/other"))
-                .unwrap()
-        );
-        assert!(
-            !s.has_resume_run_id(RunScope::new("other", "pg/out"))
-                .unwrap()
-        );
+        assert!(s.has_resume_run_id_in_any_scope("orders").unwrap());
+        assert!(!s.has_resume_run_id_in_any_scope("other").unwrap());
         s.clear_resume_run_id_every_scope("orders").unwrap();
-        assert!(
-            !s.has_resume_run_id(RunScope::new("orders", "pg/out"))
-                .unwrap()
-        );
+        assert!(!s.has_resume_run_id_in_any_scope("orders").unwrap());
     }
 
     #[test]

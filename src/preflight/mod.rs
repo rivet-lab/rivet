@@ -426,13 +426,7 @@ pub fn check(
     if let Ok(state) = crate::state::StateStore::open(config_path) {
         for d in &mut diagnostics {
             if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
-                analysis::overlay_measured_rows(
-                    d,
-                    e,
-                    config.source.source_type,
-                    &config.source.state_key(),
-                    &state,
-                );
+                analysis::overlay_measured_rows(d, e, config.source.source_type, &state);
             }
         }
     }

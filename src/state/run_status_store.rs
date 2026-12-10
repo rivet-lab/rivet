@@ -64,15 +64,6 @@ fn own_runs() -> &'static str {
     )
 }
 
-/// A predicate over the `run_id` column `col` of a table without a source column: a row of a run in [`own_runs`], of no run, or of a run the ledger lost.
-pub(super) fn own_run_ids(col: &str) -> String {
-    format!(
-        "({col} IS NULL OR {col} IN (SELECT run_id FROM run_status WHERE {}) \
-         OR {col} NOT IN (SELECT run_id FROM run_status))",
-        own_runs()
-    )
-}
-
 /// The rows of [`own_runs`] that are still `running`.
 fn dead_run_rows() -> String {
     format!("{} AND status = 'running'", own_runs())
@@ -178,9 +169,11 @@ impl StateStore {
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.query_opt(
             &format!(
-                "SELECT status FROM export_metrics WHERE export_name = ?1 AND {} \
+                "SELECT status FROM export_metrics WHERE export_name = ?1 AND ( \
+                 run_id IN (SELECT run_id FROM run_status WHERE {}) \
+                 OR run_id IS NULL OR run_id NOT IN (SELECT run_id FROM run_status)) \
                  ORDER BY id DESC LIMIT 1",
-                own_run_ids("run_id")
+                own_runs()
             ),
             &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
@@ -240,14 +233,11 @@ impl StateStore {
             .is_some())
     }
 
-    /// Whether a run of `scope` finished `success` at the destination `uri`.
-    pub fn has_recorded_success(&self, scope: RunScope<'_>, uri: &str) -> Result<bool> {
+    /// Whether a run of `export` finished `success` at the destination `uri`.
+    pub fn has_recorded_success(&self, export: &str, uri: &str) -> Result<bool> {
         let recorded = self.query(
-            &format!(
-                "SELECT DISTINCT prefix FROM run_status WHERE {} AND status = 'success'",
-                own_runs()
-            ),
-            &[scope.export.into(), scope.source.into()],
+            "SELECT DISTINCT prefix FROM run_status WHERE export_name = ?1 AND status = 'success'",
+            &[export.into()],
             |r| r.text(0),
         )?;
         let want = uri.trim_end_matches('/');
@@ -255,19 +245,6 @@ impl StateStore {
             let p = p.trim_end_matches('/');
             p == want || crate::config::destination::anchors(p, want)
         }))
-    }
-
-    /// The source `run_id` reads, or `None` when the ledger holds no row for it or the row recorded none.
-    pub fn run_source_of(&self, run_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .query(
-                "SELECT source FROM run_status WHERE run_id = ?1",
-                &[run_id.into()],
-                |r| r.opt_text(0),
-            )?
-            .into_iter()
-            .next()
-            .flatten())
     }
 
     /// The destination prefix one run recorded at its start, or `None` when the ledger never saw it.
@@ -582,109 +559,6 @@ mod tests {
             again.iter().all(|r| r.on_lease_loss == OnLeaseLoss::Stops),
             "{again:?}"
         );
-    }
-
-    /// Two sources sharing one export name in one state store: every reader of the run history sees its own source's runs and the runs of no source, never the other source's.
-    #[test]
-    fn every_reader_of_a_run_history_reads_only_its_own_sources_runs() {
-        use crate::journal::{RunEvent, RunJournal};
-        let s = StateStore::open_in_memory().unwrap();
-        let (a, b) = ("pg://a/db", "pg://b/db");
-        for (run, source, out) in [
-            ("run_a", Some(a), "file:///out_a"),
-            ("run_b", Some(b), "file:///out_b"),
-            ("run_old", None, "file:///out_old"),
-        ] {
-            s.begin_run(run, "orders", out, "2026-01-01T00:00:00Z")
-                .unwrap();
-            if let Some(source) = source {
-                s.record_run_source(run, source).unwrap();
-            }
-            s.finish_run(run, "success", "2026-01-01T00:01:00Z")
-                .unwrap();
-            s.record_metric_full(&crate::state::MetricRow {
-                export_name: "orders".into(),
-                run_id: run.into(),
-                status: "success".into(),
-                total_rows: 7,
-                ..Default::default()
-            })
-            .unwrap();
-            s.record_file(crate::state::FilePart {
-                run_id: run,
-                export_name: "orders",
-                file_name: &format!("{run}.parquet"),
-                rows: 7,
-                bytes: 70,
-                format: "parquet",
-                compression: None,
-                cursor_high: None,
-            })
-            .unwrap();
-            let mut j = RunJournal::new(run, "orders");
-            j.record(RunEvent::RunCompleted {
-                status: "success".into(),
-                error_message: None,
-                duration_ms: 1,
-            });
-            s.store_journal(&j).unwrap();
-        }
-        let of_a = RunScope::new("orders", a);
-        let ids = |rows: Vec<crate::state::ExportMetric>| {
-            let mut v: Vec<String> = rows.into_iter().filter_map(|m| m.run_id).collect();
-            v.sort();
-            v
-        };
-        assert_eq!(
-            ids(s.get_metrics(Some(of_a), 10).unwrap()),
-            ["run_a", "run_old"]
-        );
-        let last = |source| {
-            s.get_last_success_metric(RunScope::new("orders", source))
-                .unwrap()
-        };
-        assert_eq!(last(a).and_then(|m| m.run_id).as_deref(), Some("run_old"));
-        assert_eq!(last(b).and_then(|m| m.run_id).as_deref(), Some("run_old"));
-        s.record_metric_full(&crate::state::MetricRow {
-            export_name: "orders".into(),
-            run_id: "run_b".into(),
-            status: "success".into(),
-            total_rows: 9,
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(last(b).and_then(|m| m.run_id).as_deref(), Some("run_b"));
-        assert_eq!(last(a).and_then(|m| m.run_id).as_deref(), Some("run_old"));
-        let mut files: Vec<String> = s
-            .get_files(Some(of_a), 10)
-            .unwrap()
-            .into_iter()
-            .map(|f| f.run_id)
-            .collect();
-        files.sort();
-        assert_eq!(files, ["run_a", "run_old"]);
-        let mut journals: Vec<String> = s
-            .recent_journals(of_a, 10)
-            .unwrap()
-            .into_iter()
-            .map(|j| j.run_id)
-            .collect();
-        journals.sort();
-        assert_eq!(journals, ["run_a", "run_old"]);
-        assert_eq!(
-            s.get_metrics(None, 10).unwrap().len(),
-            4,
-            "no scope reads every run"
-        );
-        assert!(s.has_recorded_success(of_a, "file:///out_a").unwrap());
-        assert!(s.has_recorded_success(of_a, "file:///out_old").unwrap());
-        assert!(
-            !s.has_recorded_success(of_a, "file:///out_b").unwrap(),
-            "source B's delivery is not a delivery of source A"
-        );
-        assert_eq!(s.run_source_of("run_b").unwrap().as_deref(), Some(b));
-        assert_eq!(s.run_source_of("run_old").unwrap(), None);
-        assert_eq!(s.run_source_of("ghost").unwrap(), None);
     }
 
     /// The runs `dead_runs` names are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.

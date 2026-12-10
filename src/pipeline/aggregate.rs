@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, RunScope, StateStore};
+use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
 use super::summary::RunSummary;
 use super::{format_bytes, strip_chunked_recovery_hint};
@@ -312,13 +312,8 @@ pub(super) fn warn_throughput_regressions(
 ) {
     let mut pairs = Vec::new();
     for e in entries.iter().filter(|e| e.status == "success") {
-        let source = state
-            .run_source_of(&e.run_id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let scope = RunScope::new(&e.export_name, &source);
-        let Ok(Some(prev)) = state.get_last_success_metric_excluding(scope, &e.run_id) else {
+        let Ok(Some(prev)) = state.get_last_success_metric_excluding(&e.export_name, &e.run_id)
+        else {
             continue;
         };
         pairs.push(throughput_pair(e, &prev));
@@ -568,8 +563,8 @@ pub(super) fn collect_child_entries(
             "child-entry-by-name-on-shared-state",
             Some(
                 state
-                    .get_metrics(None, usize::MAX)
-                    .map(|rows| { rows.into_iter().find(|m| m.export_name == export.name) })
+                    .get_metrics(Some(&export.name), 1)
+                    .map(|rows| rows.into_iter().next())
             ),
             own.map(|(run_id, _)| state.get_metric_by_run_id(run_id))
         ) {
@@ -706,9 +701,7 @@ mod tests {
             })
             .unwrap();
 
-        let latest = state
-            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 1)
-            .unwrap();
+        let latest = state.get_metrics(Some("orders"), 1).unwrap();
         assert_eq!(latest.len(), 1, "the projection must have written a row");
         assert_eq!(latest[0].status, "running");
         assert!(latest[0].total_rows > 0, "partial rows are the trap");

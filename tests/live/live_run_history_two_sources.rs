@@ -75,8 +75,8 @@ impl Pair {
     }
 }
 
-/// A delivered `A_ROWS`, then B (same export name, another database) delivered `B_ROWS`, into destinations of their own or one shared.
-fn pair(engine: SqlEngine, ledger: Ledger, shared_destination: bool) -> Pair {
+/// A (when `a_delivers`) delivered `A_ROWS`, then B (same export name, another database) delivered `B_ROWS`, into destinations of their own or one shared.
+fn pair(engine: SqlEngine, ledger: Ledger, shared_destination: bool, a_delivers: bool) -> Pair {
     engine.alive();
     let other = engine.second_database("run_hist");
     let (table, guard) = engine.range_table("run_hist");
@@ -91,18 +91,20 @@ fn pair(engine: SqlEngine, ledger: Ledger, shared_destination: bool) -> Pair {
         .dest_path(a_host.clone());
     let url = ledger.url();
     let envs = [("RIVET_STATE_URL", url.as_str())];
-    let first = a.run_args_env(&[], &envs);
-    assert!(
-        first.status.success(),
-        "A's run must deliver:\n{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
-    duckdb_assert_complete(
-        &a_container,
-        if engine.folds_upper() { "ID" } else { "id" },
-        A_ROWS,
-        "A after its own run",
-    );
+    if a_delivers {
+        let first = a.run_args_env(&[], &envs);
+        assert!(
+            first.status.success(),
+            "A's run must deliver:\n{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        duckdb_assert_complete(
+            &a_container,
+            if engine.folds_upper() { "ID" } else { "id" },
+            A_ROWS,
+            "A after its own run",
+        );
+    }
     let b = a.source_url(&other.url()).dest_path(if shared_destination {
         a_host.clone()
     } else {
@@ -121,7 +123,11 @@ fn pair(engine: SqlEngine, ledger: Ledger, shared_destination: bool) -> Pair {
         &cfg,
         &format!("SELECT COUNT(DISTINCT source) FROM run_status WHERE export_name = '{export}'"),
     );
-    assert_eq!(sources, 2, "fixture: the state holds runs of two sources");
+    assert_eq!(
+        sources,
+        if a_delivers { 2 } else { 1 },
+        "fixture: the state holds the runs of the sources that delivered"
+    );
     Pair {
         a,
         cfg,
@@ -143,7 +149,7 @@ fn json_array(said: &str) -> Vec<serde_json::Value> {
 
 /// `rivet metrics` over A's config shows A's runs, never B's.
 fn metrics_show_only_this_sources_runs(engine: SqlEngine, ledger: Ledger) {
-    let p = pair(engine, ledger, false);
+    let p = pair(engine, ledger, false, true);
     let (code, said) = p.printed(&["metrics", "--json"]);
     let shown: Vec<i64> = json_array(&said)
         .iter()
@@ -157,7 +163,7 @@ fn metrics_show_only_this_sources_runs(engine: SqlEngine, ledger: Ledger) {
 
 /// `rivet state files` over A's config lists the parts on A's disk and no other source's.
 fn state_files_list_only_this_sources_parts(engine: SqlEngine, ledger: Ledger) {
-    let p = pair(engine, ledger, false);
+    let p = pair(engine, ledger, false, true);
     let (_, said) = p.printed(&["state", "files", "--json"]);
     let mut listed: Vec<String> = json_array(&said)
         .iter()
@@ -173,13 +179,23 @@ fn state_files_list_only_this_sources_parts(engine: SqlEngine, ledger: Ledger) {
 
 /// `rivet journal` over A's config names A's runs, never B's.
 fn journal_names_only_this_sources_runs(engine: SqlEngine, ledger: Ledger) {
-    let p = pair(engine, ledger, false);
+    let p = pair(engine, ledger, false, true);
     let b_run = p.b_run_id();
     assert!(!b_run.is_empty(), "fixture: B's run is on the ledger");
     let (_, said) = p.said(&["journal", "--export", &p.export, "--last", "20"]);
     assert!(
         !said.contains(&b_run),
         "`rivet journal` over A's config names B's run {b_run}:\n{said}"
+    );
+}
+
+/// `rivet check` over A's config, whose source A never read, takes its row count from the catalog and not from B's run at the shared destination.
+fn check_overlays_only_this_sources_measured_rows(engine: SqlEngine, ledger: Ledger) {
+    let p = pair(engine, ledger, true, false);
+    let (code, said) = p.printed(&["check", "--export", &p.export, "--json"]);
+    assert!(
+        code == Some(0) && !said.contains("measured"),
+        "`rivet check` over A's config reports a row count measured by B's run (exit {code:?}):\n{said}"
     );
 }
 
@@ -197,6 +213,7 @@ history_cells! {
     metrics_show_only_this_sources_runs_postgres_sqlite_state => metrics_show_only_this_sources_runs,
     state_files_list_only_this_sources_parts_postgres_sqlite_state => state_files_list_only_this_sources_parts,
     journal_names_only_this_sources_runs_postgres_sqlite_state => journal_names_only_this_sources_runs,
+    check_overlays_only_this_sources_measured_rows_postgres_sqlite_state => check_overlays_only_this_sources_measured_rows,
 }
 
 /// Another source delivered under A's export name into the shared state store; A's first CDC run is then refused after its anchor.

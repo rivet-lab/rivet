@@ -207,9 +207,7 @@ fn pg_metrics_record_and_query() {
     })
     .unwrap();
 
-    let metrics = s
-        .get_metrics(Some(rivet::state::RunScope::new(&metrics_export, "")), 10)
-        .unwrap();
+    let metrics = s.get_metrics(Some(&metrics_export), 10).unwrap();
     assert_eq!(metrics.len(), 1);
     assert_eq!(metrics[0].status, "success");
     assert_eq!(metrics[0].total_rows, 100_000);

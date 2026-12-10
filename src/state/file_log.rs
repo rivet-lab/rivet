@@ -1,7 +1,6 @@
 use crate::error::Result;
 
 use super::StateStore;
-use super::run_status_store::{RunScope, own_run_ids};
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]
@@ -111,27 +110,20 @@ impl StateStore {
         Ok(())
     }
 
-    /// The newest `limit` parts logged by `scope`'s runs, or by every export when no scope is given.
-    pub fn get_files(&self, scope: Option<RunScope<'_>>, limit: usize) -> Result<Vec<FileRecord>> {
+    pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
         let cols =
             "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
-        match scope {
-            Some(scope) => self.query(
+        match export_name {
+            Some(name) => self.query(
                 &format!(
-                    "SELECT {cols} FROM file_log WHERE export_name = ?1 AND {} \
-                     ORDER BY id DESC LIMIT ?3",
-                    own_run_ids("run_id")
+                    "SELECT {cols} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
                 ),
-                &[
-                    scope.export.into(),
-                    scope.source.into(),
-                    i64::try_from(limit).unwrap_or(i64::MAX).into(),
-                ],
+                &[name.into(), (limit as i64).into()],
                 file_record,
             ),
             None => self.query(
                 &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
-                &[i64::try_from(limit).unwrap_or(i64::MAX).into()],
+                &[(limit as i64).into()],
                 file_record,
             ),
         }
@@ -253,9 +245,7 @@ mod tests {
             .expect("record");
         }
 
-        let rows = s
-            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
-            .expect("metrics");
+        let rows = s.get_metrics(Some("orders"), 10).expect("metrics");
         assert_eq!(
             rows.len(),
             1,
@@ -282,9 +272,7 @@ mod tests {
             cursor_high: None,
         })
         .expect("re-record");
-        let again = s
-            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
-            .expect("metrics");
+        let again = s.get_metrics(Some("orders"), 10).expect("metrics");
         assert_eq!(
             again[0].total_rows, 42,
             "a re-recorded part must not inflate the aggregate — that is the difference \
@@ -417,9 +405,7 @@ mod tests {
         })
         .unwrap();
 
-        let files = s
-            .get_files(Some(crate::state::RunScope::new("orders", "")), 10)
-            .unwrap();
+        let files = s.get_files(Some("orders"), 10).unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].run_id, "run_001");
         assert_eq!(files[0].row_count, 25000);
@@ -444,9 +430,7 @@ mod tests {
             })
             .unwrap();
         }
-        let files = s
-            .get_files(Some(crate::state::RunScope::new("t", "")), 3)
-            .unwrap();
+        let files = s.get_files(Some("t"), 3).unwrap();
         assert_eq!(files.len(), 3);
     }
 }
