@@ -15,19 +15,6 @@ pub(crate) enum Engine {
     Mongo,
 }
 
-impl From<crate::config::SourceType> for Engine {
-    fn from(t: crate::config::SourceType) -> Self {
-        use crate::config::SourceType as S;
-        match t {
-            S::Postgres => Self::Postgres,
-            S::Mysql => Self::Mysql,
-            S::Mssql => Self::Mssql,
-            S::Oracle => Self::Oracle,
-            S::Mongo => Self::Mongo,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Bool,
@@ -705,21 +692,6 @@ pub fn refusal_message(
 
 #[cfg(test)]
 mod tests {
-    /// Each source type derives its own override-table engine.
-    #[test]
-    fn a_source_type_derives_its_override_table_engine() {
-        use crate::config::SourceType as S;
-        for (t, want) in [
-            (S::Postgres, Engine::Postgres),
-            (S::Mysql, Engine::Mysql),
-            (S::Mssql, Engine::Mssql),
-            (S::Oracle, Engine::Oracle),
-            (S::Mongo, Engine::Mongo),
-        ] {
-            assert_eq!(Engine::from(t), want, "{t:?}");
-        }
-    }
-
     use super::*;
 
     /// `time` reads a time of either unit; `time_ns` only one the source already holds at nanoseconds.
