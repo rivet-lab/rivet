@@ -184,6 +184,14 @@ scenarios:
     mongo:    { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo }
     oracle:   { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle }
 
+  - id: resume_after_a_run_on_another_host_failed
+    what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it when the export's newest failed run read another host: the failed run belongs to that source, not to this one"
+    postgres: { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres }
+    mysql:    { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql }
+    mssql:    { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql }
+    mongo:    { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo }
+    oracle:   { test: a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle }
+
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
     postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }

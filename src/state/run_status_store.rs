@@ -69,6 +69,15 @@ fn dead_run_rows() -> String {
     format!("{} AND status = 'running'", own_runs())
 }
 
+/// The `export_metrics` rows of `?1` whose run is among the `run_status` rows `runs` selects, has no run, or is a run the ledger lost: the one place a metric history is scoped.
+fn scoped_metrics(runs: &str) -> String {
+    format!(
+        "export_name = ?1 AND ( \
+         run_id IN (SELECT run_id FROM run_status WHERE {runs}) \
+         OR run_id IS NULL OR run_id NOT IN (SELECT run_id FROM run_status))"
+    )
+}
+
 /// One export of one source: the key a run lease, a dead run's row and a prefix verdict read the run history by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunScope<'a> {
@@ -169,11 +178,8 @@ impl StateStore {
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.query_opt(
             &format!(
-                "SELECT status FROM export_metrics WHERE export_name = ?1 AND ( \
-                 run_id IN (SELECT run_id FROM run_status WHERE {}) \
-                 OR run_id IS NULL OR run_id NOT IN (SELECT run_id FROM run_status)) \
-                 ORDER BY id DESC LIMIT 1",
-                own_runs()
+                "SELECT status FROM export_metrics WHERE {} ORDER BY id DESC LIMIT 1",
+                scoped_metrics(own_runs())
             ),
             &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
@@ -386,11 +392,8 @@ impl StateStore {
             self.execute(
                 &format!(
                     "UPDATE export_metrics SET status = 'interrupted' \
-                     WHERE export_name = ?1 AND status = 'running' AND ( \
-                         run_id IN (SELECT run_id FROM run_status WHERE {}) \
-                         OR run_id IS NULL \
-                         OR run_id NOT IN (SELECT run_id FROM run_status))",
-                    dead_run_rows()
+                     WHERE status = 'running' AND {}",
+                    scoped_metrics(&dead_run_rows())
                 ),
                 &[export_name.into(), source.into()],
             )?;
@@ -768,6 +771,58 @@ mod tests {
             !s.last_run_failed(RunScope::new("users", "pg://a/db"))
                 .unwrap()
         );
+    }
+
+    /// The newest delivering run of a scope is the newest success of its own source that logged a part; a newer success that logged none, another source's and a run `rivet load` consumed are not it.
+    #[test]
+    fn the_newest_delivering_run_is_the_newest_success_of_the_scope_that_logged_a_part() {
+        let a = RunScope::new("orders", "pg://a/db");
+        let b = RunScope::new("orders", "pg://b/db");
+        let s = StateStore::open_in_memory().unwrap();
+        let log_part = |run: &str| {
+            s.record_file(crate::state::FilePart {
+                run_id: run,
+                export_name: "orders",
+                file_name: "p.parquet",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+            })
+            .unwrap();
+        };
+        seed_run(&s, "a1", Some(a.source), "success", "2026-01-01T00:00:00Z");
+        log_part("a1");
+        seed_run(&s, "a2", Some(a.source), "success", "2026-01-02T00:00:00Z");
+        seed_run(&s, "b1", Some(b.source), "success", "2026-01-03T00:00:00Z");
+        log_part("b1");
+        let uri = "file:///out";
+        assert_eq!(s.newest_success_run(a, uri).unwrap().as_deref(), Some("a2"));
+        assert_eq!(
+            s.newest_delivering_run(a, uri).unwrap().as_deref(),
+            Some("a1")
+        );
+        assert_eq!(
+            s.newest_delivering_run(b, uri).unwrap().as_deref(),
+            Some("b1")
+        );
+        assert_eq!(
+            s.newest_delivering_run(RunScope::new("users", a.source), uri)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            s.newest_delivering_run(a, "file:///elsewhere").unwrap(),
+            None
+        );
+        s.execute(
+            "INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at, source_ident) \
+             VALUES ('t', 'a1', 'l1', '2026-01-04T00:00:00Z', 'x')",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(s.newest_delivering_run(a, uri).unwrap(), None);
     }
 
     /// The three queries that decide "is this prefix live?" compose ONE containment fragment and ONE supersession fragment.

@@ -1245,6 +1245,41 @@ fn wave_retry_sql(engine: SqlEngine) {
     });
 }
 
+/// A run on another host failed and left the state; the source URL restored, `run --resume` is refused as complete and `apply --resume` skips: the failed run belongs to the other source.
+fn resume_after_a_run_on_another_host_failed(mut rig: Rig, url: &str) {
+    rig.run_ok();
+    let other = unreachable(url);
+    rig.rebuilt(|r| r.source_url(&other));
+    assert!(
+        !rig.run().status.success(),
+        "fixture: nothing listens at {other}"
+    );
+    rig.rebuilt(|r| r.source_url(url));
+    let store = Store::Local(rig.out_dir());
+    let parts = || {
+        store
+            .files()
+            .keys()
+            .filter(|k| k.ends_with(".parquet"))
+            .count()
+    };
+    let before = parts();
+    assert_refused(&rig.run_args(&["--resume"]), ALREADY_COMPLETE);
+    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    assert!(applied.status.success(), "{}", text(&applied));
+    assert_eq!(
+        parts(),
+        before,
+        "`apply --resume` re-exported a complete export whose newest failed run read another host\n{}",
+        text(&applied)
+    );
+}
+
+fn resume_after_another_host_failed_sql(engine: SqlEngine) {
+    let (table, _guard) = id_v_table(engine, "oc_other_host", ROWS);
+    resume_after_a_run_on_another_host_failed(engine.rig(&table), engine.url());
+}
+
 // (c) refusal -> remedy
 
 const ALREADY_COMPLETE: Refused = Refused::by_code("RIVET_DEST_ALREADY_COMPLETE", 5);
@@ -3542,6 +3577,38 @@ fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle() {
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo() {
     let (url, _m, _guard) = mongo_db("oc_retry", 20);
     wave_retry_after_never_connected(Rig::mongo_batch("t").source_url(&url), &url, || {});
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_postgres() {
+    resume_after_another_host_failed_sql(SqlEngine::Pg);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mysql() {
+    resume_after_another_host_failed_sql(SqlEngine::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mssql() {
+    resume_after_another_host_failed_sql(SqlEngine::Mssql);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_oracle() {
+    resume_after_another_host_failed_sql(SqlEngine::Oracle);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo"]
+fn a_resume_after_a_run_on_another_host_failed_is_refused_as_complete_mongo() {
+    let (url, _m, _guard) = mongo_db("oc_other_host", 20);
+    resume_after_a_run_on_another_host_failed(Rig::mongo_batch("t").source_url(&url), &url);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! A's complete prefix must still read as complete under `rivet run --resume` (exit 5, `RIVET_DEST_ALREADY_COMPLETE`)
 //! and under `rivet apply --resume` (skipped, no new part).
 //!
-//! Oracles: DuckDB over A's destination (rows and distinct ids), the exit code, and the state DB re-read by the test.
+//! Oracles: A's declared parts read back from its destination (rows and distinct ids), the exit code, and the state DB re-read by the test.
 
 use crate::common::*;
 
@@ -105,14 +105,13 @@ impl Ledger {
     }
 }
 
-/// What one cell needs of its engine: A's rig and URL, B's URL, A's key column and where A's parts land for DuckDB.
+/// What one cell needs of its engine: A's rig and URL, B's URL, A's key column and where A's parts land.
 struct Sources {
     a: Rig,
     a_url: String,
     b_url: String,
     id_column: &'static str,
     a_host: std::path::PathBuf,
-    a_container: String,
     fault: &'static str,
 }
 
@@ -128,7 +127,7 @@ fn another_sources_unfinished_run_is_not_this_sources(
     let (table, _guard) = engine.range_table("prefix_two");
     engine.insert(&table, 1..=A_ROWS, 180, Some(10));
     other.table_with(&table, 1..=B_ROWS);
-    let (a_host, a_container) = live_shared_workdir(&format!("prefix_two_a_{table}"));
+    let (a_host, _) = live_shared_workdir(&format!("prefix_two_a_{table}"));
     two_sources(
         Sources {
             a: shape.stage(engine, engine.rig(&table)),
@@ -136,11 +135,35 @@ fn another_sources_unfinished_run_is_not_this_sources(
             b_url: other.url(),
             id_column: if engine.folds_upper() { "ID" } else { "id" },
             a_host,
-            a_container,
             fault: shape.fault(),
         },
         fate,
         ledger,
+    );
+}
+
+/// A's declared parts hold `A_ROWS` rows over `A_ROWS` distinct `column` values.
+fn assert_complete(a: &Rig, column: &str, when: &str) {
+    let batches = a.read_declared_parts();
+    let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    let mut ids = std::collections::BTreeSet::new();
+    for batch in &batches {
+        let col = batch
+            .column_by_name(column)
+            .unwrap_or_else(|| panic!("{when}: A's parts hold no `{column}` column"));
+        let text = arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8)
+            .expect("cast the key to text");
+        let text = text
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .expect("a text key");
+        ids.extend(text.iter().flatten().map(str::to_owned));
+    }
+    let want = usize::try_from(A_ROWS).expect("a row count");
+    assert_eq!(
+        (rows, ids.len()),
+        (want, want),
+        "{when}: A's declared parts must hold {want} rows over {want} distinct `{column}`"
     );
 }
 
@@ -152,7 +175,6 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         b_url,
         id_column,
         a_host,
-        a_container,
         fault,
     } = cell;
     let b_dest = tempfile::tempdir().unwrap();
@@ -169,8 +191,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "A's first run must deliver:\n{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let complete = |when: &str| duckdb_assert_complete(&a_container, id_column, A_ROWS, when);
-    complete("A after its own run");
+    assert_complete(&a, id_column, "A after its own run");
 
     let b = a
         .source_url(&b_url)
@@ -235,7 +256,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "A's complete prefix is complete whatever B's run did: want exit 5 with {ALREADY_COMPLETE}, got {:?}:\n{said}",
         resumed.status.code()
     );
-    complete("A after --resume");
+    assert_complete(&a, id_column, "A after --resume");
 
     let applied = run_rivet_env(
         &["apply", cfg.to_str().unwrap(), "--resume"],
@@ -254,7 +275,7 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
         "apply --resume skips A's complete export whatever B's run did, got {:?}:\n{said}",
         applied.status.code()
     );
-    complete("A after apply --resume");
+    assert_complete(&a, id_column, "A after apply --resume");
 }
 
 #[test]
@@ -387,7 +408,7 @@ fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
     ];
     MongoTest::connect(MONGO_PORT, &db_a).seed_int_id("t", A_ROWS);
     MongoTest::connect(MONGO_PORT, &db_b).seed_int_id("t", MONGO_B_ROWS);
-    let (a_host, a_container) = live_shared_workdir(&format!("prefix_two_a_{db_a}"));
+    let (a_host, _) = live_shared_workdir(&format!("prefix_two_a_{db_a}"));
     two_sources(
         Sources {
             a: Rig::mongo_batch("t").export_named("prefix_two_mongo"),
@@ -395,7 +416,6 @@ fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
             b_url: MongoTest::url(MONGO_PORT, &db_b),
             id_column: "_id",
             a_host,
-            a_container,
             fault: "sink_part_write:0",
         },
         fate,

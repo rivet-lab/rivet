@@ -392,7 +392,9 @@ fn or_open(b: &Option<String>) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::prefix_verdict::ReadStep;
+    use crate::manifest::{ManifestStatus, run_unique_manifest_name};
+    use crate::pipeline::prefix_verdict::{ReadStep, VerdictKind};
+    use crate::state::FilePart;
 
     /// An unreadable prefix keeps its cause's typed verdict: a transient read exits 2, a permanent one 1.
     #[test]
@@ -419,5 +421,94 @@ mod tests {
         };
         assert_eq!(exit(Some(transient)), 2);
         assert_eq!(exit(Some(RetryClass::Permanent)), 1);
+    }
+
+    /// An incremental export reads past an empty newest success to the run that delivered parts; every other mode reads the newest success as the delivery.
+    #[test]
+    fn a_cursor_export_reads_the_last_run_that_delivered_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let verdict_of = |mode: &str| {
+            let yaml = format!(
+                "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    mode: {mode}\n\
+                 \x20   cursor_column: id\n    format: parquet\n\
+                 \x20   destination: {{ type: local, path: \"{}\" }}\n",
+                out.display()
+            );
+            let path = dir.path().join("rivet.yaml");
+            std::fs::write(&path, yaml).unwrap();
+            let config = Config::load_with_params(path.to_str().unwrap(), None).unwrap();
+            let export = &config.exports[0];
+            let dest = export.destination.clone();
+            let source = config.source.state_key();
+            let state = StateStore::open_in_memory().unwrap();
+            for (run, at, parts) in [
+                ("a1", "2026-01-01T00:00:00Z", vec![("a.parquet", 10)]),
+                ("a2", "2026-01-02T00:00:00Z", vec![]),
+            ] {
+                state.begin_run(run, "orders", &dest.uri(), at).unwrap();
+                state.record_run_source(run, &source).unwrap();
+                state.finish_run(run, "success", at).unwrap();
+                for (file, rows) in &parts {
+                    state
+                        .record_file(FilePart {
+                            run_id: run,
+                            export_name: "orders",
+                            file_name: file,
+                            rows: *rows,
+                            bytes: 1,
+                            format: "parquet",
+                            compression: None,
+                            cursor_high: None,
+                        })
+                        .unwrap();
+                }
+                let m = RunManifest {
+                    export_name: "orders".into(),
+                    export_family: "orders".into(),
+                    mode: "batch".into(),
+                    status: ManifestStatus::Success,
+                    ..RunManifest::for_test(run, &parts)
+                };
+                let body = serde_json::to_vec(&m).unwrap();
+                std::fs::write(out.join(run_unique_manifest_name(run)), &body).unwrap();
+                if run == "a2" {
+                    std::fs::write(out.join(MANIFEST_FILENAME), &body).unwrap();
+                    std::fs::write(out.join(SUCCESS_FILENAME), "").unwrap();
+                }
+            }
+            resume_verdict(&config, &dest, export, &state, false)
+                .inspection
+                .verdict
+                .kind()
+        };
+        assert_eq!(verdict_of("incremental"), VerdictKind::CompleteGone);
+        assert_eq!(verdict_of("full"), VerdictKind::Complete);
+    }
+
+    /// The key range of each part the newest chunk run completed is read back; a task that wrote no part names none.
+    #[test]
+    fn the_chunk_part_ranges_are_those_of_the_newest_chunk_runs_completed_parts() {
+        let state = StateStore::open_in_memory().unwrap();
+        let scope = RunScope::new("orders", "pg://a/db");
+        assert!(chunk_part_ranges(&state, scope).is_empty());
+        state.create_chunk_run("c1", "orders", "ph", 3).unwrap();
+        state
+            .insert_chunk_tasks("c1", &[(1, 10), (11, 20)])
+            .unwrap();
+        state
+            .complete_chunk_task("c1", 0, 10, Some("a.parquet"))
+            .unwrap();
+        state.complete_chunk_task("c1", 1, 0, None).unwrap();
+        let expected = BTreeMap::from([(
+            "a.parquet".to_string(),
+            PartRange::Part {
+                lo: Some("1".into()),
+                hi: Some("10".into()),
+            },
+        )]);
+        assert_eq!(chunk_part_ranges(&state, scope), expected);
     }
 }
