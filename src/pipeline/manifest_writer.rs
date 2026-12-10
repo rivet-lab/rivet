@@ -978,6 +978,114 @@ mod tests {
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
     }
 
+    fn status_at(dir: &Path, key: &str) -> ManifestStatus {
+        let bytes = std::fs::read(dir.join(key)).unwrap();
+        serde_json::from_slice::<RunManifest>(&bytes).unwrap().status
+    }
+
+    /// A failed `_SUCCESS` write leaves `manifest.json` and the run copy as a failed run's, naming the same parts.
+    #[test]
+    fn a_failed_marker_write_withdraws_the_success_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        std::fs::create_dir(dir.path().join(SUCCESS_FILENAME)).unwrap();
+        write_manifest(&dest, &m).unwrap_err();
+        let copy = run_unique_manifest_name(&m.run_id);
+        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Failed);
+        assert_eq!(status_at(dir.path(), &copy), ManifestStatus::Failed);
+        let left: RunManifest =
+            serde_json::from_slice(&std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap())
+                .unwrap();
+        assert_eq!(left, RunManifest { status: ManifestStatus::Failed, ..m });
+    }
+
+    /// A failed run-copy write after a landed success `manifest.json` withdraws it too.
+    #[test]
+    fn a_failed_run_copy_write_withdraws_the_canonical_success_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        std::fs::create_dir(dir.path().join(run_unique_manifest_name(&m.run_id))).unwrap();
+        write_manifest(&dest, &m).unwrap_err();
+        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Failed);
+        assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A write that landed nothing success-bearing withdraws nothing: the earlier run's canonical pair stays.
+    #[test]
+    fn a_failed_mid_roll_write_leaves_the_canonical_pair_of_the_earlier_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        write_manifest(&dest, &build_manifest_with_run(ManifestStatus::Success, "run_A")).unwrap();
+        let canonical = std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap();
+        let marker = std::fs::read(dir.path().join(SUCCESS_FILENAME)).unwrap();
+        let b = build_manifest_with_run(ManifestStatus::Success, "run_B");
+        std::fs::create_dir(dir.path().join(run_unique_manifest_name("run_B"))).unwrap();
+        write_manifest_without_success_marker(&dest, &b).unwrap_err();
+        assert_eq!(std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap(), canonical);
+        assert_eq!(std::fs::read(dir.path().join(SUCCESS_FILENAME)).unwrap(), marker);
+    }
+
+    /// A failed run's own manifest write that fails is reported as it was: nothing is rewritten.
+    #[test]
+    fn a_failed_status_manifest_whose_copy_write_fails_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Failed);
+        std::fs::create_dir(dir.path().join(run_unique_manifest_name(&m.run_id))).unwrap();
+        let err = write_manifest(&dest, &m).unwrap_err();
+        assert!(!format!("{err:#}").contains("withdraw"), "{err:#}");
+        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Failed);
+    }
+
+    /// Writes from the `from`th on fail; every other call goes to the local destination.
+    struct FailFrom {
+        inner: LocalDestination,
+        writes: std::sync::atomic::AtomicUsize,
+        from: usize,
+    }
+
+    impl Destination for FailFrom {
+        fn write(
+            &self,
+            local_path: &Path,
+            remote_key: &str,
+        ) -> Result<crate::destination::WriteOutcome> {
+            let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n >= self.from {
+                anyhow::bail!("injected write failure for {remote_key}");
+            }
+            self.inner.write(local_path, remote_key)
+        }
+        fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+            self.inner.capabilities()
+        }
+        fn remove(&self, key: &str) -> Result<()> {
+            self.inner.remove(key)
+        }
+    }
+
+    /// A withdrawal that cannot land says `manifest.json` still reads success and what removes it.
+    #[test]
+    fn a_withdrawal_that_cannot_land_says_the_manifest_still_reads_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = FailFrom {
+            inner: local_dest(dir.path()),
+            writes: 0.into(),
+            from: 2,
+        };
+        let err = write_manifest(&dest, &build_manifest(ManifestStatus::Success)).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("manifest.json still says status success")
+                && said.contains("delete manifest.json")
+                && said.contains("injected write failure for _SUCCESS"),
+            "{said}"
+        );
+        assert_eq!(status_at(dir.path(), MANIFEST_FILENAME), ManifestStatus::Success);
+    }
+
     #[test]
     fn streaming_destination_skips_manifest() {
         use crate::destination::stdout::StdoutDestination;

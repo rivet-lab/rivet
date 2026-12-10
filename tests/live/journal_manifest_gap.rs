@@ -318,3 +318,93 @@ fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_oracle() {
 fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_mongo() {
     parallel_cards_the_gap(Target::Mongo);
 }
+
+/// The `status` of every `manifest*.json` under `dir`, read as plain JSON beside rivet.
+fn manifest_statuses(dir: &Path) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = std::fs::read_dir(dir)
+        .expect("read the prefix")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("manifest") && n.ends_with(".json"))
+        })
+        .map(|p| {
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&p).expect("read manifest")).expect("json");
+            let status = doc["status"].as_str().expect("status").to_string();
+            (p.file_name().expect("name").to_string_lossy().into_owned(), status)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A batch run whose `_SUCCESS` write failed leaves no manifest reading success beside its parts, and the run after it delivers and marks the prefix.
+fn a_failed_success_write_leaves_no_success_manifest(target: Target) {
+    let out_dir = tempfile::tempdir().unwrap();
+    let f = fixture(target, "gap_success_manifest", out_dir.path());
+    f.rig.config_path();
+    let marker = out_dir.path().join("_SUCCESS");
+    std::fs::create_dir_all(&marker).expect("block _SUCCESS");
+    let out = f.rig.run_args_env(&[], &f.envs());
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !files_with_extension(out_dir.path(), "parquet").is_empty(),
+        "fixture is inert: no part landed; stderr:\n{said}"
+    );
+    assert!(
+        !out.status.success() && said.contains("RIVET_DEST_MANIFEST_NOT_WRITTEN"),
+        "control: the run fails at the manifest write; stderr:\n{said}"
+    );
+    let statuses = manifest_statuses(out_dir.path());
+    assert!(
+        statuses.len() >= 2 && statuses.iter().all(|(_, s)| s != "success"),
+        "a failed run left a manifest reading success: {statuses:?}"
+    );
+    std::fs::remove_dir(&marker).expect("unblock _SUCCESS");
+    let next = f.rig.run_args_env(&[], &f.envs());
+    assert!(
+        next.status.success() && marker.is_file(),
+        "the run after marks the prefix; stderr:\n{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+    assert!(
+        manifest_statuses(out_dir.path())
+            .iter()
+            .any(|(n, s)| n == "manifest.json" && s == "success"),
+        "the run after writes a success manifest"
+    );
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn a_failed_success_write_leaves_no_success_manifest_postgres() {
+    a_failed_success_write_leaves_no_success_manifest(Target::Sql(SqlEngine::Pg));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn a_failed_success_write_leaves_no_success_manifest_mysql() {
+    a_failed_success_write_leaves_no_success_manifest(Target::Sql(SqlEngine::Mysql));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn a_failed_success_write_leaves_no_success_manifest_mssql() {
+    a_failed_success_write_leaves_no_success_manifest(Target::Sql(SqlEngine::Mssql));
+}
+
+#[test]
+#[cfg(feature = "oracle")]
+#[ignore = "live: oracle"]
+fn a_failed_success_write_leaves_no_success_manifest_oracle() {
+    a_failed_success_write_leaves_no_success_manifest(Target::Sql(SqlEngine::Oracle));
+}
+
+#[test]
+#[ignore = "live: mongo"]
+fn a_failed_success_write_leaves_no_success_manifest_mongo() {
+    a_failed_success_write_leaves_no_success_manifest(Target::Mongo);
+}

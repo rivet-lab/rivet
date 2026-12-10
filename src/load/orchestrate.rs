@@ -4513,6 +4513,49 @@ mod load_ledger_tests {
         );
     }
 
+    /// A load stages nothing from a run whose `_SUCCESS` write failed: the manifest it left says failed.
+    #[test]
+    fn a_load_stages_nothing_from_a_run_whose_success_write_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = cdc_plan(&dir, "orders_marker_failed");
+        plan.mode = load::plan::LoadMode::Full;
+        plan.specs = load::tests::spec_ok();
+        let prefix = dir.path().join("p");
+        state
+            .begin_run_under_lease("r1", "orders", "src", "gs://b/p/", "2026-08-21T00:00:00Z")
+            .unwrap();
+        state
+            .finish_run("r1", "failed", "2026-08-21T00:05:00Z")
+            .unwrap();
+        std::fs::create_dir_all(prefix.join("_SUCCESS")).unwrap();
+        std::fs::write(prefix.join("a.parquet"), b"rows").unwrap();
+        let dest =
+            crate::destination::local::LocalDestination::new(&crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Local,
+                path: Some(prefix.display().to_string()),
+                ..Default::default()
+            })
+            .expect("a local destination");
+        let manifest = super::live_only_decisions::success_manifest("r1", "a.parquet");
+        crate::pipeline::manifest_writer::write_manifest(&dest, &manifest)
+            .expect_err("the _SUCCESS write fails");
+        let mut job = cdc_job(&dir, &state, &plan);
+        job.mode = load::plan::LoadMode::Full;
+        job.loader = Box::new(load::tests::fake_loader(1));
+        let staged = execute_load(
+            job,
+            |_| {},
+            |loader, store, inputs, _| full_leg(&plan, Some(&state), loader, store, inputs),
+            |_, _| {},
+        )
+        .expect("the load runs");
+        assert!(
+            staged.is_none(),
+            "a load took a run whose _SUCCESS write failed as delivered"
+        );
+    }
+
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
         let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
