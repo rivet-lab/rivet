@@ -192,6 +192,14 @@ scenarios:
     mongo:    { test: resume_force_runs_over_a_complete_prefix_mongo }
     oracle:   { test: resume_force_runs_over_a_complete_prefix_oracle }
 
+  - id: resume_complete_prefix_beside_another_sources_run
+    what: "`--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5) and `apply --resume` skips it, whatever another source's run under the same export name left (killed or failed), on SQLite and PostgreSQL state"
+    postgres: { test: snapshot_b_killed_sqlite_state_postgres }
+    mysql:    { test: snapshot_b_killed_sqlite_state_mysql }
+    mssql:    { test: snapshot_b_killed_sqlite_state_mssql }
+    mongo:    { test: snapshot_b_killed_sqlite_state_mongo }
+    oracle:   { test: snapshot_b_killed_sqlite_state_oracle }
+
   - id: run_in_progress_code
     what: "RESULTS 11: a second run beside a live checkpointed run is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), and the refused command run again delivers"
     postgres: { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_postgres }

@@ -110,6 +110,13 @@ fn unreachable(url: &str) -> String {
     format!("{scheme}://{user}127.0.0.1:9/{path}")
 }
 
+/// `url` with its credentials replaced by ones the server refuses, keeping the source it names.
+fn refused_credentials(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a URL");
+    let hosts = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    format!("{scheme}://nobody_rivet:wrong@{hosts}")
+}
+
 /// The MinIO credentials a rig's S3 destination reads.
 const MINIO_ENV: &[(&str, &str)] = &[
     ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
@@ -1204,11 +1211,11 @@ fn forced_resume_over_a_marker(engine: SqlEngine) {
 /// `apply --resume` after a run that never connected runs the export again: its journal says the last run failed, whatever marker an earlier run left.
 fn wave_retry_after_never_connected(mut rig: Rig, url: &str, grow: impl FnOnce()) {
     rig.run_ok();
-    let dead = unreachable(url);
+    let dead = refused_credentials(url);
     rig.rebuilt(|r| r.source_url(&dead));
     assert!(
         !rig.run().status.success(),
-        "fixture: nothing listens at {dead}"
+        "fixture: the server refuses {dead}"
     );
     rig.rebuilt(|r| r.source_url(url));
     grow();
