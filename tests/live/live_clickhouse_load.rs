@@ -869,7 +869,7 @@ fn a_load_from_another_state_db_is_refused_every_cycle(
     );
     assert_eq!(stand(), before, "the view and the log are what they were");
     assert_eq!(
-        StateDb::next_to_config(&other.config_path()).load_statuses(&view),
+        StateDb::for_run(&other.config_path(), &[OWN_SQLITE_STATE]).load_statuses(&view),
         vec!["refused"; 2],
         "only refusals are journaled, and a refusal claims nothing"
     );
