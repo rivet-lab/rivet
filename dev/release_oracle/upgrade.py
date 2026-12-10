@@ -363,7 +363,7 @@ def _copies(e: _Env, state_url: str) -> list[str]:
 def _restore(e: _Env, state_url: str) -> Proc:
     """The restore doc, run as written: its sh block in the config dir (SQLite), its sql block on the state database (Postgres)."""
     if not state_url:
-        return run(["bash", "-euo", "pipefail", "-c", restore_block("sqlite")], cwd=e.dir)
+        return run(["bash", "-euo", "pipefail", "-c", restore_block("sqlite")], cwd=e.dir, env=e.env)
     return _state_psql(state_url, restore_block("pg-state"))
 
 
@@ -962,7 +962,7 @@ def engine_legs(led: Ledger, prev: Path, carrier: Path | None, root: Path) -> No
 def _self_test() -> None:
     """The way-back legs run the doc's own restore blocks, not the first fenced block of its section."""
     sh, sql = restore_block("sqlite"), restore_block("pg-state")
-    assert ".rivet_state.db.v" in sh and "cp -p" in sh, f"the SQLite restore the way-back leg runs:\n{sh}"
+    assert ".rivet_state.db" in sh and ".v*.bak" in sh and "cp -p" in sh, f"the SQLite restore the way-back leg runs:\n{sh}"
     assert "rivet_state_backup_v" in sql and "SET SCHEMA" in sql, f"the PostgreSQL restore the way-back leg runs:\n{sql}"
     _way_back_same_schema_self_test()
     print("self-test ok: the way-back legs run the restore blocks under the doc's SQLite and PostgreSQL headings; "
