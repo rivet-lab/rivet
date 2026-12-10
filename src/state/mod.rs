@@ -45,7 +45,7 @@ pub use progression::{Boundary, ExportProgression};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::RunShape;
-pub use run_status_store::FinishOutcome;
+pub use run_status_store::{FinishOutcome, RunScope};
 pub(crate) use run_status_store::{OnLeaseLoss, RecordedRun};
 #[allow(unused_imports)]
 pub use schema::{

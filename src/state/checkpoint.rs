@@ -2,7 +2,7 @@ use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
 
-use super::{StateConn, StateStore};
+use super::{RunScope, StateConn, StateStore};
 
 /// One row from `chunk_task` for display / debugging.
 #[derive(Debug, Clone)]
@@ -205,12 +205,9 @@ impl StateStore {
         export_name: &str,
         source: &str,
     ) -> Result<Option<(String, String)>> {
-        self.query_opt(
-            "SELECT run_id, plan_hash FROM chunk_run WHERE export_name = ?1
-               AND (source = ?2 OR source IS NULL) ORDER BY updated_at DESC LIMIT 1",
-            &[export_name.into(), source.into()],
-            |r| (r.text(0), r.text(1)),
-        )
+        Ok(self
+            .get_latest_chunk_run(RunScope::new(export_name, source))?
+            .map(|(run_id, plan_hash, ..)| (run_id, plan_hash)))
     }
 
     /// Insert `pending` tasks for `ranges`, numbered from 0, all or none.
@@ -561,15 +558,16 @@ impl StateStore {
         })
     }
 
-    /// Latest chunk_run row for an export (any status), for `rivet state chunks`.
+    /// Latest chunk_run row of `scope` (any status; a run that recorded no source counts), for `rivet state chunks` and the prefix verdict.
     pub fn get_latest_chunk_run(
         &self,
-        export_name: &str,
+        scope: RunScope<'_>,
     ) -> Result<Option<(String, String, String, String)>> {
         self.query_opt(
             "SELECT run_id, plan_hash, status, updated_at FROM chunk_run
-             WHERE export_name = ?1 ORDER BY updated_at DESC LIMIT 1",
-            &[export_name.into()],
+             WHERE export_name = ?1 AND (source = ?2 OR source IS NULL)
+             ORDER BY updated_at DESC LIMIT 1",
+            &[scope.export.into(), scope.source.into()],
             |r| (r.text(0), r.text(1), r.text(2), r.text(3)),
         )
     }
@@ -610,6 +608,39 @@ mod tests {
         std::fs::write(&cfg, "# test").expect("write cfg");
         let s = StateStore::open(cfg.to_str().unwrap()).expect("open store");
         (dir, s)
+    }
+
+    /// The latest chunk run of a scope is its own source's, a run that recorded no source belongs to every source.
+    #[test]
+    fn the_latest_chunk_run_is_read_per_source() {
+        let s = StateStore::open_in_memory().expect("open");
+        let a = RunScope::new("orders", "pg://a/db");
+        let b = RunScope::new("orders", "pg://b/db");
+        s.insert_chunk_run("a1", "orders", Some(a.source), "ph-a", 3)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.insert_chunk_run("b1", "orders", Some(b.source), "ph-b", 3)
+            .unwrap();
+        let run_of = |scope| {
+            s.get_latest_chunk_run(scope)
+                .unwrap()
+                .map(|(run, plan, status, _)| (run, plan, status))
+        };
+        assert_eq!(
+            run_of(a),
+            Some(("a1".into(), "ph-a".into(), "in_progress".into()))
+        );
+        assert_eq!(
+            run_of(b),
+            Some(("b1".into(), "ph-b".into(), "in_progress".into()))
+        );
+        assert_eq!(run_of(RunScope::new("users", a.source)), None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.insert_chunk_run("old", "orders", None, "ph-old", 3)
+            .unwrap();
+        for scope in [a, b] {
+            assert_eq!(run_of(scope).map(|r| r.0), Some("old".into()));
+        }
     }
 
     /// Completing a chunk run whose row is gone is a coded refusal; one whose row is there completes.
