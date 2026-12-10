@@ -51,6 +51,12 @@ _PERF_ITEM = re.compile(
 )
 _PERF_RED = re.compile(r"^\s*✗ (?P<msg>perf\[.*)$")
 _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
+_REMOVED_PART = (
+    "2026-12-04: see #1359, no seam checks that the parts earlier runs delivered are still at the destination before progress "
+    "moves, so with one removed the next cursor run exits 0 and its rows stay missing; accepted: the owner deferred the shared "
+    "parts-still-there check to 0.34.1; closes when that run delivers the removed rows again or refuses; the ledger horizon is "
+    "shared, so the entry is renewed with it; re-review 2026-12-15"
+)
 _ORACLE_CDC_LOAD = (
     "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` grades what the scaffold does promise (the baseline Parquet equals the source). The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (cdc_refusal_into), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; re-review 2026-12-15"
 )
@@ -165,6 +171,21 @@ KNOWN_RED: tuple[KnownRed, ...] = (
     _open("check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run",
           "refusal contract: the invocation ended with success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
           "2026-11-24: `SELECT NULL AS g` reads as binary through check's derived-table probe and as wire type NULL through the run, which refuses RIVET_TYPE_UNSAFE_MAPPING; closes when check reads the wire type the run reads; found in the MySQL spatial change, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-review 2026-12-15"),
+    _open("live_sabotage::open_defect_a_run_after_a_removed_delivered_part_delivers_or_refuses_postgres",
+          "rig oracle: COUNT(*): source 43, delivered 3",
+          _REMOVED_PART),
+    _open("live_sabotage::open_defect_a_run_after_a_removed_delivered_part_delivers_or_refuses_mysql",
+          "rig oracle: COUNT(*): source 43, delivered 3",
+          _REMOVED_PART),
+    _open("live_sabotage::open_defect_a_run_after_a_removed_delivered_part_delivers_or_refuses_mssql",
+          "rig oracle: COUNT(*): source 43, delivered 3",
+          _REMOVED_PART),
+    _open("live_sabotage::open_defect_a_run_after_a_removed_delivered_part_delivers_or_refuses_oracle",
+          "rig oracle: COUNT(*): source 43, delivered 3",
+          _REMOVED_PART),
+    _open("live_sabotage::open_defect_a_run_after_a_removed_delivered_part_delivers_or_refuses_mongo",
+          "rig oracle: COUNT(*): source 43, delivered 39",
+          _REMOVED_PART),
 )
 
 
