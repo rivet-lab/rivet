@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 // 63 -> 65 (2026-12-03, #1337 issue, declarations added by #1341): the CDC failed-validate cells name the kept anchor and the stream's state row, which the harness had graded away; closes when the oracle grades a failed CDC baseline leg itself.
 // 65 -> 66 (2026-12-04, PR #1372): resume_after_a_run_that_wrote_and_failed declares what its quality-gate failure leaves (the failure is the cell's fixture: a later run that wrote parts and a failed manifest); closes when the quality gate refuses before the write.
 // 66 -> 67 (2026-12-10, #1456): one declaration beyond the 65 -> 66 above, in the release's resume cells of live_operator_contract.rs; shipped in v0.34.1, refusing the raise does not remove released code; shrink tracked in #1456.
+// 67 -> 68 (2026-12-10, #1437): the CDC final-`_SUCCESS` cell declares the flush, checkpoint and file_log rows its failed stream committed; closes when the stream's status follows its delivery.
 // ratchet-pin: failed-run-leftover-declarations (review 2027-02-01) count tests/live/ \.a_failed_run_may_leave\(|FAILED_RUN_LEAVES_ENV
 
 /// Entries of `KNOWN_PRODUCT_DEFECTS` (tests/common/refusal.rs).
@@ -287,6 +288,11 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
         "pg_duplicate_run",
         "a failed run left: resume-point",
         "known defect: a checkpointed run its quality gate fails is recorded in export_progression",
+    ),
+    (
+        "a_stream_that_flushed_before_its_marker_failed",
+        "a failed run left: success-manifest",
+        "known defect: a CDC run whose final `_SUCCESS` cannot be written records failed",
     ),
 ]; // ratchet-pin: end
 
