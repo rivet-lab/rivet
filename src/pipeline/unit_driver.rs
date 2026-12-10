@@ -9,6 +9,7 @@ use super::fan_in::{self, FanIn};
 use super::frame::RunnerFrame;
 use super::progress::ChunkProgressHandle;
 use super::sink::{ExportSink, PipelinedSink};
+use crate::config::{ExportMode, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::plan::{ChunkedPlan, ResolvedRunPlan};
@@ -93,6 +94,19 @@ macro_rules! define_batch_runner {
         impl BatchRunner {
             /// Every runner on the driver, in table order.
             pub const ALL: &'static [BatchRunner] = &[$(BatchRunner::$variant),+];
+
+            /// The `mode:` an export runs in to reach this runner.
+            pub const fn mode(self) -> ExportMode {
+                match self {
+                    BatchRunner::Single => ExportMode::Full,
+                    BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => ExportMode::Chunked,
+                }
+            }
+
+            /// Whether the engine has this runner: the config check accepts the runner's mode on it.
+            pub fn runs_on(self, source: SourceType) -> bool {
+                source.supports_mode(self.mode())
+            }
 
             /// The name a cell module and a ledger key carry for this runner.
             pub const fn label(self) -> &'static str {
@@ -660,6 +674,26 @@ mod tests {
             }
             assert_eq!(phase.hook(), format!("after_{snake}"), "{name}");
         }
+    }
+
+    #[test]
+    fn a_runner_runs_on_the_engines_that_accept_its_mode() {
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for &runner in BatchRunner::ALL {
+                assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
+            }
+        }
+        assert!(BatchRunner::Single.runs_on(SourceType::Mongo));
+        assert!(!BatchRunner::ChunkedSequential.runs_on(SourceType::Mongo));
+        assert!(!BatchRunner::ChunkedParallel.runs_on(SourceType::Mongo));
+        assert_eq!(BatchRunner::Single.mode(), ExportMode::Full);
+        assert_eq!(BatchRunner::ChunkedSequential.mode(), ExportMode::Chunked);
+        assert_eq!(BatchRunner::ChunkedParallel.mode(), ExportMode::Chunked);
     }
 
     #[test]

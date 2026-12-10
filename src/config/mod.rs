@@ -674,7 +674,7 @@ impl Config {
             return Ok(());
         }
         for e in &self.exports {
-            if !matches!(e.mode, ExportMode::Full | ExportMode::Cdc) {
+            if !self.source.source_type.supports_mode(e.mode) {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     "export '{}': {}",

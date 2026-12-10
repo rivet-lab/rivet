@@ -609,18 +609,6 @@ fn hook_stays_silent<E: BatchEngine>(runner: BatchRunner, b: Boundary, why: &str
     );
 }
 
-/// Whether the engine has the runner: every SQL engine has all three, a document store only the single export.
-fn engine_has_runner(kind: SourceType, runner: BatchRunner) -> bool {
-    match (kind, runner) {
-        (_, BatchRunner::Single) => true,
-        (
-            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle,
-            BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel,
-        ) => true,
-        (SourceType::Mongo, BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel) => false,
-    }
-}
-
 /// A non-applicable chunked cell: the engine has no such runner, so the config is refused before the hook can fire.
 fn runner_is_refused<E: BatchEngine>(runner: BatchRunner, b: Boundary, why: &str) {
     let mut stand = LiveStand::<E>::new(runner);
@@ -666,7 +654,7 @@ fn run_cell<E: BatchEngine>(phase: UnitPhase, runner: BatchRunner, kind: SourceT
         boundary.guarantees()
     );
     match ledger_na(kind, runner, boundary) {
-        Some(why) if engine_has_runner(kind, runner) => {
+        Some(why) if runner.runs_on(kind) => {
             hook_stays_silent::<E>(runner, boundary, &why);
         }
         Some(why) => runner_is_refused::<E>(runner, boundary, &why),

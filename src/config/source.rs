@@ -577,6 +577,11 @@ impl SourceType {
         !matches!(self, SourceType::Mongo)
     }
 
+    /// Whether an export in `mode` can run on this engine: a SQL engine takes every mode, a document store only `full` and `cdc`.
+    pub fn supports_mode(self, mode: super::ExportMode) -> bool {
+        self.is_sql() || matches!(mode, super::ExportMode::Full | super::ExportMode::Cdc)
+    }
+
     /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
     pub fn ledger_label(self) -> String {
         self.label().to_string()
@@ -703,6 +708,28 @@ pub(super) fn mixed_connection_methods() -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document store takes only `full` and `cdc`; a SQL engine takes every mode.
+    #[test]
+    fn a_document_store_supports_only_full_and_cdc() {
+        use super::super::ExportMode::{Cdc, Chunked, Full, Incremental, TimeWindow};
+        for mode in [Full, Cdc] {
+            assert!(SourceType::Mongo.supports_mode(mode), "{mode:?}");
+        }
+        for mode in [Incremental, Chunked, TimeWindow] {
+            assert!(!SourceType::Mongo.supports_mode(mode), "{mode:?}");
+        }
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for mode in [Full, Incremental, Chunked, TimeWindow, Cdc] {
+                assert!(kind.supports_mode(mode), "{kind:?} {mode:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_source_state_key_names_the_server_and_database_without_credentials() {

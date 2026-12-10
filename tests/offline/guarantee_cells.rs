@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rivet::pipeline::UnitPhase;
+use rivet::config::SourceType;
+use rivet::pipeline::{BatchRunner, UnitPhase};
 use rivet_scenarios::Boundary;
 use serde_yaml_ng::Value;
 
@@ -400,5 +401,87 @@ fn the_ledger_has_one_batch_crash_row_per_unit_phase() {
     assert_eq!(
         rows, want,
         "one batch_crash_* ledger row per UnitPhase hook"
+    );
+}
+
+/// Every `SourceType` variant of `src/config/source.rs`, parsed through the config's own spelling.
+fn source_types() -> Vec<SourceType> {
+    let mut labels: Vec<String> = super::chunking_matrix_guard::source_engine_variants()
+        .into_iter()
+        .collect();
+    labels.sort();
+    labels
+        .iter()
+        .map(|l| {
+            serde_yaml_ng::from_str(l).unwrap_or_else(|e| panic!("`{l}` is no SourceType: {e}"))
+        })
+        .collect()
+}
+
+/// The `batch_crash_*` cells of a runner the engine does not have, but the ledger does not mark `na:`.
+fn refused_runner_cells_without_na(
+    ledger: &Value,
+    has_runner: impl Fn(SourceType, BatchRunner) -> bool,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    for &phase in UnitPhase::ALL {
+        let id = format!("{ROW_PREFIX}{}", phase.hook());
+        for &runner in BatchRunner::ALL {
+            for kind in source_types() {
+                if has_runner(kind, runner) {
+                    continue;
+                }
+                let row = ledger["scenarios"]
+                    .as_sequence()
+                    .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(&id)));
+                let at = match (row, runner) {
+                    (Some(r), BatchRunner::Single) => &r[kind.label()],
+                    (Some(r), _) => &r["runners"][runner.label()][kind.label()],
+                    (None, _) => &Value::Null,
+                };
+                if at["na"].as_str().is_none() {
+                    missing.push(format!("{id} x {} x {}", runner.label(), kind.label()));
+                }
+            }
+        }
+    }
+    missing
+}
+
+/// The ledger marks `na:` every cell of a runner the product's config check refuses on that engine.
+#[test]
+fn the_ledger_na_cells_cover_every_runner_the_product_refuses() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let missing = refused_runner_cells_without_na(&ledger, |kind, runner| runner.runs_on(kind));
+    assert!(
+        missing.is_empty(),
+        "the product refuses these runner x engine pairs but the ledger grades them: {missing:?}"
+    );
+    let refused = UnitPhase::ALL.len()
+        * BatchRunner::ALL
+            .iter()
+            .map(|r| source_types().iter().filter(|k| !r.runs_on(**k)).count())
+            .sum::<usize>();
+    assert!(
+        refused > 0,
+        "the product refuses at least one runner x engine pair"
+    );
+}
+
+/// A flipped answer for one engine is reported, in every phase of the runner it flips.
+#[test]
+fn a_runner_the_product_refuses_but_the_ledger_grades_is_reported() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let flipped = refused_runner_cells_without_na(&ledger, |kind, runner| {
+        runner.runs_on(kind)
+            && !(kind == SourceType::Postgres && runner == BatchRunner::ChunkedParallel)
+    });
+    assert!(
+        flipped
+            .iter()
+            .any(|c| c == "batch_crash_after_file_write x chunked_parallel x postgres"),
+        "{flipped:?}"
     );
 }
