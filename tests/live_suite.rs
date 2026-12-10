@@ -381,11 +381,10 @@ mod property_no_debris_after_stop_axes;
 mod property_no_debris_after_stop_published;
 #[path = "live/property_no_debris_after_stop_stops.rs"]
 mod property_no_debris_after_stop_stops;
-#[path = "live/resilience_batch_crash.rs"]
-mod resilience_batch_crash;
-
 #[path = "live/quality_live.rs"]
 mod quality_live;
+#[path = "live/resilience_batch_crash.rs"]
+mod resilience_batch_crash;
 #[path = "live/roast_metric_validated_ordering.rs"]
 mod roast_metric_validated_ordering;
 #[path = "live/roast_mssql_decimal_scale.rs"]
