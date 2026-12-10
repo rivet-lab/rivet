@@ -56,14 +56,18 @@ pub(crate) struct RecordedRun {
 }
 
 /// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
-macro_rules! own_runs {
-    () => {
+fn own_runs() -> &'static str {
+    seeded!(
+        "prefix-verdict-keyed-by-export",
+        "export_name = ?1 AND (source = ?2 OR source IS NOT NULL OR source IS NULL)",
         "export_name = ?1 AND (source = ?2 OR source IS NULL)"
-    };
+    )
 }
 
-/// The rows of [`own_runs!`] that are still `running`.
-const DEAD_RUN_ROWS: &str = concat!(own_runs!(), " AND status = 'running'");
+/// The rows of [`own_runs`] that are still `running`.
+fn dead_run_rows() -> String {
+    format!("{} AND status = 'running'", own_runs())
+}
 
 /// One export of one source: the key a run lease, a dead run's row and a prefix verdict read the run history by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,10 +156,9 @@ impl StateStore {
     /// The newest journaled run of `scope` and its status, or `None` when the ledger holds none.
     pub fn newest_run(&self, scope: RunScope<'_>) -> Result<Option<(String, String)>> {
         self.query_opt(
-            concat!(
-                "SELECT run_id, status FROM run_status WHERE ",
-                own_runs!(),
-                " ORDER BY started_at DESC LIMIT 1"
+            &format!(
+                "SELECT run_id, status FROM run_status WHERE {} ORDER BY started_at DESC LIMIT 1",
+                own_runs()
             ),
             &[scope.export.into(), scope.source.into()],
             |r| (r.text(0), r.text(1)),
@@ -165,12 +168,12 @@ impl StateStore {
     /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts.
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.query_opt(
-            concat!(
+            &format!(
                 "SELECT status FROM export_metrics WHERE export_name = ?1 AND ( \
-                 run_id IN (SELECT run_id FROM run_status WHERE ",
-                own_runs!(),
-                ") OR run_id IS NULL OR run_id NOT IN (SELECT run_id FROM run_status)) \
-                 ORDER BY id DESC LIMIT 1"
+                 run_id IN (SELECT run_id FROM run_status WHERE {}) \
+                 OR run_id IS NULL OR run_id NOT IN (SELECT run_id FROM run_status)) \
+                 ORDER BY id DESC LIMIT 1",
+                own_runs()
             ),
             &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
@@ -203,7 +206,7 @@ impl StateStore {
             &format!(
                 "SELECT run_id, prefix FROM run_status WHERE {} \
                  AND status = 'success' {extra} ORDER BY started_at DESC",
-                own_runs!()
+                own_runs()
             ),
             &[scope.export.into(), scope.source.into()],
             |r| (r.text(0), r.text(1)),
@@ -256,10 +259,9 @@ impl StateStore {
     /// The newest `running` row of `export_name`: the run a held run lease belongs to.
     pub fn newest_running_run(&self, export_name: &str, source: &str) -> Result<Option<String>> {
         self.query_opt(
-            concat!(
-                "SELECT run_id FROM run_status WHERE ",
-                own_runs!(),
-                " AND status = 'running' ORDER BY started_at DESC LIMIT 1"
+            &format!(
+                "SELECT run_id FROM run_status WHERE {} AND status = 'running' ORDER BY started_at DESC LIMIT 1",
+                own_runs()
             ),
             &[export_name.into(), source.into()],
             |r| r.text(0),
@@ -339,10 +341,9 @@ impl StateStore {
         plan_id: &str,
     ) -> Result<bool> {
         let newest = self.query_opt(
-            concat!(
-                "SELECT COALESCE(plan_id, '') FROM run_status WHERE ",
-                own_runs!(),
-                " AND status = 'success' ORDER BY started_at DESC LIMIT 1"
+            &format!(
+                "SELECT COALESCE(plan_id, '') FROM run_status WHERE {} AND status = 'success' ORDER BY started_at DESC LIMIT 1",
+                own_runs()
             ),
             &[export_name.into(), source.into()],
             |r| r.text(0),
@@ -362,7 +363,10 @@ impl StateStore {
     /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
     pub(crate) fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.query(
-            &format!("SELECT run_id, stops_on_lost_lease FROM run_status WHERE {DEAD_RUN_ROWS}"),
+            &format!(
+                "SELECT run_id, stops_on_lost_lease FROM run_status WHERE {}",
+                dead_run_rows()
+            ),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
@@ -383,15 +387,17 @@ impl StateStore {
                 &format!(
                     "UPDATE export_metrics SET status = 'interrupted' \
                      WHERE export_name = ?1 AND status = 'running' AND ( \
-                         run_id IN (SELECT run_id FROM run_status WHERE {DEAD_RUN_ROWS}) \
+                         run_id IN (SELECT run_id FROM run_status WHERE {}) \
                          OR run_id IS NULL \
-                         OR run_id NOT IN (SELECT run_id FROM run_status))"
+                         OR run_id NOT IN (SELECT run_id FROM run_status))",
+                    dead_run_rows()
                 ),
                 &[export_name.into(), source.into()],
             )?;
             self.execute(
                 &format!(
-                    "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {DEAD_RUN_ROWS}"
+                    "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {}",
+                    dead_run_rows()
                 ),
                 &[export_name.into(), source.into(), finished_at.into()],
             )
