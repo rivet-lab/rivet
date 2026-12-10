@@ -8,7 +8,7 @@ use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
 use crate::error::Result;
 use crate::pipeline::pool::{PoolItem, PredictedFrom};
 use crate::pipeline::summary::RunSummary;
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 /// The N half-open key windows `(lo, hi]` that partition the whole key span, given `n - 1` interior boundary values (ascending).
 fn windows(bounds: &[String]) -> Vec<(Option<String>, Option<String>)> {
@@ -535,12 +535,17 @@ pub(crate) fn skip_completed(
 }
 
 /// A split unit resumes only when it has a checkpoint to resume; any other export keeps the run-wide flag.
-pub(crate) fn unit_resume(export: &ExportConfig, resume: bool, state: &StateStore) -> bool {
+pub(crate) fn unit_resume(
+    source: &str,
+    export: &ExportConfig,
+    resume: bool,
+    state: &StateStore,
+) -> bool {
     match export.split {
         Some(_) => {
             resume
                 && state
-                    .has_resumable_checkpoint(&export.name)
+                    .has_resumable_checkpoint(RunScope::new(&export.name, source))
                     .unwrap_or(false)
         }
         None => resume,
@@ -660,15 +665,18 @@ mod tests {
         giant.mode = ExportMode::Chunked;
         giant.chunk_by_key = Some("id".into());
         let unit = synthesize(&giant, "id", &["10".into()]).remove(0);
-        assert!(unit_resume(&plain, true, &state));
-        assert!(!unit_resume(&plain, false, &state));
+        assert!(unit_resume("", &plain, true, &state));
+        assert!(!unit_resume("", &plain, false, &state));
         assert!(
-            !unit_resume(&unit, true, &state),
+            !unit_resume("", &unit, true, &state),
             "a never-started unit runs fresh"
         );
         state.create_chunk_run("r0", &unit.name, "h", 3).unwrap();
-        assert!(unit_resume(&unit, true, &state), "a crashed unit resumes");
-        assert!(!unit_resume(&unit, false, &state));
+        assert!(
+            unit_resume("", &unit, true, &state),
+            "a crashed unit resumes"
+        );
+        assert!(!unit_resume("", &unit, false, &state));
     }
 
     /// A unit forced fresh (or re-sampled) must not leave its crashed chunk run in_progress.

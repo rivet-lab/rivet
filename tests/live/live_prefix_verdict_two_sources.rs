@@ -48,39 +48,6 @@ impl Shape {
     }
 }
 
-/// The state store both sources share, read back by the test itself.
-enum Ledger {
-    Sqlite,
-    Postgres(ScratchStateDb),
-}
-
-impl Ledger {
-    /// The `RIVET_STATE_URL` every rivet of the cell gets; empty selects SQLite beside the config.
-    fn url(&self) -> String {
-        match self {
-            Ledger::Sqlite => String::new(),
-            Ledger::Postgres(db) => db.url(),
-        }
-    }
-
-    /// One integer read from the state DB.
-    fn count(&self, cfg: &std::path::Path, sql: &str) -> i64 {
-        match self {
-            Ledger::Sqlite => {
-                let c = rusqlite::Connection::open(cfg.parent().unwrap().join(".rivet_state.db"))
-                    .expect("open the state DB");
-                c.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-                c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0)
-            }
-            Ledger::Postgres(db) => db
-                .client()
-                .query_one(sql, &[])
-                .map(|r| r.get::<_, i64>(0))
-                .unwrap_or(0),
-        }
-    }
-}
-
 /// What one cell needs of its engine: A's rig and URL, B's URL, A's key column and where A's parts land for DuckDB.
 struct Sources {
     a: Rig,

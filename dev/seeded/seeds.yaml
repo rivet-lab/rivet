@@ -6606,13 +6606,13 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing", "lib:a_resumable_checkpoint_is_one_of_the_scope_s_own_source_or_of_none"]
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
@@ -9200,12 +9200,12 @@ seeds:
     switch: prefix-verdict-keyed-by-export
     engines:
       postgres:
-        cells: [snapshot_b_killed_sqlite_state_postgres, snapshot_b_failed_postgres_state_postgres, checkpointed_b_killed_postgres_state_postgres, checkpointed_b_failed_sqlite_state_postgres, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+        cells: [snapshot_b_killed_sqlite_state_postgres, snapshot_b_failed_postgres_state_postgres, checkpointed_b_killed_postgres_state_postgres, checkpointed_b_failed_sqlite_state_postgres, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", metrics_show_only_this_sources_runs_postgres_sqlite_state, state_files_list_only_this_sources_parts_postgres_sqlite_state, journal_names_only_this_sources_runs_postgres_sqlite_state, a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor_postgres_state_postgres, "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
       mysql:
-        cells: [snapshot_b_killed_sqlite_state_mysql, checkpointed_b_failed_postgres_state_mysql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+        cells: [snapshot_b_killed_sqlite_state_mysql, checkpointed_b_failed_postgres_state_mysql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
       mssql:
-        cells: [snapshot_b_killed_sqlite_state_mssql, checkpointed_b_failed_postgres_state_mssql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+        cells: [snapshot_b_killed_sqlite_state_mssql, checkpointed_b_failed_postgres_state_mssql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
       oracle:
-        cells: [snapshot_b_killed_sqlite_state_oracle, checkpointed_b_failed_postgres_state_oracle, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+        cells: [snapshot_b_killed_sqlite_state_oracle, checkpointed_b_failed_postgres_state_oracle, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
       mongo:
-        cells: [snapshot_b_killed_sqlite_state_mongo, snapshot_b_failed_postgres_state_mongo, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"]
+        cells: [snapshot_b_killed_sqlite_state_mongo, snapshot_b_failed_postgres_state_mongo, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]

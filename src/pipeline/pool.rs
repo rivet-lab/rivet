@@ -38,30 +38,33 @@ impl PredictedFrom {
 }
 
 /// Predict one export's duration from the state store.
-pub(crate) fn predict_secs(state: &crate::state::StateStore, name: &str) -> PredictedFrom {
-    predict_history(state, name).0
+pub(crate) fn predict_secs(
+    state: &crate::state::StateStore,
+    scope: crate::state::RunScope<'_>,
+) -> PredictedFrom {
+    predict_history(state, scope).0
 }
 
 /// [`predict_secs`] plus the peak RSS that belongs to the SAME history.
 pub(crate) fn predict_secs_and_rss(
     state: &crate::state::StateStore,
-    name: &str,
+    scope: crate::state::RunScope<'_>,
 ) -> (PredictedFrom, Option<i64>) {
-    let (from, rss, _) = predict_history(state, name);
+    let (from, rss, _) = predict_history(state, scope);
     (from, rss)
 }
 
 /// The one state-store read behind [`predict_secs`] and [`predict_secs_and_rss`], plus the WHEN.
 fn predict_history(
     state: &crate::state::StateStore,
-    name: &str,
+    scope: crate::state::RunScope<'_>,
 ) -> (PredictedFrom, Option<i64>, Option<String>) {
-    if let Some(m) = state.get_last_success_metric(name).ok().flatten() {
+    if let Some(m) = state.get_last_success_metric(scope).ok().flatten() {
         let secs = (m.duration_ms as f64 / 1000.0).max(0.001);
         return (PredictedFrom::Measured(secs), m.peak_rss_mb, Some(m.run_at));
     }
     let attempts: Vec<crate::state::ExportMetric> = state
-        .get_metrics(Some(name), 25)
+        .get_metrics(Some(scope), 25)
         .ok()
         .into_iter()
         .flatten()
@@ -175,13 +178,17 @@ fn newest_generation(prior: &[UnitHistory]) -> Vec<&UnitHistory> {
 /// The unit-name census for one split giant.
 fn split_history_census(
     state: &crate::state::StateStore,
+    source: &str,
     giant: &str,
     realized: usize,
 ) -> Vec<UnitHistory> {
     let mut out: Vec<UnitHistory> = Vec::new();
     let mut misses = 0usize;
     for i in 0..SPLIT_CENSUS_CAP {
-        let (from, _, recorded_at) = predict_history(state, &format!("{giant}#{i}"));
+        let (from, _, recorded_at) = predict_history(
+            state,
+            crate::state::RunScope::new(&format!("{giant}#{i}"), source),
+        );
         if matches!(from, PredictedFrom::Placeholder(_)) {
             if i >= realized {
                 misses += 1;
@@ -230,6 +237,7 @@ pub(crate) fn lower_bound_hedge(attempt_n: usize, placeholder_n: usize) -> Optio
 /// THE PoolItem constructor — both `rivet plan`'s preview and `apply --pool`'s schedule go through here, so the two commands cannot print different makespans for one config again.
 pub(crate) fn predict_items<'a>(
     state: &crate::state::StateStore,
+    source: &str,
     exports: impl IntoIterator<Item = (&'a str, bool)>,
     split_seeds: &std::collections::HashMap<String, PredictedFrom>,
 ) -> Vec<(PoolItem, PredictedFrom)> {
@@ -243,14 +251,14 @@ pub(crate) fn predict_items<'a>(
     let recut: std::collections::HashMap<&str, PredictedFrom> = realized_of
         .iter()
         .filter_map(|(giant, realized)| {
-            let prior = split_history_census(state, giant, *realized);
+            let prior = split_history_census(state, source, giant, *realized);
             repartitioned_unit_prediction(*realized, &prior).map(|f| (*giant, f))
         })
         .collect();
     exports
         .into_iter()
         .map(|(name, parallel_safe)| {
-            let own = predict_secs(state, name);
+            let own = predict_secs(state, crate::state::RunScope::new(name, source));
             let from = match split_seeds.get(name) {
                 Some(seed) => split_unit_name(name)
                     .and_then(|(giant, _)| recut.get(giant).cloned())
@@ -650,6 +658,18 @@ mod prediction_tests {
         s
     }
 
+    /// One source's measured run does not predict another source's export of the same name.
+    #[test]
+    fn a_prediction_reads_only_its_own_sources_history() {
+        let s = store_with(&[("t", "rb", 120_000, "success")]);
+        s.begin_run("rb", "t", "file:///out", "2026-01-01T00:00:00Z")
+            .unwrap();
+        s.record_run_source("rb", "pg://b/db").unwrap();
+        let of = |source| predict_secs(&s, crate::state::RunScope::new("t", source));
+        assert!(matches!(of("pg://b/db"), PredictedFrom::Measured(_)));
+        assert!(matches!(of("pg://a/db"), PredictedFrom::Placeholder(_)));
+    }
+
     /// Field find (2026-08-13, --pool 5): an export with FAILED history but no success was scheduled at the flat 5 s placeholder, so a giant that had already demonstrated an hours-long attempt was predicted as noise and the printed makespan promised minutes for an hours-long run.
     #[test]
     fn unmeasured_export_with_failed_history_predicts_the_longest_attempt() {
@@ -659,7 +679,7 @@ mod prediction_tests {
             ("big", "r3", 600_000, "interrupted"),
             ("big", "r4", 300_000, "failed"),
         ]);
-        match predict_secs(&s, "big") {
+        match predict_secs(&s, crate::state::RunScope::new("big", "")) {
             PredictedFrom::FailedAttemptFloor(secs) => {
                 assert!(
                     (secs - 3600.0).abs() < 1.0,
@@ -682,17 +702,20 @@ mod prediction_tests {
             .map(|(e, r, d, s)| (*e, r.as_str(), *d, *s))
             .collect();
         let s = store_with(&owned);
-        match predict_secs(&s, "t") {
+        match predict_secs(&s, crate::state::RunScope::new("t", "")) {
             PredictedFrom::Measured(secs) => assert!((secs - 120.0).abs() < 1.0, "got {secs}"),
             _ => panic!("a successful run must classify as Measured even past 25 failures"),
         }
         let empty = store_with(&[]);
-        match predict_secs(&empty, "unknown") {
+        match predict_secs(&empty, crate::state::RunScope::new("unknown", "")) {
             PredictedFrom::Placeholder(secs) => assert_eq!(secs, POOL_PLACEHOLDER_SECS),
             _ => panic!("no history must classify as Placeholder"),
         }
         let quick = store_with(&[("q", "r1", 1_000, "failed")]);
-        assert!(predict_secs(&quick, "q").secs() >= POOL_PLACEHOLDER_SECS);
+        assert!(
+            predict_secs(&quick, crate::state::RunScope::new("q", "")).secs()
+                >= POOL_PLACEHOLDER_SECS
+        );
     }
 
     /// The drift this module closed (walk find, 2026-08-13).
@@ -703,7 +726,7 @@ mod prediction_tests {
             "giant#0".to_string(),
             PredictedFrom::SeededSplit(450.0),
         )]);
-        let out = predict_items(&s, [("giant#0", false), ("fresh", true)], &seeds);
+        let out = predict_items(&s, "", [("giant#0", false), ("fresh", true)], &seeds);
         assert_eq!(
             out.len(),
             2,
@@ -731,7 +754,7 @@ mod prediction_tests {
             ("giant", "r2", 3_000_000, "interrupted"),
             ("small", "r3", 60_000, "success"),
         ]);
-        let giant_from = predict_secs(&s, "giant");
+        let giant_from = predict_secs(&s, crate::state::RunScope::new("giant", ""));
         assert!(
             matches!(giant_from, PredictedFrom::FailedAttemptFloor(_)),
             "fixture: the giant must be unmeasured, got {giant_from:?}"
@@ -746,7 +769,7 @@ mod prediction_tests {
             .map(|n| (n.as_str(), true))
             .chain(std::iter::once(("small", true)))
             .collect();
-        let predicted = predict_items(&s, exports, &seeds);
+        let predicted = predict_items(&s, "", exports, &seeds);
         let classified: Vec<PredictedFrom> = predicted.iter().map(|(_, f)| f.clone()).collect();
         for (item, from) in &predicted {
             if item.name.starts_with("giant#") {
@@ -788,14 +811,14 @@ mod prediction_tests {
             ("giant#0", "r3", 700_000, "success"),
             ("giant#1", "r4", 1_100_000, "success"),
         ]);
-        let giant_from = predict_secs(&s, "giant");
+        let giant_from = predict_secs(&s, crate::state::RunScope::new("giant", ""));
         let share = giant_from.secs() / 3.0;
         let seeds: std::collections::HashMap<String, PredictedFrom> = (0..3)
             .map(|i| (format!("giant#{i}"), split_unit_from(&giant_from, share)))
             .collect();
         let names: Vec<String> = (0..3).map(|i| format!("giant#{i}")).collect();
         let exports: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), true)).collect();
-        let predicted = predict_items(&s, exports, &seeds);
+        let predicted = predict_items(&s, "", exports, &seeds);
         let secs_of = |n: &str| {
             predicted
                 .iter()
@@ -843,7 +866,7 @@ mod prediction_tests {
             .collect();
         let s = store_with(&owned);
 
-        let giant_from = predict_secs(&s, "giant");
+        let giant_from = predict_secs(&s, crate::state::RunScope::new("giant", ""));
         let seed_share = giant_from.secs() / 3.0;
         assert_eq!(
             seed_share, 600.0,
@@ -861,7 +884,7 @@ mod prediction_tests {
             })
             .collect();
         let names: Vec<String> = (0..3).map(|i| format!("giant#{i}")).collect();
-        let predicted = predict_items(&s, exports_of(&names), &seeds);
+        let predicted = predict_items(&s, "", exports_of(&names), &seeds);
         for (item, _) in &predicted {
             assert_eq!(
                 item.predicted_secs, 1200.0,
@@ -889,7 +912,7 @@ mod prediction_tests {
             })
             .expect("record run-2 metric");
         }
-        let run3 = predict_items(&s, exports_of(&names), &seeds);
+        let run3 = predict_items(&s, "", exports_of(&names), &seeds);
         for (item, _) in &run3 {
             assert_eq!(
                 item.predicted_secs, 1200.0,
@@ -906,7 +929,7 @@ mod prediction_tests {
             .iter()
             .map(|n| (n.clone(), split_unit_from(&giant_from, 900.0)))
             .collect();
-        let run4 = predict_items(&s, exports_of(&two), &seeds2);
+        let run4 = predict_items(&s, "", exports_of(&two), &seeds2);
         for (item, _) in &run4 {
             assert_eq!(
                 item.predicted_secs, 1800.0,
@@ -1066,7 +1089,7 @@ mod prediction_tests {
             .collect();
         let s = store_with(&owned);
 
-        let census = split_history_census(&s, "giant", 2);
+        let census = split_history_census(&s, "", "giant", 2);
         let ordinals: Vec<usize> = census.iter().map(|u| u.ordinal).collect();
         assert_eq!(
             ordinals,
