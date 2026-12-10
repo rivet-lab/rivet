@@ -1,6 +1,7 @@
 use crate::error::Result;
 
 use super::StateStore;
+use super::run_status_store::{RunScope, own_run_ids};
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
 #[derive(Debug, serde::Serialize)]
@@ -110,20 +111,27 @@ impl StateStore {
         Ok(())
     }
 
-    pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
+    /// The newest `limit` parts logged by `scope`'s runs, or by every export when no scope is given.
+    pub fn get_files(&self, scope: Option<RunScope<'_>>, limit: usize) -> Result<Vec<FileRecord>> {
         let cols =
             "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
-        match export_name {
-            Some(name) => self.query(
+        match scope {
+            Some(scope) => self.query(
                 &format!(
-                    "SELECT {cols} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
+                    "SELECT {cols} FROM file_log WHERE export_name = ?1 AND {} \
+                     ORDER BY id DESC LIMIT ?3",
+                    own_run_ids("run_id")
                 ),
-                &[name.into(), (limit as i64).into()],
+                &[
+                    scope.export.into(),
+                    scope.source.into(),
+                    i64::try_from(limit).unwrap_or(i64::MAX).into(),
+                ],
                 file_record,
             ),
             None => self.query(
                 &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
-                &[(limit as i64).into()],
+                &[i64::try_from(limit).unwrap_or(i64::MAX).into()],
                 file_record,
             ),
         }
@@ -137,6 +145,15 @@ impl StateStore {
             &format!("SELECT {cols} FROM file_log WHERE run_id = ?1 ORDER BY id ASC"),
             &[run_id.into()],
             file_record,
+        )
+    }
+
+    /// Each part `run_id` logged, in write order, with the high-water key its keyset page recorded.
+    pub fn page_cursor_highs(&self, run_id: &str) -> Result<Vec<(String, Option<String>)>> {
+        self.query(
+            "SELECT file_name, cursor_high FROM file_log WHERE run_id = ?1 ORDER BY id ASC",
+            &[run_id.into()],
+            |r| (r.text(0), r.opt_text(1)),
         )
     }
 
@@ -236,7 +253,9 @@ mod tests {
             .expect("record");
         }
 
-        let rows = s.get_metrics(Some("orders"), 10).expect("metrics");
+        let rows = s
+            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
+            .expect("metrics");
         assert_eq!(
             rows.len(),
             1,
@@ -263,7 +282,9 @@ mod tests {
             cursor_high: None,
         })
         .expect("re-record");
-        let again = s.get_metrics(Some("orders"), 10).expect("metrics");
+        let again = s
+            .get_metrics(Some(crate::state::RunScope::new("orders", "")), 10)
+            .expect("metrics");
         assert_eq!(
             again[0].total_rows, 42,
             "a re-recorded part must not inflate the aggregate — that is the difference \
@@ -396,7 +417,9 @@ mod tests {
         })
         .unwrap();
 
-        let files = s.get_files(Some("orders"), 10).unwrap();
+        let files = s
+            .get_files(Some(crate::state::RunScope::new("orders", "")), 10)
+            .unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].run_id, "run_001");
         assert_eq!(files[0].row_count, 25000);
@@ -421,7 +444,9 @@ mod tests {
             })
             .unwrap();
         }
-        let files = s.get_files(Some("t"), 3).unwrap();
+        let files = s
+            .get_files(Some(crate::state::RunScope::new("t", "")), 3)
+            .unwrap();
         assert_eq!(files.len(), 3);
     }
 }

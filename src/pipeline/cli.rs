@@ -4,7 +4,7 @@ use super::format_bytes;
 use crate::config::Config;
 use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 /// Validate the `--config` path BEFORE opening the state store.
 fn require_config(config_path: &str) -> Result<Config> {
@@ -106,12 +106,13 @@ fn open_for_export(
 fn scoped_union<T>(
     config: &Config,
     limit: usize,
-    fetch: impl Fn(&str) -> Result<Vec<T>>,
+    fetch: impl Fn(RunScope<'_>) -> Result<Vec<T>>,
     key: impl Fn(&T) -> &str,
 ) -> Result<Vec<T>> {
+    let source = config.source.state_key();
     let mut all = Vec::new();
     for e in &config.exports {
-        all.extend(fetch(&e.name)?);
+        all.extend(fetch(RunScope::new(&e.name, &source))?);
     }
     all.sort_by(|a, b| key(b).cmp(key(a)));
     all.truncate(limit);
@@ -133,11 +134,13 @@ fn scoped_metrics(
     limit: usize,
 ) -> Result<Vec<crate::state::ExportMetric>> {
     match export_name {
-        Some(name) => state.get_metrics(Some(name), limit),
+        Some(name) => {
+            state.get_metrics(Some(RunScope::new(name, &config.source.state_key())), limit)
+        }
         None => scoped_union(
             config,
             limit,
-            |n| state.get_metrics(Some(n), limit),
+            |scope| state.get_metrics(Some(scope), limit),
             |m| &m.run_at,
         ),
     }
@@ -157,9 +160,10 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
         return Ok(());
     }
     if states.is_empty() {
+        let source = config.source.state_key();
         let any_run = config.exports.iter().any(|e| {
             state
-                .get_metrics(Some(&e.name), 1)
+                .get_metrics(Some(RunScope::new(&e.name, &source)), 1)
                 .map(|m| !m.is_empty())
                 .unwrap_or(false)
         });
@@ -445,7 +449,7 @@ pub fn accept_state(
     })?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
-    let plan = crate::plan::build_plan(&config, export, config_dir, false, false, false, params)?;
+    let plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
     let state = StateStore::open(config_path)?;
     let _held = super::chunked::claim_export_progress(
         &state,
@@ -504,11 +508,13 @@ pub fn show_files(
     let config = require_config(config_path)?;
     let state = open_for_export(&config, config_path, export_name)?;
     let files = match export_name {
-        Some(name) => state.get_files(Some(name), limit)?,
+        Some(name) => {
+            state.get_files(Some(RunScope::new(name, &config.source.state_key())), limit)?
+        }
         None => scoped_union(
             &config,
             limit,
-            |n| state.get_files(Some(n), limit),
+            |scope| state.get_files(Some(scope), limit),
             |f| &f.created_at,
         )?,
     };
@@ -737,8 +743,10 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
 pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -> Result<()> {
     let config = require_config(config_path)?;
     let state = open_for_export(&config, config_path, Some(export_name))?;
+    let source = config.source.state_key();
+    let scope = crate::state::RunScope::new(export_name, &source);
     if json {
-        let report = match state.get_latest_chunk_run(export_name)? {
+        let report = match state.get_latest_chunk_run(scope)? {
             None => serde_json::Value::Null,
             Some((run_id, plan_hash, status, updated_at)) => {
                 let tasks: Vec<serde_json::Value> = state
@@ -774,8 +782,7 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         "database:   {}",
         StateStore::state_db_path(config_path).display()
     );
-    let Some((run_id, plan_hash, status, updated_at)) = state.get_latest_chunk_run(export_name)?
-    else {
+    let Some((run_id, plan_hash, status, updated_at)) = state.get_latest_chunk_run(scope)? else {
         println!("No chunk checkpoint data for export '{}'.", export_name);
         return Ok(());
     };
@@ -835,7 +842,10 @@ pub fn show_journal(
             }
         }
     } else {
-        state.recent_journals(export_name, limit)?
+        state.recent_journals(
+            RunScope::new(export_name, &config.source.state_key()),
+            limit,
+        )?
     };
 
     if journals.is_empty() {
@@ -1412,7 +1422,7 @@ exports:
         let files = scoped_union(
             &config,
             100,
-            |n| state.get_files(Some(n), 100),
+            |scope| state.get_files(Some(scope), 100),
             |x| &x.created_at,
         )
         .unwrap();
@@ -2010,7 +2020,9 @@ exports:
 
     /// The journals `rivet state accept` left for `orders`, as (run id, status, message).
     fn acceptances(state: &StateStore) -> Vec<(String, String, String)> {
-        let journals = state.recent_journals("orders", 10).unwrap();
+        let journals = state
+            .recent_journals(RunScope::new("orders", ""), 10)
+            .unwrap();
         let said = |j: &RunJournal| {
             let status = match j.final_outcome().map(|e| &e.event) {
                 Some(RunEvent::RunCompleted { status, .. }) => status.clone(),
@@ -2100,7 +2112,13 @@ exports:
         );
         accept_state(&config_path, "changes", Some(&by("id"))).expect("a cdc export: no-op");
         assert_eq!(row(&state), refused, "a cdc export has nothing to accept");
-        assert_eq!(state.recent_journals("changes", 10).unwrap().len(), 0);
+        assert_eq!(
+            state
+                .recent_journals(RunScope::new("changes", ""), 10)
+                .unwrap()
+                .len(),
+            0
+        );
         stopped(
             accept_state(&config_path, "orders", Some(&by("updated_at"))),
             "the stored cursor `10` was written for `id`",

@@ -571,6 +571,59 @@ pub fn ledger_loads(cfg: &std::path::Path, table: &str) -> Vec<(String, i64)> {
 
 const STATE_ADMIN: &str = "host=127.0.0.1 port=5433 user=rivet password=rivet dbname=postgres";
 
+/// The state store both sources share, read back by the test itself.
+pub enum Ledger {
+    Sqlite,
+    Postgres(ScratchStateDb),
+}
+
+impl Ledger {
+    /// The `RIVET_STATE_URL` every rivet of the cell gets; empty selects SQLite beside the config.
+    pub fn url(&self) -> String {
+        match self {
+            Ledger::Sqlite => String::new(),
+            Ledger::Postgres(db) => db.url(),
+        }
+    }
+
+    /// The first column of the first row of `sql` (a TEXT value) read from the state DB; empty when no row.
+    pub fn text(&self, cfg: &std::path::Path, sql: &str) -> String {
+        match self {
+            Ledger::Sqlite => {
+                let c = rusqlite::Connection::open(cfg.parent().unwrap().join(".rivet_state.db"))
+                    .expect("open the state DB");
+                c.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+                c.query_row(sql, [], |r| r.get::<_, String>(0))
+                    .unwrap_or_default()
+            }
+            Ledger::Postgres(db) => db
+                .client()
+                .query_opt(sql, &[])
+                .ok()
+                .flatten()
+                .map(|r| r.get::<_, String>(0))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// One integer read from the state DB.
+    pub fn count(&self, cfg: &std::path::Path, sql: &str) -> i64 {
+        match self {
+            Ledger::Sqlite => {
+                let c = rusqlite::Connection::open(cfg.parent().unwrap().join(".rivet_state.db"))
+                    .expect("open the state DB");
+                c.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+                c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0)
+            }
+            Ledger::Postgres(db) => db
+                .client()
+                .query_one(sql, &[])
+                .map(|r| r.get::<_, i64>(0))
+                .unwrap_or(0),
+        }
+    }
+}
+
 /// A fresh database on the state server, dropped (with anything it holds) when the guard goes.
 pub struct ScratchStateDb {
     pub name: String,

@@ -1310,7 +1310,9 @@ mod tests {
         let export = crate::config::sample_export("cdc_t");
         let summary = super::cdc_summary("r_m1", &export, "success", 7, 1, 100, 10, 50, None);
         super::record_metric(&store, &config, &export, &summary);
-        let got = store.get_metrics(Some("cdc_t"), 10).unwrap();
+        let got = store
+            .get_metrics(Some(crate::state::RunScope::new("cdc_t", "")), 10)
+            .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].run_id.as_deref(), Some("r_m1"));
         assert_eq!(got[0].total_rows, 7);
