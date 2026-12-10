@@ -1665,7 +1665,7 @@ seeds:
         cells: [a_run_that_never_connected_keeps_the_export_complete_oracle]
 
   - name: failed-success-write-keeps-the-success-manifest
-    class: a run whose `_SUCCESS` write failed leaves `manifest.json` and its run copy at `status: success` naming every part, so a manifest-authoritative `rivet load` reads a run that exited RIVET_DEST_MANIFEST_NOT_WRITTEN as delivered
+    class: "a run whose `_SUCCESS` write failed leaves `manifest.json` and its run copy at `status: success` naming every part, so a manifest-authoritative `rivet load` reads a run that exited RIVET_DEST_MANIFEST_NOT_WRITTEN as delivered"
     history: "issue #1437: write_manifest_inner wrote manifest.json, the run copy and `_SUCCESS` with no undo; RED on main 2026-12-10 (a directory at `_SUCCESS`: exit 5 and manifest.json still `success`)"
     scope: source
     switch: failed-success-write-keeps-the-success-manifest
