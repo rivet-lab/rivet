@@ -660,10 +660,7 @@ impl Source for MssqlSource {
                             let n = buf.len();
                             buf.clear();
                             if let Some(new) = ctl.cap_from_first_batch(
-                                FirstBatch {
-                                    arrow_bytes,
-                                    rows: n,
-                                },
+                                FirstBatch::new(arrow_bytes, n),
                                 &CapRule::budgeted(
                                     PROBE_BATCH_SIZE,
                                     request.tuning.batch_size_memory_mb,

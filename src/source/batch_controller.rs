@@ -20,6 +20,11 @@ pub(crate) struct FirstBatch {
 }
 
 impl FirstBatch {
+    /// A first batch of `rows` rows whose Arrow bytes an engine measured itself.
+    pub(crate) fn new(arrow_bytes: usize, rows: usize) -> Self {
+        Self { arrow_bytes, rows }
+    }
+
     /// The first batch as the sink is about to receive it.
     pub(crate) fn of(batch: &arrow::record_batch::RecordBatch) -> Self {
         Self {
@@ -268,7 +273,7 @@ mod tests {
     }
 
     fn first(arrow_bytes: usize, rows: usize) -> FirstBatch {
-        FirstBatch { arrow_bytes, rows }
+        FirstBatch::new(arrow_bytes, rows)
     }
 
     fn cap(rule: &CapRule, arrow_bytes: usize, rows: usize) -> Option<usize> {
