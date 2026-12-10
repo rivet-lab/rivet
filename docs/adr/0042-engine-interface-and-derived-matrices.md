@@ -1,6 +1,7 @@
 # ADR-0042: Engine Interface and Matrices Derived from Code
 
 - **Status:** Proposed. Nothing in this ADR is implemented at its date; the steps in *Migration order* are the target state.
+- Amended 2026-12-10 (owner)
 - **Date:** 2026-12-08
 - **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
   - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
@@ -101,6 +102,31 @@ Generation catches a forgotten engine, a forgotten boundary or a forgotten type 
 
 - The two default-hiding ledgers are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. They are `tests/offline/ledgers/engine-branches.txt` (422 lines) and `tests/offline/ledgers/source-trait-defaults.txt` (17 lines: 15 `Source` defaults and 2 `BatchSink` defaults). Both come from the step-0 PR #1438 (`harness/engine-interface-ledgers`), which holds them in `tests/offline/engine_interface_ratchets.rs`.
 - Clippy's `wildcard_enum_match_arm` is enabled per shared module once that module's matches are exhaustive (`Cargo.toml:229` keeps it `allow` until then).
+
+### Amendment 2026-12-10 - Axis enums, one runner vocabulary, no test-side capability tables
+
+Facts at `origin/main` 944b680c. Line numbers are that commit's unless marked.
+
+1. **Every matrix axis enum carries a compiler-checked `ALL`.** The `ALL` is an exhaustive match, as `SourceType::ALL` is in PR #1455: a missing variant is E0004, a duplicate is E0080. The enums are `SourceType` (PR #1455), `ExportTarget` (`src/types/target.rs:39`), `DestinationType` (`src/config/destination.rs:70`), `ExportMode` (`src/config/export.rs:856`), `RivetType` (`src/types/rivet_type.rs:73`), `LoadTargetKind` (`src/config/load.rs:143`), `UnitPhase` (`src/pipeline/unit_driver.rs:13`) and `BatchRunner` (PR #1459).
+   - `SqlEngine::all()` (`src/sql/dialect.rs:43`) is a hand-written `[SqlEngine; 4]` today. It becomes compiler-checked.
+   - `CommonKind`'s `ALL` (`src/types/kind_doc.rs:9`) is a hand-written `[CommonKind; 16]` today. It becomes compiler-checked.
+   - `tests/offline/chunking_matrix_guard.rs` stops parsing enum bodies as text (`enum_variants`, `:892`). It stops checking a one-way superset (`:955` onward). It compares the matrix columns for set equality with the `ALL` it reads from the code, as the `load_targets` branch already does at `:991-997`.
+   - Each enum's `ALL` lands with the step that reads its axis. `ExportMode`, `ExportTarget`, `DestinationType` and `RivetType` have no step yet, so they get one harness step after step 4.
+2. **One runner vocabulary.** `BatchRunner::ALL`, plus CDC, is the only runner axis. The hand runner columns of `docs/runner-coverage-matrix.yaml` (single, chunked, chunked_checkpoint, keyset, mongo_parallel, cdc) and of `docs/durability-ordering-matrix.yaml` (incremental, chunked, keyset, cdc) become that axis. The guard's `COMMIT_LOOP_COLUMN` (`tests/offline/chunking_matrix_guard.rs:1322`) and `RUNNER_CELL_CLAIMS` (`:1676`) are deleted. This lands with the step-4 keyset PR, the last runner. `time_window` runs through the single runner (`run_export`, `src/pipeline/single.rs:186`, reaches `run_single_export` at `:230`) and needs no column.
+3. **No test-side capability table.** Whether an engine has a runner or a capability is read from the product's own answer, such as the refusal in `validate_non_sql_source_modes` (`src/config/mod.rs:672`), never from a hand table in a test. PR #1459 applies this to `engine_has_runner`. Step 7 extends it to every `na:` cell whose reason is a capability.
+4. **Measured basis** (measured at 4f3d3849 (coordinator inventory, 2026-12-10)):
+   - Step 4 grows src: #1445 net +195 lines, #1459 net +370 lines. #1444 removed 1266 lines of per-engine crash tests.
+   - Copied per-engine test bodies: 2,538 lines beyond one copy at ≥0.8 token similarity, 1,022 of them crash/resume. By test-name sibling alone the count is 7,127.
+   - 26 guarded matrices hold 4032 cells: 2426 test, 122 gap, 1484 na.
+   - No axis enum on main has a compiler-checked `ALL`. `UnitPhase` (`src/pipeline/unit_driver.rs:13`) has none. `SourceType` (PR #1455) and `BatchRunner` (PR #1459) are not on main at 944b680c.
+5. **Queued after step 4, outside the original steps.** Each item names the axis it derives.
+   - init and yaml_scaffold dispatch on engine strings: 20 arms in `src/init/mod.rs`, 23 sites in `src/init/yaml_scaffold.rs`, and 0 rows in `tests/offline/ledgers/engine-branches.txt`. Axis: `SourceType`. `tests/offline/engine_interface_ratchets.rs` also counts engine string literals in product match arms.
+   - One harness engine list read from the binary, with one spelling. Axis: `SourceType`.
+   - Generated CDC and type test bodies. Axis: CDC engine × property, and `SourceType` × `CommonKind`.
+   - An offline server fake behind live-only adapters. Axis: engine × driver call.
+   - A `LONG_FUNCTIONS` sum pin (`tests/offline/sprawl_ratchets.rs:58`).
+   - A guard for `docs/bench/matrix.yaml`.
+   - `KNOWN_RED` keyed by a typed tuple (`dev/release_oracle/known_red.py:111`).
 
 ---
 
