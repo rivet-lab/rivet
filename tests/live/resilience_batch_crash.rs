@@ -376,7 +376,7 @@ impl ChunkedSource for Postgres {
     /// Key-range chunked Postgres rig on `id`.
     fn chunked_rig(table: &str, export: &str, chunk: i64, workers: usize) -> Rig {
         chunked(
-            Rig::pg_batch(export).query(&format!("SELECT id, updated_at FROM {table}")),
+            Rig::pg_batch(export).query(&format!("SELECT id, v, updated_at FROM {table}")),
             "id",
             chunk,
             workers,
@@ -388,7 +388,7 @@ impl ChunkedSource for Mysql {
     /// Key-range chunked MySQL rig on `id`.
     fn chunked_rig(table: &str, export: &str, chunk: i64, workers: usize) -> Rig {
         chunked(
-            Rig::mysql_batch(export).query(&format!("SELECT id, updated_at FROM {table}")),
+            Rig::mysql_batch(export).query(&format!("SELECT id, v, updated_at FROM {table}")),
             "id",
             chunk,
             workers,
@@ -400,7 +400,7 @@ impl ChunkedSource for Mssql {
     /// Key-range chunked MSSQL rig on `id`.
     fn chunked_rig(table: &str, export: &str, chunk: i64, workers: usize) -> Rig {
         chunked(
-            Rig::mssql_batch(export).query(&format!("SELECT id, updated_at FROM {table}")),
+            Rig::mssql_batch(export).query(&format!("SELECT id, v, updated_at FROM {table}")),
             "id",
             chunk,
             workers,
