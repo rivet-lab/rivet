@@ -13,6 +13,11 @@ use crate::resource;
 use crate::source::Source;
 use crate::state::StateStore;
 
+/// Count one more finished chunk and return how many have finished, this one included.
+fn count_done(completed: &AtomicUsize) -> usize {
+    completed.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 pub(crate) fn run_chunked_sequential(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
@@ -199,7 +204,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                     fan_r.part(UnitId::Chunk(chunk_index), rec);
                 }
                 landed?.give_to_fan(fan_r, chunk_index);
-                let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                let done = count_done(completed);
                 pb_thread.inc(streamed_rows.load(Ordering::Relaxed));
                 log::info!(
                     "export '{}': chunk {}/{} done ({} rows)",
@@ -426,6 +431,35 @@ mod tests {
         .unwrap();
         assert_eq!(summary.total_rows, 0);
         assert_eq!(summary.files_produced, 0);
+    }
+
+    /// The finished count includes the chunk that just finished.
+    #[test]
+    fn count_done_includes_the_chunk_that_just_finished() {
+        let completed = AtomicUsize::new(0);
+        assert_eq!(count_done(&completed), 1);
+        assert_eq!(count_done(&completed), 2);
+        assert_eq!(completed.load(Ordering::Relaxed), 2);
+    }
+
+    /// A run whose memory is within its threshold never pauses between chunks.
+    #[test]
+    fn sequential_does_not_pause_while_memory_is_within_the_threshold() {
+        let plan = chunked_plan_struct();
+        let mut summary = empty_summary(&plan);
+        let started = std::time::Instant::now();
+        run_chunked_sequential(
+            &mut EmptySource,
+            &plan,
+            &mut summary,
+            None,
+            ChunkSource::Precomputed(vec![(1, 100), (101, 200)]),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "a pause of 5s per chunk means the memory check is inverted"
+        );
     }
 
     #[test]
