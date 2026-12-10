@@ -71,7 +71,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        275,
+        273,
     ),
     (
         "src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
