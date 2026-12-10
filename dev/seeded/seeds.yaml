@@ -9353,14 +9353,63 @@ seeds:
     history: "2026-12-10 owner-approved defect: prefix_gate read newest_run, last_run_failed and the newest success by export name while run leases and run records are keyed by export and source since state v36; RED on release/0.34.1 d0895282 (PostgreSQL, four cells: exit 0 on a snapshot, exit 1 on a checkpointed export)"
     scope: source
     switch: prefix-verdict-keyed-by-export
+    cells:
+    - scenario: live_run_history_two_sources
+      boundary: metrics
+      engines: all
+    - scenario: live_run_history_two_sources
+      boundary: state_files
+      engines: all
+    - scenario: live_run_history_two_sources
+      boundary: journal
+      engines: all
+    - scenario: live_run_history_two_sources
+      boundary: check_overlay
+      engines: all
+    - scenario: live_run_history_two_sources
+      boundary: a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor
+      engines: [postgres, mysql, mssql, oracle]
     engines:
       postgres:
-        cells: [snapshot_b_killed_sqlite_state_postgres, snapshot_b_failed_postgres_state_postgres, checkpointed_b_killed_postgres_state_postgres, checkpointed_b_failed_sqlite_state_postgres, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", metrics_show_only_this_sources_runs_postgres_sqlite_state, state_files_list_only_this_sources_parts_postgres_sqlite_state, journal_names_only_this_sources_runs_postgres_sqlite_state, check_overlays_only_this_sources_measured_rows_postgres_sqlite_state, a_delivery_another_source_recorded_at_the_prefix_is_not_this_sources_delivery, a_first_cdc_run_refused_beside_another_sources_delivery_releases_its_anchor_postgres_state_postgres, "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+        cells:
+          - snapshot_b_killed_sqlite_state_postgres
+          - snapshot_b_failed_postgres_state_postgres
+          - checkpointed_b_killed_postgres_state_postgres
+          - checkpointed_b_failed_sqlite_state_postgres
+          - a_delivery_another_source_recorded_at_the_prefix_is_not_this_sources_delivery
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+          - "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs"
+          - "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources"
+          - "lib:a_prediction_reads_only_its_own_sources_history"
       mysql:
-        cells: [snapshot_b_killed_sqlite_state_mysql, checkpointed_b_failed_postgres_state_mysql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+        cells:
+          - snapshot_b_killed_sqlite_state_mysql
+          - checkpointed_b_failed_postgres_state_mysql
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+          - "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs"
+          - "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources"
+          - "lib:a_prediction_reads_only_its_own_sources_history"
       mssql:
-        cells: [snapshot_b_killed_sqlite_state_mssql, checkpointed_b_failed_postgres_state_mssql, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+        cells:
+          - snapshot_b_killed_sqlite_state_mssql
+          - checkpointed_b_failed_postgres_state_mssql
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+          - "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs"
+          - "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources"
+          - "lib:a_prediction_reads_only_its_own_sources_history"
       oracle:
-        cells: [snapshot_b_killed_sqlite_state_oracle, checkpointed_b_failed_postgres_state_oracle, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+        cells:
+          - snapshot_b_killed_sqlite_state_oracle
+          - checkpointed_b_failed_postgres_state_oracle
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+          - "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs"
+          - "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources"
+          - "lib:a_prediction_reads_only_its_own_sources_history"
       mongo:
-        cells: [snapshot_b_killed_sqlite_state_mongo, snapshot_b_failed_postgres_state_mongo, "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source", "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs", "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources", "lib:a_prediction_reads_only_its_own_sources_history"]
+        cells:
+          - snapshot_b_killed_sqlite_state_mongo
+          - snapshot_b_failed_postgres_state_mongo
+          - "lib:a_run_history_is_read_per_source_and_a_row_of_no_source_belongs_to_every_source"
+          - "lib:every_reader_of_a_run_history_reads_only_its_own_sources_runs"
+          - "lib:a_delivery_recorded_by_another_sources_run_is_not_this_sources"
+          - "lib:a_prediction_reads_only_its_own_sources_history"
