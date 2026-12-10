@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rivet::config::SourceType;
 
 use super::files_with_extension;
 
@@ -764,15 +765,6 @@ pub struct CdcChange {
     pub seq: i64,
 }
 
-/// Source engine — selects how `__pos` parses into a monotonic position.
-#[derive(Clone, Copy)]
-pub enum CdcEngine {
-    MySql,
-    Postgres,
-    SqlServer,
-    Oracle,
-}
-
 /// The parts the manifest(s) under `dir` DECLARE as committed — what a consumer
 /// (`rivet load`, `rivet validate`, reconcile) will actually read.
 ///
@@ -932,11 +924,11 @@ pub fn cdc_id_ops(dir: &Path) -> Vec<(i64, String)> {
 /// `__pos` → a single monotonic `u128`, per engine (`__seq` is the lower-order
 /// tiebreak, applied separately). MySQL `{file,pos}`; PostgreSQL `{lsn:"hi/lo"}`
 /// (hex halves); SQL Server `{lsn:"<fixed-width hex>"}`.
-fn pos_u128(engine: CdcEngine, pos: &str) -> u128 {
+fn pos_u128(engine: SourceType, pos: &str) -> u128 {
     let j: serde_json::Value =
         serde_json::from_str(pos).unwrap_or_else(|_| panic!("__pos is not JSON: {pos}"));
     match engine {
-        CdcEngine::MySql => {
+        SourceType::Mysql => {
             let file = j["file"].as_str().expect("__pos.file");
             let file_num: u128 = file
                 .rsplit('.')
@@ -946,28 +938,31 @@ fn pos_u128(engine: CdcEngine, pos: &str) -> u128 {
             let p = j["pos"].as_u64().expect("__pos.pos") as u128;
             (file_num << 64) | p
         }
-        CdcEngine::Postgres => {
+        SourceType::Postgres => {
             let lsn = j["lsn"].as_str().expect("__pos.lsn");
             let (hi, lo) = lsn.split_once('/').expect("lsn hi/lo");
             let hi = u128::from_str_radix(hi, 16).expect("lsn hi hex");
             let lo = u128::from_str_radix(lo, 16).expect("lsn lo hex");
             (hi << 32) | lo
         }
-        CdcEngine::SqlServer => {
+        SourceType::Mssql => {
             let lsn = j["lsn"].as_str().expect("__pos.lsn");
             u128::from_str_radix(lsn, 16).expect("lsn hex")
         }
-        CdcEngine::Oracle => j["commit_scn"]
+        SourceType::Oracle => j["commit_scn"]
             .as_str()
             .and_then(|s| s.parse().ok())
             .expect("__pos.commit_scn"),
+        SourceType::Mongo => {
+            panic!("Mongo CDC positions are resume tokens with no ordered numeric form")
+        }
     }
 }
 
 /// Dedup the change log to current state by `(__pos, __seq)` — row order
 /// DISCARDED (the log is scrambled first, as an unordered warehouse table
 /// leaves it) — and `SUM(v)` over the surviving (non-deleted) rows.
-pub fn deduped_current_sum(mut changes: Vec<CdcChange>, engine: CdcEngine) -> i64 {
+pub fn deduped_current_sum(mut changes: Vec<CdcChange>, engine: SourceType) -> i64 {
     // Deterministic scramble: only (__pos, __seq) may decide the latest row.
     use std::hash::{Hash, Hasher};
     changes.sort_by_key(|c| {

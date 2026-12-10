@@ -184,7 +184,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_UPLOAD_CORRUPTED` | environment | 2 | run again: the part is uploaded afresh; if it repeats, check the network path and any proxy in front of the destination |
 | `RIVET_DEST_PREFIX_UNLISTABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination prefix and retry the resume |
 | `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination and run again; if the message names parts that could not be removed, delete those files by hand before the next run, which does not look for them again |
-| `RIVET_DEST_COMMITTED_PART_GONE` | refusal | 5 | `rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix |
+| `RIVET_DEST_COMMITTED_PART_GONE` | refusal | 5 | `rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; or export into a fresh prefix |
 | `RIVET_DEST_CONTROL_ARTIFACT_INVALID` | refusal | 5 | inspect the manifest at the prefix: one rivet wrote parses and is small; restore or remove it, then run again |
 | `RIVET_DEST_PART_ROWS_MISMATCH` | integrity | 3 | stop and report it: a writer bug or a damaged disk; the part was not committed |
 | `RIVET_RUN_UNITS_FAILED` | environment | 2 if its cause is transient, else 1 | fix the first cause the message names and run again; a checkpointed run resumes from where it stopped |
@@ -221,6 +221,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_DESTINATION_SETTING_MISSING` | usage | 1 | set the destination key the message names |
 | `RIVET_DEST_CREDENTIALS_INVALID` | environment | 2 if its cause is transient, else 1 | issue the destination a fresh, complete credential: a new SAS, or name a service-account key file as `credentials_file` (leave `credentials_file` out to use gcloud ADC) |
 | `RIVET_DEST_PREFIX_MODE_MISMATCH` | refusal | 5 | give the export its own destination prefix; a batch and a CDC export must not share one |
+| `RIVET_DEST_PREFIX_FOREIGN_EXPORT` | refusal | 5 | give the export its own destination prefix |
 | `RIVET_DEST_IO_RUNTIME_UNAVAILABLE` | environment | 2 if its cause is transient, else 1 | raise the process's thread and open-file limits, or lower the export parallelism, then run again |
 | `RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE` | transient | 2 | re-run the same command later; Google's token endpoint failed with a transient error (HTTP 408, 429 or 5xx, or no answer) that rivet's retries did not outlast, and the credential itself was not refused |
 | `RIVET_INIT_CDC_NAME_TAKEN` | refusal | 5 | write the config under another `-o` name: the stem names its checkpoint and destination |
