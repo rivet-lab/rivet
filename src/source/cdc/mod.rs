@@ -815,32 +815,26 @@ impl CdcEngine {
 }
 
 impl CdcEngine {
-    /// The engine a URL's scheme names — for `rivet cdc`, which has a URL and no `source.type`.
-    pub(crate) fn from_url(url: &str) -> Result<Self> {
+    /// The `source.type` a URL's scheme names — for `rivet cdc`, which has a URL and no `source.type`.
+    pub(crate) fn source_type_from_url(url: &str) -> Result<crate::config::SourceType> {
         let Some(t) = crate::config::SourceType::from_url_scheme(url) else {
             crate::rivet_bail!(
                 crate::error::codes::CONFIG_SOURCE_URL_INVALID,
                 "rivet cdc: unsupported source url — expected mysql:// / postgresql:// / sqlserver:// / mongodb:// / oracle://"
             )
         };
-        Ok(t.into())
+        Ok(t)
     }
 
-    /// The `source.type` this engine reads.
-    pub(crate) fn source_type(self) -> crate::config::SourceType {
-        use crate::config::SourceType;
-        match self {
-            Self::Mysql => SourceType::Mysql,
-            Self::Postgres => SourceType::Postgres,
-            Self::Mssql => SourceType::Mssql,
-            Self::Mongo => SourceType::Mongo,
-            Self::Oracle => SourceType::Oracle,
-        }
-    }
-
-    /// Stable lowercase label for metrics / run records / hints.
+    /// Stable lowercase label for metrics / run records / hints; spelled as [`crate::config::SourceType::label`].
     pub(crate) fn label(self) -> &'static str {
-        self.source_type().label()
+        match self {
+            Self::Mysql => "mysql",
+            Self::Postgres => "postgres",
+            Self::Mssql => "mssql",
+            Self::Mongo => "mongo",
+            Self::Oracle => "oracle",
+        }
     }
 
     /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
@@ -1252,18 +1246,18 @@ enum ResolverSource<'s> {
 
 impl CdcSchemaResolver<'static> {
     pub(crate) fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<Self> {
-        Self::connect_as(CdcEngine::from_url(url)?, url, tls)
+        Self::connect_as(CdcEngine::source_type_from_url(url)?, url, tls)
     }
 
-    /// Open the resolver's own connection to `engine` (Mongo resolves its fixed `_id` + `document` schema, like batch).
+    /// Open the resolver's own connection to `source_type` (Mongo resolves its fixed `_id` + `document` schema, like batch).
     pub(crate) fn connect_as(
-        engine: CdcEngine,
+        source_type: crate::config::SourceType,
         url: &str,
         tls: Option<&crate::config::TlsConfig>,
     ) -> Result<Self> {
-        let src = crate::source::connect(engine.source_type(), url, tls, None)?;
+        let src = crate::source::connect(source_type, url, tls, None)?;
         Ok(Self {
-            engine,
+            engine: source_type.into(),
             src: ResolverSource::Own(src),
         })
     }
@@ -1400,21 +1394,6 @@ pub(crate) fn stream_override_refusal(
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// The override table's engine for `src`, `None` for a source that is no engine.
-fn override_engine(
-    src: &dyn crate::source::Source,
-) -> Option<crate::types::override_table::Engine> {
-    use crate::config::SourceType as S;
-    use crate::types::override_table::Engine as E;
-    src.source_type().map(|t| match t {
-        S::Postgres => E::Postgres,
-        S::Mysql => E::Mysql,
-        S::Mssql => E::Mssql,
-        S::Oracle => E::Oracle,
-        S::Mongo => E::Mongo,
-    })
-}
-
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
 pub(crate) fn refuse_stream_text_declaration(
     engine: CdcEngine,
@@ -1441,7 +1420,9 @@ pub(crate) fn refuse_by_override_table(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::RivetType as T;
-    let engine = override_engine(src);
+    let engine = src
+        .source_type()
+        .map(crate::types::override_table::Engine::from);
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
@@ -2525,11 +2506,10 @@ mod engine_identity {
         ] {
             let engine = opts.engine();
             assert_eq!(engine, CdcEngine::from(st), "{url}");
-            assert_eq!(engine.source_type(), st, "{url}");
-            assert_eq!(CdcEngine::from_url(url).unwrap(), engine, "{url}");
+            assert_eq!(CdcEngine::source_type_from_url(url).unwrap(), st, "{url}");
             assert_eq!(engine.label(), st.label(), "{url}");
         }
-        assert!(CdcEngine::from_url("redis://h").is_err());
+        assert!(CdcEngine::source_type_from_url("redis://h").is_err());
     }
 }
 
@@ -3562,7 +3542,7 @@ mod error_code_tests {
     /// The shared CDC seams: an unknown URL scheme, an unsafe table identifier, an unreadable table (the server's words kept), the undecodable seam, and a deferred cell poison.
     #[test]
     fn the_shared_cdc_refusals_carry_their_codes() {
-        let err = super::CdcEngine::from_url("foo://x").unwrap_err();
+        let err = super::CdcEngine::source_type_from_url("foo://x").unwrap_err();
         assert_coded(&err, "RIVET_CONFIG_SOURCE_URL_INVALID", 1);
         let err = super::validate_table_ident("a;b").unwrap_err();
         assert_coded(&err, "RIVET_CONFIG_EXPORT_SOURCE_INVALID", 1);

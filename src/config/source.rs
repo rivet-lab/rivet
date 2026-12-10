@@ -604,18 +604,16 @@ impl SourceType {
         }
     }
 
-    /// Every engine, in declaration order.
-    pub(crate) const ALL: [SourceType; 5] = [
-        SourceType::Postgres,
-        SourceType::Mysql,
-        SourceType::Mssql,
-        SourceType::Oracle,
-        SourceType::Mongo,
-    ];
-
     /// The engine a persisted source key names, or `None` for a name no engine has.
     pub(crate) fn from_key_name(name: &str) -> Option<SourceType> {
-        Self::ALL.into_iter().find(|t| t.key_name() == name)
+        match name {
+            "postgres" => Some(SourceType::Postgres),
+            "mysql" => Some(SourceType::Mysql),
+            "mssql" => Some(SourceType::Mssql),
+            "oracle" => Some(SourceType::Oracle),
+            "mongo" => Some(SourceType::Mongo),
+            _ => None,
+        }
     }
 
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
@@ -866,9 +864,7 @@ mod tests {
         ] {
             assert_eq!(engine.key_name(), name);
             assert_eq!(SourceType::from_key_name(name), Some(engine));
-            assert!(SourceType::ALL.contains(&engine), "{name}");
         }
-        assert_eq!(SourceType::ALL.len(), 5);
         for not_a_name in [
             "",
             "Postgres",
