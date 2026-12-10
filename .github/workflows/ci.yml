@@ -10,7 +10,7 @@ on:
   push:
     branches: [master, main]
   pull_request:
-    branches: [master, main, pre-0.34.0, release/0.34.1]
+    branches: [master, main, pre-0.34.0]
     types: [opened, synchronize, reopened, labeled]
   # The MERGE QUEUE's own trigger. Without it a queued PR waits forever for
   # checks that never start, so this line must land BEFORE the queue is turned
