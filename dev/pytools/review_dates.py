@@ -6,7 +6,7 @@
 
 Places read: every `ratchet-pin: NAME (review YYYY-MM-DD)` marker line (a repo-wide `git grep`), `KNOWN_RED[*].expires`
 (dev/release_oracle/known_red.py), `EXCUSES[*].expires` (dev/release_oracle/skip_allow.py) and the `(review YYYY-MM-DD)`
-of each `SKIP_ALLOWED` reason (dev/release_oracle/core.py). A date is a calendar day, not passed, at most HORIZON_DAYS away.
+of each `SKIP_ALLOWED` reason (dev/release_oracle/core.py) and of each `reason` in `advisories.ignore` and `bans.skip` of deny.toml. A date is a calendar day, not passed, at most HORIZON_DAYS away.
 Not read: the `known_defect:` rows of docs/type-capability-matrix.yaml, which name an ADR step instead of a day.
 """
 
@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import types
 from pathlib import Path
 
@@ -87,13 +88,13 @@ def dated_problems(where: str, entries: list[tuple[str, str, str]], today: dt.da
     return out
 
 
-def skip_allowed_problems(allowed: dict[str, str], today: dt.date, expiry: bool) -> list[str]:
-    """Problems of the SKIP_ALLOWED reasons: each carries a review date and more than a word or two."""
+def reason_problems(where: str, reasons: dict[str, str], today: dt.date, expiry: bool) -> list[str]:
+    """Problems of name -> reason rows: each reason carries one review date and more than a word or two."""
     out = []
-    for cell, reason in allowed.items():
+    for name, reason in reasons.items():
         why = text_problem(reason, today, expiry) or (None if words(reason) >= MIN_WORDS else f"reason under {MIN_WORDS} words")
         if why:
-            out.append(f"dev/release_oracle/core.py: SKIP_ALLOWED {cell}: {why}")
+            out.append(f"{where}: {name}: {why}")
     return out
 
 
@@ -141,13 +142,21 @@ def skip_allowed(root: Path) -> dict[str, str]:
     raise SystemExit("review_dates: SKIP_ALLOWED moved out of dev/release_oracle/core.py")
 
 
+def deny_reasons(root: Path) -> dict[str, str]:
+    """Name -> reason of every `advisories.ignore` and `bans.skip` entry of deny.toml."""
+    doc = tomllib.loads((root / "deny.toml").read_text())
+    rows = [(e["id"], e) for e in doc["advisories"]["ignore"]] + [(e["crate"], e) for e in doc["bans"]["skip"]]
+    return {name: e.get("reason", "") for name, e in rows}
+
+
 def tree_problems(root: Path, today: dt.date, expiry: bool) -> tuple[list[str], str]:
     """Every problem in the ledgers of `root` and a one-line count."""
-    rows, red, excuses, skips = pin_rows(root), known_red_entries(root), excuse_entries(root), skip_allowed(root)
+    rows, red, excuses, skips, denies = pin_rows(root), known_red_entries(root), excuse_entries(root), skip_allowed(root), deny_reasons(root)
     pins = sum(1 for _, _, t in rows if (m := re.search(MARKER, t)) and m.group(1) != "end")
     bad = (marker_problems(rows, today, expiry) + dated_problems("dev/release_oracle/known_red.py", red, today, expiry)
-           + dated_problems("dev/release_oracle/skip_allow.py", excuses, today, expiry) + skip_allowed_problems(skips, today, expiry))
-    return bad, f"{pins} ratchet pins, {len(red)} known-red entries, {len(excuses)} excuses, {len(skips)} allowed skips"
+           + dated_problems("dev/release_oracle/skip_allow.py", excuses, today, expiry)
+           + reason_problems("dev/release_oracle/core.py: SKIP_ALLOWED", skips, today, expiry) + reason_problems("deny.toml", denies, today, expiry))
+    return bad, f"{pins} ratchet pins, {len(red)} known-red entries, {len(excuses)} excuses, {len(skips)} allowed skips, {len(denies)} deny entries"
 
 
 def check(argv: list[str], root: Path = ROOT, today: dt.date | None = None) -> int:
@@ -166,6 +175,7 @@ def fixture(root: Path, day: str) -> Path:
         "dev/release_oracle/known_red.py": f'class K:\n    def __init__(s, **kw):\n        s.__dict__.update(kw)\n\nKNOWN_RED = [K(match="c — l", reason="a reason of words", expires="{day}")]\n',
         "dev/release_oracle/skip_allow.py": f'class K:\n    def __init__(s, **kw):\n        s.__dict__.update(kw)\n\nEXCUSES = [K(scenario="s", engine="e", store="-", reason="a reason of words", expires="{day}")]\n',
         "dev/release_oracle/core.py": f'SKIP_ALLOWED: dict[str, str] = {{"m::ok": "a fixture generator (review {day})"}}\n',
+        "deny.toml": f'[advisories]\nignore = [{{ id = "RUSTSEC-0000-0000", reason = "a fixture advisory (review {day})" }}]\n[bans]\nskip = [{{ crate = "x@1.0.0", reason = "a fixture duplicate (review {day})" }}]\n',
     }
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -214,22 +224,22 @@ def self_test() -> int:
     red = [("cell — line", "a reason of words", "2027-02-01"), ("c2 — l", "two words", "2027-02-01"), ("c3 — l", "fine reason here", "2026-11-01")]
     assert [p.split(": ")[1][:2] for p in dated_problems("w", red, today, True)] == ["c2", "c3"], dated_problems("w", red, today, True)
     allowed = {"m::ok": "a fixture generator (review 2027-02-01)", "m::none": "needs a stand", "m::short": "no (review 2027-02-01)"}
-    got = skip_allowed_problems(allowed, today, True)
+    got = reason_problems("w", allowed, today, True)
     assert len(got) == 2 and "m::none: no `(review" in got[0] and "m::short: reason under" in got[1], got
     with tempfile.TemporaryDirectory() as t:
         tree = fixture(Path(t), "2027-01-01")
         bad, counted = tree_problems(tree, today, True)
-        assert (bad, counted) == ([], "1 ratchet pins, 1 known-red entries, 1 excuses, 1 allowed skips"), (bad, counted)
+        assert (bad, counted) == ([], "1 ratchet pins, 1 known-red entries, 1 excuses, 1 allowed skips, 2 deny entries"), (bad, counted)
         assert graded(["check"], tree) == 0
     with tempfile.TemporaryDirectory() as t:
         tree = fixture(Path(t), "2026-01-01")
         bad, _ = tree_problems(tree, today, True)
-        assert sorted(b.split(":")[0] for b in bad) == sorted(["a.rs", "dev/release_oracle/known_red.py", "dev/release_oracle/skip_allow.py", "dev/release_oracle/core.py"]), bad
+        assert sorted(b.split(":")[0] for b in bad) == sorted(["a.rs", "dev/release_oracle/known_red.py", "dev/release_oracle/skip_allow.py", "dev/release_oracle/core.py", "deny.toml", "deny.toml"]), bad
         assert graded(["check"], tree) == 1, "a passed date fails the check"
         assert graded(["check", "--no-expiry"], tree) == 0, "the shape check does not read the clock"
     with tempfile.TemporaryDirectory() as t:
         tree = fixture(Path(t), "2030-01-01")
-        assert len(tree_problems(tree, today, False)[0]) == 4 and graded(["check", "--no-expiry"], tree) == 1, "a far date fails without the clock"
+        assert len(tree_problems(tree, today, False)[0]) == 6 and graded(["check", "--no-expiry"], tree) == 1, "a far date fails without the clock"
     here, counted = tree_problems(ROOT, dt.date.today(), expiry=False)
     assert not here, f"the real ledgers carry a malformed, missing or far review date: {here[:3]}"
     assert counted.split()[0].isdigit() and int(counted.split()[0]) > 20, "pin discovery found almost nothing"
