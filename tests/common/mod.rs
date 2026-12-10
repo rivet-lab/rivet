@@ -131,7 +131,7 @@ pub fn skip_live(why: &str) {
 /// The Postgres state URL `RIVET_TEST_STATE_URL` names, or `None` after recording the skip.
 pub fn pg_state_url() -> Option<String> {
     match std::env::var("RIVET_TEST_STATE_URL") {
-        Ok(url) if url.starts_with("postgres") => Some(url),
+        Ok(url) if StateBackend::of_url(&url) == StateBackend::Postgres => Some(url),
         Ok(_) => {
             skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
             None

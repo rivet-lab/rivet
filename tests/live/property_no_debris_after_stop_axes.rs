@@ -388,30 +388,12 @@ pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
     out
 }
 
-/// The `UnitPhase::<variant> => <value>` arms of `const fn <name>` in the unit driver's `text`, string values unquoted.
-pub fn unit_phase_arms(text: &str, name: &str) -> BTreeMap<String, String> {
-    let head = text
-        .find(&format!("fn {name}("))
-        .unwrap_or_else(|| panic!("no fn {name} in the unit driver"));
-    let body = &text[head..];
-    let body = &body[..body.find("\n    }\n").expect("end of the fn")];
-    let arm = regex::Regex::new(r#"UnitPhase::(\w+)\s*=>\s*(?:"([^"]+)"|(true|false))"#)
-        .expect("arm pattern");
-    arm.captures_iter(body)
-        .map(|c| {
-            let value = c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str());
-            (c[1].to_string(), value.to_string())
-        })
-        .collect()
-}
-
-/// The hooks of the unit driver's phases from its `text`: every phase's, or only the phases that park the run.
-pub fn phase_hooks_of(text: &str, parking_only: bool) -> Vec<String> {
-    let blocks = unit_phase_arms(text, "blocks");
-    unit_phase_arms(text, "hook")
-        .into_iter()
-        .filter(|(variant, _)| !parking_only || blocks.get(variant).is_some_and(|b| b == "true"))
-        .map(|(_, hook)| hook)
+/// The hooks of the unit driver's phases, read from `UnitPhase::ALL`: every phase's, or only the phases that park the run.
+pub fn phase_hooks_of(parking_only: bool) -> Vec<String> {
+    rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .filter(|p| !parking_only || p.blocks())
+        .map(|p| p.hook().to_string())
         .collect()
 }
 
@@ -597,7 +579,7 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
                             .trim_start()
                             .starts_with("self.hook()") =>
                     {
-                        phase_hooks_of(&text, kind == Kind::BlockAt)
+                        phase_hooks_of(kind == Kind::BlockAt)
                             .into_iter()
                             .map(|n| (n, false))
                             .collect()

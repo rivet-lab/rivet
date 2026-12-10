@@ -1,13 +1,11 @@
-//! The generator of live cells: one `#[test]` per value of each axis a body is graded over.
+//! The generator of live cells: one `#[test]` per state backend a body is graded over.
 //!
-//! `boundary_cells!` is the only macro. Its two body kinds share the state-backend axis, so a cell
-//! owns the state it runs on and reads it back through the same [`StateDb`]:
-//!
-//! - `boundary_cells!(name, Body);` a `Scenario` body, graded per engine and per backend: `name::<backend>::<engine>`.
-//! - `boundary_cells!(name, fn body);` a plain `fn(&StateCell)`, graded per backend: `name::<backend>`; `boundary_cells!(fn body);` names the cell after its body.
-//! - `boundary_cells!(name, fn body, per engine);` a plain `fn<E>(&StateCell)`, graded per engine and per backend.
+//! `state_cells!(fn body);` expands a plain `fn(&StateCell)` into the module `body` with one cell per
+//! state backend, `body::<backend>`; a cell owns the state it runs on and reads it back through the same [`StateDb`].
+//! `state_cells!(name, fn body, per engine);` expands a plain `fn<E>(&StateCell)` into `name::<backend>::<engine>`,
+//! one cell per state backend and source engine.
 
-#![allow(dead_code, unused_macros, unused_imports)]
+#![allow(unused_macros)]
 
 use std::path::Path;
 
@@ -22,11 +20,18 @@ pub struct StateCell {
 }
 
 impl StateCell {
-    /// A cell's state for `backend`; a Postgres cell gets a schema nobody else reads.
+    /// A cell's state for `backend`; a Postgres cell gets a schema nobody else reads, already migrated.
     pub fn new(backend: StateBackend) -> Self {
         let schema = match backend {
             StateBackend::Sqlite => None,
-            StateBackend::Postgres => Some(ScratchStateSchema::new("cell")),
+            StateBackend::Postgres => {
+                let schema = ScratchStateSchema::new("cell");
+                rivet::state::StateStore::open_at_ref(&rivet::state::StateRef::Postgres(
+                    schema.url().into(),
+                ))
+                .expect("migrate the cell's state schema");
+                Some(schema)
+            }
         };
         Self { backend, schema }
     }
@@ -52,6 +57,26 @@ impl StateCell {
     /// The reader of the state the cell's runs left, for the config at `cfg`.
     pub fn db(&self, cfg: &Path) -> StateDb {
         StateDb::for_run(cfg, &[("RIVET_STATE_URL", self.url().as_str())])
+    }
+}
+
+impl Drop for StateCell {
+    /// A Postgres cell that ends with no run row in its own schema ran on some other state.
+    fn drop(&mut self) {
+        let Some(schema) = &self.schema else { return };
+        if std::thread::panicking() {
+            return;
+        }
+        let runs: i64 = schema
+            .client()
+            .query_one("SELECT count(*) FROM run_status", &[])
+            .expect("read the cell's run_status")
+            .get(0);
+        assert!(
+            runs > 0,
+            "the Postgres cell's schema `{}` holds no run: its runs did not use the state the cell owns",
+            schema.name
+        );
     }
 }
 
@@ -106,13 +131,13 @@ macro_rules! backend_fn_cell {
     };
 }
 
-/// A module named by the backend whose `#[test]`s are one per engine, each running `$leaf!(Engine, Backend, args..)`.
+/// A module named by the backend whose `#[test]`s are one per engine, each running the plain `fn<E>(&StateCell)` body.
 macro_rules! backend_engine_cells {
-    ($label:ident, $variant:ident, ($leaf:ident, $body:ident)) => {
+    ($label:ident, $variant:ident, ($body:ident)) => {
         pub mod $label {
             use super::*;
 
-            engine_axis!($leaf, $variant, $body;
+            engine_axis!($variant, $body;
                 postgres: Postgres;
                 mysql: Mysql;
                 mssql: Mssql;
@@ -126,7 +151,7 @@ macro_rules! backend_engine_cells {
 
 /// One `#[test]` per engine row, named by the engine's label; a `SourceType` variant without a row stops the build.
 macro_rules! engine_axis {
-    ($leaf:ident, $variant:ident, $body:ident; $($(#[cfg($($gate:tt)*)])? $test:ident: $kind:ident;)+) => {
+    ($variant:ident, $body:ident; $($(#[cfg($($gate:tt)*)])? $test:ident: $kind:ident;)+) => {
         const _: fn(rivet::config::SourceType) = |k| match k {
             $(
                 $(#[cfg($($gate)*)])?
@@ -145,39 +170,18 @@ macro_rules! engine_axis {
             #[test]
             #[ignore = "live: requires docker compose stand"]
             fn $test() {
-                $leaf!($kind, $variant, $body)
+                $body::<$kind>(&$crate::common::StateCell::new(
+                    $crate::common::StateBackend::$variant,
+                ))
             }
         )+
     };
 }
 
-/// The body of an engine cell of a `Scenario` body.
-macro_rules! scenario_leaf {
-    ($kind:ident, $variant:ident, $body:ident) => {{
-        println!("guarantees at stake in this cell: {HOLDS:?}");
-        run_cell::<$kind, $body>(
-            rivet::config::SourceType::$kind,
-            $crate::common::StateCell::new($crate::common::StateBackend::$variant),
-        )
-    }};
-}
-
-/// The body of an engine cell of a plain `fn<E>(&StateCell)` body.
-macro_rules! plain_leaf {
-    ($kind:ident, $variant:ident, $body:ident) => {
-        $body::<$kind>(&$crate::common::StateCell::new(
-            $crate::common::StateBackend::$variant,
-        ))
-    };
-}
-
-/// The generated cells of one body; see the module doc for the three body kinds and their ids.
-macro_rules! boundary_cells {
-    (fn $name:ident) => {
-        boundary_cells!($name, fn $name);
-    };
-    ($name:ident, fn $body:ident) => {
-        pub mod $name {
+/// The generated cells of one body: a module named after it with a `#[test]` per state backend, and per engine under it for `per engine`.
+macro_rules! state_cells {
+    (fn $body:ident) => {
+        pub mod $body {
             use super::*;
 
             backend_axis!(backend_fn_cell($body));
@@ -187,17 +191,7 @@ macro_rules! boundary_cells {
         pub mod $name {
             use super::*;
 
-            backend_axis!(backend_engine_cells(plain_leaf, $body));
-        }
-    };
-    ($scenario:ident, $body:ident) => {
-        pub mod $scenario {
-            use super::*;
-
-            /// Guarantees this boundary's body holds, declared on the body itself.
-            pub const HOLDS: &[Guarantee] = <$body as Scenario>::GUARANTEES;
-
-            backend_axis!(backend_engine_cells(scenario_leaf, $body));
+            backend_axis!(backend_engine_cells($body));
         }
     };
 }
@@ -205,7 +199,5 @@ macro_rules! boundary_cells {
 pub(crate) use backend_axis;
 pub(crate) use backend_engine_cells;
 pub(crate) use backend_fn_cell;
-pub(crate) use boundary_cells;
 pub(crate) use engine_axis;
-pub(crate) use plain_leaf;
-pub(crate) use scenario_leaf;
+pub(crate) use state_cells;

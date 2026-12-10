@@ -174,8 +174,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
     ("docs/cdc-matrix.yaml", 3),
     // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
-    // batch-clobber filled with a live test; crash-after-source-read is na (that
-    // hook is single.rs-only, and Mongo runs the keyset path).
+    // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
+    // and a live cell on its single runner.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
@@ -453,6 +453,9 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
+    #[serde(default)]
+    runners: HashMap<String, Cell>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
@@ -629,7 +632,33 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
             }
             armed = false;
         }
+        out.extend(generated_cell_bodies(&text));
     }
+}
+
+/// The plain fns a `state_cells!(fn <body>)` invocation expands into `#[test]` cells, as `dev/pytools/test_checks.py` reads them.
+fn generated_cell_bodies(text: &str) -> Vec<String> {
+    use std::io::Write as _;
+    if !text.contains("state_cells!(") {
+        return Vec::new();
+    }
+    let mut scan = std::process::Command::new("python3")
+        .args(["dev/pytools/test_checks.py", "--cell-bodies"])
+        .current_dir(repo_root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    scan.stdin
+        .take()
+        .expect("a piped stdin")
+        .write_all(text.as_bytes())
+        .expect("the scan reads its stdin");
+    let out = scan.wait_with_output().expect("the scan ends");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 fn collect_fn_names(dir: &Path, out: &mut HashSet<String>) {
@@ -686,7 +715,12 @@ fn matrix_every_cell_is_exactly_one_kind() {
             "{path} declares no engines/columns"
         );
         for sc in &matrix.scenarios {
-            for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
+            let runner_cells = sc.runners.iter().map(|(r, c)| (r.as_str(), c));
+            for (eng, cell) in sc
+                .resolved_cells(&matrix.engines, path)
+                .into_iter()
+                .chain(runner_cells)
+            {
                 assert_eq!(
                     cell.kind_count(),
                     1,
