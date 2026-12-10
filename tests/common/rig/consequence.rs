@@ -121,6 +121,20 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// `check --strict` then `run --strict` on an account that may read only part of the source: both must pass.
+    pub fn strict_check_then_run_pass(&self) -> Consequence {
+        let pair = self.run_after(&["check", "--strict"], &["--strict"], Pairing::SameRefusal);
+        assert!(
+            pair.green && pair.run.status.success(),
+            "`check --strict` and `run --strict` must both pass on a restricted account:\n--- check ---\n{}\n--- run ---\n{}",
+            said(&pair.preflight).text,
+            said(&pair.run).text
+        );
+        pair
+    }
+}
+
 impl InitConfig {
     /// `rivet <preflight…>` over the generated config, then `rivet run <run_args…>` over it, held to `pairing`.
     pub fn run_after(

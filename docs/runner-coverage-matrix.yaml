@@ -649,6 +649,24 @@ scenarios:
     mongo_parallel: { na: "a Mongo export's schema is the fixed {_id, document, meta} shape: it has no `columns:` override to admit" }
     cdc:            { test: an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan }
 
+  - id: check_types_what_the_run_reads_under_grants
+    what: "under `columns_from: grants`, `check` types and counts exactly what `run` reads (the narrowed projection, a single-`$project` view on MongoDB) through the engine's own `Source::readable_columns` (batch) or `resolve_column_grants` (stream) that the run calls, and a MongoDB row count read from the base's `collStats` or counted through the view, so `check --strict` and `run --strict` give the same verdict on a restricted account"
+    single:         { test: check_strict_and_run_strict_agree_under_a_view_grant_mongo }
+    chunked:        { na: "shared seam: the type report resolves the export's table before the strategy dispatch" }
+    chunked_checkpoint: { na: "shared seam (the type report, before the dispatch)" }
+    keyset:         { na: "shared seam (the type report, before the dispatch)" }
+    mongo_parallel: { na: "shared seam (the type report, before the dispatch)" }
+    cdc:            { test: a_view_account_delivers_no_hidden_field_in_cdc_mongo }
+
+  - id: check_counts_the_documents_the_run_delivers_mongo
+    what: "the row count of `rivet check` for a MongoDB batch export is the document count `run` delivers, whatever the kind of the base under a view (a time series collection, whose `$collStats` counts buckets, or another view, which `$collStats` refuses): the kind is read from the listCollections row, such a base is counted through the view, and a `$collStats` refused by code 13, 166, 59 or 115 is the same count"
+    single:         { test: check_counts_documents_not_buckets_of_a_time_series_base_with_collstats_mongo }
+    chunked:        { na: "shared seam: the row count is read before the strategy dispatch" }
+    chunked_checkpoint: { na: "shared seam (the row count, before the dispatch)" }
+    keyset:         { na: "shared seam (the row count, before the dispatch)" }
+    mongo_parallel: { na: "shared seam (the row count, before the dispatch)" }
+    cdc:            { na: "a stream has no row estimate: the snapshot reads the collection through the stream pipeline" }
+
   - id: mongo_flat_id_label
     what: "the flat Mongo `_id` column's `rivet.native_type` / `rivet.fidelity` names the BSON type the collection holds (one seam: MongoSource::flat_mappings, read by export() and type_mappings)"
     single:         { test: mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds }

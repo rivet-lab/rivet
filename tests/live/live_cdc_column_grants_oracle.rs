@@ -221,10 +221,10 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
             .source_line("columns_from: grants")
             .into_full_batch()
             .restage(mode, lines);
-        let check = rig.cli(&["check"]);
+        let check = rig.cli(&["check", "--strict"]);
         assert!(
             check.status.success(),
-            "{mode}: check under the policy:\n{}",
+            "{mode}: check --strict under the policy:\n{}",
             said_by(&check)
         );
         rig.run_ok();

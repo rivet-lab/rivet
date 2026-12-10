@@ -198,8 +198,13 @@ pub(crate) fn index_probe_target<'a>(
 /// #149: measured beats declared — and the report SAYS which it stands on.
 pub(crate) const ACTUALS_STALE_DAYS: i64 = 14;
 
+/// The basis of a row figure the engine reads from its catalog.
+pub(crate) const CATALOG_ESTIMATE: &str = "catalog estimate";
+
+/// The row figure to report and its label; `basis` names where `catalog` came from.
 pub(crate) fn choose_row_estimate(
     catalog: Option<i64>,
+    basis: &str,
     measured: Option<(i64, chrono::DateTime<chrono::Utc>)>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> (Option<i64>, String) {
@@ -214,7 +219,7 @@ pub(crate) fn choose_row_estimate(
                 (
                     catalog,
                     format!(
-                        "catalog estimate — a measured figure from {} was set aside as stale \
+                        "{basis} — a measured figure from {} was set aside as stale \
                          (>{}d old) and >2× divergent",
                         at.format("%Y-%m-%d"),
                         ACTUALS_STALE_DAYS
@@ -224,7 +229,7 @@ pub(crate) fn choose_row_estimate(
                 (Some(rows), format!("measured {}", at.format("%Y-%m-%d")))
             }
         }
-        (c, None) => (c, "catalog estimate".to_string()),
+        (c, None) => (c, basis.to_string()),
     }
 }
 
@@ -251,8 +256,12 @@ pub(crate) fn overlay_measured_rows(
     source: crate::config::SourceType,
     state: &crate::state::StateStore,
 ) {
+    let basis = diag
+        .row_source
+        .clone()
+        .unwrap_or_else(|| CATALOG_ESTIMATE.to_string());
     if !is_whole_table_mode(&diag.mode) {
-        diag.row_source = Some("catalog estimate".to_string());
+        diag.row_source = Some(basis);
         return;
     }
     let measured = state
@@ -268,7 +277,7 @@ pub(crate) fn overlay_measured_rows(
                 })
         });
     let before = diag.row_estimate;
-    let (est, label) = choose_row_estimate(diag.row_estimate, measured, chrono::Utc::now());
+    let (est, label) = choose_row_estimate(diag.row_estimate, &basis, measured, chrono::Utc::now());
     diag.row_estimate = est;
     diag.row_source = Some(label);
 
@@ -1061,18 +1070,27 @@ mod tests {
         let now = Utc::now();
         let fresh = Some((835_000_000i64, now - Duration::days(2)));
         let stale = Some((835_000_000i64, now - Duration::days(30)));
-        let (est, src) = choose_row_estimate(Some(332_000_000), fresh, now);
+        let (est, src) = choose_row_estimate(Some(332_000_000), CATALOG_ESTIMATE, fresh, now);
         assert_eq!(est, Some(835_000_000));
         assert!(src.starts_with("measured "), "{src}");
-        let (est, src) = choose_row_estimate(Some(332_000_000), stale, now);
+        let (est, src) = choose_row_estimate(Some(332_000_000), CATALOG_ESTIMATE, stale, now);
         assert_eq!(est, Some(332_000_000));
         assert!(src.contains("set aside as stale"), "{src}");
-        let (est, src) = choose_row_estimate(Some(800_000_000), stale, now);
+        let (est, src) = choose_row_estimate(Some(800_000_000), CATALOG_ESTIMATE, stale, now);
         assert_eq!(est, Some(835_000_000));
         assert!(src.starts_with("measured "), "{src}");
-        let (est, src) = choose_row_estimate(Some(100), None, now);
+        let (est, src) = choose_row_estimate(Some(100), CATALOG_ESTIMATE, None, now);
         assert_eq!(est, Some(100));
         assert_eq!(src, "catalog estimate");
+        let (_, src) = choose_row_estimate(Some(100), "count through the view", None, now);
+        assert_eq!(src, "count through the view");
+        let (_, src) = choose_row_estimate(Some(100), "count through the view", stale, now);
+        assert!(
+            src.starts_with("count through the view — a measured figure"),
+            "{src}"
+        );
+        let (_, src) = choose_row_estimate(Some(100), "count through the view", fresh, now);
+        assert!(src.starts_with("measured "), "{src}");
     }
 
     fn scope_diag() -> super::super::ExportDiagnostic {

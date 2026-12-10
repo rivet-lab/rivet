@@ -88,6 +88,22 @@ pub fn effective_load(
     config.load.as_ref().map(|s| overlay(s, export, table))
 }
 
+/// The key each of `tables` declares under this export's `load:` settings; a table whose key is `auto` has none.
+pub fn declared_keys(
+    config: &crate::config::Config,
+    export: &crate::config::ExportConfig,
+    tables: &[String],
+) -> std::collections::HashMap<String, Vec<String>> {
+    tables
+        .iter()
+        .filter_map(|t| {
+            effective_load(config, export, Some(t))
+                .and_then(|l| l.pk.declared())
+                .map(|k| (t.clone(), k))
+        })
+        .collect()
+}
+
 /// Whether THIS export's base carries the delete flag, from the config alone.
 pub fn resolved_deleted_flag(
     config: &crate::config::Config,

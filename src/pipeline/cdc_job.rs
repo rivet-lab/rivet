@@ -397,14 +397,7 @@ pub(super) fn resolve_grants(config: &Config, export: &ExportConfig) -> Result<O
             crate::source::columns_from_grants_boundary(config.source.source_type)
         );
     }
-    let declared = tables
-        .iter()
-        .filter_map(|t| {
-            crate::load::plan::effective_load(config, export, Some(t))
-                .and_then(|l| l.pk.declared())
-                .map(|k| (t.clone(), k))
-        })
-        .collect();
+    let declared = crate::plan::load_settings::declared_keys(config, export, &tables);
     let secret = config.source.resolve_url()?;
     crate::source::resolve_column_grants(
         config.source.source_type,

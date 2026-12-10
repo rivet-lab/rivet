@@ -523,6 +523,34 @@ fn an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+fn check_strict_and_run_strict_agree_under_a_column_grant_postgres() {
+    let (table, _table) = seeded("cg_pg_strict", "DEFAULT");
+    let slot = unique_name("cg_pg_strict_slot");
+    let _slot = Slot::new(slot.clone());
+    let role = GrantRole::new(&table, "id, name");
+    let rig = grant_rig(&table, &slot, &role)
+        .into_full_batch()
+        .restage("full", &[]);
+    let pair = rig.strict_check_then_run_pass();
+    let reported: Vec<String> = said_by(&pair.preflight)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect();
+    assert!(
+        reported.iter().any(|c| c == "name") && !reported.iter().any(|c| c == "pass"),
+        "the type report lists the readable columns and not the hidden one: {reported:?}"
+    );
+    let cells = assert_no_hidden(&parts_under(&rig.out_dir()), "batch");
+    assert!(
+        ["ann", "bob", "cid"]
+            .iter()
+            .all(|n| cells.iter().any(|v| v == n)),
+        "every row is read: {cells:?}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
 fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres()
  {
     let (table, _table) = seeded("cg_pg_plan", "DEFAULT");

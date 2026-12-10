@@ -9036,6 +9036,74 @@ seeds:
       mongo:
         na: "a MongoDB export has no SQL catalog to read"
 
+  - name: check-type-report-probes-the-base-under-grants
+    class: "the type report of `rivet check` probes the whole table under `columns_from: grants` where the run reads the projection (a MongoDB view): `check --strict` refuses a config `run --strict` delivers"
+    history: "2026-12-08; RED on main: `check --strict` exits 1 RIVET_CLI_PREFLIGHT_FAILED on a MongoDB view-only account while `run --strict` exits 0 (the type report's per-engine grants read had a `_` arm that read no grants for MongoDB); this seed returns an empty grants read, so every engine's report units stay on the base query"
+    scope: source
+    switch: check-type-report-probes-the-base-under-grants
+    engines:
+      postgres:
+        cells: [check_strict_and_run_strict_agree_under_a_column_grant_postgres]
+      mysql:
+        cells: [a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql]
+      mssql:
+        cells: [a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
+      oracle:
+        na: "an INVISIBLE column is absent from `SELECT *`, so the base probe and the narrowed read type the same columns: the seed changes nothing observable"
+      mongo:
+        cells: [check_strict_and_run_strict_agree_under_a_view_grant_mongo]
+
+  - name: mongo-check-estimate-reads-the-base-under-grants
+    class: "`rivet check` estimates the rows of a MongoDB batch collection from the base collection under `columns_from: grants`, which a view-only account may not count: the estimate is dropped and the verdict is computed without it"
+    history: "2026-12-08; found with check-type-report-probes-the-base-under-grants (`Row estimate` missing from `rivet check` output on a view-only account)"
+    scope: source
+    switch: mongo-check-estimate-reads-the-base-under-grants
+    engines:
+      postgres:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      mysql:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      mssql:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      oracle:
+        na: "the SQL engines diagnose a `table:` through the projection the run reads (grants_projection of each preflight module); the base-collection count is MongoDB's"
+      mongo:
+        cells: [check_strict_and_run_strict_agree_under_a_view_grant_mongo]
+
+  - name: mongo-collstats-on-a-timeseries-base
+    class: "the row count of `rivet check` for a MongoDB view over a time series collection is read from the base `$collStats`, which counts buckets: `check` reports a figure a few hundred times too small as a catalog estimate where `run` delivers every document"
+    history: "2026-12-09; found by verifying #1442 (3 reported for 1,002 documents); the base kind comes from the listCollections row and a time series base is counted through the view; this seed asks `$collStats` of it"
+    scope: source
+    switch: mongo-collstats-on-a-timeseries-base
+    engines:
+      postgres:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mysql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mssql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      oracle:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mongo:
+        cells: [check_counts_documents_not_buckets_of_a_time_series_base_with_collstats_mongo]
+
+  - name: mongo-collstats-on-a-view-base
+    class: "the row count of `rivet check` for a MongoDB view over another view asks the base `$collStats`, which the server refuses on a view (code 166): plain `check` exits 1 where `run` and the previous release exit 0"
+    history: "2026-12-09; found by verifying #1442; the base kind comes from the listCollections row and a view base is counted through the view, a refusal by code 13, 166, 59 or 115 reads as a count the metadata does not give; this seed asks `$collStats` of it and lets the 166 stop the check"
+    scope: source
+    switch: mongo-collstats-on-a-view-base
+    engines:
+      postgres:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mysql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mssql:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      oracle:
+        na: "the SQL engines estimate a table from their own catalog; the `$collStats` of a MongoDB base collection is MongoDB's"
+      mongo:
+        cells: [check_counts_through_the_view_when_the_base_is_itself_a_view_mongo]
+
   - name: retry-dns-bare-substring
     class: "an error whose text holds the letters `dns` anywhere (an operator's function, table, column, schema or export name, or a server message quoting one) and carries no typed verdict is classified a reconnect retry by the shared text arm, so a permanent failure is retried to exhaustion and exits 2 instead of 1"
     history: "2026-12-08 - found reading src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2"
