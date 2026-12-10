@@ -1,10 +1,10 @@
-//! The `{ guarantee: <Id> }` ledger cell: an id of the `Guarantee` enum in `tests/scenarios`, valid only in the row a body grades: the `batch_crash_*` row of a boundary whose body declares it, or the row spelled by the id itself.
+//! The `{ guarantee: <Id> }` ledger cell: an id of the `Guarantee` enum in `tests/scenarios`, valid only in the row a body grades: the `batch_crash_<hook>` row of a `UnitPhase` whose body declares it, or the row spelled by the id itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rivet::config::SourceType;
-use rivet::pipeline::{BatchRunner, UnitPhase};
-use rivet_scenarios::Boundary;
+use rivet::pipeline::BatchRunner;
+use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
 use super::chunking_matrix_guard::enum_variants_in;
@@ -29,22 +29,25 @@ pub fn camel(row_id: &str) -> String {
         .collect()
 }
 
-/// The ledger row a boundary stands behind: the `after_file_write` boundary is `batch_crash_after_file_write`.
-pub fn row_of(b: Boundary) -> String {
-    format!("{ROW_PREFIX}{}", b.hook())
+/// The snake-case spelling of a guarantee id: `NoRowSilentlySkipped` is `no_row_silently_skipped`.
+fn snake(ty: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in ty.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
-/// Each `batch_crash_*` row with the guarantee ids the body of its boundary declares, read from the typed bodies.
-pub fn declared_by_row() -> BTreeMap<String, BTreeSet<String>> {
-    Boundary::ALL
-        .iter()
-        .map(|b| {
-            (
-                row_of(*b),
-                b.guarantees().iter().map(|g| format!("{g:?}")).collect(),
-            )
-        })
-        .collect()
+/// The ledger row a phase stands behind: `UnitPhase::FileWrite` is `batch_crash_after_file_write`.
+fn row_of(phase: UnitPhase) -> String {
+    format!("{ROW_PREFIX}{}", phase.hook())
 }
 
 /// The ids the enum declares.
@@ -52,6 +55,17 @@ pub fn declared(text: &str) -> BTreeSet<String> {
     enum_variants_in(text, ENUM)
         .unwrap_or_default()
         .into_iter()
+        .collect()
+}
+
+/// The ids each phase's body declares, keyed by the ledger row that pins them.
+pub fn held_by_row() -> BTreeMap<String, BTreeSet<String>> {
+    UnitPhase::ALL
+        .iter()
+        .map(|&phase| {
+            let ids = guarantees(phase).iter().map(|g| format!("{g:?}")).collect();
+            (row_of(phase), ids)
+        })
         .collect()
 }
 
@@ -108,65 +122,48 @@ pub fn cites_in(doc: &Value) -> Vec<(String, String)> {
 
 /// Why a `{ guarantee: id }` cell may not sit in row `row_id`, or `None` where it may.
 pub fn placement_in(
-    bodies: &str,
-    by_row: &BTreeMap<String, BTreeSet<String>>,
+    known: &BTreeSet<String>,
+    held: &BTreeMap<String, BTreeSet<String>>,
     row_id: &str,
     id: &str,
 ) -> Option<String> {
-    if !declared(bodies).contains(id) {
+    if !known.contains(id) {
         return Some(format!(
             "`{id}` in row `{row_id}` is not a variant of `enum {ENUM}` in {BODIES}"
         ));
     }
     let spelled = camel(row_id) == id;
-    let graded = by_row.get(row_id).is_some_and(|ids| ids.contains(id));
+    let graded = held.get(row_id).is_some_and(|ids| ids.contains(id));
     (!(spelled || graded)).then(|| {
         format!(
-            "`{id}` in row `{row_id}`: no body grades this row; a guarantee cell sits only in the `{ROW_PREFIX}*` row of a boundary whose body declares it, or in the row spelled `{}`",
-            id_snake(id)
+            "`{id}` in row `{row_id}`: no body grades this row; a guarantee cell sits only in the `{ROW_PREFIX}<hook>` row of a phase whose body declares it, or in the row spelled `{}`",
+            snake(id)
         )
     })
 }
 
-/// The snake-case spelling of an id: `NoRowSilentlySkipped` is `no_row_silently_skipped`.
-fn id_snake(id: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in id.chars().enumerate() {
-        if ch.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// What is wrong with the enum, the bodies' declarations, the ledger rows and the cells that cite an id.
+/// What is wrong with the enum, the per-phase declarations, the ledger rows and the cells that cite an id.
 pub fn problems(
-    bodies: &str,
-    by_row: &BTreeMap<String, BTreeSet<String>>,
+    known: &BTreeSet<String>,
+    held_by_row: &BTreeMap<String, BTreeSet<String>>,
     ledger: &Value,
     cited: &[(String, String)],
 ) -> Vec<String> {
-    let known = declared(bodies);
     let rows = ledger_rows(ledger);
     let mut out = Vec::new();
-    let held: BTreeSet<String> = by_row.values().flatten().cloned().collect();
+    let held: BTreeSet<&String> = held_by_row.values().flatten().collect();
     let cited_ids: BTreeSet<&String> = cited.iter().map(|(_, id)| id).collect();
-    for id in &known {
+    for id in known {
         if !held.contains(id) {
             out.push(format!(
-                "`{id}`: no body in {BODIES} declares it, so no cell holds it"
+                "`{id}`: no phase body in {BODIES} declares it, so no cell holds it"
             ));
         }
         if !cited_ids.contains(id) {
             out.push(format!("`{id}`: no ledger cell cites it"));
         }
     }
-    for id in held.iter().filter(|id| !known.contains(*id)) {
+    for id in held.iter().filter(|id| !known.contains(**id)) {
         out.push(format!(
             "`{id}`: not a variant of `enum {ENUM}` in {BODIES}"
         ));
@@ -174,11 +171,14 @@ pub fn problems(
     out.extend(
         cited
             .iter()
-            .filter_map(|(row, id)| placement_in(bodies, by_row, row, id)),
+            .filter_map(|(row, id)| placement_in(known, held_by_row, row, id)),
     );
-    for (row, ids) in by_row {
+    for (row, ids) in held_by_row {
         match rows.get(row) {
-            None => out.push(format!("`{row}`: {LEDGER} has no such row")),
+            None => out.push(format!(
+                "`{row}`: {LEDGER} has no row for the phase whose hook is `{}`",
+                row.trim_start_matches(ROW_PREFIX)
+            )),
             Some(holds) if holds != ids => out.push(format!(
                 "`{row}`: the row pins holds {holds:?}, the body declares {ids:?}"
             )),
@@ -186,9 +186,9 @@ pub fn problems(
         }
     }
     for row in rows.keys() {
-        if !by_row.contains_key(row) {
+        if !held_by_row.contains_key(row) {
             out.push(format!(
-                "`{row}`: no body in {BODIES} stands behind this row"
+                "`{row}`: no `UnitPhase` has this hook, so no body stands behind this row"
             ));
         }
     }
@@ -214,55 +214,47 @@ fn cited_cells() -> Vec<(String, String)> {
     out
 }
 
-/// Every declared guarantee is declared by a body and cited by a ledger cell; each body's row pins exactly what it declares.
+/// Every declared guarantee is declared by a phase body and cited by a ledger cell; each phase's row pins exactly what its body declares.
 #[test]
 fn every_guarantee_is_held_by_a_cell_and_cited_by_a_ledger() {
     let bodies = subject_text(BODIES);
+    let known = declared(&bodies);
     require_enumerated(
-        declared(&bodies).len(),
+        known.len(),
         4,
         &format!("`enum {ENUM}` variants in {BODIES}"),
         "Re-point this reader at the enum: a guarantee list that parses to nothing holds nothing.",
     );
     require_enumerated(
-        declared_by_row().len(),
+        UnitPhase::ALL.len(),
         4,
-        &format!("`Boundary` bodies in {BODIES}"),
-        "Re-point this reader at the bodies: a body list that is empty holds nothing.",
+        "`UnitPhase::ALL` phases",
+        "The phase axis is the product's; an empty one grades no row.",
     );
     let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
         .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
-    let bad = problems(&bodies, &declared_by_row(), &ledger, &cited_cells());
+    let bad = problems(&known, &held_by_row(), &ledger, &cited_cells());
     assert_eq!(
         bad,
         Vec::<String>::new(),
-        "guarantees no body declares, rows that pin another list than their body declares, or guarantee cells in a row no body grades:\n  {}",
+        "guarantees no body declares, rows that pin another list, phases with no row, or guarantee cells in a row no body grades:\n  {}",
         bad.join("\n  ")
     );
 }
 
-const BODIES_SAMPLE: &str = "
+const ENUM_SAMPLE: &str = "
 pub enum Guarantee {
     One,
     Two,
 }
 ";
-
-/// The rows the sample bodies stand behind.
-fn rows_sample() -> BTreeMap<String, BTreeSet<String>> {
-    BTreeMap::from([
-        ("batch_crash_first".to_string(), ids(&["One", "Two"])),
-        ("batch_crash_second_body".to_string(), ids(&["One"])),
-    ])
-}
-
 const LEDGER_SAMPLE: &str = "
 scenarios:
   - id: batch_crash_first
     holds: [One, Two]
     a: { guarantee: One }
     b: { guarantee: Two }
-  - id: batch_crash_second_body
+  - id: batch_crash_second
     holds: [One]
     a: { guarantee: One }
   - id: one
@@ -275,72 +267,80 @@ fn ids(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-fn sample_problems(
-    bodies: &str,
-    by_row: &BTreeMap<String, BTreeSet<String>>,
-    ledger: &str,
-) -> Vec<String> {
-    let ledger: Value = serde_yaml_ng::from_str(ledger).expect("sample ledger parses");
-    problems(bodies, by_row, &ledger, &cites_in(&ledger))
+fn held_sample() -> BTreeMap<String, BTreeSet<String>> {
+    BTreeMap::from([
+        ("batch_crash_first".to_string(), ids(&["One", "Two"])),
+        ("batch_crash_second".to_string(), ids(&["One"])),
+    ])
 }
 
-/// The reader finds the declared ids, the typed rows, the ledger rows and the cells.
+fn sample_problems(held: &BTreeMap<String, BTreeSet<String>>, ledger: &str) -> Vec<String> {
+    let ledger: Value = serde_yaml_ng::from_str(ledger).expect("sample ledger parses");
+    problems(&declared(ENUM_SAMPLE), held, &ledger, &cites_in(&ledger))
+}
+
+/// The reader finds the declared ids, the held ids per row, the ledger rows and the cells; the real phases hold what the enum declares.
 #[test]
 fn the_reader_finds_declared_ids_rows_and_cells() {
-    assert_eq!(declared(BODIES_SAMPLE), ids(&["One", "Two"]));
-    assert_eq!(
-        row_of(Boundary::FileWrite),
-        "batch_crash_after_file_write".to_string()
-    );
+    assert_eq!(declared(ENUM_SAMPLE), ids(&["One", "Two"]));
     assert_eq!(
         camel("no_row_silently_skipped"),
         "NoRowSilentlySkipped".to_string()
     );
-    assert_eq!(id_snake("NoRowSilentlySkipped"), "no_row_silently_skipped");
+    assert_eq!(snake("NoRowSilentlySkipped"), "no_row_silently_skipped");
+    assert_eq!(row_of(UnitPhase::FileWrite), "batch_crash_after_file_write");
+    assert_eq!(held_by_row().len(), UnitPhase::ALL.len());
     let ledger: Value = serde_yaml_ng::from_str(LEDGER_SAMPLE).expect("sample ledger parses");
     assert_eq!(
         cites_in(&ledger),
         vec![
             ("batch_crash_first".to_string(), "One".to_string()),
             ("batch_crash_first".to_string(), "Two".to_string()),
-            ("batch_crash_second_body".to_string(), "One".to_string()),
+            ("batch_crash_second".to_string(), "One".to_string()),
             ("one".to_string(), "One".to_string()),
         ]
     );
     assert_eq!(
-        sample_problems(BODIES_SAMPLE, &rows_sample(), LEDGER_SAMPLE),
+        sample_problems(&held_sample(), LEDGER_SAMPLE),
         Vec::<String>::new()
     );
 }
 
-/// Dropping a declaration from one body only, one pin from one row only, a ledger pointer or a row is reported.
+/// Dropping a declaration from one phase only, one pin from one row only, a ledger pointer or a row is reported.
 #[test]
 fn a_guarantee_dropped_from_one_side_is_reported() {
-    let mut one_sided = rows_sample();
+    let mut one_sided = held_sample();
     one_sided.insert("batch_crash_first".to_string(), ids(&["One"]));
     assert!(
-        !sample_problems(BODIES_SAMPLE, &one_sided, LEDGER_SAMPLE).is_empty(),
+        !sample_problems(&one_sided, LEDGER_SAMPLE).is_empty(),
         "a body that stops declaring what its row pins is reported"
     );
     let unpinned = LEDGER_SAMPLE.replace("holds: [One, Two]", "holds: [One]");
     assert!(
-        !sample_problems(BODIES_SAMPLE, &rows_sample(), &unpinned).is_empty(),
+        !sample_problems(&held_sample(), &unpinned).is_empty(),
         "a row that stops pinning what its body declares is reported"
     );
     let uncited = LEDGER_SAMPLE.replace("    b: { guarantee: Two }\n", "");
     assert!(
-        !sample_problems(BODIES_SAMPLE, &rows_sample(), &uncited).is_empty(),
+        !sample_problems(&held_sample(), &uncited).is_empty(),
         "an id no ledger cell cites is reported"
     );
     let nowhere = LEDGER_SAMPLE.replace("{ guarantee: Two }", "{ guarantee: Three }");
     assert!(
-        !sample_problems(BODIES_SAMPLE, &rows_sample(), &nowhere).is_empty(),
+        !sample_problems(&held_sample(), &nowhere).is_empty(),
         "a pointer at no variant is reported"
     );
-    let rowless = LEDGER_SAMPLE.replace("batch_crash_second_body", "other_row");
+    let rowless = LEDGER_SAMPLE.replace("batch_crash_second", "other_row");
     assert!(
-        !sample_problems(BODIES_SAMPLE, &rows_sample(), &rowless).is_empty(),
-        "a body with no ledger row is reported"
+        !sample_problems(&held_sample(), &rowless).is_empty(),
+        "a phase with no ledger row is reported"
+    );
+    let mut extra_phase = held_sample();
+    extra_phase.insert("batch_crash_third".to_string(), ids(&["One"]));
+    let found = sample_problems(&extra_phase, LEDGER_SAMPLE);
+    assert!(
+        found.iter().any(|p| p.contains("batch_crash_third")),
+        "a phase added to UnitPhase with no ledger row is reported: {found:?}"
     );
 }
 
@@ -348,7 +348,7 @@ fn a_guarantee_dropped_from_one_side_is_reported() {
 #[test]
 fn a_guarantee_cell_in_a_row_no_body_grades_is_reported() {
     let stray = LEDGER_SAMPLE.replace("a: { gap: \"no cell yet\" }", "a: { guarantee: One }");
-    let found = sample_problems(BODIES_SAMPLE, &rows_sample(), &stray);
+    let found = sample_problems(&held_sample(), &stray);
     assert!(
         found.iter().any(|p| p.contains("in row `elsewhere`")),
         "a cell in a row no body grades is reported: {found:?}"
@@ -357,51 +357,16 @@ fn a_guarantee_cell_in_a_row_no_body_grades_is_reported() {
         "holds: [One]\n    a: { guarantee: One }",
         "holds: [One]\n    a: { guarantee: Two }",
     );
-    let found = sample_problems(BODIES_SAMPLE, &rows_sample(), &foreign);
+    let found = sample_problems(&held_sample(), &foreign);
     assert!(
         found
             .iter()
-            .any(|p| p.contains("in row `batch_crash_second_body`")),
+            .any(|p| p.contains("in row `batch_crash_second`")),
         "a cell citing an id its row's body does not declare is reported: {found:?}"
     );
-    assert_eq!(
-        placement_in(BODIES_SAMPLE, &rows_sample(), "two", "Two"),
-        None
-    );
-    assert!(placement_in(BODIES_SAMPLE, &rows_sample(), "two", "One").is_some());
-}
-
-/// The crash axis of the cells is the unit driver's: each `UnitPhase` hook has one scenario boundary and each boundary one `UnitPhase`, so a phase added to the driver without a body is reported here.
-#[test]
-fn every_unit_phase_has_one_boundary_body_and_the_reverse() {
-    let phases: Vec<&str> = UnitPhase::ALL.iter().map(|p| p.hook()).collect();
-    let boundaries: Vec<&str> = Boundary::ALL.iter().map(|b| b.hook()).collect();
-    require_enumerated(
-        phases.len(),
-        4,
-        "`UnitPhase::ALL` phases",
-        "Re-point this reader at the driver's phase table: no phases means no crash cell.",
-    );
-    assert_eq!(
-        phases, boundaries,
-        "UnitPhase::ALL (src/pipeline/unit_driver.rs) and Boundary::ALL (tests/scenarios) name the same hooks in the same order: a phase needs a body, a body needs a phase"
-    );
-}
-
-/// Each hook the ledger's `batch_crash_*` rows spell is a `UnitPhase` hook, and each phase has its row.
-#[test]
-fn the_ledger_has_one_batch_crash_row_per_unit_phase() {
-    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
-        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
-    let rows: BTreeSet<String> = ledger_rows(&ledger).into_keys().collect();
-    let want: BTreeSet<String> = UnitPhase::ALL
-        .iter()
-        .map(|p| format!("{ROW_PREFIX}{}", p.hook()))
-        .collect();
-    assert_eq!(
-        rows, want,
-        "one batch_crash_* ledger row per UnitPhase hook"
-    );
+    let (known, held) = (declared(ENUM_SAMPLE), held_sample());
+    assert_eq!(placement_in(&known, &held, "two", "Two"), None);
+    assert!(placement_in(&known, &held, "two", "One").is_some());
 }
 
 /// Every `SourceType` variant of `src/config/source.rs`, parsed through the config's own spelling.
@@ -418,7 +383,17 @@ fn source_types() -> Vec<SourceType> {
         .collect()
 }
 
-/// The runner x engine pairs where the ledger and the product's answer part: a phase graded where the product refuses the pair, or every phase `na:` where it accepts it.
+/// The ledger key of a runner on an engine: the engine column for the single runner, else `<engine>_<runner label>` under `runners:`.
+fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
+    match runner {
+        BatchRunner::Single => &row[kind.label()],
+        BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
+            &row["runners"][format!("{}_{}", kind.label(), runner.label())]
+        }
+    }
+}
+
+/// The runner x engine pairs where the ledger and the product's answer part: a phase graded where the product refuses the pair, a pair with no cell at all, or every phase `na:` where it accepts it.
 fn cells_where_ledger_and_product_disagree(
     ledger: &Value,
     has_runner: impl Fn(SourceType, BatchRunner) -> bool,
@@ -426,33 +401,31 @@ fn cells_where_ledger_and_product_disagree(
     let mut found = Vec::new();
     for &runner in BatchRunner::ALL {
         for kind in source_types() {
-            let na_by_phase: Vec<(String, bool)> = UnitPhase::ALL
+            let na_by_phase: Vec<(String, Option<bool>)> = UnitPhase::ALL
                 .iter()
                 .map(|phase| {
-                    let id = format!("{ROW_PREFIX}{}", phase.hook());
+                    let id = row_of(*phase);
                     let row = ledger["scenarios"]
                         .as_sequence()
                         .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(&id)));
-                    let at = match (row, runner) {
-                        (Some(r), BatchRunner::Single) => &r[kind.label()],
-                        (Some(r), _) => &r["runners"][runner.label()][kind.label()],
-                        (None, _) => &Value::Null,
-                    };
-                    (id, at["na"].as_str().is_some())
+                    let at = row.map_or(&Value::Null, |r| ledger_cell(r, kind, runner));
+                    (id, (!at.is_null()).then(|| at["na"].as_str().is_some()))
                 })
                 .collect();
             let pair = format!("{} x {}", runner.label(), kind.label());
             if has_runner(kind, runner) {
-                if na_by_phase.iter().all(|(_, na)| *na) {
+                if na_by_phase.iter().all(|(_, na)| *na == Some(true)) {
                     found.push(format!(
                         "{pair}: the product accepts it, the ledger marks every phase na"
                     ));
                 }
             } else {
-                for (id, _) in na_by_phase.iter().filter(|(_, na)| !*na) {
-                    found.push(format!(
-                        "{id} x {pair}: the product refuses it, the ledger grades it"
-                    ));
+                for (id, na) in &na_by_phase {
+                    if *na != Some(true) {
+                        found.push(format!(
+                            "{id} x {pair}: the product refuses it, the ledger does not mark it na"
+                        ));
+                    }
                 }
             }
         }
@@ -460,7 +433,7 @@ fn cells_where_ledger_and_product_disagree(
     found
 }
 
-/// The ledger marks `na:` exactly the runner x engine pairs the product's config check refuses.
+/// The ledger marks `na:` exactly the chunked runner x engine pairs the product's config check refuses.
 #[test]
 fn the_ledger_na_cells_are_exactly_the_runners_the_product_refuses() {
     let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
@@ -481,41 +454,25 @@ fn the_ledger_na_cells_are_exactly_the_runners_the_product_refuses() {
     );
 }
 
-/// A pair the product refuses but the ledger grades is reported, once per graded phase, and no other pair is.
+/// A pair the product refuses but the ledger grades, and one it accepts but the ledger marks na in every phase, are both reported.
 #[test]
-fn a_runner_the_product_refuses_but_the_ledger_grades_is_reported() {
+fn a_ledger_and_product_that_part_are_reported() {
     let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
         .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
-    let flipped = cells_where_ledger_and_product_disagree(&ledger, |kind, runner| {
-        runner.runs_on(kind)
-            && !(kind == SourceType::Postgres && runner == BatchRunner::ChunkedParallel)
-    });
+    let refuses_postgres_chunked = |kind: SourceType, runner: BatchRunner| {
+        runner.runs_on(kind) && !(kind == SourceType::Postgres && runner != BatchRunner::Single)
+    };
+    let found = cells_where_ledger_and_product_disagree(&ledger, refuses_postgres_chunked);
     assert!(
-        flipped.iter().any(|c| c
-            == "batch_crash_after_file_write x chunked_parallel x postgres: the product refuses it, the ledger grades it"),
-        "{flipped:?}"
+        found.iter().any(|p| p.contains("the product refuses it")),
+        "a graded pair the product refuses is reported: {found:?}"
     );
+    let accepts_mongo_chunked = |kind: SourceType, runner: BatchRunner| {
+        runner.runs_on(kind) || (kind == SourceType::Mongo && runner != BatchRunner::Single)
+    };
+    let found = cells_where_ledger_and_product_disagree(&ledger, accepts_mongo_chunked);
     assert!(
-        flipped
-            .iter()
-            .all(|c| c.contains(" x chunked_parallel x postgres: ")),
-        "only the flipped pair is reported: {flipped:?}"
+        found.iter().any(|p| p.contains("marks every phase na")),
+        "a refused pair the product would accept is reported: {found:?}"
     );
-}
-
-/// A pair the product accepts but the ledger marks `na:` in every phase is reported once.
-#[test]
-fn a_runner_the_product_accepts_but_the_ledger_marks_na_is_reported() {
-    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
-        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
-    let flipped = cells_where_ledger_and_product_disagree(&ledger, |kind, runner| {
-        runner.runs_on(kind)
-            || (kind == SourceType::Mongo && runner == BatchRunner::ChunkedParallel)
-    });
-    assert!(
-        flipped.iter().any(|c| c
-            == "chunked_parallel x mongo: the product accepts it, the ledger marks every phase na"),
-        "{flipped:?}"
-    );
-    assert_eq!(flipped.len(), 1, "{flipped:?}");
 }

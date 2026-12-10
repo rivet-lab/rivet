@@ -5,10 +5,13 @@ edition = "2024"
 rust-version = "1.94"
 publish = false
 license = "MIT"
-description = "Crash-boundary scenario bodies; they see a stand and its destination only through two traits."
+description = "Crash-phase scenario bodies, one per UnitPhase; they see a stand and its destination only through two traits."
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+rivet = { package = "rivet-cli", path = "../..", default-features = false }
 
 [lints.rust]
 warnings = "deny"

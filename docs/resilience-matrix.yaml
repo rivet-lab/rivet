@@ -3,8 +3,8 @@
 # this matrix complements them for the batch/chunked/clobber/destination paths, which
 # have no gate). Cell = { test } | { guarantee } | { guarantee, test } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
 # guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
-# A batch_crash_* row is one row per UnitPhase hook; its engine cells grade the single runner and `runners.<runner>.<engine>` the chunked ones (the runner names are BatchRunner::label in src/pipeline/unit_driver.rs).
-# A batch_crash_* `na:` is also what tests/live/resilience_batch_crash.rs reads: a single-runner cell asserts the hook stays silent, a chunked one that the engine refuses the runner.
+# A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others under the runner's flat name (`<engine>_chunked_sequential`, `<engine>_chunked_parallel`, `mongo_single`; the chunked names are the engine plus BatchRunner::label in src/pipeline/unit_driver.rs).
+# A batch_crash_* `na:` is also what tests/live/resilience_batch_crash.rs reads: a runner the engine has asserts the hook stays silent, a runner the engine lacks asserts the run is refused.
 #
 # The fault-injection engine is src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
@@ -30,11 +30,20 @@ scenarios:
     postgres: { guarantee: NoIncompleteFileAtTheDestination }
     mysql:    { guarantee: NoIncompleteFileAtTheDestination }
     mssql:    { guarantee: NoIncompleteFileAtTheDestination }
-    mongo:    { na: "a Mongo `mode: full` WITHOUT source.mongo.page_size resolves to Snapshot (src/plan/build.rs:168) and DOES fire after_source_read in single.rs — but that boundary is PRE-WRITE (crash → no file, no manifest, no cursor) and the post-read code (single.rs:266→record_part) is byte-identical across source engines, so it is covered by the shared single.rs path the postgres/mysql/mssql cells test, not immune from it. (With page_size it takes the keyset/mongo_parallel path whose boundaries are the after_file_write cells tested below.)" }
+    mongo:    { na: "2026-12-10: the keyset runner (page_size set) never reaches this phase; the live cell asserts the hook stays silent. Mongo's single runner is runners.mongo_single." }
     oracle:   { guarantee: NoIncompleteFileAtTheDestination }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
+      mongo_single: { guarantee: NoIncompleteFileAtTheDestination }
+      postgres_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      postgres_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      mysql_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      mysql_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      mssql_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      mssql_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      mongo_chunked_sequential: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      mongo_chunked_parallel: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      oracle_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      oracle_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
 
   - id: batch_crash_after_file_write
     what: "crash after the part file, before the manifest → file present, no manifest/cursor, recoverable"
@@ -45,8 +54,17 @@ scenarios:
     mongo:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     oracle:   { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
+      mongo_single: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      postgres_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      postgres_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mysql_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mysql_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mssql_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mssql_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mongo_chunked_sequential: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      mongo_chunked_parallel: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      oracle_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      oracle_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 
   - id: batch_crash_after_manifest_update
     what: "crash after the manifest, before the cursor → file+manifest present, no cursor, recoverable"
@@ -57,8 +75,17 @@ scenarios:
     mongo:    { guarantee: ManifestDurableBeforeStateAdvance }
     oracle:   { guarantee: ManifestDurableBeforeStateAdvance }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
+      mongo_single: { guarantee: ManifestDurableBeforeStateAdvance }
+      postgres_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      postgres_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      mysql_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      mysql_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      mssql_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      mssql_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      mongo_chunked_sequential: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      mongo_chunked_parallel: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      oracle_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      oracle_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
 
   - id: batch_crash_after_cursor_commit
     what: "crash after the cursor commit → fully recoverable with complete state"
@@ -69,8 +96,17 @@ scenarios:
     mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
     oracle:   { guarantee: ManifestDrivenRecovery }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }, postgres: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mysql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mssql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, oracle: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }, postgres: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mysql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mssql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, oracle: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" } }
+      mongo_single: { na: "2026-12-10: a mode full single-stream export keeps no cursor, so the commit phase is never reached; the live cell asserts the hook stays silent." }
+      postgres_chunked_sequential: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      postgres_chunked_parallel: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      mysql_chunked_sequential: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      mysql_chunked_parallel: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      mssql_chunked_sequential: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      mssql_chunked_parallel: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      mongo_chunked_sequential: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      mongo_chunked_parallel: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }
+      oracle_chunked_sequential: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
+      oracle_chunked_parallel: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }
 
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────
   - id: chunked_crash_after_chunk_complete

@@ -265,17 +265,16 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.schema_fingerprint = Some(fp);
     }
 
-    let drained = fan.finish(
-        plan,
-        summary,
-        None,
-        Some(governor),
-        |_, unit| chunk_part_kind(unit),
-        |errs| super::chunk_failures(&plan.export_name, RUNNER, errs),
-    );
+    let failures = fan.drain(plan, summary, None, Some(governor), |_, unit| {
+        chunk_part_kind(unit)
+    });
     pb_cp.finish(summary.total_rows);
 
-    let (pending, tasks) = state.settle_chunk_run(&run_id, planned)?;
+    let (pending, tasks, failures) =
+        super::settle_after_reclaims(state, &run_id, planned, failures)?;
+    let drained = crate::pipeline::fan_in::settle_units(plan, summary, failures, |errs| {
+        super::chunk_failures(&plan.export_name, RUNNER, errs)
+    });
     super::incomplete_run_check(
         &plan.export_name,
         RUNNER,

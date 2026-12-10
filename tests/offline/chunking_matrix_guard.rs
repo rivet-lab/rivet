@@ -174,8 +174,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
     ("docs/cdc-matrix.yaml", 3),
     // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
-    // batch-clobber filled with a live test; crash-after-source-read is na (that
-    // hook is single.rs-only, and Mongo runs the keyset path).
+    // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
+    // and a live cell on its single runner.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
@@ -388,7 +388,8 @@ const MATRICES: &[(&str, usize)] = &[
     // 109 -> 108 (2026-11-06): the SQL Server cell of refusal_source_value_unrepresentable is written with the nanosecond-override fix.
     // 108 -> 109 (2026-11-11): the Mongo cell of refusal_source_id_types_mixed is a gap: three live cells assert the code and exit class; the walk with its remedies needs a rig cell, closes with typed _id keys (#926).
     // 109 -> 110 (2026-12-09): the PostgreSQL cell of refusal_state_run_lease_lost is a gap: two live cells assert its code, exit 2 and the whole manifest; the walk needs a repeatable cause (a rerun of a snapshot delivers the rows again by design). The other four engines are na: the lease is the state store's, not the source's.
-    ("docs/sabotage-matrix.yaml", 110),
+    // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
+    ("docs/sabotage-matrix.yaml", 109),
     // Pool-split — `apply --pool --split` per (strategy × source engine). Split is a
     // scheduler layer above the runners (each unit runs through chunked/keyset), so its
     // per-engine behaviour (boundary probe, crash-recovery, finding-2 exact-partition
@@ -451,6 +452,9 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
+    #[serde(default)]
+    runners: HashMap<String, Cell>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
@@ -684,7 +688,12 @@ fn matrix_every_cell_is_exactly_one_kind() {
             "{path} declares no engines/columns"
         );
         for sc in &matrix.scenarios {
-            for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
+            let runner_cells = sc.runners.iter().map(|(r, c)| (r.as_str(), c));
+            for (eng, cell) in sc
+                .resolved_cells(&matrix.engines, path)
+                .into_iter()
+                .chain(runner_cells)
+            {
                 assert_eq!(
                     cell.kind_count(),
                     1,

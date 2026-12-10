@@ -14,11 +14,14 @@ import ast
 import functools
 import os
 import re
+import subprocess
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import live_needs, live_owners, module_minutes
-from .core import DEVBOX, HOSTED, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause
+from .core import DEVBOX, HOSTED, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
 from .halves import NEED_HALF, STAGE_HALF, devbox_only, needs_problems, slice_modules
 from .scenarios import _run_live_modules, cfg
 
@@ -101,9 +104,39 @@ def exclusive_tests(modules: set[str] | None = None) -> list[str]:
     return names
 
 
-#: A live test's `#[ignore = "<reason>"]` followed by its fn: (reason, fn name).
-IGNORED_TEST = re.compile(r'^\s*#\[ignore = "([^"\n]*)"\]\s*(?:(?:#\[|//)[^\n]*\n\s*)*(?:pub )?(?:async )?fn ([a-z0-9_]+)', re.M)
-IGNORE_ATTR = re.compile(r'^\s*#\[ignore = "', re.M)
+#: A live test's `#[ignore = "<reason>"]` (or a bare `#[ignore]`, reason "") followed by its fn: (reason, fn name).
+IGNORED_TEST = re.compile(r'^\s*#\[ignore(?: = "([^"\n]*)")?\]\s*(?:(?:#\[|//)[^\n]*\n\s*)*(?:pub )?(?:async )?fn ([a-z0-9_]+)', re.M)
+IGNORE_ATTR = re.compile(r'^\s*#\[ignore(?: = "|\])', re.M)
+IGNORE_ANY = re.compile(r'^\s*#\[ignore\b', re.M)
+#: One phase of the product's `for_each_unit_phase!` table: its hook name.
+UNIT_PHASE_HOOK = re.compile(r'^\s*[A-Z]\w* => (\w+), parks: (?:true|false);', re.M)
+#: One engine entry of a generated cell set: `Kind => "<ignore reason>" [runner: Adapter, ..];`.
+GENERATED_RUNNERS = re.compile(r'^\s*(?:#\[cfg[^\n]*\n\s*)?[A-Z]\w* => "([^"\n]*)" \[((?:\w+: \w+(?:, )?)+)\];', re.M)
+UNIT_DRIVER = Path("src") / "pipeline" / "unit_driver.rs"
+BASE_REF = "origin/main"
+PLAN_PIN_BASE_ENV = "RIVET_PLAN_PIN_BASE_REQUIRED"
+
+
+def unit_phase_hooks(text: str) -> list[str]:
+    """The hook of every phase in the product's unit-phase table."""
+    return UNIT_PHASE_HOOK.findall(text)
+
+
+def scan_tests(sources: dict[str, str], hooks: list[str]) -> list[tuple[str, str, str]]:
+    """(module, ignore reason, test name) of every ignored live test in `sources` (module -> text): each `#[ignore = ".."] fn`, and the `<phase hook>::<runner>` cells a module unfolds from `for_each_unit_phase!` over `hooks`."""
+    out = []
+    for module, text in sources.items():
+        out += [(module, reason, name) for reason, name in IGNORED_TEST.findall(text)]
+        if "for_each_unit_phase!(" in text:
+            for reason, runners in GENERATED_RUNNERS.findall(text):
+                out += [(module, reason, f"{hook}::{runner.split(':')[0]}") for hook in hooks for runner in runners.split(", ")]
+    return out
+
+
+def live_sources(root: Path = ROOT) -> dict[str, str]:
+    """module -> text of every tests/live/*.rs under `root`."""
+    return {f.stem: f.read_text() for f in sorted((root / "tests" / "live").glob("*.rs"))}
+
 
 #: The calls through which a stage names the live tests or modules it runs itself.
 REGISTRARS = frozenset({"_drive_live_tests", "run_rig_tests", "_run_live_modules"})
@@ -116,19 +149,85 @@ def _need_map() -> dict[tuple[str, str], frozenset[str]]:
 
 
 def live_test_table() -> list[tuple[str, str, bool]]:
-    """Every ignored live test as (module, fn name, runs in the devbox half), read from tests/live/*.rs: a test goes to the devbox when its reason names a topology only it holds or its call graph carries a need only it meets."""
+    """Every ignored live test as (module, test name, runs in the devbox half), read from tests/live/*.rs: a test goes to the devbox when its reason names a topology only it holds or its call graph carries a need only it meets."""
     problems = needs_problems(live_needs.need_variants())
     if problems:
         raise ValueError("; ".join(problems))
     needs = _need_map()
-    return [(f.stem, name, devbox_only(reason, needs.get((f.stem, name), ())))
-            for f in sorted((ROOT / "tests" / "live").glob("*.rs")) for reason, name in IGNORED_TEST.findall(f.read_text())]
+    hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
+    return [(m, name, devbox_only(reason, needs.get((m, name), ()))) for m, reason, name in scan_tests(live_sources(), hooks)]
+
+
+def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]]) -> list[str]:
+    """The modules that hold an `#[ignore` of any shape and no row in `table`: the planner drops a module with no names, so the gate would never run it."""
+    planned = {m for m, _, _ in table}
+    return sorted(m for m, text in sources.items() if IGNORE_ANY.search(text) and m not in planned)
+
+
+def listed_live_tests() -> set[str]:
+    """Every `module::test` nextest lists as ignored in live_suite, built the way the gate's legs build it."""
+    p = run(["cargo", "nextest", "list", "--manifest-path", str(ROOT / "Cargo.toml"), "--test", "live_suite", "--run-ignored", "ignored-only", "--message-format", "oneline"],
+            env=release_bin_env(), timeout=None)
+    if p.returncode:
+        raise RuntimeError(f"cargo nextest list over live_suite exited {p.returncode}: {p.stderr.strip()[-400:]}")
+    return {rest.strip() for head, _, rest in (line.partition(" ") for line in p.stdout.splitlines()) if head.endswith("::live_suite")}
+
+
+def listing_problems(table: list[tuple[str, str, bool]], listed: Collection[str]) -> list[str]:
+    """One line per side where the planned table and nextest's ignored listing differ: a listed test no planned (module, name) reads, or a planned one nextest does not list; an inner `mod` path between the module and the name is the same test."""
+    names: dict[str, set[str]] = {}
+    for m, n, _ in table:
+        names.setdefault(m, set()).add(n)
+    rests: dict[str, set[str]] = {}
+    for full in listed:
+        m, _, rest = full.partition("::")
+        rests.setdefault(m, set()).add(rest)
+
+    def same(rest: str, n: str) -> bool:
+        """Whether nextest's `rest` of a module path is the planned name `n`, directly or under an inner module."""
+        return rest == n or rest.endswith(f"::{n}")
+
+    unread = sorted(f"{m}::{r}" for m, rs in rests.items() for r in rs if not any(same(r, n) for n in names.get(m, ())))
+    ghost = sorted(f"{m}::{n}" for m, ns in names.items() for n in ns if not any(same(r, n) for r in rests.get(m, ())))
+    out = []
+    if unread:
+        out.append(f"{len(unread)} ignored live test(s) nextest lists and the planner reads none of, so no part runs them: {unread[:8]}")
+    if ghost:
+        out.append(f"{len(ghost)} planned live test(s) nextest does not list as ignored: {ghost[:8]}")
+    return out
+
+
+def plan_count_drops(base: dict[str, int], head: dict[str, int], head_modules: Collection[str]) -> list[str]:
+    """The modules still in the head's suite that the base plans tests for and the head plans none for."""
+    return [f"{m}: {n} planned test(s) at base, 0 at head" for m, n in sorted(base.items()) if n and m in head_modules and not head.get(m)]
+
+
+def git_live_sources(ref: str) -> tuple[dict[str, str], list[str]] | None:
+    """(module -> text, unit-phase hooks) of tests/live and the unit-phase table at git `ref`, or None when `ref` does not resolve."""
+    def show(path: str) -> str | None:
+        """The text of `path` at `ref`, or None."""
+        p = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True)
+        return p.stdout if p.returncode == 0 else None
+
+    names = subprocess.run(["git", "ls-tree", "--name-only", ref, "tests/live/"], cwd=ROOT, capture_output=True, text=True)
+    if names.returncode != 0:
+        return None
+    texts = {Path(n).stem: show(n) for n in names.stdout.split() if n.endswith(".rs")}
+    return {m: t for m, t in texts.items() if t is not None}, unit_phase_hooks(show(str(UNIT_DRIVER)) or "")
+
+
+def plan_counts(sources: dict[str, str], hooks: list[str]) -> dict[str, int]:
+    """The number of tests the planner names per module of `sources`."""
+    counts: dict[str, int] = {}
+    for module, _, _ in scan_tests(sources, hooks):
+        counts[module] = counts.get(module, 0) + 1
+    return counts
 
 
 def lib_live_tests() -> set[str]:
     """Bare names of the ignored tests under src/ that need a service: every `#[ignore = ..]` fn but a measurement."""
     return {name for f in sorted((ROOT / "src").rglob("*.rs")) for reason, name in IGNORED_TEST.findall(f.read_text())
-            if not reason.startswith("measurement")}
+            if reason and not reason.startswith("measurement")}
 
 
 def part_tests(part: str, table: list[tuple[str, str, bool]] | None = None) -> set[str]:
@@ -203,6 +302,19 @@ def verify_registry_covered(led: Ledger) -> None:
                    "static dedicated set incomplete")
         return
     led.passed("-", "-", "live_registry", "-", f"live registry: {len(RAN_LIVE_TESTS)} test(s) and {len(RAN_LIVE_MODULES)} module(s) registered, all held by the static dedicated set")
+
+
+def grade_listing(led: Ledger, table: list[tuple[str, str, bool]]) -> None:
+    """The planned table equals nextest's ignored listing of live_suite: a test the planner does not read is run by no part, which no other check sees."""
+    try:
+        bad = listing_problems(table, listed_live_tests())
+    except RuntimeError as e:
+        led.failed("-", "-", "live_listing", "-", f"live listing: {e}", "nextest list failed")
+        return
+    if bad:
+        led.failed("-", "-", "live_listing", "-", f"live listing: {' | '.join(bad)}", "plan differs from nextest listing")
+        return
+    led.passed("-", "-", "live_listing", "-", f"live listing: {len(table)} planned live test(s) equal nextest's ignored listing")
 
 
 def derived_filter(modules: list[str], ran_modules: set[str], ran_tests: set[str],
@@ -316,6 +428,7 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     sel = select_modules(engines, modules, live_owners.module_owners(), cfg("engines").split())
     owners = frozenset(sel.engines)
     table = live_test_table()
+    grade_listing(led, table)
     dedicated_modules, dedicated_tests = dedicated_live()
     gone = set(RAN_LIVE_TESTS) | dedicated_tests
     ran_modules = dedicated_modules | set(RAN_LIVE_MODULES) if part == HOSTED else set()
@@ -375,6 +488,33 @@ def _slices_by_minutes_self_test() -> None:
     assert len(slice_budget_problems([{"m": ["t"] * 100}, {"x": ["t"]}], 70.0, over)) == 1, "a slice over the ceiling is not refused alone"
 
 
+def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool]]) -> None:
+    """A module of generated cells is planned, a module the planner reads nothing of is named, and no module the base plans tests for drops to none at the head."""
+    hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
+    assert hooks, "no phase hook read from the unit-phase table"
+    gen = 'for_each_unit_phase!(c, {\n    Postgres => "live: stand" [postgres: Postgres];\n    #[cfg(feature = "x")]\n    Mongo => "live: mongo" [mongo: K, mongo_single: S];\n});\n#[ignore = $why]\nfn $t() {}\n'
+    cells = scan_tests({"g": gen}, ["a", "b"])
+    assert sorted(n for _, _, n in cells) == sorted(f"{h}::{r}" for h in "ab" for r in ("postgres", "mongo", "mongo_single")), cells
+    assert unplanned_modules({"g": gen}, []) == ["g"] and unplanned_modules({"g": gen}, [("g", "a::postgres", False)]) == [], "a module with no planned test is not named"
+    assert plan_count_drops({"m": 3, "n": 2}, {"m": 3}, {"m", "n"}) == ["n: 2 planned test(s) at base, 0 at head"], "a module dropping to none is not named"
+    assert not plan_count_drops({"m": 3}, {"m": 1}, {"m"}) and not plan_count_drops({"n": 2}, {}, {"m"}), "a shrunk or a removed module is named"
+    shapes = {"m": '#[test]\nfn visible() {}\n#[cfg_attr(all(), ignore = "live: x")]\nfn hidden() {}\n#[ignore = "live: y"]\nfn plain() {}\n'}
+    shape_table = [(m, n, False) for m, _, n in scan_tests(shapes, [])]
+    assert [n for _, n, _ in shape_table] == ["plain"], shape_table
+    assert len(listing_problems(shape_table, {"m::plain", "m::hidden"})) == 1, "an attribute shape the reader misses is not named by the nextest listing"
+    assert len(listing_problems(shape_table, {"m::plain", "m::g::a"})) == 1 and len(listing_problems(shape_table, {"m::plain", "m::g::a", "m::hidden"})) == 1, "a third generator's cells are not named by the nextest listing"
+    assert listing_problems(shape_table, {"m::plain"}) == [] and len(listing_problems(shape_table, set())) == 1, "the listing pin is not exact"
+    base = git_live_sources(BASE_REF)
+    if base is None:
+        assert not os.environ.get(PLAN_PIN_BASE_ENV), f"{BASE_REF} does not resolve under {PLAN_PIN_BASE_ENV}: the checkout is too shallow to compare the base-versus-head plan counts, which then guard nothing"
+        print(f"live plan pin: {BASE_REF} does not resolve here, the base-versus-head plan counts were NOT compared", file=sys.stderr)
+        return
+    base_counts = plan_counts(*base)
+    drops = plan_count_drops(base_counts, plan_counts(sources, hooks), sources)
+    assert not drops, f"module(s) planned at {BASE_REF} the gate no longer plans: {drops}"
+    print(f"live plan pin: compared {len(base_counts)} module(s) planned at {BASE_REF} with the head's plan, none dropped", file=sys.stderr)
+
+
 def self_test() -> None:
     """With fake owners and no stand: `--engines mysql` runs the mysql and engine-less modules only, no selector runs all, a bad name or an ownerless module is an error."""
     import contextlib
@@ -415,11 +555,17 @@ def self_test() -> None:
             st.enter_context(mock.patch(f"{__name__}.cfg", lambda *q: " ".join(known)))
             st.enter_context(mock.patch(f"{__name__}.exclusive_tests", lambda modules=None: []))
             st.enter_context(mock.patch(f"{__name__}.live_test_table", lambda: table))
+            st.enter_context(mock.patch(f"{__name__}.grade_listing", lambda led, table: None))
             st.enter_context(mock.patch(f"{__name__}.dedicated_live", lambda: (set(), set())))
             st.enter_context(mock.patch(f"{__name__}._run_live_modules", lambda led, s, label, phase, left, **k: seen.append(list(left))))
             verify_live_modules(led, engines, part, shard)
         return (seen[0] if seen else []), "\n".join(led._buf), led.cells
 
+    for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "pg_a::stray"}, True)):
+        led = Ledger(colour=False)
+        with mock.patch(f"{__name__}.listed_live_tests", lambda: listed):
+            grade_listing(led, table)
+        assert led.red is red and len(led.cells) == 1, f"the nextest listing pin graded {len(listed)} listed tests {'green' if led.red is False else 'red'} wrongly"
     ran, said, cells = stage(["mysql"])
     assert ran == list(one.run), ran
     for e in ("postgres", "mssql", "mongo", "oracle"):
@@ -439,8 +585,12 @@ def self_test() -> None:
     assert derived_filter(["live_cdc"], set(), set())[1] == "test(/^(live_cdc)::/)", "no selector narrows no test"
     live_owners.self_test()
     real = live_test_table()
-    marked = sum(len(IGNORE_ATTR.findall(f.read_text())) for f in (ROOT / "tests" / "live").glob("*.rs"))
-    assert len(real) == marked, f"{marked - len(real)} ignored live test(s) the reason scan does not read: the hosted/devbox split would lose them"
+    sources = live_sources()
+    marked = sum(len(IGNORE_ATTR.findall(text)) for text in sources.values())
+    literal = sum(len(IGNORED_TEST.findall(text)) for text in sources.values())
+    assert literal == marked, f"{marked - literal} ignored live test(s) the reason scan does not read: the hosted/devbox split would lose them"
+    assert not unplanned_modules(sources, real), f"live module(s) with an #[ignore] and no planned test, which the gate never runs: {unplanned_modules(sources, real)}"
+    _plan_pin_self_test(sources, real)
     assert part_tests(HOSTED, real) | part_tests(DEVBOX, real) == {n for _, n, _ in real} and not part_tests(HOSTED, real) & part_tests(DEVBOX, real), "a live test runs in neither part or in both"
     assert part_tests(DEVBOX, real), "no live test needs the devbox half"
     derived = _need_map()
@@ -495,5 +645,9 @@ def self_test() -> None:
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "plan":
         print(plan_matrix(int(sys.argv[2])))
+    elif len(sys.argv) == 2 and sys.argv[1] == "listing":
+        problems = listing_problems(live_test_table(), listed_live_tests())
+        print("\n".join(problems) or "live listing: the planned table equals nextest's ignored listing")
+        raise SystemExit(1 if problems else 0)
     else:
-        raise SystemExit("usage: python3 -m dev.release_oracle.live_modules plan N")
+        raise SystemExit("usage: python3 -m dev.release_oracle.live_modules plan N | listing")

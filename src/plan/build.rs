@@ -491,14 +491,13 @@ fn introspect_table(
     tbl: &str,
     export: &ExportConfig,
 ) -> Result<crate::source::TableIntrospection> {
-    let mut introspection = src.introspect_for_chunking(tbl)?;
-    confirm_one_chunk_estimate(
-        src,
-        SqlEngine::try_from(source_type)?,
-        tbl,
-        export,
-        &mut introspection,
-    )?;
+    let engine = SqlEngine::try_from(source_type)?;
+    let mut introspection = src
+        .introspect_for_chunking(tbl)
+        .map_err(|e| absent_or(src, engine, e, export, tbl))?;
+    confirm_relation_exists(src, engine, tbl, &introspection)
+        .map_err(|e| missing_relation_refusal(e, &export.name, Some(tbl), None))?;
+    confirm_one_chunk_estimate(src, engine, tbl, export, &mut introspection)?;
     let composite = export
         .chunk_by_key
         .as_ref()
@@ -523,6 +522,126 @@ fn introspect_table(
         )?;
     }
     Ok(introspection)
+}
+
+/// `err` coded SOURCE_TABLE_NOT_FOUND when it names a missing relation and a one-row read of `tbl` does too; when the read says otherwise, the probe's miss as PLAN_SOURCE_UNREADABLE without the missing-relation error; any other error unchanged.
+fn absent_or(
+    src: &mut dyn crate::source::Source,
+    source_type: SqlEngine,
+    err: anyhow::Error,
+    export: &ExportConfig,
+    tbl: &str,
+) -> anyhow::Error {
+    if !names_a_missing_relation(&err) {
+        return err;
+    }
+    let read = src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1));
+    if let Err(read) = &read
+        && names_a_missing_relation(read)
+    {
+        return missing_relation_refusal(err, &export.name, Some(tbl), None);
+    }
+    let answered = read.map_or_else(|e| format!("fails: {e:#}"), |_| "succeeds".to_string());
+    crate::error::coded(
+        crate::error::codes::PLAN_SOURCE_UNREADABLE,
+        format!(
+            "export '{}': the chunk planner's catalog probe does not find `{tbl}`, but a read of \
+             it {answered}. Qualify the table as `schema.table` so the probe can reach it",
+            export.name
+        ),
+    )
+}
+
+/// Whether `err` is an engine's typed verdict that a relation the export reads does not exist.
+pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
+    if seeded!("dropped-source-table-uncoded", true, false) {
+        return false;
+    }
+    if let Some(db) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<::postgres::Error>())
+        .and_then(::postgres::Error::as_db_error)
+    {
+        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
+    }
+    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
+        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
+    }
+    let text = format!("{err:#}");
+    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
+}
+
+/// Whether a failed introspection still lets an explicit `chunk_column:` plan on the column it names.
+fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
+    export.chunk_column.is_some()
+        && export.chunk_size_memory_mb.is_none()
+        && export.chunk_by_key.is_none()
+        && crate::error::code_of(err) != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
+}
+
+/// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
+fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow::Error {
+    let code = crate::error::code_of(&err);
+    if code == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+        return err;
+    }
+    err.context(crate::error::CodedError::new(
+        code.unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE),
+        format!(
+            "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
+             (and `chunk_size:`) explicitly or check connectivity",
+            export.name
+        ),
+    ))
+}
+
+/// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
+pub(crate) fn missing_relation_refusal(
+    err: anyhow::Error,
+    export: &str,
+    table: Option<&str>,
+    query: Option<&str>,
+) -> anyhow::Error {
+    if crate::error::code_of(&err) == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+        return err;
+    }
+    let from_query = || {
+        let parts = crate::sql::first_relation(query?)?;
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        Some(names.join("."))
+    };
+    let reads = match (table, from_query()) {
+        (Some(t), _) => format!("`table: {t}`"),
+        (None, Some(t)) => format!("`{t}`, read by its `query:`"),
+        (None, None) => "a relation in its `query:`".to_string(),
+    };
+    err.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_TABLE_NOT_FOUND,
+        format!(
+            "export '{export}': the table it reads does not exist ({reads}). Correct the export's \
+             `table:` or `query:`, or remove the export from `exports:` if the table was dropped \
+             on purpose"
+        ),
+    ))
+}
+
+/// Fail with the engine's missing-relation error when the catalog probe found nothing and `tbl` is absent; any other answer of the one-row read keeps the plan's own verdict.
+fn confirm_relation_exists(
+    src: &mut dyn crate::source::Source,
+    source_type: SqlEngine,
+    tbl: &str,
+    introspection: &crate::source::TableIntrospection,
+) -> Result<()> {
+    if introspection.single_int_pk.is_some()
+        || !introspection.keyset_keys.is_empty()
+        || !introspection.int_columns.is_empty()
+    {
+        return Ok(());
+    }
+    match src.query_scalar(&crate::sql::bounded_count_sql(source_type, tbl, 1)) {
+        Err(e) if names_a_missing_relation(&e) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// The shape knobs that pin `mode: chunked` to range windows whatever the table's size.
@@ -680,11 +799,7 @@ fn resolve_chunked_strategy(
     };
     let introspection = match introspection_result {
         Ok(i) => i,
-        Err(e)
-            if export.chunk_column.is_some()
-                && export.chunk_size_memory_mb.is_none()
-                && export.chunk_by_key.is_none() =>
-        {
+        Err(e) if plans_on_the_column(export, &e) => {
             log::warn!(
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
                  chunk_column '{}' is integer-family. Proceeding on the explicit column; if it is \
@@ -703,18 +818,7 @@ fn resolve_chunked_strategy(
                 None,
             ));
         }
-        Err(e) => {
-            let code =
-                crate::error::code_of(&e).unwrap_or(crate::error::codes::PLAN_SOURCE_UNREADABLE);
-            return Err(e.context(crate::error::CodedError::new(
-                code,
-                format!(
-                    "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
-                     (and `chunk_size:`) explicitly or check connectivity",
-                    export.name
-                ),
-            )));
-        }
+        Err(e) => return Err(unreadable_introspection(e, export)),
     };
 
     chunked_strategy_from_introspection(
@@ -1461,6 +1565,133 @@ mod tests {
         let bare = base();
         let m = chunked_without_table_error(&bare).expect("no column, no table, no plan");
         assert!(m.contains("chunk_column"), "{m}");
+    }
+
+    /// MySQL's own "table doesn't exist" when `missing`, else an error that names no relation.
+    fn failure(missing: bool) -> anyhow::Error {
+        match missing {
+            true => anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+                state: "42S02".to_string(),
+                message: "Table 'rivet.t' doesn't exist".to_string(),
+                code: 1146,
+            })),
+            false => anyhow::anyhow!("the read failed"),
+        }
+    }
+
+    /// A held connection whose catalog shows nothing and whose one-row read fails, as a missing relation or otherwise.
+    struct EmptyCatalog {
+        missing: bool,
+        probed: bool,
+        readable: bool,
+    }
+
+    impl crate::source::Source for EmptyCatalog {
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            self.probed = true;
+            match self.readable {
+                true => Ok(Some("1".into())),
+                false => Err(failure(self.missing)),
+            }
+        }
+        fn export(
+            &mut self,
+            _request: &crate::source::ExportRequest<'_>,
+            _sink: &mut dyn crate::source::BatchSink,
+        ) -> Result<()> {
+            unimplemented!("the planner reads no rows")
+        }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _column_overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Only an explicit range-sliced `chunk_column:` plans past a failed introspection, and never past a missing table.
+    #[test]
+    fn only_a_range_sliced_chunk_column_plans_past_a_failed_probe() {
+        let failed = anyhow::anyhow!("the probe failed");
+        let mut sliced = minimal_export();
+        sliced.chunk_column = Some("id".into());
+        assert!(plans_on_the_column(&sliced, &failed));
+        let missing = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");
+        assert!(!plans_on_the_column(&sliced, &missing));
+        let mut keyed = sliced.clone();
+        keyed.chunk_by_key = Some("id".into());
+        assert!(!plans_on_the_column(&keyed, &failed));
+        let mut budgeted = sliced.clone();
+        budgeted.chunk_size_memory_mb = Some(64);
+        assert!(!plans_on_the_column(&budgeted, &failed));
+        assert!(!plans_on_the_column(&minimal_export(), &failed));
+    }
+
+    /// An introspection error is SOURCE_TABLE_NOT_FOUND only when the source names it missing and the one-row read of the table fails the same way; a table the read reaches keeps the error.
+    #[test]
+    fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
+        let export = minimal_export();
+        let code = |probe_missing: bool, read_missing: bool, readable: bool| {
+            let mut src = EmptyCatalog {
+                missing: read_missing,
+                probed: false,
+                readable,
+            };
+            let pg = SqlEngine::Postgres;
+            let err = absent_or(&mut src, pg, failure(probe_missing), &export, "t");
+            let missing = crate::source::names_a_missing_relation(&err);
+            (crate::error::code_of(&err).map(|c| c.id), missing)
+        };
+        assert_eq!(
+            code(true, true, false),
+            (Some("RIVET_SOURCE_TABLE_NOT_FOUND"), true)
+        );
+        assert_eq!(
+            code(true, false, true),
+            (Some("RIVET_PLAN_SOURCE_UNREADABLE"), false),
+            "a table the search_path reaches is not missing"
+        );
+        assert_eq!(
+            code(true, false, false),
+            (Some("RIVET_PLAN_SOURCE_UNREADABLE"), false),
+            "a read failing for another reason does not make the table missing"
+        );
+        assert_eq!(code(false, false, false), (None, false));
+    }
+
+    /// An empty catalog over an absent relation fails with the engine's error; any other failure of the read, or a catalog that shows a key, keeps the plan's verdict.
+    #[test]
+    fn only_an_absent_relation_behind_an_empty_catalog_fails_the_plan() {
+        let empty = crate::source::TableIntrospection::default();
+        let pg = SqlEngine::Postgres;
+        let mut absent = EmptyCatalog {
+            missing: true,
+            probed: false,
+            readable: false,
+        };
+        assert!(confirm_relation_exists(&mut absent, pg, "t", &empty).is_err());
+        let mut flaky = EmptyCatalog {
+            missing: false,
+            probed: false,
+            readable: false,
+        };
+        assert!(confirm_relation_exists(&mut flaky, pg, "t", &empty).is_ok());
+        assert!(flaky.probed);
+        let keyed = crate::source::TableIntrospection {
+            keyset_keys: vec!["id".into()],
+            ..Default::default()
+        };
+        let mut untouched = EmptyCatalog {
+            missing: true,
+            probed: false,
+            readable: false,
+        };
+        assert!(confirm_relation_exists(&mut untouched, pg, "t", &keyed).is_ok());
+        assert!(
+            !untouched.probed,
+            "a catalog that shows a key is not probed"
+        );
     }
 
     /// A held connection whose catalog says `id` is the only keyset key.

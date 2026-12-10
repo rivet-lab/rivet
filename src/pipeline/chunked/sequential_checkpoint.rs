@@ -164,14 +164,11 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         }
     }
 
-    let (pending, tasks) = state.settle_chunk_run(&run_id, planned)?;
-    let met = if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(crate::pipeline::fan_in::unit_failures(failures, |lines| {
-            super::chunk_failures(&plan.export_name, RUNNER, lines)
-        }))
-    };
+    let (pending, tasks, failures) =
+        super::settle_after_reclaims(state, &run_id, planned, failures)?;
+    let met = crate::pipeline::fan_in::unit_result(failures, |lines| {
+        super::chunk_failures(&plan.export_name, RUNNER, lines)
+    });
     super::incomplete_run_check(
         &plan.export_name,
         RUNNER,

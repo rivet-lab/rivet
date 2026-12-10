@@ -1048,4 +1048,6 @@ exclude_re = [
     "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:633 (assertion failed: slot(all[i]) == i)
+    "^src/config/source\\.rs:632:17: replace < with (==|>)$",
 ]

@@ -44,10 +44,16 @@ pub(crate) struct CdcCapture<'a> {
     pub state: Option<&'a crate::state::StateStore>,
     /// Judges each table's resolved columns before any change is read; an error ends the run unacknowledged.
     pub schema_gate: Option<&'a SchemaGate<'a>>,
-    /// The run's metadata connection, lent for schema resolution; `None` opens one here.
-    pub meta: Option<&'a mut (dyn crate::source::Source + 'static)>,
+    /// Where schema resolution reads from.
+    pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
     pub policy: crate::types::policy::TypePolicy,
+}
+
+/// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
+pub(crate) enum CaptureMeta<'a> {
+    Lent(&'a mut (dyn crate::source::Source + 'static)),
+    Open(crate::config::SourceType),
 }
 
 /// A table's probe query, its `columns:` overrides and its `columns_from: grants` readable set.
@@ -96,11 +102,13 @@ pub(crate) fn run_capture(
         log::warn!("{} cdc: {why}.", engine.label());
     }
     let mut resolver = match cap.meta {
-        Some(src) => CdcSchemaResolver::lent(engine, src),
-        None => match CdcSchemaResolver::connect_as(engine, url.expose(), tls.as_ref()) {
-            Ok(r) => r,
-            Err(e) => return (Vec::new(), Err(e)),
-        },
+        CaptureMeta::Lent(src) => CdcSchemaResolver::lent(engine, src),
+        CaptureMeta::Open(source_type) => {
+            match CdcSchemaResolver::connect_as(source_type, url.expose(), tls.as_ref()) {
+                Ok(r) => r,
+                Err(e) => return (Vec::new(), Err(e)),
+            }
+        }
     };
     for o in cap.outputs {
         let probe = match stream.resolved_identity(&o.table) {
