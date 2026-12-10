@@ -853,7 +853,7 @@ impl SourceType {
         }
     }
 
-    /// Ensure the resume anchor EXISTS — `initial.
+    /// Ensure the resume anchor exists.
     pub(crate) fn ensure_anchor(
         self,
         url: &str,
