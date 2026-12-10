@@ -794,11 +794,15 @@ def is_harness_env(name: str) -> bool:
     return name in HARNESS_ENV or name in GRADING_KNOBS or bool(HARNESS_ENV_FAMILY.match(name))
 
 
+PLAN_PIN_BASE_ENV = "RIVET_PLAN_PIN_BASE_REQUIRED"
+SELF_TEST_KEPT_ENV: frozenset[str] = frozenset((PLAN_PIN_BASE_ENV,))
+
+
 @contextmanager
 def cleared_rivet_env():
-    """Run with every RIVET_* variable unset, the inherited environment back afterwards."""
+    """Run with every RIVET_* variable unset but SELF_TEST_KEPT_ENV (the CI's own requirements on a self-test), the inherited environment back afterwards."""
     with mock.patch.dict(os.environ):
-        for name in [k for k in os.environ if k.startswith("RIVET_")]:
+        for name in [k for k in os.environ if k.startswith("RIVET_") and k not in SELF_TEST_KEPT_ENV]:
             del os.environ[name]
         yield
 

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import live_needs, live_owners, module_minutes
-from .core import DEVBOX, HOSTED, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
+from .core import DEVBOX, HOSTED, PLAN_PIN_BASE_ENV, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
 from .halves import NEED_HALF, STAGE_HALF, devbox_only, needs_problems, slice_modules
 from .scenarios import _run_live_modules, cfg
 
@@ -114,7 +114,6 @@ UNIT_PHASE_HOOK = re.compile(r'^\s*[A-Z]\w* => (\w+), parks: (?:true|false);', r
 GENERATED_RUNNERS = re.compile(r'^\s*(?:#\[cfg[^\n]*\n\s*)?[A-Z]\w* => "([^"\n]*)" \[((?:\w+: \w+(?:, )?)+)\];', re.M)
 UNIT_DRIVER = Path("src") / "pipeline" / "unit_driver.rs"
 BASE_REF = "origin/main"
-PLAN_PIN_BASE_ENV = "RIVET_PLAN_PIN_BASE_REQUIRED"
 
 
 def unit_phase_hooks(text: str) -> list[str]:
@@ -173,28 +172,36 @@ def listed_live_tests() -> set[str]:
     return {rest.strip() for head, _, rest in (line.partition(" ") for line in p.stdout.splitlines()) if head.endswith("::live_suite")}
 
 
-def listing_problems(table: list[tuple[str, str, bool]], listed: Collection[str]) -> list[str]:
-    """One line per side where the planned table and nextest's ignored listing differ: a listed test no planned (module, name) reads, or a planned one nextest does not list; an inner `mod` path between the module and the name is the same test."""
-    names: dict[str, set[str]] = {}
+INNER_MOD = re.compile(r"^\s*(?:pub )?mod (\w+) \{", re.M)
+
+
+def inner_modules(sources: dict[str, str]) -> dict[str, set[str]]:
+    """The `mod` blocks each module's text declares: the only paths nextest may put between a module and a planned test name."""
+    return {m: set(INNER_MOD.findall(text)) for m, text in sources.items()}
+
+
+def listing_problems(table: list[tuple[str, str, bool]], listed: Collection[str], inner: dict[str, set[str]]) -> list[str]:
+    """One line per side where the planned table and nextest's ignored listing differ: a listed test no planned (module, name) reads, or a planned one nextest does not list; a planned name is read at `name` or under a `mod` its module declares."""
+    accepted: dict[str, dict[str, set[str]]] = {}
     for m, n, _ in table:
-        names.setdefault(m, set()).add(n)
+        accepted.setdefault(m, {})[n] = {n, *(f"{i}::{n}" for i in inner.get(m, ()))}
     rests: dict[str, set[str]] = {}
     for full in listed:
         m, _, rest = full.partition("::")
         rests.setdefault(m, set()).add(rest)
-
-    def same(rest: str, n: str) -> bool:
-        """Whether nextest's `rest` of a module path is the planned name `n`, directly or under an inner module."""
-        return rest == n or rest.endswith(f"::{n}")
-
-    unread = sorted(f"{m}::{r}" for m, rs in rests.items() for r in rs if not any(same(r, n) for n in names.get(m, ())))
-    ghost = sorted(f"{m}::{n}" for m, ns in names.items() for n in ns if not any(same(r, n) for r in rests.get(m, ())))
+    unread = sorted(f"{m}::{r}" for m, rs in rests.items() for r in rs if not any(r in paths for paths in accepted.get(m, {}).values()))
+    ghost = sorted(f"{m}::{n}" for m, ns in accepted.items() for n, paths in ns.items() if not paths & rests.get(m, set()))
     out = []
     if unread:
         out.append(f"{len(unread)} ignored live test(s) nextest lists and the planner reads none of, so no part runs them: {unread[:8]}")
     if ghost:
         out.append(f"{len(ghost)} planned live test(s) nextest does not list as ignored: {ghost[:8]}")
     return out
+
+
+def live_listing_problems(table: list[tuple[str, str, bool]]) -> list[str]:
+    """`listing_problems` of `table` against nextest's listing of the tree, with the tree's own `mod` blocks."""
+    return listing_problems(table, listed_live_tests(), inner_modules(live_sources()))
 
 
 def plan_count_drops(base: dict[str, int], head: dict[str, int], head_modules: Collection[str]) -> list[str]:
@@ -307,7 +314,7 @@ def verify_registry_covered(led: Ledger) -> None:
 def grade_listing(led: Ledger, table: list[tuple[str, str, bool]]) -> None:
     """The planned table equals nextest's ignored listing of live_suite: a test the planner does not read is run by no part, which no other check sees."""
     try:
-        bad = listing_problems(table, listed_live_tests())
+        bad = live_listing_problems(table)
     except RuntimeError as e:
         led.failed("-", "-", "live_listing", "-", f"live listing: {e}", "nextest list failed")
         return
@@ -500,10 +507,15 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
     assert not plan_count_drops({"m": 3}, {"m": 1}, {"m"}) and not plan_count_drops({"n": 2}, {}, {"m"}), "a shrunk or a removed module is named"
     shapes = {"m": '#[test]\nfn visible() {}\n#[cfg_attr(all(), ignore = "live: x")]\nfn hidden() {}\n#[ignore = "live: y"]\nfn plain() {}\n'}
     shape_table = [(m, n, False) for m, _, n in scan_tests(shapes, [])]
+    bare: dict[str, set[str]] = {}
     assert [n for _, n, _ in shape_table] == ["plain"], shape_table
-    assert len(listing_problems(shape_table, {"m::plain", "m::hidden"})) == 1, "an attribute shape the reader misses is not named by the nextest listing"
-    assert len(listing_problems(shape_table, {"m::plain", "m::g::a"})) == 1 and len(listing_problems(shape_table, {"m::plain", "m::g::a", "m::hidden"})) == 1, "a third generator's cells are not named by the nextest listing"
-    assert listing_problems(shape_table, {"m::plain"}) == [] and len(listing_problems(shape_table, set())) == 1, "the listing pin is not exact"
+    assert len(listing_problems(shape_table, {"m::plain", "m::hidden"}, bare)) == 1, "an attribute shape the reader misses is not named by the nextest listing"
+    assert len(listing_problems(shape_table, {"m::plain", "m::g::a"}, bare)) == 1 and len(listing_problems(shape_table, {"m::plain", "m::g::a", "m::hidden"}, bare)) == 1, "a third generator's cells are not named by the nextest listing"
+    assert listing_problems(shape_table, {"m::plain"}, bare) == [] and len(listing_problems(shape_table, set(), bare)) == 1, "the listing pin is not exact"
+    nested = inner_modules({"m": "mod g {\n    #[ignore = \"live: z\"]\n    fn plain() {}\n}\n"})
+    assert nested == {"m": {"g"}} and listing_problems(shape_table, {"m::g::plain"}, nested) == [], "a test under a mod its module declares is not read"
+    assert len(listing_problems(shape_table, {"m::g::plain"}, bare)) == 2, "a planned name satisfied by a test under an undeclared inner module"
+    assert len(listing_problems(shape_table, {"m::plain", "m::g::plain"}, bare)) == 1, "an unplanned same-name test under an undeclared module is not named"
     base = git_live_sources(BASE_REF)
     if base is None:
         assert not os.environ.get(PLAN_PIN_BASE_ENV), f"{BASE_REF} does not resolve under {PLAN_PIN_BASE_ENV}: the checkout is too shallow to compare the base-versus-head plan counts, which then guard nothing"
@@ -646,7 +658,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "plan":
         print(plan_matrix(int(sys.argv[2])))
     elif len(sys.argv) == 2 and sys.argv[1] == "listing":
-        problems = listing_problems(live_test_table(), listed_live_tests())
+        problems = live_listing_problems(live_test_table())
         print("\n".join(problems) or "live listing: the planned table equals nextest's ignored listing")
         raise SystemExit(1 if problems else 0)
     else:
