@@ -1036,4 +1036,13 @@ exclude_re = [
     # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
+    # 2026-12-10: check_mongo and rows_read (preflight/mongo.rs) connect to a live MongoDB, unkillable under --lib --bins; every whole-body stub and `delete !` in rows_read is RED by hand on live_cdc_column_grants_mongo (check_counts_through_the_view_when_the_base_is_itself_a_view_mongo, check_reads_the_count_from_the_base_metadata_when_collstats_is_granted_mongo and 5 more fail, 7 of 19) and GREEN on the head without the stub (19 pass); closes with an offline MongoDB fake reachable from preflight.
+    "replace check_mongo -> Result<Vec<ExportDiagnostic>> with Ok\\(vec!\\[\\]\\)$",
+    "replace rows_read -> Result<\\(Option<i64>, Option<String>\\)> with ",
+    "delete ! in rows_read$",
+    # 2026-12-10: MongoSource::readable_columns only delegates to column_grants::readable_columns_for_batch (graded offline); the Ok(None) stub is RED by hand on live_cdc_column_grants_mongo (13 of 19 fail, 6 pass), GREEN without it; closes with an offline MongoDB fake.
+    "replace <impl Source for MongoSource>::readable_columns -> Result<Option<crate::source::cdc::ReadableColumns>> with Ok\\(None\\)$",
+    # 2026-12-10: the two `seeded!(..., true, false)` match guards in catalog_count are `false` in the shipped build, so the stub to false is the code as shipped; dev/seeded/recall.py grades both switches; closes never.
+    "replace match guard seeded!\\(\"mongo-collstats-on-a-view-base\", true, false\\) with false in MongoSession::catalog_count$",
+    "replace match guard seeded!\\(\"mongo-collstats-on-a-timeseries-base\", true, false\\) with false in MongoSession::catalog_count$",
 ]
