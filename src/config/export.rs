@@ -481,6 +481,13 @@ impl ExportConfig {
         self.chunk_by_key.as_ref().map(ChunkKey::lead)
     }
 
+    /// The name the CLI takes for this export: a `partition_by` child answers with its parent.
+    pub fn declared_name(&self) -> &str {
+        self.partition_window
+            .as_ref()
+            .map_or(&self.name, |w| &w.parent)
+    }
+
     /// The export FAMILY this export's runs belong to.
     pub fn family(&self) -> String {
         if let Some(s) = &self.split {

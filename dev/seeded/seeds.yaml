@@ -18,6 +18,23 @@ seeds:
       mongo:
         na: "a MongoDB source has no SQL to count with; `--depth source` reports RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE (the_readback_covers_only_a_whole_query_parquet_export)"
 
+  - name: reclaimed-chunk-failure-fails-the-run
+    class: "a checkpointed chunk whose attempt failed and that a re-claim in the same run completed still fails the run: every chunk is completed, the exit is RIVET_RUN_UNITS_FAILED and no manifest is written"
+    history: "issue #1092: incomplete_run_check returned the failure recorded before the re-claim once no chunk was pending; RED on release/0.34.1 2026-12-04 (PostgreSQL, a connection cut at the existing pg_after_snapshot_open pause, parallel 1 and 2)"
+    scope: source
+    switch: reclaimed-chunk-failure-fails-the-run
+    engines:
+      postgres:
+        cells: [a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres, a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres, "lib:only_the_failure_of_a_chunk_completed_later_is_dropped"]
+      mysql:
+        na: "no existing pause point holds a MySQL chunk read open for an outside cut; the decision is engine-independent (chunked/mod.rs without_completed_chunks), graded by the lib cell"
+      mssql:
+        na: "no existing pause point holds a SQL Server chunk read open for an outside cut; the decision is engine-independent, graded by the lib cell"
+      oracle:
+        na: "no existing pause point holds an Oracle chunk read open for an outside cut; the decision is engine-independent, graded by the lib cell"
+      mongo:
+        na: "a MongoDB export has no range-chunked checkpoint run (chunk_task rows), so no chunk is re-claimed"
+
   - name: cdc-hot-added-column-dropped
     class: "a column added to a captured table while a CDC run is open is not in the run's schema: its values are dropped and acked, exit 0 (SQL Server: the run ends clean over a column its capture instance never carried)"
     history: "issue #644, a DBA's question on 2026-10-19; RED on main 2026-10-21 (the rig oracle: source column `c` is absent from the delivered parquet, PostgreSQL, MySQL and SQL Server)"
