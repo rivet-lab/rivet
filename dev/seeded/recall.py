@@ -109,19 +109,26 @@ def host_platform() -> str:
     return "linux" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else sys.platform
 
 
-BOUNDARY_INVOCATION = r"\bboundary_cells!\(\s*{boundary}\s*,"
-BOUNDARY_ENGINE = re.compile(r'^\s*(\w+): [A-Z]\w*, "', re.M)
+PHASE_TABLE = "src/pipeline/unit_driver.rs"
+PHASE_HOOK = re.compile(r"^\s*\w+ => (\w+), parks: (?:true|false);", re.M)
+RUNNER_TABLE = re.compile(r'=>\s*"[^"]*"\s*\[([^\]]*)\];')
+RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
 
 
 def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
-    """The test id `<scenario>::<boundary>::<engine>` that `boundary_cells!(<boundary>, ..)` generates in tests/live/<scenario>.rs; ValueError when the file, the invocation or the engine's cell is missing."""
+    """The test id `<scenario>::<hook>::<runner>` that `runner_cells!` generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
     path = root / "tests" / "live" / f"{scenario}.rs"
     if not path.is_file():
         raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
     text = path.read_text()
-    if not re.search(BOUNDARY_INVOCATION.format(boundary=re.escape(boundary)), text):
-        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs has no `boundary_cells!({boundary}, ..)` invocation")
-    if engine not in BOUNDARY_ENGINE.findall(text):
+    if not re.search(r"\bfor_each_unit_phase!\(\s*phase_cells\b", text):
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `for_each_unit_phase!(phase_cells, ..)` cells")
+    table = root / PHASE_TABLE
+    hooks = PHASE_HOOK.findall(table.read_text()) if table.is_file() else []
+    if boundary not in hooks:
+        raise ValueError(f"selector {scenario}/{boundary}: {PHASE_TABLE} has no `{boundary}` crash point (it has {hooks})")
+    runners = [n for group in RUNNER_TABLE.findall(text) for n in RUNNER_NAME.findall(group)]
+    if engine not in runners:
         raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs generates no cell for engine {engine!r}")
     return f"{scenario}::{boundary}::{engine}"
 
@@ -975,16 +982,18 @@ def switch_self_test() -> None:
 def selector_self_test() -> None:
     """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
     import tempfile
-    macro = ('macro_rules! boundary_cells {\n    (@engines $body:ident; $($test:ident: $kind:ident, $why:literal;)+) => {};\n}\n'
-             'boundary_cells!(@engines body;\n    postgres: Postgres, "live: x";\n    mongo: Mongo, "live: y";\n);\n'
-             'boundary_cells!(first, body_one, [One]);\nboundary_cells!(\n    second,\n    body_two,\n    [One]\n);\n')
+    macro = ('runner_cells! {\n    Postgres => "live: x" [postgres: Postgres];\n    Mongo => "live: y" [mongo: MongoKeyset, mongo_single: MongoSingle];\n}\n'
+             'for_each_unit_phase!(phase_cells, {\n    Postgres => "live: x" [postgres: Postgres];\n});\n')
+    table = ("for_each_unit_phase {\n    SourceRead => first, parks: true;\n    FileWrite => second, parks: false;\n}\n")
     why = "the code path does not exist on this engine"
     sel = {"scenario": "scn", "boundary": "first"}
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "tests" / "live").mkdir(parents=True)
+        (root / "src" / "pipeline").mkdir(parents=True)
         (root / "tests" / "live" / "scn.rs").write_text(macro)
-        assert generated_cell("scn", "second", "mongo", root) == "scn::second::mongo"
+        (root / PHASE_TABLE).write_text(table)
+        assert generated_cell("scn", "second", "mongo_single", root) == "scn::second::mongo_single"
 
         def seed(**kw):
             """A one-seed manifest over the source scope, every engine N/A unless `kw` overrides it."""
@@ -1001,7 +1010,7 @@ def selector_self_test() -> None:
         assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
         for label, doc, want in (
                 ("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine"),
-                ("a boundary nobody invokes", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `boundary_cells!(third"),
+                ("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point"),
                 ("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
                 ("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs"),
                 ("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`"),
@@ -1014,8 +1023,11 @@ def selector_self_test() -> None:
                 raise AssertionError(f"{label} was accepted")
         row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
-        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("boundary_cells!(first,", "other_cells!(first,"))
-        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed invocation leaves its cell unknown"
+        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("for_each_unit_phase!(phase_cells", "other_cells!(phase_cells"))
+        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed unfolding leaves its cell unknown"
+        (root / "tests" / "live" / "scn.rs").write_text(macro)
+        (root / PHASE_TABLE).write_text(table.replace("first", "renamed"))
+        assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a hook renamed in the table leaves its cell unknown"
     log = "        PASS [   1.0s] (1/2) rivet::live_suite m::first::postgres\n        FAIL [   1.0s] (2/2) rivet::live_suite m::second::postgres\n"
     assert cell_outcomes(log, {}, ("m::first::postgres", "m::second::postgres", "m::third::postgres")) == \
         {"m::first::postgres": "PASS", "m::second::postgres": "FAIL", "m::third::postgres": "ABSENT"}, "the same engine under two boundaries is two cells"

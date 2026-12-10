@@ -1,15 +1,14 @@
-//! The `{ guarantee: <Id> }` ledger cell: an id of the `Guarantee` enum in `tests/scenarios`, valid only in the row a body grades: the `batch_crash_*` row of a body that declares it, or the row spelled by the id itself.
+//! The `{ guarantee: <Id> }` ledger cell: an id of the `Guarantee` enum in `tests/scenarios`, valid only in the row a body grades: the `batch_crash_<hook>` row of a `UnitPhase` whose body declares it, or the row spelled by the id itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use regex::Regex;
+use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
 use super::chunking_matrix_guard::enum_variants_in;
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const BODIES: &str = "tests/scenarios/src/lib.rs";
-const HOST: &str = "tests/live/resilience_batch_crash.rs";
 const LEDGER: &str = "docs/resilience-matrix.yaml";
 const ENUM: &str = "Guarantee";
 const ROW_PREFIX: &str = "batch_crash_";
@@ -28,7 +27,7 @@ pub fn camel(row_id: &str) -> String {
         .collect()
 }
 
-/// The snake-case spelling of a body type: `AfterFileWrite` is `after_file_write`.
+/// The snake-case spelling of a guarantee id: `NoRowSilentlySkipped` is `no_row_silently_skipped`.
 fn snake(ty: &str) -> String {
     let mut out = String::new();
     for (i, ch) in ty.chars().enumerate() {
@@ -44,9 +43,9 @@ fn snake(ty: &str) -> String {
     out
 }
 
-/// The ledger row a body type stands behind: `AfterFileWrite` is `batch_crash_after_file_write`.
-fn row_of(body: &str) -> String {
-    format!("{ROW_PREFIX}{}", snake(body))
+/// The ledger row a phase stands behind: `UnitPhase::FileWrite` is `batch_crash_after_file_write`.
+fn row_of(phase: UnitPhase) -> String {
+    format!("{ROW_PREFIX}{}", phase.hook())
 }
 
 /// The ids the enum declares.
@@ -57,30 +56,14 @@ pub fn declared(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Each body type with the ids its own `GUARANTEES` const declares.
-pub fn declared_by_body(text: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let body = Regex::new(
-        r"impl Scenario for (\w+)\s*\{[^}]*?const GUARANTEES: &'static \[Guarantee\] = &\[([^\]]*)\];",
-    )
-    .unwrap_or_else(|e| panic!("body pattern: {e}"));
-    let mut out = BTreeMap::new();
-    for cap in body.captures_iter(text) {
-        let ids = cap[2]
-            .split(',')
-            .map(|s| s.trim().trim_start_matches("Guarantee::").to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        out.insert(cap[1].to_string(), ids);
-    }
-    out
-}
-
-/// The `(scenario, body)` pairs the host's `boundary_cells!` invocations bind.
-pub fn invocations(host: &str) -> Vec<(String, String)> {
-    let inv = Regex::new(r"(?m)^boundary_cells!\(\s*(\w+),\s*(\w+)\s*\);")
-        .unwrap_or_else(|e| panic!("invocation pattern: {e}"));
-    inv.captures_iter(host)
-        .map(|c| (c[1].to_string(), c[2].to_string()))
+/// The ids each phase's body declares, keyed by the ledger row that pins them.
+pub fn held_by_row() -> BTreeMap<String, BTreeSet<String>> {
+    UnitPhase::ALL
+        .iter()
+        .map(|&phase| {
+            let ids = guarantees(phase).iter().map(|g| format!("{g:?}")).collect();
+            (row_of(phase), ids)
+        })
         .collect()
 }
 
@@ -136,48 +119,49 @@ pub fn cites_in(doc: &Value) -> Vec<(String, String)> {
 }
 
 /// Why a `{ guarantee: id }` cell may not sit in row `row_id`, or `None` where it may.
-pub fn placement_in(bodies: &str, row_id: &str, id: &str) -> Option<String> {
-    if !declared(bodies).contains(id) {
+pub fn placement_in(
+    known: &BTreeSet<String>,
+    held: &BTreeMap<String, BTreeSet<String>>,
+    row_id: &str,
+    id: &str,
+) -> Option<String> {
+    if !known.contains(id) {
         return Some(format!(
             "`{id}` in row `{row_id}` is not a variant of `enum {ENUM}` in {BODIES}"
         ));
     }
     let spelled = camel(row_id) == id;
-    let graded = declared_by_body(bodies)
-        .iter()
-        .any(|(body, ids)| row_of(body) == row_id && ids.contains(id));
+    let graded = held.get(row_id).is_some_and(|ids| ids.contains(id));
     (!(spelled || graded)).then(|| {
         format!(
-            "`{id}` in row `{row_id}`: no body grades this row; a guarantee cell sits only in the `{ROW_PREFIX}*` row of a body that declares it, or in the row spelled `{}`",
+            "`{id}` in row `{row_id}`: no body grades this row; a guarantee cell sits only in the `{ROW_PREFIX}<hook>` row of a phase whose body declares it, or in the row spelled `{}`",
             snake(id)
         )
     })
 }
 
-/// What is wrong with the enum, the bodies, the host's bindings, the ledger rows and the cells that cite an id.
+/// What is wrong with the enum, the per-phase declarations, the ledger rows and the cells that cite an id.
 pub fn problems(
-    bodies: &str,
-    host: &str,
+    known: &BTreeSet<String>,
+    held_by_row: &BTreeMap<String, BTreeSet<String>>,
     ledger: &Value,
     cited: &[(String, String)],
 ) -> Vec<String> {
-    let known = declared(bodies);
-    let by_body = declared_by_body(bodies);
     let rows = ledger_rows(ledger);
     let mut out = Vec::new();
-    let held: BTreeSet<String> = by_body.values().flatten().cloned().collect();
+    let held: BTreeSet<&String> = held_by_row.values().flatten().collect();
     let cited_ids: BTreeSet<&String> = cited.iter().map(|(_, id)| id).collect();
-    for id in &known {
+    for id in known {
         if !held.contains(id) {
             out.push(format!(
-                "`{id}`: no body in {BODIES} declares it, so no cell holds it"
+                "`{id}`: no phase body in {BODIES} declares it, so no cell holds it"
             ));
         }
         if !cited_ids.contains(id) {
             out.push(format!("`{id}`: no ledger cell cites it"));
         }
     }
-    for id in held.iter().filter(|id| !known.contains(*id)) {
+    for id in held.iter().filter(|id| !known.contains(**id)) {
         out.push(format!(
             "`{id}`: not a variant of `enum {ENUM}` in {BODIES}"
         ));
@@ -185,36 +169,24 @@ pub fn problems(
     out.extend(
         cited
             .iter()
-            .filter_map(|(row, id)| placement_in(bodies, row, id)),
+            .filter_map(|(row, id)| placement_in(known, held_by_row, row, id)),
     );
-    let bound = invocations(host);
-    for (body, ids) in &by_body {
-        let row = row_of(body);
-        if !bound.iter().any(|(s, b)| b == body && *s == snake(body)) {
-            out.push(format!(
-                "`{body}`: {HOST} has no `boundary_cells!({}, {body});`",
-                snake(body)
-            ));
-        }
-        match rows.get(&row) {
-            None => out.push(format!("`{body}`: {LEDGER} has no row `{row}`")),
+    for (row, ids) in held_by_row {
+        match rows.get(row) {
+            None => out.push(format!(
+                "`{row}`: {LEDGER} has no row for the phase whose hook is `{}`",
+                row.trim_start_matches(ROW_PREFIX)
+            )),
             Some(holds) if holds != ids => out.push(format!(
                 "`{row}`: the row pins holds {holds:?}, the body declares {ids:?}"
             )),
             Some(_) => {}
         }
     }
-    for (scenario, body) in &bound {
-        if !by_body.contains_key(body) {
-            out.push(format!(
-                "`{scenario}`: bound to `{body}`, which implements no `Scenario` with guarantees"
-            ));
-        }
-    }
     for row in rows.keys() {
-        if !by_body.keys().any(|b| row_of(b) == *row) {
+        if !held_by_row.contains_key(row) {
             out.push(format!(
-                "`{row}`: no body in {BODIES} stands behind this row"
+                "`{row}`: no `UnitPhase` has this hook, so no body stands behind this row"
             ));
         }
     }
@@ -240,55 +212,47 @@ fn cited_cells() -> Vec<(String, String)> {
     out
 }
 
-/// Every declared guarantee is declared by a body and cited by a ledger cell; each body's row pins exactly what it declares.
+/// Every declared guarantee is declared by a phase body and cited by a ledger cell; each phase's row pins exactly what its body declares.
 #[test]
 fn every_guarantee_is_held_by_a_cell_and_cited_by_a_ledger() {
     let bodies = subject_text(BODIES);
+    let known = declared(&bodies);
     require_enumerated(
-        declared(&bodies).len(),
+        known.len(),
         4,
         &format!("`enum {ENUM}` variants in {BODIES}"),
         "Re-point this reader at the enum: a guarantee list that parses to nothing holds nothing.",
     );
     require_enumerated(
-        declared_by_body(&bodies).len(),
+        UnitPhase::ALL.len(),
         4,
-        &format!("`impl Scenario` bodies in {BODIES}"),
-        "Re-point this reader at the bodies: a body list that parses to nothing holds nothing.",
+        "`UnitPhase::ALL` phases",
+        "The phase axis is the product's; an empty one grades no row.",
     );
     let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
         .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
-    let bad = problems(&bodies, &subject_text(HOST), &ledger, &cited_cells());
+    let bad = problems(&known, &held_by_row(), &ledger, &cited_cells());
     assert_eq!(
         bad,
         Vec::<String>::new(),
-        "guarantees no body declares, rows that pin another list, or guarantee cells in a row no body grades:\n  {}",
+        "guarantees no body declares, rows that pin another list, phases with no row, or guarantee cells in a row no body grades:\n  {}",
         bad.join("\n  ")
     );
 }
 
-const BODIES_SAMPLE: &str = "
+const ENUM_SAMPLE: &str = "
 pub enum Guarantee {
     One,
     Two,
 }
-impl Scenario for First {
-    const BOUNDARY: Boundary = Boundary::SourceRead;
-    const GUARANTEES: &'static [Guarantee] = &[Guarantee::One, Guarantee::Two];
-}
-impl Scenario for SecondBody {
-    const GUARANTEES: &'static [Guarantee] = &[Guarantee::One];
-}
 ";
-const HOST_SAMPLE: &str =
-    "boundary_cells!(first, First);\nboundary_cells!(second_body, SecondBody);\n";
 const LEDGER_SAMPLE: &str = "
 scenarios:
   - id: batch_crash_first
     holds: [One, Two]
     a: { guarantee: One }
     b: { guarantee: Two }
-  - id: batch_crash_second_body
+  - id: batch_crash_second
     holds: [One]
     a: { guarantee: One }
   - id: one
@@ -301,77 +265,80 @@ fn ids(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-fn sample_problems(bodies: &str, host: &str, ledger: &str) -> Vec<String> {
-    let ledger: Value = serde_yaml_ng::from_str(ledger).expect("sample ledger parses");
-    problems(bodies, host, &ledger, &cites_in(&ledger))
+fn held_sample() -> BTreeMap<String, BTreeSet<String>> {
+    BTreeMap::from([
+        ("batch_crash_first".to_string(), ids(&["One", "Two"])),
+        ("batch_crash_second".to_string(), ids(&["One"])),
+    ])
 }
 
-/// The reader finds the declared ids, each body's list, the host's bindings, the ledger rows and the cells.
+fn sample_problems(held: &BTreeMap<String, BTreeSet<String>>, ledger: &str) -> Vec<String> {
+    let ledger: Value = serde_yaml_ng::from_str(ledger).expect("sample ledger parses");
+    problems(&declared(ENUM_SAMPLE), held, &ledger, &cites_in(&ledger))
+}
+
+/// The reader finds the declared ids, the held ids per row, the ledger rows and the cells; the real phases hold what the enum declares.
 #[test]
-fn the_reader_finds_declared_ids_bodies_bindings_rows_and_cells() {
-    assert_eq!(declared(BODIES_SAMPLE), ids(&["One", "Two"]));
-    let by_body = declared_by_body(BODIES_SAMPLE);
-    assert_eq!(by_body["First"], ids(&["One", "Two"]));
-    assert_eq!(by_body["SecondBody"], ids(&["One"]));
-    assert_eq!(
-        invocations(HOST_SAMPLE),
-        vec![
-            ("first".to_string(), "First".to_string()),
-            ("second_body".to_string(), "SecondBody".to_string())
-        ]
-    );
-    assert_eq!(snake("AfterFileWrite"), "after_file_write");
+fn the_reader_finds_declared_ids_rows_and_cells() {
+    assert_eq!(declared(ENUM_SAMPLE), ids(&["One", "Two"]));
     assert_eq!(
         camel("no_row_silently_skipped"),
         "NoRowSilentlySkipped".to_string()
     );
+    assert_eq!(snake("NoRowSilentlySkipped"), "no_row_silently_skipped");
+    assert_eq!(row_of(UnitPhase::FileWrite), "batch_crash_after_file_write");
+    assert_eq!(held_by_row().len(), UnitPhase::ALL.len());
     let ledger: Value = serde_yaml_ng::from_str(LEDGER_SAMPLE).expect("sample ledger parses");
     assert_eq!(
         cites_in(&ledger),
         vec![
             ("batch_crash_first".to_string(), "One".to_string()),
             ("batch_crash_first".to_string(), "Two".to_string()),
-            ("batch_crash_second_body".to_string(), "One".to_string()),
+            ("batch_crash_second".to_string(), "One".to_string()),
             ("one".to_string(), "One".to_string()),
         ]
     );
     assert_eq!(
-        sample_problems(BODIES_SAMPLE, HOST_SAMPLE, LEDGER_SAMPLE),
+        sample_problems(&held_sample(), LEDGER_SAMPLE),
         Vec::<String>::new()
     );
 }
 
-/// Dropping a declaration from one body only, one pin from one row only, a ledger pointer, a binding or a row is reported.
+/// Dropping a declaration from one phase only, one pin from one row only, a ledger pointer or a row is reported.
 #[test]
 fn a_guarantee_dropped_from_one_side_is_reported() {
-    let one_sided = BODIES_SAMPLE.replace("[Guarantee::One, Guarantee::Two]", "[Guarantee::One]");
+    let mut one_sided = held_sample();
+    one_sided.insert("batch_crash_first".to_string(), ids(&["One"]));
     assert!(
-        !sample_problems(&one_sided, HOST_SAMPLE, LEDGER_SAMPLE).is_empty(),
+        !sample_problems(&one_sided, LEDGER_SAMPLE).is_empty(),
         "a body that stops declaring what its row pins is reported"
     );
     let unpinned = LEDGER_SAMPLE.replace("holds: [One, Two]", "holds: [One]");
     assert!(
-        !sample_problems(BODIES_SAMPLE, HOST_SAMPLE, &unpinned).is_empty(),
+        !sample_problems(&held_sample(), &unpinned).is_empty(),
         "a row that stops pinning what its body declares is reported"
     );
     let uncited = LEDGER_SAMPLE.replace("    b: { guarantee: Two }\n", "");
     assert!(
-        !sample_problems(BODIES_SAMPLE, HOST_SAMPLE, &uncited).is_empty(),
+        !sample_problems(&held_sample(), &uncited).is_empty(),
         "an id no ledger cell cites is reported"
     );
     let nowhere = LEDGER_SAMPLE.replace("{ guarantee: Two }", "{ guarantee: Three }");
     assert!(
-        !sample_problems(BODIES_SAMPLE, HOST_SAMPLE, &nowhere).is_empty(),
+        !sample_problems(&held_sample(), &nowhere).is_empty(),
         "a pointer at no variant is reported"
     );
+    let rowless = LEDGER_SAMPLE.replace("batch_crash_second", "other_row");
     assert!(
-        !sample_problems(BODIES_SAMPLE, "", LEDGER_SAMPLE).is_empty(),
-        "a body the host binds to no cell is reported"
+        !sample_problems(&held_sample(), &rowless).is_empty(),
+        "a phase with no ledger row is reported"
     );
-    let rowless = LEDGER_SAMPLE.replace("batch_crash_second_body", "other_row");
+    let mut extra_phase = held_sample();
+    extra_phase.insert("batch_crash_third".to_string(), ids(&["One"]));
+    let found = sample_problems(&extra_phase, LEDGER_SAMPLE);
     assert!(
-        !sample_problems(BODIES_SAMPLE, HOST_SAMPLE, &rowless).is_empty(),
-        "a body with no ledger row is reported"
+        found.iter().any(|p| p.contains("batch_crash_third")),
+        "a phase added to UnitPhase with no ledger row is reported: {found:?}"
     );
 }
 
@@ -379,7 +346,7 @@ fn a_guarantee_dropped_from_one_side_is_reported() {
 #[test]
 fn a_guarantee_cell_in_a_row_no_body_grades_is_reported() {
     let stray = LEDGER_SAMPLE.replace("a: { gap: \"no cell yet\" }", "a: { guarantee: One }");
-    let found = sample_problems(BODIES_SAMPLE, HOST_SAMPLE, &stray);
+    let found = sample_problems(&held_sample(), &stray);
     assert!(
         found.iter().any(|p| p.contains("in row `elsewhere`")),
         "a cell in a row no body grades is reported: {found:?}"
@@ -388,13 +355,14 @@ fn a_guarantee_cell_in_a_row_no_body_grades_is_reported() {
         "holds: [One]\n    a: { guarantee: One }",
         "holds: [One]\n    a: { guarantee: Two }",
     );
-    let found = sample_problems(BODIES_SAMPLE, HOST_SAMPLE, &foreign);
+    let found = sample_problems(&held_sample(), &foreign);
     assert!(
         found
             .iter()
-            .any(|p| p.contains("in row `batch_crash_second_body`")),
+            .any(|p| p.contains("in row `batch_crash_second`")),
         "a cell citing an id its row's body does not declare is reported: {found:?}"
     );
-    assert_eq!(placement_in(BODIES_SAMPLE, "two", "Two"), None);
-    assert!(placement_in(BODIES_SAMPLE, "two", "One").is_some());
+    let (known, held) = (declared(ENUM_SAMPLE), held_sample());
+    assert_eq!(placement_in(&known, &held, "two", "Two"), None);
+    assert!(placement_in(&known, &held, "two", "One").is_some());
 }

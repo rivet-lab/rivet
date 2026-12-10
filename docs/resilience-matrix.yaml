@@ -3,7 +3,8 @@
 # this matrix complements them for the batch/chunked/clobber/destination paths, which
 # have no gate). Cell = { test } | { guarantee } | { guarantee, test } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
 # guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
-# A batch_crash_* `na:` is also what tests/live/resilience_batch_crash.rs reads: that cell asserts the hook stays silent.
+# A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others.
+# A batch_crash_* `na:` is also what tests/live/resilience_batch_crash.rs reads: that runner's cell asserts the hook stays silent.
 #
 # The fault-injection engine is src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
@@ -29,8 +30,10 @@ scenarios:
     postgres: { guarantee: NoIncompleteFileAtTheDestination }
     mysql:    { guarantee: NoIncompleteFileAtTheDestination }
     mssql:    { guarantee: NoIncompleteFileAtTheDestination }
-    mongo:    { na: "a Mongo `mode: full` WITHOUT source.mongo.page_size resolves to Snapshot (src/plan/build.rs:168) and DOES fire after_source_read in single.rs — but that boundary is PRE-WRITE (crash → no file, no manifest, no cursor) and the post-read code (single.rs:266→record_part) is byte-identical across source engines, so it is covered by the shared single.rs path the postgres/mysql/mssql cells test, not immune from it. (With page_size it takes the keyset/mongo_parallel path whose boundaries are the after_file_write cells tested below.)" }
+    mongo:    { na: "2026-12-10: the keyset runner (page_size set) never reaches this phase; the live cell asserts the hook stays silent. Mongo's single runner is runners.mongo_single." }
     oracle:   { guarantee: NoIncompleteFileAtTheDestination }
+    runners:
+      mongo_single: { guarantee: NoIncompleteFileAtTheDestination }
 
   - id: batch_crash_after_file_write
     what: "crash after the part file, before the manifest → file present, no manifest/cursor, recoverable"
@@ -40,6 +43,8 @@ scenarios:
     mssql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     mongo:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     oracle:   { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    runners:
+      mongo_single: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 
   - id: batch_crash_after_manifest_update
     what: "crash after the manifest, before the cursor → file+manifest present, no cursor, recoverable"
@@ -49,6 +54,8 @@ scenarios:
     mssql:    { guarantee: ManifestDurableBeforeStateAdvance }
     mongo:    { guarantee: ManifestDurableBeforeStateAdvance }
     oracle:   { guarantee: ManifestDurableBeforeStateAdvance }
+    runners:
+      mongo_single: { guarantee: ManifestDurableBeforeStateAdvance }
 
   - id: batch_crash_after_cursor_commit
     what: "crash after the cursor commit → fully recoverable with complete state"
@@ -58,6 +65,8 @@ scenarios:
     mssql:    { guarantee: ManifestDrivenRecovery }
     mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
     oracle:   { guarantee: ManifestDrivenRecovery }
+    runners:
+      mongo_single: { guarantee: ManifestDrivenRecovery }
 
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────
   - id: chunked_crash_after_chunk_complete

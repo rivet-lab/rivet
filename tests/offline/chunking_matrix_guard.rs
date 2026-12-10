@@ -174,8 +174,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
     ("docs/cdc-matrix.yaml", 3),
     // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
-    // batch-clobber filled with a live test; crash-after-source-read is na (that
-    // hook is single.rs-only, and Mongo runs the keyset path).
+    // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
+    // and a live cell on its single runner.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
@@ -451,6 +451,9 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
+    #[serde(default)]
+    runners: HashMap<String, Cell>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
@@ -684,7 +687,12 @@ fn matrix_every_cell_is_exactly_one_kind() {
             "{path} declares no engines/columns"
         );
         for sc in &matrix.scenarios {
-            for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
+            let runner_cells = sc.runners.iter().map(|(r, c)| (r.as_str(), c));
+            for (eng, cell) in sc
+                .resolved_cells(&matrix.engines, path)
+                .into_iter()
+                .chain(runner_cells)
+            {
                 assert_eq!(
                     cell.kind_count(),
                     1,

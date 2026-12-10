@@ -1,14 +1,12 @@
-//! Batch crash-point cells: one shared body per boundary (crate `rivet-scenarios`), one `#[test]` per SourceType.
+//! Batch crash-point cells: one body per `UnitPhase` (crate `rivet-scenarios`), one `#[test]` per runner, unfolded from `UnitPhase::ALL` by `for_each_unit_phase!`.
 //!
-//! Module path `resilience_batch_crash::<boundary>::<engine>`; the engine axis is `SourceType`, matched exhaustively in `boundary_cells!`.
+//! Module path `resilience_batch_crash::<hook>::<runner>`; the runner axis is `runner_cells!`, one entry per `SourceType` (matched exhaustively) with the runners it drives.
 
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
-use rivet_scenarios::{
-    AfterCursorCommit, AfterFileWrite, AfterManifestUpdate, AfterSourceRead, Boundary, Guarantee,
-    Scenario, Stand,
-};
+use rivet::for_each_unit_phase;
+use rivet_scenarios::{Row, Stand, UnitPhase, grade, guarantees};
 use std::marker::PhantomData;
 
 const PANIC_ENV: &str = "RIVET_TEST_PANIC_AT";
@@ -18,18 +16,24 @@ const LEDGER: &str = include_str!("../../docs/resilience-matrix.yaml");
 /// Engine adapter: how to seed a fixture, build its batch rig, read the destination and grow the source.
 pub trait BatchEngine {
     const SERVICE: LiveService;
+    /// The ledger key and test name of this runner.
+    const RUNNER: &'static str;
     /// Whether an incremental run stores a cursor the cells can assert on.
     const TRACKS_CURSOR: bool;
     /// Name of the integer id column in the delivered parquet.
     const ID_COLUMN: &'static str;
+    /// DuckDB expression over the delivered parquet that reads the `v` value of a row.
+    const VALUE_EXPR: &'static str = "v";
     /// Rows per page where the engine exports by pages.
     const PAGE: Option<i64> = None;
-    /// Seed `rows` rows with ids 1..=rows and an updated_at column ascending in id.
+    /// Seed `rows` rows with ids 1..=rows, the value `row<id>` and an updated_at column ascending in id.
     fn seed(rows: i64) -> SeededTable;
     /// Rig that exports `table` as `export`.
     fn rig(table: &str, export: &str) -> Rig;
     /// Rows the source table holds, counted at the source.
     fn source_rows(table: &str) -> i64;
+    /// Every `(id, v)` row the source table holds, read through the engine's client.
+    fn source_values(table: &str) -> Vec<Row>;
     /// Insert ids `after + 1..=after + 3` with updated_at past the seeded cursor.
     fn insert_late(table: &str, after: i64);
     /// Parts one full export of `rows` rows writes.
@@ -63,21 +67,23 @@ pub struct Mysql;
 pub struct Mssql;
 #[cfg(feature = "oracle")]
 pub struct Oracle;
-pub struct Mongo;
+pub struct MongoKeyset;
+pub struct MongoSingle;
 
 impl BatchEngine for Postgres {
     const SERVICE: LiveService = LiveService::Postgres;
+    const RUNNER: &'static str = "postgres";
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
 
-    /// Seed `(id BIGINT PK, updated_at TIMESTAMPTZ)`.
+    /// Seed `(id BIGINT PK, v TEXT, updated_at TIMESTAMPTZ)`.
     fn seed(rows: i64) -> SeededTable {
         let name = unique_name("qa11");
         pg_connect()
             .batch_execute(&format!(
-                "CREATE TABLE {name} (id BIGINT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL);
-                 INSERT INTO {name} (id, updated_at)
-                 SELECT g, now() - (interval '1 minute') * ({rows} - g)
+                "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL);
+                 INSERT INTO {name} (id, v, updated_at)
+                 SELECT g, 'row' || g, now() - (interval '1 minute') * ({rows} - g)
                  FROM generate_series(1, {rows}) g;"
             ))
             .unwrap();
@@ -95,7 +101,7 @@ impl BatchEngine for Postgres {
     /// Incremental Postgres rig on `updated_at`.
     fn rig(table: &str, export: &str) -> Rig {
         Rig::pg_batch(export)
-            .query(&format!("SELECT id, updated_at FROM {table}"))
+            .query(&format!("SELECT id, v, updated_at FROM {table}"))
             .mode("incremental")
             .export_line("cursor_column: updated_at")
     }
@@ -108,12 +114,22 @@ impl BatchEngine for Postgres {
             .get(0)
     }
 
+    /// Every `(id, v)` row of the table.
+    fn source_values(table: &str) -> Vec<Row> {
+        pg_connect()
+            .query(&format!("SELECT id, v FROM {table}"), &[])
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect()
+    }
+
     /// Append the next three ids one hour ahead.
     fn insert_late(table: &str, after: i64) {
         pg_connect()
             .batch_execute(&format!(
-                "INSERT INTO {table} (id, updated_at)
-                 SELECT g, now() + (interval '1 hour') * g FROM generate_series({}, {}) g;",
+                "INSERT INTO {table} (id, v, updated_at)
+                 SELECT g, 'row' || g, now() + (interval '1 hour') * g FROM generate_series({}, {}) g;",
                 after + 1,
                 after + 3
             ))
@@ -123,23 +139,29 @@ impl BatchEngine for Postgres {
 
 impl BatchEngine for Mysql {
     const SERVICE: LiveService = LiveService::Mysql;
+    const RUNNER: &'static str = "mysql";
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
 
-    /// Seed `(id BIGINT PK, updated_at DATETIME)`.
+    /// Seed `(id BIGINT PK, v VARCHAR, updated_at DATETIME)`.
     fn seed(rows: i64) -> SeededTable {
         let name = unique_name("qa11_mysql");
         let mut c = mysql_connect();
         c.query_drop(format!(
-            "CREATE TABLE {name} (id BIGINT PRIMARY KEY, updated_at DATETIME NOT NULL) ENGINE=InnoDB;"
+            "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v VARCHAR(32) NOT NULL, updated_at DATETIME NOT NULL) ENGINE=InnoDB;"
         ))
         .expect("create mysql qa11 table");
         if rows > 0 {
             let vals: Vec<String> = (1..=rows)
-                .map(|i| format!("({i}, DATE_SUB(NOW(), INTERVAL {} SECOND))", rows - i))
+                .map(|i| {
+                    format!(
+                        "({i}, 'row{i}', DATE_SUB(NOW(), INTERVAL {} SECOND))",
+                        rows - i
+                    )
+                })
                 .collect();
             c.query_drop(format!(
-                "INSERT INTO {name} (id, updated_at) VALUES {}",
+                "INSERT INTO {name} (id, v, updated_at) VALUES {}",
                 vals.join(", ")
             ))
             .expect("seed mysql qa11 rows");
@@ -160,7 +182,7 @@ impl BatchEngine for Mysql {
     /// Incremental MySQL rig on `updated_at`.
     fn rig(table: &str, export: &str) -> Rig {
         Rig::mysql_batch(export)
-            .query(&format!("SELECT id, updated_at FROM {table}"))
+            .query(&format!("SELECT id, v, updated_at FROM {table}"))
             .mode("incremental")
             .export_line("cursor_column: updated_at")
     }
@@ -173,17 +195,24 @@ impl BatchEngine for Mysql {
             .expect("COUNT returns a row")
     }
 
+    /// Every `(id, v)` row of the table.
+    fn source_values(table: &str) -> Vec<Row> {
+        mysql_connect()
+            .query(format!("SELECT id, v FROM {table}"))
+            .expect("read mysql qa11 rows")
+    }
+
     /// Append the next three ids one to three hours ahead.
     fn insert_late(table: &str, after: i64) {
         mysql_connect()
             .query_drop(format!(
-                "INSERT INTO {table} (id, updated_at) VALUES \
-                 ({}, DATE_ADD(NOW(), INTERVAL 1 HOUR)), \
-                 ({}, DATE_ADD(NOW(), INTERVAL 2 HOUR)), \
-                 ({}, DATE_ADD(NOW(), INTERVAL 3 HOUR))",
-                after + 1,
-                after + 2,
-                after + 3
+                "INSERT INTO {table} (id, v, updated_at) VALUES \
+                 ({a}, 'row{a}', DATE_ADD(NOW(), INTERVAL 1 HOUR)), \
+                 ({b}, 'row{b}', DATE_ADD(NOW(), INTERVAL 2 HOUR)), \
+                 ({c}, 'row{c}', DATE_ADD(NOW(), INTERVAL 3 HOUR))",
+                a = after + 1,
+                b = after + 2,
+                c = after + 3
             ))
             .expect("insert mysql late rows");
     }
@@ -191,22 +220,28 @@ impl BatchEngine for Mysql {
 
 impl BatchEngine for Mssql {
     const SERVICE: LiveService = LiveService::Mssql;
+    const RUNNER: &'static str = "mssql";
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
 
-    /// Seed `(id BIGINT PK, updated_at DATETIME2(6))`, matching rivet's microsecond mapping.
+    /// Seed `(id BIGINT PK, v VARCHAR, updated_at DATETIME2(6))`, matching rivet's microsecond mapping.
     fn seed(rows: i64) -> SeededTable {
         let name = unique_name("qa11_mssql");
         mssql_drop_table(&name);
         mssql_exec(&format!(
-            "CREATE TABLE {name} (id BIGINT PRIMARY KEY, updated_at DATETIME2(6) NOT NULL);"
+            "CREATE TABLE {name} (id BIGINT PRIMARY KEY, v VARCHAR(32) NOT NULL, updated_at DATETIME2(6) NOT NULL);"
         ));
         if rows > 0 {
             let vals: Vec<String> = (1..=rows)
-                .map(|i| format!("({i}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))", rows - i))
+                .map(|i| {
+                    format!(
+                        "({i}, 'row{i}', DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
+                        rows - i
+                    )
+                })
                 .collect();
             mssql_exec(&format!(
-                "INSERT INTO {name} (id, updated_at) VALUES {}",
+                "INSERT INTO {name} (id, v, updated_at) VALUES {}",
                 vals.join(", ")
             ));
         }
@@ -219,7 +254,7 @@ impl BatchEngine for Mssql {
     /// Incremental MSSQL rig on `updated_at`.
     fn rig(table: &str, export: &str) -> Rig {
         Rig::mssql_batch(export)
-            .query(&format!("SELECT id, updated_at FROM {table}"))
+            .query(&format!("SELECT id, v, updated_at FROM {table}"))
             .mode("incremental")
             .export_line("cursor_column: updated_at")
     }
@@ -229,16 +264,26 @@ impl BatchEngine for Mssql {
         mssql_query_i64(&format!("SELECT COUNT(*) FROM {table}"))
     }
 
+    /// Every `(id, v)` row of the table.
+    fn source_values(table: &str) -> Vec<Row> {
+        mssql_query_strings(&format!(
+            "SELECT CAST(id AS VARCHAR(20)) + '|' + v FROM {table}"
+        ))
+        .iter()
+        .map(|r| pair_of(r))
+        .collect()
+    }
+
     /// Append the next three ids one to three hours ahead.
     fn insert_late(table: &str, after: i64) {
         mssql_exec(&format!(
-            "INSERT INTO {table} (id, updated_at) VALUES \
-             ({}, DATEADD(HOUR, 1, SYSUTCDATETIME())), \
-             ({}, DATEADD(HOUR, 2, SYSUTCDATETIME())), \
-             ({}, DATEADD(HOUR, 3, SYSUTCDATETIME()))",
-            after + 1,
-            after + 2,
-            after + 3
+            "INSERT INTO {table} (id, v, updated_at) VALUES \
+             ({a}, 'row{a}', DATEADD(HOUR, 1, SYSUTCDATETIME())), \
+             ({b}, 'row{b}', DATEADD(HOUR, 2, SYSUTCDATETIME())), \
+             ({c}, 'row{c}', DATEADD(HOUR, 3, SYSUTCDATETIME()))",
+            a = after + 1,
+            b = after + 2,
+            c = after + 3
         ));
     }
 }
@@ -246,17 +291,18 @@ impl BatchEngine for Mssql {
 #[cfg(feature = "oracle")]
 impl BatchEngine for Oracle {
     const SERVICE: LiveService = LiveService::Oracle;
+    const RUNNER: &'static str = "oracle";
     const TRACKS_CURSOR: bool = true;
     const ID_COLUMN: &'static str = "id";
 
-    /// Seed `(ID NUMBER PK, UPDATED_AT TIMESTAMP)` with one row per id.
+    /// Seed `(ID NUMBER PK, V VARCHAR2, UPDATED_AT TIMESTAMP)` with one row per id.
     fn seed(rows: i64) -> SeededTable {
         let t = OracleTable::create(
             "ora_qa11",
-            "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
+            "id NUMBER(10) PRIMARY KEY, v VARCHAR2(32) NOT NULL, updated_at TIMESTAMP(6) NOT NULL",
         );
         ora_exec(&format!(
-            "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
+            "INSERT INTO {} SELECT LEVEL, 'row' || LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
              FROM dual CONNECT BY LEVEL <= {rows}",
             t.name()
         ));
@@ -283,22 +329,43 @@ impl BatchEngine for Oracle {
             .expect("COUNT returns a number")
     }
 
+    /// Every `(id, v)` row of the table.
+    fn source_values(table: &str) -> Vec<Row> {
+        ora_text_rows(&format!("SELECT TO_CHAR(id), v FROM {table}"))
+            .iter()
+            .map(|r| {
+                let cell = |i: usize| r[i].clone().expect("a seeded cell is not null");
+                (cell(0).parse().expect("an integer id"), cell(1))
+            })
+            .collect()
+    }
+
     /// Append the next three ids one to three seconds past the seeded cursor.
     fn insert_late(table: &str, after: i64) {
         ora_exec(&format!(
-            "INSERT INTO {table} SELECT LEVEL + {after}, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL + {after}, 'SECOND') \
+            "INSERT INTO {table} SELECT LEVEL + {after}, 'row' || (LEVEL + {after}), TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL + {after}, 'SECOND') \
              FROM dual CONNECT BY LEVEL <= 3"
         ));
     }
 }
 
-impl BatchEngine for Mongo {
+/// The rig both Mongo runners share: full export of `t` in the database `table`, read back through DuckDB.
+fn mongo_rig(table: &str, export: &str) -> Rig {
+    Rig::mongo_batch("t")
+        .export_named(export)
+        .source_url(&MongoTest::url(MONGO_PORT, table))
+        .duckdb_oracle()
+}
+
+impl BatchEngine for MongoKeyset {
     const SERVICE: LiveService = LiveService::Mongo;
+    const RUNNER: &'static str = "mongo";
     const TRACKS_CURSOR: bool = false;
     const ID_COLUMN: &'static str = "_id";
+    const VALUE_EXPR: &'static str = "json_extract_string(document, '$.v')";
     const PAGE: Option<i64> = Some(MONGO_PAGE);
 
-    /// Seed collection `t` of a fresh database with ids 1..=rows; the database is the table name.
+    /// Seed collection `t` of a fresh database with `{_id, v: "row<id>"}`; the database is the table name.
     fn seed(rows: i64) -> SeededTable {
         require_alive(LiveService::DuckDb);
         let db = unique_name("crash");
@@ -314,16 +381,20 @@ impl BatchEngine for Mongo {
 
     /// Keyset full export of `t` in the database `table`, `MONGO_PAGE` rows per page.
     fn rig(table: &str, export: &str) -> Rig {
-        Rig::mongo_batch("t")
-            .export_named(export)
-            .source_url(&MongoTest::url(MONGO_PORT, table))
-            .mongo(&format!("page_size: {MONGO_PAGE}"))
-            .duckdb_oracle()
+        mongo_rig(table, export).mongo(&format!("page_size: {MONGO_PAGE}"))
     }
 
     /// Count the documents of `t`.
     fn source_rows(table: &str) -> i64 {
         i64::try_from(MongoTest::connect(MONGO_PORT, table).count("t")).expect("a small count")
+    }
+
+    /// Every `(_id, v)` pair of `t`.
+    fn source_values(table: &str) -> Vec<Row> {
+        MongoTest::connect(MONGO_PORT, table)
+            .current_state_i64("t", "v")
+            .into_iter()
+            .collect()
     }
 
     /// Append the next three ids into `t`.
@@ -342,19 +413,74 @@ impl BatchEngine for Mongo {
     }
 }
 
+impl BatchEngine for MongoSingle {
+    const SERVICE: LiveService = LiveService::Mongo;
+    const RUNNER: &'static str = "mongo_single";
+    const TRACKS_CURSOR: bool = false;
+    const ID_COLUMN: &'static str = "_id";
+    const VALUE_EXPR: &'static str = MongoKeyset::VALUE_EXPR;
+
+    /// The collection the keyset runner seeds.
+    fn seed(rows: i64) -> SeededTable {
+        MongoKeyset::seed(rows)
+    }
+
+    /// Full export of `t` with no `page_size`: the single-runner snapshot, one part.
+    fn rig(table: &str, export: &str) -> Rig {
+        mongo_rig(table, export)
+    }
+
+    /// Count the documents of `t`.
+    fn source_rows(table: &str) -> i64 {
+        MongoKeyset::source_rows(table)
+    }
+
+    /// Every `(_id, v)` pair of `t`.
+    fn source_values(table: &str) -> Vec<Row> {
+        MongoKeyset::source_values(table)
+    }
+
+    /// Append the next three ids into `t`.
+    fn insert_late(table: &str, after: i64) {
+        MongoKeyset::insert_late(table, after);
+    }
+}
+
 const MONGO_PORT: u16 = 27017;
 const MONGO_PAGE: i64 = 3;
 
-/// The ledger's `na:` reason for an engine's cell at a boundary: the hook cannot fire there.
-fn ledger_na(kind: SourceType, b: Boundary) -> Option<String> {
+/// The `(id, v)` pair of an `id|v` text row.
+fn pair_of(text: &str) -> Row {
+    let (id, v) = text.split_once('|').expect("an `id|v` row");
+    (id.trim().parse().expect("an integer id"), v.to_string())
+}
+
+/// The ledger row of a phase, `batch_crash_<hook>`.
+fn ledger_row(phase: UnitPhase) -> serde_yaml_ng::Value {
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(LEDGER).expect("docs/resilience-matrix.yaml parses");
-    let id = format!("batch_crash_{}", b.hook());
-    let row = doc["scenarios"]
+    let id = format!("batch_crash_{}", phase.hook());
+    doc["scenarios"]
         .as_sequence()
         .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(&id)))
-        .unwrap_or_else(|| panic!("docs/resilience-matrix.yaml has no row `{id}`"));
-    row[kind.label()]["na"].as_str().map(str::to_string)
+        .cloned()
+        .unwrap_or_else(|| panic!("docs/resilience-matrix.yaml has no row `{id}`"))
+}
+
+/// The ledger's `na:` reason for a runner's cell at a phase, where the runner never reaches the hook; a row with no cell for the runner is an error.
+fn ledger_na(runner: &str, phase: UnitPhase) -> Option<String> {
+    let row = ledger_row(phase);
+    let cell = if row[runner].is_null() {
+        &row["runners"][runner]
+    } else {
+        &row[runner]
+    };
+    assert!(
+        !cell.is_null(),
+        "docs/resilience-matrix.yaml row `batch_crash_{}` has no cell for the runner `{runner}`",
+        phase.hook()
+    );
+    cell["na"].as_str().map(str::to_string)
 }
 
 /// Whether two strings are byte-equal, usable in a const assertion.
@@ -373,7 +499,7 @@ const fn same(a: &str, b: &str) -> bool {
     true
 }
 
-/// One engine's live cell: its seeded table, the rig that exports it and the export's name.
+/// One runner's live cell: its seeded table, the rig that exports it and the export's name.
 struct LiveStand<E: BatchEngine> {
     table: Option<SeededTable>,
     rig: Option<Rig>,
@@ -433,21 +559,26 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
         E::source_rows(self.table())
     }
 
+    /// Read every row at the source.
+    fn source_values(&self) -> Vec<Row> {
+        E::source_values(self.table())
+    }
+
     /// Grow the source past the stored cursor.
     fn insert_late(&self, after: i64) {
         E::insert_late(self.table(), after);
     }
 
     /// Run with the hook injected; it must die there.
-    fn crash_at(&self, b: Boundary) {
+    fn crash_at(&self, phase: UnitPhase) {
         let out = self
             .rig()
-            .run_args_env(&["--export", &self.export], &[(PANIC_ENV, b.hook())]);
+            .run_args_env(&["--export", &self.export], &[(PANIC_ENV, phase.hook())]);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             !out.status.success(),
             "rivet run with {PANIC_ENV}={} must exit non-zero; stderr:\n{stderr}",
-            b.hook()
+            phase.hook()
         );
         assert!(
             stderr.contains(INJECTED),
@@ -492,88 +623,157 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
 
     /// The rig's out dir.
     fn destination(&self) -> DiskDestination {
-        DiskDestination::of(self.rig().out_dir(), E::ID_COLUMN)
+        DiskDestination::of(self.rig().out_dir(), E::ID_COLUMN, E::VALUE_EXPR)
     }
 }
 
-/// A non-applicable cell: the hook must not fire, and the run succeeds.
-fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str) {
+/// A runner that never reaches a phase: the hook must not fire, and the run succeeds.
+fn hook_stays_silent<E: BatchEngine>(phase: UnitPhase, why: &str) {
     let mut stand = LiveStand::<E>::new();
     stand.seed(3);
     let out = stand
         .rig()
-        .run_args_env(&["--export", &stand.export], &[(PANIC_ENV, b.hook())]);
+        .run_args_env(&["--export", &stand.export], &[(PANIC_ENV, phase.hook())]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success() && !stderr.contains(INJECTED),
-        "the ledger's na for {} says the hook cannot fire ({why}): the run must succeed without the injection; stderr:\n{stderr}",
-        b.hook()
+        "the ledger's na for {} on {} says the hook cannot fire ({why}): the run must succeed without the injection; stderr:\n{stderr}",
+        phase.hook(),
+        E::RUNNER
     );
 }
 
-/// One live cell: the silent check where the ledger marks it `na:`, else the scenario's body.
-fn run_cell<E: BatchEngine, S: Scenario>(kind: SourceType) {
-    match ledger_na(kind, S::BOUNDARY) {
-        Some(why) => hook_stays_silent::<E>(S::BOUNDARY, &why),
-        None => S::check(&mut LiveStand::<E>::new()),
+/// One live cell: the silent check where the ledger marks the runner `na:` at the phase, else the phase's body.
+fn cell<E: BatchEngine>(phase: UnitPhase) {
+    println!("guarantees at stake in this cell: {:?}", guarantees(phase));
+    match ledger_na(E::RUNNER, phase) {
+        Some(why) => hook_stays_silent::<E>(phase, &why),
+        None => grade(phase, &mut LiveStand::<E>::new()),
     }
 }
 
-/// One `#[test]` per SourceType for a boundary body, which declares the guarantees it holds; the engine list below feeds both the exhaustive match and the tests.
-macro_rules! boundary_cells {
-    ($scenario:ident, $body:ident) => {
-        pub mod $scenario {
-            use super::*;
+/// The phase callback of `for_each_unit_phase!`: one module per phase, with a `#[test]` per runner of `runner_cells!` and the phase's `cells()`.
+macro_rules! phase_cells {
+    ([$runners:tt] $($(#[$doc:meta])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
+        $(
+            pub mod $hook {
+                use super::*;
+                phase_cells!(@runners $variant, $runners);
+            }
+        )+
 
-            /// Guarantees this boundary's body holds, declared on the body itself.
-            pub const HOLDS: &[Guarantee] = <$body as Scenario>::GUARANTEES;
-
-            boundary_cells!(@engines $body;
-                postgres: Postgres, "live: requires docker compose stand";
-                mysql: Mysql, "live: requires docker compose stand";
-                mssql: Mssql, "live: requires docker compose stand";
-                #[cfg(feature = "oracle")]
-                oracle: Oracle, "live: requires docker compose oracle";
-                mongo: Mongo, "live: requires docker compose up -d mongo";
-            );
+        /// Every `(phase, runner)` cell the unfolding generated.
+        fn all_cells() -> Vec<(UnitPhase, &'static str)> {
+            let mut out = Vec::new();
+            $( out.extend($hook::cells().into_iter().map(|r| (UnitPhase::$variant, r))); )+
+            out
         }
     };
-    (@engines $body:ident; $($(#[cfg($($gate:tt)*)])? $test:ident: $kind:ident, $why:literal;)+) => {
-        fn cell(kind: SourceType) {
-            println!("guarantees at stake in this cell: {HOLDS:?}");
-            match kind {
-                $(
-                    $(#[cfg($($gate)*)])?
-                    SourceType::$kind => run_cell::<$kind, $body>(kind),
-                    $(#[cfg(not($($gate)*))] SourceType::$kind => engine_not_built(),)?
-                )+
-            }
+    (@runners $variant:ident, {$($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $adapter:ident),+ $(,)?];)+}) => {
+        /// The runners of this phase's built cells.
+        pub fn cells() -> Vec<&'static str> {
+            let mut out = Vec::new();
+            $(
+                $(#[cfg($($gate)*)])?
+                out.extend([$(stringify!($test)),+]);
+            )+
+            out
         }
 
         $(
             $(#[cfg($($gate)*)])?
+            phase_cells!(@tests $variant, $why [$($test: $adapter),+]);
+        )+
+    };
+    (@tests $variant:ident, $why:literal [$($test:ident: $adapter:ident),+]) => {
+        $(
             const _: () = assert!(
-                same(stringify!($test), SourceType::$kind.label()),
-                "a cell's test name is its engine's label"
+                same(stringify!($test), <$adapter as BatchEngine>::RUNNER),
+                "a cell's test name is its runner's ledger key"
             );
 
-            $(#[cfg($($gate)*)])?
             #[test]
             #[ignore = $why]
             fn $test() {
-                cell(SourceType::$kind)
+                cell::<$adapter>(UnitPhase::$variant)
             }
         )+
     };
 }
 
-/// The cell of an engine this build leaves out; no `#[test]` reaches it, and it is unused when every engine is built.
-#[allow(dead_code)]
-fn engine_not_built() {
-    panic!("this engine's feature is not compiled into the test build");
+/// The runner axis: every `SourceType` once, with the runners it drives; the exhaustive matches refuse a new engine that has no entry.
+macro_rules! runner_cells {
+    ($($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $adapter:ident),+ $(,)?];)+) => {
+        /// The engines of the runner axis.
+        const KINDS: &[SourceType] = &[$(SourceType::$kind),+];
+
+        /// The runners that drive `kind`.
+        fn runners_of(kind: SourceType) -> &'static [&'static str] {
+            match kind {
+                $(SourceType::$kind => &[$(stringify!($test)),+],)+
+            }
+        }
+
+        /// Whether this build compiles the engine's runners.
+        fn is_built(kind: SourceType) -> bool {
+            match kind {
+                $(SourceType::$kind => $(cfg!($($gate)*) &&)? true,)+
+            }
+        }
+
+        for_each_unit_phase!(phase_cells, {
+            $($(#[cfg($($gate)*)])? $kind => $why [$($test: $adapter),+];)+
+        });
+    };
 }
 
-boundary_cells!(after_source_read, AfterSourceRead);
-boundary_cells!(after_file_write, AfterFileWrite);
-boundary_cells!(after_manifest_update, AfterManifestUpdate);
-boundary_cells!(after_cursor_commit, AfterCursorCommit);
+runner_cells! {
+    Postgres => "live: requires docker compose stand" [postgres: Postgres];
+    Mysql => "live: requires docker compose stand" [mysql: Mysql];
+    Mssql => "live: requires docker compose stand" [mssql: Mssql];
+    #[cfg(feature = "oracle")]
+    Oracle => "live: requires docker compose oracle" [oracle: Oracle];
+    Mongo => "live: requires docker compose up -d mongo" [mongo: MongoKeyset, mongo_single: MongoSingle];
+}
+
+/// The cells the unfolding generated are every phase by every built runner, and the ledger's `na:` cells are the ones no body grades.
+#[test]
+fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
+    let cells = all_cells();
+    let axis: Vec<&str> = KINDS
+        .iter()
+        .filter(|k| is_built(**k))
+        .flat_map(|k| runners_of(*k).iter().copied())
+        .collect();
+    assert!(
+        axis.len() >= 5,
+        "the runner axis holds the five engines' runners: {axis:?}"
+    );
+    assert_eq!(
+        cells.len(),
+        UnitPhase::ALL.len() * axis.len(),
+        "a cell for every phase of UnitPhase::ALL and every built runner"
+    );
+    for &phase in UnitPhase::ALL {
+        for runner in &axis {
+            assert!(
+                cells.contains(&(phase, *runner)),
+                "no cell for {} on {runner}",
+                phase.hook()
+            );
+        }
+    }
+    let silent = cells
+        .iter()
+        .filter(|(p, r)| ledger_na(r, *p).is_some())
+        .count();
+    let graded = cells
+        .iter()
+        .filter(|(p, r)| ledger_na(r, *p).is_none())
+        .count();
+    assert_eq!(
+        graded,
+        UnitPhase::ALL.len() * axis.len() - silent,
+        "graded cells are the product minus the ledger's na"
+    );
+}

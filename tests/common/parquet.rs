@@ -256,6 +256,30 @@ pub fn duckdb_declared_dir_scalar(dir: &Path, expr: &str) -> i64 {
         .unwrap_or_else(|| panic!("duckdb returned no scalar for `{sql}`: {v}"))
 }
 
+/// `(id, value)` of every row of the MANIFEST-DECLARED parts, read by DuckDB; `value` is `value_expr` cast to text.
+pub fn duckdb_declared_dir_pairs(dir: &Path, id: &str, value_expr: &str) -> Vec<(i64, String)> {
+    let staged = stage_declared_for_duckdb(dir);
+    let sql = format!(
+        "SELECT CAST({id} AS BIGINT), CAST({value_expr} AS VARCHAR) FROM read_parquet('{staged}/**/*.parquet')"
+    );
+    let v = super::duckdb_run_sql_json(&sql);
+    let rows = v["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("duckdb returned no rows array for `{sql}`: {v}"));
+    rows.iter()
+        .map(|r| {
+            let id = r[0]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or_else(|| panic!("unparseable id cell in `{sql}`: {r}"));
+            let value = r[1]
+                .as_str()
+                .unwrap_or_else(|| panic!("null value cell in `{sql}`: {r}"));
+            (id, value.to_string())
+        })
+        .collect()
+}
+
 pub fn duckdb_dir_parquet_id_set(dir: &Path) -> BTreeSet<i64> {
     duckdb_dir_parquet_ids(dir).into_iter().collect()
 }
