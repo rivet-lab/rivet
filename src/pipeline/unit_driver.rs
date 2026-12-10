@@ -907,10 +907,11 @@ mod tests {
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         for (rows, recorded) in [(2, true), (0, false)] {
             let mut summary = RunSummary::stub_for_testing("r1", "orders");
-            let landed = drive(rows, 9, out.path(), Fingerprint::Summary(&mut summary))
+            let mut landed = drive(rows, 9, out.path(), Fingerprint::Summary(&mut summary))
                 .unwrap()
                 .settle(&mut Vec::new())
                 .unwrap();
+            landed.shape.column_max_bytes = [("id".to_string(), 8u64)].into();
             let fan = FanIn::default();
             landed.give_to_fan(&fan, 9);
             let _ = reached::take();
@@ -931,6 +932,10 @@ mod tests {
             assert_eq!(
                 summary.ledger.integrity.covered_units.len(),
                 usize::from(recorded)
+            );
+            assert_eq!(
+                summary.ledger.observed.column_max_bytes.get("id"),
+                recorded.then_some(&8u64)
             );
         }
     }

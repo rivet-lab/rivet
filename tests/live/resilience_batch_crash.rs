@@ -591,9 +591,9 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
     }
 }
 
-/// A non-applicable single-runner cell: the hook must not fire, and the run succeeds.
-fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str) {
-    let mut stand = LiveStand::<E>::new(BatchRunner::Single);
+/// A non-applicable cell of a runner the engine has: the hook must not fire, and the run succeeds.
+fn hook_stays_silent<E: BatchEngine>(runner: BatchRunner, b: Boundary, why: &str) {
+    let mut stand = LiveStand::<E>::new(runner);
     stand.seed(3);
     let out = stand
         .rig()
@@ -604,6 +604,18 @@ fn hook_stays_silent<E: BatchEngine>(b: Boundary, why: &str) {
         "the ledger's na for {} says the hook cannot fire ({why}): the run must succeed without the injection; stderr:\n{stderr}",
         b.hook()
     );
+}
+
+/// Whether the engine has the runner: every SQL engine has all three, a document store only the single export.
+fn engine_has_runner(kind: SourceType, runner: BatchRunner) -> bool {
+    match (kind, runner) {
+        (_, BatchRunner::Single) => true,
+        (
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle,
+            BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel,
+        ) => true,
+        (SourceType::Mongo, BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel) => false,
+    }
 }
 
 /// A non-applicable chunked cell: the engine has no such runner, so the config is refused before the hook can fire.
@@ -650,10 +662,12 @@ fn run_cell<E: BatchEngine>(phase: UnitPhase, runner: BatchRunner, kind: SourceT
         "guarantees at stake in this cell: {:?}",
         boundary.guarantees()
     );
-    match (ledger_na(kind, runner, boundary), runner) {
-        (Some(why), BatchRunner::Single) => hook_stays_silent::<E>(boundary, &why),
-        (Some(why), _) => runner_is_refused::<E>(runner, boundary, &why),
-        (None, _) => boundary.grade(&mut LiveStand::<E>::new(runner)),
+    match ledger_na(kind, runner, boundary) {
+        Some(why) if engine_has_runner(kind, runner) => {
+            hook_stays_silent::<E>(runner, boundary, &why);
+        }
+        Some(why) => runner_is_refused::<E>(runner, boundary, &why),
+        None => boundary.grade(&mut LiveStand::<E>::new(runner)),
     }
 }
 
