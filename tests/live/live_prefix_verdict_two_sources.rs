@@ -217,3 +217,50 @@ fn checkpointed_b_failed_sqlite_state_postgres() {
         Ledger::Sqlite,
     );
 }
+
+macro_rules! engine_cells {
+    ($engine:expr, $feature:literal, $snapshot:ident, $checkpointed:ident) => {
+        #[test]
+        #[ignore = $feature]
+        fn $snapshot() {
+            another_sources_unfinished_run_is_not_this_sources(
+                $engine,
+                Shape::Snapshot,
+                Fate::Killed,
+                Ledger::Sqlite,
+            );
+        }
+
+        #[test]
+        #[ignore = $feature]
+        fn $checkpointed() {
+            another_sources_unfinished_run_is_not_this_sources(
+                $engine,
+                Shape::Checkpointed,
+                Fate::Failed,
+                Ledger::Postgres(ScratchStateDb::new("prefix_two")),
+            );
+        }
+    };
+}
+
+engine_cells!(
+    SqlEngine::Mysql,
+    "live: requires docker compose mysql",
+    snapshot_b_killed_sqlite_state_mysql,
+    checkpointed_b_failed_postgres_state_mysql
+);
+engine_cells!(
+    SqlEngine::Mssql,
+    "live: requires docker compose mssql",
+    snapshot_b_killed_sqlite_state_mssql,
+    checkpointed_b_failed_postgres_state_mssql
+);
+
+#[cfg(feature = "oracle")]
+engine_cells!(
+    SqlEngine::Oracle,
+    "live: requires docker compose oracle and oracle-latin1",
+    snapshot_b_killed_sqlite_state_oracle,
+    checkpointed_b_failed_postgres_state_oracle
+);
