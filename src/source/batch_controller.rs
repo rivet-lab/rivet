@@ -143,9 +143,6 @@ impl AdaptiveBatchController {
         first: FirstBatch,
         rule: &CapRule,
     ) -> Option<usize> {
-        if self.cap_applied {
-            return None;
-        }
         let target = rule.rows_for(first)?;
         let new = self.apply_memory_cap(target);
         if let Some(rows) = new {
@@ -248,6 +245,19 @@ mod tests {
         assert_eq!(c.target(), 9_000);
         assert_eq!(c.apply_memory_cap(1_000), None);
         assert_eq!(c.target(), 9_000);
+    }
+
+    #[test]
+    fn the_first_batch_cap_is_one_shot() {
+        let mut c = AdaptiveBatchController::new(&tuning(false, 0), 20_000);
+        let rule = CapRule::budgeted(1, Some(16));
+        assert_eq!(
+            c.cap_from_first_batch(first(1_000_000, 1_000), &rule),
+            Some(16_777)
+        );
+        assert_eq!(c.cap_from_first_batch(first(2_000_000, 1_000), &rule), None);
+        assert_eq!(c.cap_to_estimate(5), None);
+        assert_eq!(c.target(), 16_777);
     }
 
     #[test]
