@@ -123,6 +123,7 @@ leaf_table! {
     StateShow => "state show", Role::Report;
     StateReset => "state reset", Role::StateWrite;
     StateAccept => "state accept", Role::StateWrite;
+    StateRewind => "state rewind", Role::StateWrite;
     StateFiles => "state files", Role::Report;
     StateResetChunks => "state reset-chunks", Role::StateWrite;
     StateChunks => "state chunks", Role::Report;
@@ -160,6 +161,7 @@ impl Commands {
                 StateAction::Show { .. } => Leaf::StateShow,
                 StateAction::Reset { .. } => Leaf::StateReset,
                 StateAction::Accept { .. } => Leaf::StateAccept,
+                StateAction::Rewind { .. } => Leaf::StateRewind,
                 StateAction::Files { .. } => Leaf::StateFiles,
                 StateAction::ResetChunks { .. } => Leaf::StateResetChunks,
                 StateAction::Chunks { .. } => Leaf::StateChunks,

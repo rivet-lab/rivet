@@ -1064,6 +1064,11 @@ pub mod codes {
         "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED",
         "re-run once with `parallel: 1` to finish the interrupted run, then raise `parallel:`",
     );
+    /// `rivet state rewind` found the gone part's range unrecorded (or the delivery lost), so it has no cursor to rewind to.
+    pub const STATE_REWIND_RANGE_UNRECORDED: Code = refusal(
+        "RIVET_STATE_REWIND_RANGE_UNRECORDED",
+        "`rivet state reset -c <config> --export <name>` and a fresh destination prefix export everything again; `state rewind` needs a part whose cursor range the run recorded",
+    );
     pub const STATE_CURSOR_OWNER_MISMATCH: Code = refusal(
         "RIVET_STATE_CURSOR_OWNER_MISMATCH",
         "`rivet state reset -c <config> --export <name>` to start the new cursor with a full pass, or restore the previous cursor column",
@@ -2079,6 +2084,7 @@ pub mod codes {
         STATE_CURSOR_OWNER_MISMATCH,
         STATE_CURSOR_INCOMPARABLE,
         STATE_CURSOR_PAST_MANIFEST,
+        STATE_REWIND_RANGE_UNRECORDED,
         STATE_CURSOR_STREAM_MISMATCH,
         STATE_CURSOR_DESTINATION_MISMATCH,
         STATE_CURSOR_SOURCE_RESPELLED,

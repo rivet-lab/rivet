@@ -38,6 +38,7 @@ mod reconcile_cmd;
 mod repair_cmd;
 pub(crate) mod report;
 mod resume_decisions;
+mod rewind_cmd;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.
 pub(crate) mod retry {
     pub(crate) use crate::error::retry::is_transient;
@@ -66,6 +67,7 @@ pub use cli::{
 pub use plan_cmd::{PlanOutputFormat, run_plan_command};
 pub use reconcile_cmd::{ReconcileOutputFormat, run_reconcile_command};
 pub use repair_cmd::{RepairOutputFormat, RepairReportSource, run_repair_command};
+pub use rewind_cmd::rewind_state;
 pub use validate_cmd::{ValidateOutputFormat, ValidateTarget, run_validate_command};
 pub use validate_manifest::ValidateDepth;
 
