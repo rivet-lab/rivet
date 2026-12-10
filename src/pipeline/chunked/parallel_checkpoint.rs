@@ -185,7 +185,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                     };
                     match result {
                         Ok(landed) => {
-                            let rows = landed.rows;
+                            let rows = landed.row_count();
                             let fname_for_state: Option<String> =
                                 landed.parts().first().map(|first| first.file_name.clone());
                             record_durable_parts(
@@ -207,12 +207,14 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                             crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
                             fan_r.fail_on_err(
                                 &format!("chunk {chunk_index} state"),
-                                st.complete_chunk_task(
-                                    run_id_arc.as_str(),
-                                    chunk_index,
-                                    rows as i64,
-                                    fname_for_state.as_deref(),
-                                ),
+                                rows.and_then(|rows| {
+                                    st.complete_chunk_task(
+                                        run_id_arc.as_str(),
+                                        chunk_index,
+                                        rows,
+                                        fname_for_state.as_deref(),
+                                    )
+                                }),
                             );
                             crate::test_hook::maybe_panic_at_chunk(
                                 "after_chunk_complete",

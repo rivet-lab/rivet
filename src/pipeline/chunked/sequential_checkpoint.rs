@@ -131,17 +131,12 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         };
         match chunk_result {
             Ok(landed) => {
-                let rows = landed.rows;
-                pb.inc(summary.total_rows + rows as i64);
+                let rows = landed.row_count()?;
+                pb.inc(summary.total_rows + rows);
                 let fname = landed.parts().first().map(|p| p.file_name.clone());
                 landed.commit(plan, summary, Some(state), chunk_index, |_| {
                     crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
-                    state.complete_chunk_task(
-                        &run_id,
-                        chunk_index,
-                        rows as i64,
-                        fname.as_deref(),
-                    )?;
+                    state.complete_chunk_task(&run_id, chunk_index, rows, fname.as_deref())?;
                     crate::test_hook::maybe_panic_at_chunk("after_chunk_complete", chunk_index);
                     Ok(())
                 })?;

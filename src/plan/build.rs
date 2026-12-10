@@ -651,11 +651,11 @@ fn resolve_chunked_strategy(
         );
     };
 
-    if config.source.source_type == crate::config::SourceType::Mongo {
+    if let Some(why) = config.source.source_type.mode_refusal(ExportMode::Chunked) {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "chunked mode is not supported for MongoDB — use `mode: full` (the whole \
-             collection is read as `_id` + `document` JSON)"
+            "export '{}': {why}",
+            export.name
         );
     }
     let url = config.source.resolve_url().map_err(|e| {
@@ -2030,7 +2030,9 @@ mod tests {
         cfg.source.url = Some("mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300".into());
         let err = plan(&cfg).expect_err("Mongo cannot be chunk-planned, whatever is held");
         assert!(
-            format!("{err:#}").contains("chunked mode is not supported for MongoDB"),
+            format!("{err:#}").contains(
+                "source type 'Mongo' supports `mode: full` and `mode: cdc` (got `mode: chunked`)"
+            ),
             "{err:#}"
         );
     }

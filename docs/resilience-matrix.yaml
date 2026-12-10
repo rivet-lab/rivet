@@ -33,8 +33,8 @@ scenarios:
     mongo:    { na: "a Mongo `mode: full` WITHOUT source.mongo.page_size resolves to Snapshot (src/plan/build.rs:168) and DOES fire after_source_read in single.rs — but that boundary is PRE-WRITE (crash → no file, no manifest, no cursor) and the post-read code (single.rs:266→record_part) is byte-identical across source engines, so it is covered by the shared single.rs path the postgres/mysql/mssql cells test, not immune from it. (With page_size it takes the keyset/mongo_parallel path whose boundaries are the after_file_write cells tested below.)" }
     oracle:   { guarantee: NoIncompleteFileAtTheDestination }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" } }
+      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
+      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
 
   - id: batch_crash_after_file_write
     what: "crash after the part file, before the manifest → file present, no manifest/cursor, recoverable"
@@ -45,8 +45,8 @@ scenarios:
     mongo:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     oracle:   { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" } }
+      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
+      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
 
   - id: batch_crash_after_manifest_update
     what: "crash after the manifest, before the cursor → file+manifest present, no cursor, recoverable"
@@ -57,8 +57,8 @@ scenarios:
     mongo:    { guarantee: ManifestDurableBeforeStateAdvance }
     oracle:   { guarantee: ManifestDurableBeforeStateAdvance }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" } }
+      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
+      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" } }
 
   - id: batch_crash_after_cursor_commit
     what: "crash after the cursor commit → fully recoverable with complete state"
@@ -69,8 +69,8 @@ scenarios:
     mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
     oracle:   { guarantee: ManifestDrivenRecovery }
     runners:
-      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" }, postgres: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mysql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mssql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, oracle: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" } }
-      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_non_sql_source_modes), so the run stops before any hook" }, postgres: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mysql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mssql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, oracle: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" } }
+      chunked_sequential: { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }, postgres: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mysql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mssql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, oracle: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" } }
+      chunked_parallel:   { mongo: { na: "MongoDB has no key-range chunked path: `mode: chunked` is refused on a non-SQL source (validate_source_modes), so the run stops before any hook" }, postgres: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mysql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, mssql: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" }, oracle: { na: "a chunked run keeps no cursor: its commit step never reaches after_cursor_commit (2026-12-10, rc 0 on main and on the unit driver), so the run succeeds without the injection" } }
 
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────
   - id: chunked_crash_after_chunk_complete

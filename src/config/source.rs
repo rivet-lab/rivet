@@ -579,7 +579,44 @@ impl SourceType {
 
     /// Whether an export in `mode` can run on this engine: a SQL engine takes every mode, a document store only `full` and `cdc`.
     pub fn supports_mode(self, mode: super::ExportMode) -> bool {
-        self.is_sql() || matches!(mode, super::ExportMode::Full | super::ExportMode::Cdc)
+        use super::ExportMode::{Cdc, Chunked, Full, Incremental, TimeWindow};
+        match mode {
+            Full | Cdc => true,
+            Incremental | Chunked | TimeWindow => self.is_sql(),
+        }
+    }
+
+    /// Why this engine cannot run an export in `mode`, or `None` when it can: the one refusal text every site shares.
+    pub fn mode_refusal(self, mode: super::ExportMode) -> Option<String> {
+        if self.supports_mode(mode) {
+            return None;
+        }
+        Some(self.refusal_text(mode.as_str()))
+    }
+
+    /// `mode_refusal` for a `mode:` spelling read from text: a spelling no mode has is refused by a non-SQL engine, left to later checks on a SQL one.
+    pub fn mode_label_refusal(self, label: &str) -> Option<String> {
+        match super::ExportMode::from_label(label) {
+            Some(mode) => self.mode_refusal(mode),
+            None if self.is_sql() => None,
+            None => Some(self.refusal_text(label)),
+        }
+    }
+
+    /// The refusal sentence: the engine, the modes it supports and the spelling asked for.
+    fn refusal_text(self, got: &str) -> String {
+        let supported = super::ExportMode::ALL
+            .into_iter()
+            .filter(|m| self.supports_mode(*m))
+            .map(|m| format!("`mode: {}`", m.as_str()))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let no_sql = if self.is_sql() {
+            ""
+        } else {
+            " MongoDB has no SQL; every document exports as `_id` + a `document` JSON column."
+        };
+        format!("source type '{self:?}' supports {supported} (got `mode: {got}`).{no_sql}")
     }
 
     /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
@@ -729,6 +766,32 @@ mod tests {
                 assert!(kind.supports_mode(mode), "{kind:?} {mode:?}");
             }
         }
+    }
+
+    /// The refusal names the engine, the modes it supports and the mode asked for; an engine that takes the mode has none.
+    #[test]
+    fn a_mode_refusal_names_what_the_engine_supports() {
+        use super::super::ExportMode::{Chunked, Full};
+        assert_eq!(SourceType::Postgres.mode_refusal(Chunked), None);
+        assert_eq!(SourceType::Mongo.mode_refusal(Full), None);
+        assert_eq!(
+            SourceType::Mongo.mode_refusal(Chunked).as_deref(),
+            Some(
+                "source type 'Mongo' supports `mode: full` and `mode: cdc` (got `mode: chunked`). \
+                 MongoDB has no SQL; every document exports as `_id` + a `document` JSON column."
+            )
+        );
+        assert_eq!(
+            SourceType::Mongo.mode_label_refusal("chunked"),
+            SourceType::Mongo.mode_refusal(Chunked)
+        );
+        assert_eq!(SourceType::Mongo.mode_label_refusal("full"), None);
+        assert!(
+            SourceType::Mongo
+                .mode_label_refusal("bogus")
+                .is_some_and(|why| why.contains("(got `mode: bogus`)"))
+        );
+        assert_eq!(SourceType::Postgres.mode_label_refusal("bogus"), None);
     }
 
     #[test]

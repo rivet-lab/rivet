@@ -624,8 +624,10 @@ fn runner_is_refused<E: BatchEngine>(runner: BatchRunner, b: Boundary, why: &str
         .run_args_env(&["--export", &stand.export], &[(PANIC_ENV, b.hook())]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && !stderr.contains(INJECTED),
-        "the ledger's na for {} under {} says the engine has no such runner ({why}): the run must be refused before the hook; stderr:\n{stderr}",
+        out.status.code() == Some(1)
+            && stderr.contains("[RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED]")
+            && !stderr.contains(INJECTED),
+        "the ledger's na for {} under {} says the engine has no such runner ({why}): the run must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before the hook; stderr:\n{stderr}",
         b.hook(),
         runner.label()
     );
@@ -777,7 +779,7 @@ fn engines() -> Vec<SourceType> {
     out
 }
 
-/// Every phase, runner and engine has exactly one generated cell, and the graded ones are those the ledger does not mark `na:`.
+/// Every phase, runner and engine has exactly one generated cell.
 #[test]
 fn the_generated_cells_are_the_phase_runner_engine_product() {
     let cells = all_cells();
@@ -798,21 +800,4 @@ fn the_generated_cells_are_the_phase_runner_engine_product() {
             }
         }
     }
-}
-
-/// The cells that run a body are the product minus the ledger's `na:` cells; every `na:` names a real cell.
-#[test]
-fn the_graded_cells_are_the_product_minus_the_ledger_na() {
-    let cells = all_cells();
-    let na = cells
-        .iter()
-        .filter(|(phase, runner, kind)| ledger_na(*kind, *runner, boundary_of(*phase)).is_some())
-        .count();
-    let graded = cells.len() - na;
-    assert!(graded > 0, "at least one cell grades a body");
-    assert_eq!(
-        graded + na,
-        UnitPhase::ALL.len() * BatchRunner::ALL.len() * engines().len(),
-        "graded + na is the product"
-    );
 }

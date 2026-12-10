@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::super::commit::UnitId;
-use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk};
+use super::super::unit_driver::{
+    ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk, read_chunk,
+};
 use super::super::{RunSummary, progress::ChunkProgress};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -12,6 +14,34 @@ use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::source::Source;
 use crate::state::StateStore;
+
+/// Pause once before a chunk when memory is over its threshold; true when it paused.
+fn pause_when_memory_is_over(
+    chunk_index: i64,
+    fits: impl Fn() -> bool,
+    pause: impl FnOnce(),
+) -> bool {
+    if fits() {
+        return false;
+    }
+    log::warn!("memory threshold exceeded, pausing 5s before chunk {chunk_index}");
+    pause();
+    true
+}
+
+/// Wait, one pause per look, until memory is within its threshold; the number of pauses taken.
+fn wait_until_memory_fits(chunk_index: i64, fits: impl Fn() -> bool, pause: impl Fn()) -> usize {
+    if fits() {
+        return 0;
+    }
+    log::warn!("memory threshold exceeded, waiting before chunk {chunk_index}");
+    let mut pauses = 0;
+    while !fits() {
+        pause();
+        pauses += 1;
+    }
+    pauses
+}
 
 /// Count one more finished chunk and return how many have finished, this one included.
 fn count_done(completed: &AtomicUsize) -> usize {
@@ -48,13 +78,11 @@ pub(crate) fn run_chunked_sequential(
     let _ = crate::pipeline::frame::RunnerFrame::open(plan)?;
 
     for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
-        if !resource::check_memory(plan.tuning.memory_threshold_mb) {
-            log::warn!(
-                "memory threshold exceeded, pausing 5s before chunk {}",
-                chunk_index
-            );
-            std::thread::sleep(Duration::from_secs(5));
-        }
+        pause_when_memory_is_over(
+            chunk_index,
+            || resource::check_memory(plan.tuning.memory_threshold_mb),
+            || std::thread::sleep(Duration::from_secs(5)),
+        );
 
         log::info!(
             "export '{}': chunk {}/{} ({}..{})",
@@ -80,7 +108,7 @@ pub(crate) fn run_chunked_sequential(
             (&pb.handle(), &streamed_rows),
             Fingerprint::Summary(summary),
         )?;
-        pb.inc(summary.total_rows + sealed.rows() as i64);
+        pb.inc(summary.total_rows + sealed.row_count()?);
         log::info!(
             "export '{}': chunk {} -- {} rows",
             plan.export_name,
@@ -152,15 +180,11 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         for (chunk_index, (start, end)) in (0_i64..).zip(chunks.iter()) {
             semaphore.acquire();
 
-            if !resource::check_memory(plan.tuning.memory_threshold_mb) {
-                log::warn!(
-                    "memory threshold exceeded, waiting before chunk {}",
-                    chunk_index
-                );
-                while !resource::check_memory(plan.tuning.memory_threshold_mb) {
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-            }
+            wait_until_memory_fits(
+                chunk_index,
+                || resource::check_memory(plan.tuning.memory_threshold_mb),
+                || std::thread::sleep(Duration::from_secs(2)),
+            );
 
             let plan_for_worker = plan.clone();
             let export_name = &plan.export_name;
@@ -182,7 +206,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                 let mut thread_src = idle_sources.take(&plan_for_worker.source).map_err(|e| {
                     crate::pipeline::single::attach_connect_hint(e, &plan_for_worker.source)
                 })?;
-                let sealed = drive_chunk(
+                let read = read_chunk(
                     &mut *thread_src,
                     &plan_for_worker,
                     cp,
@@ -192,11 +216,14 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                         end,
                         write_fault: false,
                     },
-                    ChunkDest::Shared(&**shared_destination),
                     (&pb_thread, &streamed_rows),
-                    Fingerprint::Shared(shared_fingerprint),
                 )?;
                 idle_sources.give(thread_src);
+                let sealed = read.seal(
+                    &plan_for_worker,
+                    ChunkDest::Shared(&**shared_destination),
+                    Fingerprint::Shared(shared_fingerprint),
+                )?;
                 let rows = sealed.rows();
                 let mut debris = Vec::new();
                 let landed = sealed.settle(&mut debris);
@@ -442,23 +469,40 @@ mod tests {
         assert_eq!(completed.load(Ordering::Relaxed), 2);
     }
 
-    /// A run whose memory is within its threshold never pauses between chunks.
+    /// Memory within the threshold never pauses a sequential run; over it, it pauses once.
     #[test]
-    fn sequential_does_not_pause_while_memory_is_within_the_threshold() {
-        let plan = chunked_plan_struct();
-        let mut summary = empty_summary(&plan);
-        let started = std::time::Instant::now();
-        run_chunked_sequential(
-            &mut EmptySource,
-            &plan,
-            &mut summary,
-            None,
-            ChunkSource::Precomputed(vec![(1, 100), (101, 200)]),
-        )
-        .unwrap();
-        assert!(
-            started.elapsed() < Duration::from_secs(4),
-            "a pause of 5s per chunk means the memory check is inverted"
+    fn sequential_pauses_once_over_the_threshold_and_never_within_it() {
+        let paused = std::cell::Cell::new(0);
+        let pause = || paused.set(paused.get() + 1);
+        assert!(!pause_when_memory_is_over(0, || true, pause));
+        assert_eq!(paused.get(), 0, "within the threshold nothing pauses");
+        assert!(pause_when_memory_is_over(0, || false, pause));
+        assert_eq!(paused.get(), 1, "over the threshold the run pauses once");
+    }
+
+    /// A parallel run waits while memory is over its threshold, one pause per look, and never while it is within it.
+    #[test]
+    fn parallel_waits_until_memory_fits_and_never_while_it_does() {
+        let pauses = std::cell::Cell::new(0_usize);
+        let bounded_pause = || {
+            pauses.set(pauses.get() + 1);
+            assert!(pauses.get() < 50, "waited with memory within the threshold");
+        };
+        assert_eq!(wait_until_memory_fits(0, || true, bounded_pause), 0);
+        assert_eq!(pauses.get(), 0, "within the threshold nothing waits");
+        let looks = std::cell::Cell::new(0_usize);
+        let fits_on_the_fourth_look = || {
+            looks.set(looks.get() + 1);
+            looks.get() >= 4
+        };
+        assert_eq!(
+            wait_until_memory_fits(0, fits_on_the_fourth_look, bounded_pause),
+            2
+        );
+        assert_eq!(
+            pauses.get(),
+            2,
+            "the first look decides to wait, the second and third wait"
         );
     }
 

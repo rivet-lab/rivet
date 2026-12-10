@@ -215,7 +215,11 @@ fn read_unit(
     request: &source::ExportRequest<'_>,
     feed: Feed<'_>,
 ) -> Result<ExportSink> {
-    let mut sink = read_into_sink(src, plan, request, feed)?;
+    finish_read(read_into_sink(src, plan, request, feed)?)
+}
+
+/// Reach [`UnitPhase::SourceRead`] for a sink whose rows are all read, then finish its writer.
+fn finish_read(mut sink: ExportSink) -> Result<ExportSink> {
     UnitPhase::SourceRead.reach();
     sink.finish_writer()?;
     Ok(sink)
@@ -317,6 +321,12 @@ pub(super) struct Landed {
     checksums: UnitChecksums,
 }
 
+/// A chunk whose rows are all read through the source, its writer not yet finished.
+pub(super) struct ReadChunk {
+    sink: ExportSink,
+    chunk: ChunkSpec,
+}
+
 /// Read one chunk through `src` and write its parts; an empty chunk writes none.
 pub(super) fn drive_chunk(
     src: &mut dyn Source,
@@ -327,6 +337,17 @@ pub(super) fn drive_chunk(
     ticks: RowTicks<'_>,
     fingerprint: Fingerprint<'_>,
 ) -> Result<SealedChunk> {
+    read_chunk(src, plan, cp, chunk, ticks)?.seal(plan, dest, fingerprint)
+}
+
+/// Read one chunk's rows through `src`: the source is done with once this returns.
+pub(super) fn read_chunk(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    cp: &ChunkedPlan,
+    chunk: ChunkSpec,
+    ticks: RowTicks<'_>,
+) -> Result<ReadChunk> {
     let query = super::chunked::build_chunk_query_sql(
         &plan.base_query,
         &cp.column,
@@ -342,44 +363,58 @@ pub(super) fn drive_chunk(
         &plan.column_overrides,
     )
     .with_catalog_hint_query(plan.catalog_query.as_deref());
-    let mut sink = read_unit(src, plan, &request, Feed::Chunk(ticks))?;
-    if let Some(schema) = sink.dest_schema.as_deref() {
-        fingerprint.record(schema);
-    }
-    let rows = sink.total_rows;
-    if sink.is_empty() {
-        return Ok(SealedChunk {
-            rows,
-            parts: Vec::new(),
-            shape: sink.take_shape(),
-            checksums: Ok(sink.take_checksums()),
-        });
-    }
-    if chunk.write_fault {
-        super::chunked::arm_chunk_write_fault()?;
-    }
-    let opened;
-    let (dest, ext) = match dest {
-        ChunkDest::Fresh => {
-            opened = RunnerFrame::open_unguarded(plan)?;
-            (opened.dest.as_ref(), opened.ext.clone())
+    let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
+    Ok(ReadChunk { sink, chunk })
+}
+
+impl ReadChunk {
+    /// Finish the chunk's writer and write its parts; an empty chunk writes none.
+    pub(super) fn seal(
+        self,
+        plan: &ResolvedRunPlan,
+        dest: ChunkDest<'_>,
+        fingerprint: Fingerprint<'_>,
+    ) -> Result<SealedChunk> {
+        let Self { sink, chunk } = self;
+        let mut sink = finish_read(sink)?;
+        if let Some(schema) = sink.dest_schema.as_deref() {
+            fingerprint.record(schema);
         }
-        ChunkDest::Shared(shared) => (shared, RunnerFrame::extension(plan)),
-    };
-    let base = super::chunked::chunk_part_filename(&plan.export_name, chunk.index, &ext);
-    let (parts, wrote) = super::commit::write_sink_parts(
-        dest,
-        &mut sink,
-        plan.validate.then_some(plan.format),
-        |idx, count| super::commit::part_indexed_name(&base, idx, count),
-    );
-    let shape = sink.take_shape();
-    Ok(SealedChunk {
-        rows,
-        parts,
-        shape,
-        checksums: wrote.map(|()| sink.take_checksums()),
-    })
+        let rows = sink.total_rows;
+        if sink.is_empty() {
+            return Ok(SealedChunk {
+                rows,
+                parts: Vec::new(),
+                shape: sink.take_shape(),
+                checksums: Ok(sink.take_checksums()),
+            });
+        }
+        if chunk.write_fault {
+            super::chunked::arm_chunk_write_fault()?;
+        }
+        let opened;
+        let (dest, ext) = match dest {
+            ChunkDest::Fresh => {
+                opened = RunnerFrame::open_unguarded(plan)?;
+                (opened.dest.as_ref(), opened.ext.clone())
+            }
+            ChunkDest::Shared(shared) => (shared, RunnerFrame::extension(plan)),
+        };
+        let base = super::chunked::chunk_part_filename(&plan.export_name, chunk.index, &ext);
+        let (parts, wrote) = super::commit::write_sink_parts(
+            dest,
+            &mut sink,
+            plan.validate.then_some(plan.format),
+            |idx, count| super::commit::part_indexed_name(&base, idx, count),
+        );
+        let shape = sink.take_shape();
+        Ok(SealedChunk {
+            rows,
+            parts,
+            shape,
+            checksums: wrote.map(|()| sink.take_checksums()),
+        })
+    }
 }
 
 /// Commit a chunk's parts, shape and verdict as the chunk unit, then run its `checkpoint`.
@@ -432,10 +467,25 @@ pub(super) fn chunk_part_kind(unit: UnitId) -> PartKind {
     }
 }
 
+/// A row count as the `i64` the state store and the progress bar carry; a count past `i64::MAX` is refused by code.
+fn rows_as_i64(rows: usize) -> Result<i64> {
+    i64::try_from(rows).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("a chunk read {rows} rows, more than the state store can count"),
+        )
+    })
+}
+
 impl SealedChunk {
     /// The rows the chunk held.
     pub(super) fn rows(&self) -> usize {
         self.rows
+    }
+
+    /// The rows the chunk held, as the state store counts them.
+    pub(super) fn row_count(&self) -> Result<i64> {
+        rows_as_i64(self.rows)
     }
 
     /// Commit this chunk inline: its parts and shape are recorded even when its write failed, then the failure is returned.
@@ -477,6 +527,11 @@ impl Landed {
     /// The durable parts, in write order.
     pub(super) fn parts(&self) -> &[PartRecord] {
         &self.parts
+    }
+
+    /// The rows the chunk held, as the state store counts them.
+    pub(super) fn row_count(&self) -> Result<i64> {
+        rows_as_i64(self.rows)
     }
 
     /// The durable parts, consumed.
@@ -673,6 +728,23 @@ mod tests {
                 snake.push(ch.to_ascii_lowercase());
             }
             assert_eq!(phase.hook(), format!("after_{snake}"), "{name}");
+        }
+    }
+
+    /// A row count within `i64` converts as it is; one past it is refused by the run-invariant code.
+    #[test]
+    fn a_row_count_past_what_the_state_store_counts_is_refused() {
+        assert_eq!(rows_as_i64(0).unwrap(), 0);
+        assert_eq!(rows_as_i64(3).unwrap(), 3);
+        if let Some(past) = usize::try_from(i64::MAX)
+            .ok()
+            .and_then(|m| m.checked_add(1))
+        {
+            crate::error::assert_coded(
+                &rows_as_i64(past).unwrap_err(),
+                "RIVET_INTERNAL_RUN_INVARIANT",
+                6,
+            );
         }
     }
 

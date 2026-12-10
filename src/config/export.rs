@@ -858,6 +858,20 @@ pub enum ExportMode {
 }
 
 impl ExportMode {
+    /// Every mode, in declaration order.
+    pub const ALL: [ExportMode; 5] = [
+        Self::Full,
+        Self::Incremental,
+        Self::Chunked,
+        Self::TimeWindow,
+        Self::Cdc,
+    ];
+
+    /// The mode a `mode:` spelling names, or `None` for a spelling no mode has.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == label)
+    }
+
     /// The `mode:` spelling in a config.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -970,6 +984,26 @@ pub(crate) fn sample_export(name: &str) -> ExportConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ExportMode::ALL` lists every mode once, in declaration order, and `from_label` reads back what `as_str` spells.
+    #[test]
+    fn every_export_mode_is_listed_once_and_reads_back_from_its_label() {
+        fn position(mode: ExportMode) -> usize {
+            match mode {
+                ExportMode::Full => 0,
+                ExportMode::Incremental => 1,
+                ExportMode::Chunked => 2,
+                ExportMode::TimeWindow => 3,
+                ExportMode::Cdc => 4,
+            }
+        }
+        for (i, mode) in ExportMode::ALL.into_iter().enumerate() {
+            assert_eq!(position(mode), i, "{mode:?}");
+            assert_eq!(ExportMode::from_label(mode.as_str()), Some(mode));
+        }
+        assert_eq!(ExportMode::from_label("bogus"), None);
+        assert_eq!(ExportMode::from_label("Full"), None);
+    }
 
     /// The config schema accepts chunk_by_key as a column name or a non-empty list of names.
     #[test]

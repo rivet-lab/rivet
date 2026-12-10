@@ -1048,6 +1048,4 @@ exclude_re = [
     "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-10: the `!` of the memory gate in run_chunked_parallel guards only a `log::warn!` before a `while !check_memory` loop that is a no-op when the gate is open, so deleting it changes one log line and nothing a test or the destination can read; the only `delete !` the function has in the diff; closes never.
-    "delete ! in run_chunked_parallel$",
 ]

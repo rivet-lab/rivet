@@ -1699,7 +1699,7 @@ seeds:
       mssql:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor"
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
 
@@ -1860,7 +1860,7 @@ seeds:
       mssql:
         cells: [check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so the planner resolves nothing a `mode: chunked` description could differ from"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so the planner resolves nothing a `mode: chunked` description could differ from"
       oracle:
         cells: [check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle]
       lib:
@@ -2394,7 +2394,7 @@ seeds:
       mssql:
         cells: [a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql, a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql, a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mssql, a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql, stand_pool_split_resume_grows_mssql]
       mongo:
-        na: "a MongoDB export has no range-chunk checkpoint (validate_non_sql_source_modes allows no chunked mode)"
+        na: "a MongoDB export has no range-chunk checkpoint (validate_source_modes allows no chunked mode)"
       oracle:
         cells: [a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle, a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle, a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_oracle, a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle, stand_pool_split_resume_grows_oracle]
       lib:
@@ -3228,7 +3228,7 @@ seeds:
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
       mongo:
-        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor'
+        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
         - an_incremental_timestamp_cursor_resumes_past_the_last_row
@@ -3710,7 +3710,7 @@ seeds:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql
         - a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql
       mongo:
-        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor'
+        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle
@@ -4175,7 +4175,7 @@ seeds:
           - a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mssql
           - a_cursor_past_the_manifest_is_refused_and_walked_out_mssql
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor"
       oracle:
         cells:
           - a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_oracle
@@ -4407,7 +4407,7 @@ seeds:
       mssql:
         cells: [a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql, "lib:an_interrupted_run_is_continued_only_under_the_shape_it_was_opened_with"]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it has no range-chunk or keyset checkpoint to resume"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it has no range-chunk or keyset checkpoint to resume"
       oracle:
         cells: [a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle, "lib:an_interrupted_run_is_continued_only_under_the_shape_it_was_opened_with"]
 
@@ -6605,7 +6605,7 @@ seeds:
       oracle:
         cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
 
   - name: reset-chunks-respelled-source-kept
@@ -9076,7 +9076,7 @@ seeds:
       mssql: {}
       oracle: {}
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it tracks no incremental cursor"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it tracks no incremental cursor"
   - name: file-log-row-never-written
     class: the file-log row of a committed part is never written, so a recovery cannot tell which parts the destination already holds
     history: 2026-12-08 - the mutant `M4` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
@@ -9146,7 +9146,7 @@ seeds:
       mssql: {}
       oracle: {}
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it tracks no incremental cursor"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it tracks no incremental cursor"
   - name: run-recorded-success-at-its-start
     class: a run is recorded as success the moment it starts, so a run killed mid-way reads as finished
     history: 2026-12-08 - the mutant `M8` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
