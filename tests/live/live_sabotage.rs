@@ -52,7 +52,9 @@ fn mongo_rig_of(tag: &str, docs: i64) -> (Rig, MongoDbGuard) {
     };
     MongoTest::connect(MONGO_PORT, &db).seed_int_id("t", docs);
     (
-        Rig::mongo_batch("t").source_url(&MongoTest::url(MONGO_PORT, &db)),
+        Rig::mongo_batch("t")
+            .export_named(&db)
+            .source_url(&MongoTest::url(MONGO_PORT, &db)),
         guard,
     )
 }
@@ -1377,16 +1379,17 @@ fn lease_file_removed(live_rig: impl FnOnce() -> (String, Rig, Box<dyn std::any:
     recovers(&rig, &[]);
 }
 
-/// A second `rivet run` 700 ms into a live one of the same export (runs started together are `runs_at_one_instant`, docs/sabotage-matrix.yaml beside_run_same_instant): each delivers or refuses by code, and a run then delivers the source.
+/// A second `rivet run` of the export 700 ms after the first, either of which may take the lease (docs/sabotage-matrix.yaml beside_run_same_instant): each delivers or refuses by code, and a run then delivers the source.
 fn second_run_beside(engine: SqlEngine, shape: Shape) {
     let (_table, rig, _guard) = live(engine, "sab_two", shape);
-    let met = rig.beside_a_live_run(
+    let met = rig.beside_a_live_run_it_may_refuse(
         &[],
         |r| shape.mid_run(r),
         |r| {
             std::thread::sleep(std::time::Duration::from_millis(700));
             r.run()
         },
+        |second| second.status.success(),
     );
     rig.delivered_or_refused("the second run beside a live one", &met.acted);
     rig.delivered_or_refused("the live run a second one met", &met.run);

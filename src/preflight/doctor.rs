@@ -618,8 +618,10 @@ pub(crate) fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || msg.contains("could not translate host")
-        || msg.contains("name or service not known")
+        || matches!(
+            crate::error::unreachable_marker_kind(err),
+            Some(crate::error::UnreachableKind::Unresolvable)
+        )
     {
         "connectivity error"
     } else {
@@ -666,7 +668,6 @@ pub(super) fn categorize_dest_error(
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
-        || msg.contains("dns")
         || msg.contains("endpoint")
         || msg.contains("error sending request")
         || msg.contains("send http request")
@@ -1082,6 +1083,31 @@ exports:
         assert_eq!(categorize_source_error(&uncoded), "connectivity error");
     }
 
+    /// An unresolved-host marker is connectivity whatever its words, and connect words stay connectivity without a marker.
+    #[test]
+    fn an_unresolved_host_marker_and_each_connect_word_are_each_connectivity_alone() {
+        use crate::error::{UnreachableKind, UnreachableTarget, codes};
+        let marked = anyhow::Error::msg(UnreachableTarget::new(
+            "name did not resolve".to_string(),
+            UnreachableKind::Unresolvable,
+            codes::SOURCE_CONNECT_FAILED,
+        ));
+        assert_eq!(categorize_source_error(&marked), "connectivity error");
+        let no_answer = anyhow::Error::msg(UnreachableTarget::new(
+            "name did not resolve".to_string(),
+            UnreachableKind::NoAnswer,
+            codes::SOURCE_CONNECT_FAILED,
+        ));
+        assert_eq!(categorize_source_error(&no_answer), "error");
+        for words in ["could not connect", "refused by peer", "read timed out"] {
+            assert_eq!(
+                categorize_source_error(&anyhow::anyhow!(words)),
+                "connectivity error",
+                "{words}"
+            );
+        }
+    }
+
     #[test]
     fn oracle_bad_credentials_and_unknown_service_get_their_own_categories() {
         let auth = anyhow::anyhow!(
@@ -1250,6 +1276,21 @@ exports:
     fn source_connection_refused_stays_connectivity_not_auth() {
         let err = anyhow::anyhow!("error connecting to server: Connection refused (os error 61)");
         assert_eq!(categorize_source_error(&err), "connectivity error");
+    }
+
+    #[test]
+    fn source_host_that_cannot_resolve_stays_connectivity_by_the_seams_marker() {
+        let err = crate::connect::describe_connect_error(
+            "postgresql://u:p@rivet-no-such-host.invalid:5432/db",
+            anyhow::anyhow!(
+                "error connecting to server: failed to lookup address information: Name or service not known"
+            ),
+        );
+        assert_eq!(
+            categorize_source_error(&err),
+            "connectivity error",
+            "{err:#}"
+        );
     }
 
     #[test]

@@ -1,23 +1,21 @@
 //! SQL expressions for incremental cursor preflight (ORDER BY / MIN / MAX).
 
-use crate::config::{ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
+use crate::config::{ExportConfig, ExportMode, IncrementalCursorMode};
+use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 
 /// Expression used to order incremental explain queries and min/max range probes.
-pub(crate) fn incremental_key_expr(
-    export: &ExportConfig,
-    source_type: SourceType,
-) -> Option<String> {
+pub(crate) fn incremental_key_expr(export: &ExportConfig, engine: SqlEngine) -> Option<String> {
     if export.mode != ExportMode::Incremental {
         return None;
     }
     let primary = export.cursor_column.as_ref()?;
     match export.incremental_cursor_mode {
-        IncrementalCursorMode::SingleColumn => Some(quote_ident(source_type, primary)),
+        IncrementalCursorMode::SingleColumn => Some(quote_ident(engine, primary)),
         IncrementalCursorMode::Coalesce => {
             let f = export.cursor_fallback_column.as_ref()?;
-            let p = quote_ident(source_type, primary);
-            let fb = quote_ident(source_type, f);
+            let p = quote_ident(engine, primary);
+            let fb = quote_ident(engine, f);
             Some(format!("COALESCE({p}, {fb})"))
         }
     }
@@ -38,26 +36,26 @@ mod tests {
     #[test]
     fn non_incremental_mode_returns_none() {
         let e = cfg("mode: full\n");
-        assert!(incremental_key_expr(&e, SourceType::Postgres).is_none());
+        assert!(incremental_key_expr(&e, SqlEngine::Postgres).is_none());
     }
 
     #[test]
     fn incremental_no_cursor_column_returns_none() {
         let e = cfg("mode: incremental\n");
-        assert!(incremental_key_expr(&e, SourceType::Postgres).is_none());
+        assert!(incremental_key_expr(&e, SqlEngine::Postgres).is_none());
     }
 
     #[test]
     fn incremental_single_column_postgres_double_quoted() {
         let e = cfg("mode: incremental\ncursor_column: updated_at\n");
-        let expr = incremental_key_expr(&e, SourceType::Postgres).unwrap();
+        let expr = incremental_key_expr(&e, SqlEngine::Postgres).unwrap();
         assert_eq!(expr, r#""updated_at""#);
     }
 
     #[test]
     fn incremental_single_column_mysql_backtick_quoted() {
         let e = cfg("mode: incremental\ncursor_column: updated_at\n");
-        let expr = incremental_key_expr(&e, SourceType::Mysql).unwrap();
+        let expr = incremental_key_expr(&e, SqlEngine::Mysql).unwrap();
         assert_eq!(expr, "`updated_at`");
     }
 
@@ -66,7 +64,7 @@ mod tests {
         let e = cfg(
             "mode: incremental\ncursor_column: updated_at\ncursor_fallback_column: created_at\nincremental_cursor_mode: coalesce\n",
         );
-        let expr = incremental_key_expr(&e, SourceType::Postgres).unwrap();
+        let expr = incremental_key_expr(&e, SqlEngine::Postgres).unwrap();
         assert_eq!(expr, r#"COALESCE("updated_at", "created_at")"#);
     }
 
@@ -75,6 +73,6 @@ mod tests {
         let e = cfg(
             "mode: incremental\ncursor_column: updated_at\nincremental_cursor_mode: coalesce\n",
         );
-        assert!(incremental_key_expr(&e, SourceType::Postgres).is_none());
+        assert!(incremental_key_expr(&e, SqlEngine::Postgres).is_none());
     }
 }

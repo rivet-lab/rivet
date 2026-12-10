@@ -2021,48 +2021,59 @@ fn a_database_level_grant_that_adds_a_column_is_refused_naming_the_column_that_a
     );
 }
 
+/// Connections the run's account opened while its backlog held `statements` statements, each followed by a write to a table the export does not capture when `foreign` is set.
+fn connections_for_backlog(label: &str, statements: u32, privilege: bool, foreign: bool) -> u64 {
+    let statement = |i: u32| {
+        if privilege {
+            format!("CREATE USER IF NOT EXISTS '{label}_{i}'@'%'")
+        } else {
+            format!("CREATE TABLE IF NOT EXISTS rivet.{label}_{i} (id INT)")
+        }
+    };
+    let undo = |i: u32| {
+        if privilege {
+            format!("DROP USER IF EXISTS '{label}_{i}'@'%'")
+        } else {
+            format!("DROP TABLE IF EXISTS rivet.{label}_{i}")
+        }
+    };
+    let other = unique_name(&format!("{label}_other"));
+    let mut c = root();
+    c.query_drop(format!("CREATE TABLE rivet.{other} (id INT)"))
+        .unwrap();
+    let run = an_open_run_with(label, 4, |table, _user| {
+        let mut c = root();
+        for i in 0..statements {
+            c.query_drop(statement(i)).unwrap();
+            if foreign {
+                c.query_drop(format!("INSERT INTO rivet.{other} VALUES ({i})"))
+                    .unwrap();
+            }
+        }
+        c.query_drop(format!("INSERT INTO rivet.{table} VALUES (7, 'eve', 'p7')"))
+            .unwrap();
+    });
+    for i in 0..statements {
+        c.query_drop(undo(i)).unwrap();
+    }
+    c.query_drop(format!("DROP TABLE IF EXISTS rivet.{other}"))
+        .unwrap();
+    let opened: Option<u64> = c
+        .exec_first(
+            "SELECT CAST(SUM(TOTAL_CONNECTIONS) AS UNSIGNED) FROM performance_schema.accounts \
+             WHERE USER = ?",
+            (run.user.0.as_str(),),
+        )
+        .unwrap();
+    opened.unwrap_or(0)
+}
+
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql() {
-    let connections = |label: &str, statements: u32, privilege: bool| -> u64 {
-        let statement = |i: u32| {
-            if privilege {
-                format!("CREATE USER IF NOT EXISTS '{label}_{i}'@'%'")
-            } else {
-                format!("CREATE TABLE IF NOT EXISTS rivet.{label}_{i} (id INT)")
-            }
-        };
-        let undo = |i: u32| {
-            if privilege {
-                format!("DROP USER IF EXISTS '{label}_{i}'@'%'")
-            } else {
-                format!("DROP TABLE IF EXISTS rivet.{label}_{i}")
-            }
-        };
-        let run = an_open_run_with(label, 4, |table, _user| {
-            let mut c = root();
-            for i in 0..statements {
-                c.query_drop(statement(i)).unwrap();
-            }
-            c.query_drop(format!("INSERT INTO rivet.{table} VALUES (7, 'eve', 'p7')"))
-                .unwrap();
-        });
-        let mut c = root();
-        for i in 0..statements {
-            c.query_drop(undo(i)).unwrap();
-        }
-        let opened: Option<u64> = c
-            .exec_first(
-                "SELECT CAST(SUM(TOTAL_CONNECTIONS) AS UNSIGNED) FROM performance_schema.accounts \
-                 WHERE USER = ?",
-                (run.user.0.as_str(),),
-            )
-            .unwrap();
-        opened.unwrap_or(0)
-    };
-    let few = connections("cg_conn_a", 2, true);
-    let many = connections("cg_conn_b", 40, true);
-    let plain = connections("cg_conn_c", 40, false);
+    let few = connections_for_backlog("cg_conn_a", 2, true, false);
+    let many = connections_for_backlog("cg_conn_b", 40, true, false);
+    let plain = connections_for_backlog("cg_conn_c", 40, false, false);
     assert!(
         many <= few + 8,
         "40 privilege statements opened {many} connections as the run's account, 2 opened {few}: the cost of a statement is a connection"
@@ -2070,6 +2081,17 @@ fn privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_conne
     assert!(
         plain <= few + 8,
         "40 statements that change no privilege opened {plain} connections as the run's account, 2 privilege statements opened {few}: only a privilege statement is re-read"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql() {
+    let few = connections_for_backlog("cg_conn_d", 2, true, true);
+    let many = connections_for_backlog("cg_conn_e", 40, true, true);
+    assert!(
+        many <= few + 8,
+        "40 privilege statements, each followed by a write to a table the export does not capture, opened {many} connections as the run's account, 2 opened {few}: a write to another table must not cost a re-read"
     );
 }
 

@@ -7,7 +7,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{
     ComputedPlanData, ExportRecommendation, ExtractionStrategy, PlanArtifact, PlanDiagnostics,
-    PlanPrioritizationSnapshot, PrioritizationInputs, build_plan,
+    PlanPrioritizationSnapshot, PrioritizationInputs,
     campaign::recommend_campaign,
     inputs::{PrioritizationHints, build_prioritization_inputs},
     recommend::recommend_export,
@@ -304,7 +304,7 @@ fn build_plan_artifact(
     date: Option<chrono::NaiveDate>,
     sealing: bool,
 ) -> Result<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> {
-    let mut plan = build_plan(config, export, config_dir, false, false, false, params)?;
+    let mut plan = super::planning::build_plan_coded(config, export, config_dir, params)?;
     if sealing && export.partition_by.is_some() {
         super::planning::refuse_to_seal(&plan)?;
     }
@@ -497,7 +497,7 @@ fn compute_plan_data(
                 cp.chunk_count,
                 &plan.export_name,
                 cp.by_days,
-                plan.source.source_type,
+                plan.sql_engine()?,
             )?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges

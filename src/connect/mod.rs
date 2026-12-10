@@ -5,22 +5,9 @@ pub(crate) mod tls;
 
 use crate::config::TlsConfig;
 use crate::config::url::host_is_loopback;
-use crate::error::{Result, TlsHandshakeFailed};
+use crate::error::Result;
+use crate::unreachable::{Surface, describe_unreachable};
 use crate::url_text::host_port_span;
-
-/// True when a rendered driver error names a failed TLS handshake or an untrusted certificate.
-pub(crate) fn is_tls_handshake_failure(text: &str) -> bool {
-    let t = text.to_ascii_lowercase();
-    [
-        "tls handshake",
-        "tlserror",
-        "does not support tls",
-        "invalid peer certificate",
-        "certificate verify failed",
-    ]
-    .iter()
-    .any(|p| t.contains(p))
-}
 
 /// Name the `url:` host and port when a connection failed before the server answered —
 /// an unresolvable name, a refused port, a timeout — since the driver's text alone
@@ -28,57 +15,12 @@ pub(crate) fn is_tls_handshake_failure(text: &str) -> bool {
 pub(crate) fn describe_connect_error(url: &str, err: anyhow::Error) -> anyhow::Error {
     crate::error::coded_flat(
         crate::error::codes::SOURCE_CONNECT_FAILED,
-        describe_unreachable(url, err),
+        describe_unreachable(url, Surface::Source, err),
     )
 }
 
-/// The error with its unreachable-host hint, before the connect code is put on it.
-fn describe_unreachable(url: &str, err: anyhow::Error) -> anyhow::Error {
-    let text = format!("{err:#}").to_ascii_lowercase();
-    let (host, port) = url_host_port(url);
-    let at = if port.is_empty() {
-        host.clone()
-    } else {
-        format!("{host}:{port}")
-    };
-    if is_tls_handshake_failure(&text) {
-        return TlsHandshakeFailed::wrap(err, Some(&at));
-    }
-    let hint = if [
-        "failed to lookup address",
-        "nodename nor servname",
-        "name or service not known",
-        "no such host",
-        "temporary failure in name resolution",
-        "dns error",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
-    {
-        format!("cannot resolve host `{host}` — check the host name in `url:`")
-    } else if text.contains("connection refused") {
-        format!("nothing is listening on {at} — check the port in `url:` and that the server is up")
-    } else if text.contains("timed out") || text.contains("timeout") {
-        format!("no answer from {at} — check the host and port in `url:`, and the firewall")
-    } else {
-        return err;
-    };
-    anyhow::Error::msg(UnreachableTarget::new(format!("{hint} (driver: {err:#})")))
-}
-
 pub(crate) use crate::error::UnreachableTarget;
-
-/// The `(host, port)` of a connection URL; the port is empty when the URL has none.
-fn url_host_port(url: &str) -> (String, String) {
-    let hosts = host_port_span(url);
-    let first = hosts.split(',').next().unwrap_or(hosts);
-    match first.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.trim_matches(['[', ']']).to_string(), p.to_string())
-        }
-        _ => (first.trim_matches(['[', ']']).to_string(), String::new()),
-    }
-}
+pub(crate) use crate::unreachable::is_tls_handshake_failure;
 
 /// Refuse a URL that carries no host authority (`mysql://`, `postgres:///db`)
 /// with a clear parse error, BEFORE any engine-specific setup hint can blanket
@@ -159,10 +101,221 @@ pub(crate) fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Res
 
 #[cfg(test)]
 mod connect_error_tests {
-    use super::{describe_connect_error, url_host_port};
+    use super::describe_connect_error;
+    use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
+    use crate::unreachable::{Surface, describe_http_error, describe_unreachable, url_host_port};
 
     fn said(e: &anyhow::Error) -> String {
         format!("{e:#}")
+    }
+
+    /// The client's own error for a GET of `url` that fails within `within`.
+    fn failed_get_within(url: &str, within: std::time::Duration) -> reqwest::Error {
+        reqwest::blocking::Client::builder()
+            .timeout(within)
+            .build()
+            .expect("a client")
+            .get(url)
+            .send()
+            .expect_err("the GET must fail")
+    }
+
+    /// The client's own error for a GET of `url` whose connect fails.
+    fn failed_get(url: &str) -> reqwest::Error {
+        failed_get_within(url, std::time::Duration::from_secs(5))
+    }
+
+    /// A loopback port nothing listens on.
+    fn closed_port() -> u16 {
+        let held = crate::test_stub::bind();
+        held.local_addr().expect("its address").port()
+    }
+
+    /// A loopback port whose every connection is answered with plain HTTP bytes, so a TLS client fails its handshake.
+    fn plain_http_port() -> u16 {
+        let listener = crate::test_stub::bind();
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        port
+    }
+
+    /// An HTTP client whose host does not resolve exits retryable through the connect seam, by the marker and never by a word of the client's text.
+    #[test]
+    fn an_http_host_that_cannot_resolve_is_a_reconnect_retry() {
+        let url = "http://rivet-no-such-host.invalid:8123";
+        let raw = anyhow::Error::new(failed_get(url));
+        assert_eq!(
+            classify_error(&raw),
+            PERMANENT,
+            "the shared text arm reads no resolver word"
+        );
+        for surface in [Surface::ClickhouseLoad, Surface::BigQueryApi] {
+            let seen = describe_http_error(url, surface, failed_get(url));
+            assert_eq!(classify_error(&seen), TRANSIENT_RECONNECT, "{seen:#}");
+            assert!(
+                seen.downcast_ref::<crate::error::UnreachableTarget>()
+                    .is_some(),
+                "{seen:#}"
+            );
+            assert!(
+                said(&seen).contains("cannot resolve host `rivet-no-such-host.invalid`"),
+                "{seen:#}"
+            );
+        }
+        assert!(
+            said(&describe_http_error(
+                url,
+                Surface::ClickhouseLoad,
+                failed_get(url)
+            ))
+            .contains("check the host name in `url:`")
+        );
+        assert!(
+            said(&describe_http_error(
+                url,
+                Surface::BigQueryApi,
+                failed_get(url)
+            ))
+            .contains("check this machine's DNS and network")
+        );
+    }
+
+    /// A refused port and a failed TLS handshake are classified by the seam as they were by the raw client error.
+    #[test]
+    fn an_http_connect_that_is_not_a_resolver_failure_keeps_its_verdict() {
+        for (what, url, class) in [
+            (
+                "refused",
+                format!("http://127.0.0.1:{}", closed_port()),
+                TRANSIENT_RECONNECT,
+            ),
+            (
+                "tls handshake",
+                format!("https://127.0.0.1:{}", plain_http_port()),
+                PERMANENT,
+            ),
+        ] {
+            let raw = classify_error(&anyhow::Error::new(failed_get(&url)));
+            let seen = classify_error(&describe_http_error(
+                &url,
+                Surface::ClickhouseLoad,
+                failed_get(&url),
+            ));
+            assert_eq!(raw, class, "{what}: the raw error");
+            assert_eq!(seen, raw, "{what}: through the seam");
+        }
+    }
+
+    const UNTRUSTED_CERT: &str =
+        "error sending request: client error (Connect): invalid peer certificate: UnknownIssuer";
+
+    /// The code of a failed connect follows the surface that dialled, never the marker's type, and the exit stays the one the classifier gave.
+    #[test]
+    fn an_http_connect_failure_carries_the_code_of_the_surface_that_dialled() {
+        let refused = format!("http://127.0.0.1:{}", closed_port());
+        let unresolved = "http://rivet-no-such-host.invalid:8123".to_string();
+        for (surface, url, code, exit) in [
+            (
+                Surface::ClickhouseLoad,
+                &unresolved,
+                "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
+                2,
+            ),
+            (
+                Surface::ClickhouseLoad,
+                &refused,
+                "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
+                2,
+            ),
+            (
+                Surface::BigQueryApi,
+                &unresolved,
+                "RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
+                2,
+            ),
+            (
+                Surface::SecretManager,
+                &unresolved,
+                "RIVET_CONFIG_GCP_SECRET_UNREADABLE",
+                2,
+            ),
+        ] {
+            let seen = describe_http_error(url, surface, failed_get(url));
+            assert_eq!(crate::error::error_code(&seen), Some(code), "{seen:#}");
+            assert_eq!(crate::error::classify_exit(&seen), exit, "{seen:#}");
+        }
+        for (surface, code) in [
+            (Surface::Source, "RIVET_SOURCE_CONNECT_FAILED"),
+            (Surface::ClickhouseLoad, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+            (Surface::BigQueryApi, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+            (Surface::SecretManager, "RIVET_CONFIG_GCP_SECRET_UNREADABLE"),
+        ] {
+            let seen = describe_unreachable(
+                "https://127.0.0.1:8443",
+                surface,
+                anyhow::anyhow!(UNTRUSTED_CERT),
+            );
+            assert_eq!(crate::error::error_code(&seen), Some(code), "{seen:#}");
+            assert_eq!(crate::error::classify_exit(&seen), 1, "{seen:#}");
+        }
+    }
+
+    /// A TLS refusal names the settings of the surface that dialled, and a surface the operator cannot configure names no `tls.` key.
+    #[test]
+    fn a_tls_refusal_names_the_settings_of_the_surface_that_dialled() {
+        let url = "https://127.0.0.1:8443";
+        let said_by = |surface| {
+            said(&describe_unreachable(
+                url,
+                surface,
+                anyhow::anyhow!(UNTRUSTED_CERT),
+            ))
+        };
+        let clickhouse = said_by(Surface::ClickhouseLoad);
+        assert!(clickhouse.contains("`load.ca_file`"), "{clickhouse}");
+        assert!(
+            clickhouse.contains("`load.allow_plaintext: true`"),
+            "{clickhouse}"
+        );
+        assert!(!clickhouse.contains("`tls."), "{clickhouse}");
+        assert!(
+            !clickhouse.contains("retrying will not help"),
+            "{clickhouse}"
+        );
+        for surface in [Surface::BigQueryApi, Surface::SecretManager] {
+            let fixed = said_by(surface);
+            assert!(fixed.contains("endpoint is fixed by rivet"), "{fixed}");
+            assert!(!fixed.contains("`tls."), "{fixed}");
+            assert!(!fixed.contains("`load."), "{fixed}");
+        }
+        let source = said_by(Surface::Source);
+        assert!(source.contains("`tls.ca_file`"), "{source}");
+        assert!(source.contains("`tls.mode: disable`"), "{source}");
+        assert!(source.contains("retrying will not help"), "{source}");
+    }
+
+    /// A failure that is not a connect passes through the seam as the client gave it.
+    #[test]
+    fn an_http_failure_that_is_not_a_connect_passes_through() {
+        let listener = crate::test_stub::bind();
+        let url = format!("http://{}", listener.local_addr().expect("its address"));
+        let within = std::time::Duration::from_millis(300);
+        let raw = classify_error(&anyhow::Error::new(failed_get_within(&url, within)));
+        let slow = failed_get_within(&url, within);
+        let seen = describe_http_error(&url, Surface::ClickhouseLoad, slow);
+        assert!(
+            seen.downcast_ref::<crate::error::UnreachableTarget>()
+                .is_none(),
+            "{seen:#}"
+        );
+        assert_eq!(classify_error(&seen), raw, "{seen:#}");
     }
 
     fn described(url: &str, driver: &str) -> String {

@@ -72,6 +72,7 @@ import shutil
 import sys
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -79,6 +80,7 @@ from .core import (ROOT, Ledger, SkipCause, Proc, container_for_port, docker_exe
                    run_lanes, server_of, strategy_lines)
 from .engines import sql as _sql
 from .fix_cells import prev_tag
+from .perf_matrix import CDC_URL_VARS
 from .regression import _require_prev_binary
 from .upgrade_cdc_load import cdc_load_lane_cells
 from .upgrade_matrix import matrix_lane_cells
@@ -557,58 +559,61 @@ def _crash_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, state
 
 
 CDC_ENGINES = ("postgres", "mysql", "mssql", "mongo", "oracle")
-#: Oracle's CDC URL (the capture user) is not RIVET_CDC_ORACLE_URL, which would switch on other stages' Oracle CDC cells.
-CDC_URL_VARS = {"oracle": "RIVET_UPG_ORACLE_CDC_URL"}
+ORACLE_PROBE = "ORC_UPG_PROBE"
 
 
 @contextmanager
-def _oracle_cdc_probe(url: str):
-    """An `ORC_UPG_PROBE` table the capture user streams, as `cdc_probe` yields it; dropped on exit."""
+def _oracle_cdc_probe(url: str, table: str = ORACLE_PROBE, config_url: str | None = None,
+                      edit_block: Callable[[str], str] | None = None):
+    """A `table` the capture user streams, as `cdc_probe` yields it with the owner's qualified name on the engine; dropped on exit."""
     from types import SimpleNamespace
 
     owner = os.environ.get("RIVET_ORACLE_ORACLE_URL", "")
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-upgrade-ora-cdc-"))
-    t = "ORC_UPG_PROBE"
     ok = bool(owner) and _sql("oracle", owner, (
-        f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id NUMBER(19) PRIMARY KEY, amount NUMBER(19), "
-        f"meta VARCHAR2(200)); ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; "
-        f'GRANT SELECT ON {t} TO "C##RIVETCDC";')).ok
+        f"DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (id NUMBER(19) PRIMARY KEY, amount NUMBER(19), "
+        f"meta VARCHAR2(200)); ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; "
+        f'GRANT SELECT ON {table} TO "C##RIVETCDC";')).ok
     try:
         if not ok:
             yield None
             return
         schema = re.search(r"//([^:]+):", owner).group(1).upper()
+        block = f"cdc: {{ until_current: true, checkpoint: \"{work}/cdc.ckpt\" }}"
+        block = edit_block(block) if edit_block else block
         (work / "c.yaml").write_text(
-            f"source:\n  type: oracle\n  url: \"{url}\"\nexports:\n  - name: orc_cdc_probe\n"
-            f"    table: {schema}.{t}\n    mode: cdc\n    format: parquet\n"
-            f"    cdc: {{ until_current: true, checkpoint: \"{work}/cdc.ckpt\" }}\n"
-            "    destination:\n      type: local\n      path: ./output/\n")
-        yield SimpleNamespace(id_col="ID"), work, ""
+            f"source:\n  type: oracle\n  url: \"{config_url or url}\"\nexports:\n  - name: orc_cdc_probe\n"
+            f"    table: {schema}.{table}\n    mode: cdc\n    format: parquet\n"
+            f"    {block}\n    destination:\n      type: local\n      path: ./output/\n")
+        yield SimpleNamespace(id_col="ID", table=f"{schema}.{table}"), work, block
     finally:
         if owner:
-            _sql("oracle", owner, f"DROP TABLE IF EXISTS {t};")
+            _sql("oracle", owner, f"DROP TABLE IF EXISTS {table};")
 
 
-def _oracle_cdc_changes(url: str, lo: int) -> None:
+def _oracle_cdc_changes(url: str, lo: int, table: str = ORACLE_PROBE) -> None:
     """`CDC_CHANGES` changes from id `lo` in one transaction: inserts, then updates and deletes."""
     from .perf import CDC_CHANGES
 
     hi = lo + CDC_CHANGES - 1
     _sql("oracle", os.environ["RIVET_ORACLE_ORACLE_URL"], (
-        f"INSERT INTO ORC_UPG_PROBE SELECT level + {lo - 1}, level + {lo - 1}, '{{\"k\":' || (level + {lo - 1}) || '}}' "
+        f"INSERT INTO {table} SELECT level + {lo - 1}, level + {lo - 1}, '{{\"k\":' || (level + {lo - 1}) || '}}' "
         f"FROM dual CONNECT BY level <= {CDC_CHANGES}; "
-        f"UPDATE ORC_UPG_PROBE SET amount = amount + 1 WHERE id BETWEEN {lo} AND {hi} AND MOD(id, 10) = 0; "
-        f"DELETE FROM ORC_UPG_PROBE WHERE id BETWEEN {lo} AND {hi} AND MOD(id, 17) = 0;"))
+        f"UPDATE {table} SET amount = amount + 1 WHERE id BETWEEN {lo} AND {hi} AND MOD(id, 10) = 0; "
+        f"DELETE FROM {table} WHERE id BETWEEN {lo} AND {hi} AND MOD(id, 17) = 0;"))
 
 
-def cdc_stream(engine: str, url: str):
-    """The engine's CDC probe context and its change-set writer `(engine, url, lo)`: Oracle has its own table and capture user."""
+def cdc_stream(engine: str, url: str, *, config_url: str | None = None,
+               edit_block: Callable[[str], str] | None = None, own: str | None = None):
+    """The engine's CDC probe context and its change-set writer `(engine, url, lo)`; Oracle has its own table (`own`) and capture user."""
     from .cdc import cdc_probe
     from .perf import _cdc_changes
 
     if engine == "oracle":
-        return _oracle_cdc_probe(url), lambda _e, _u, lo: _oracle_cdc_changes(_u, lo)
-    return cdc_probe(engine, url), _cdc_changes
+        table = own or ORACLE_PROBE
+        return (_oracle_cdc_probe(url, table, config_url, edit_block),
+                lambda _e, _u, lo: _oracle_cdc_changes(_u, lo, table))
+    return cdc_probe(engine, url, config_url=config_url, edit_block=edit_block), _cdc_changes
 
 
 def _cdc_leg(led: Ledger, prev: Path, engine: str, url: str) -> None:

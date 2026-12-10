@@ -3,10 +3,12 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
+use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
 use super::RunOptions;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
+use super::dead_parts::{publish_under_lease, settle_run_lease};
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
@@ -236,6 +238,55 @@ pub(super) fn settle_columns_are_temporal(
         }
     }
     Ok(())
+}
+
+/// Print the unsettled-cursor warning once, then apply the settle-column gate.
+fn warn_then_check_settle(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, mappings) {
+        log::warn!("{w}");
+    }
+    settle_columns_are_temporal(plan, mappings)
+}
+
+/// The warning for an incremental cursor whose every column is date/time and has no `settle` window, or None.
+pub(super) fn unsettled_timestamp_cursor_warning(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Option<String> {
+    let inc = plan
+        .strategy
+        .incremental_plan()
+        .filter(|p| p.settle.is_none())?;
+    let coalesced = inc.mode == crate::config::IncrementalCursorMode::Coalesce;
+    let fallback = inc.fallback_column.as_deref().filter(|_| coalesced);
+    let mappings = mappings?;
+    let native = std::iter::once(inc.primary_column.as_str())
+        .chain(fallback)
+        .map(|c| {
+            mappings
+                .iter()
+                .find(|m| m.column_name.eq_ignore_ascii_case(c))
+                .filter(|m| {
+                    matches!(
+                        m.rivet_type,
+                        crate::types::RivetType::Date | crate::types::RivetType::Timestamp { .. }
+                    )
+                })
+                .map(|m| m.source_native_type.as_str())
+        })
+        .collect::<Option<Vec<_>>>()?[0];
+    Some(format!(
+        "export '{}': incremental cursor `{}` is a {native} column and `settle` is not set — a \
+         row committed late, or re-stamped with a value equal to or older than the stored cursor, \
+         is never exported (the filter is `cursor > last`). Add `settle: {{ after: <longer than \
+         your longest write transaction> }}` to this export to hold rows back until they are \
+         older than that by the source clock",
+        plan.export_name,
+        inc.cursor_identity(),
+    ))
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
@@ -686,7 +737,7 @@ fn reconcile_run_gate(
     Ok(())
 }
 
-/// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary.
+/// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary; a source with no SQL dialect is counted in the Postgres spelling its `query_scalar` reads.
 fn reconcile_source_count(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -700,9 +751,10 @@ fn reconcile_source_count(
         return None;
     }
 
+    let engine = plan.sql_engine().unwrap_or(SqlEngine::Postgres);
     let count_sql = crate::sql::select_over(
-        plan.source.source_type,
-        &crate::sql::count_expr(plan.source.source_type, None),
+        engine,
+        &crate::sql::count_expr(engine, None),
         &plan.base_query,
         "_rivet_reconcile",
     );
@@ -991,13 +1043,18 @@ pub(super) fn ledger_begin_run(
     Ok(started_at)
 }
 
-/// Mark a batch run `running` at its START: its ledger row, then its running marker.
-fn begin_batch_run(
+/// Mark a batch run `running` at its START: the parts of the runs it closes are removed, then its ledger row, then its running marker.
+pub(super) fn begin_batch_run(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     export_family: &str,
     run_id: &str,
 ) -> Result<()> {
+    seeded!(
+        "dead-parts-read-after-their-row-closes",
+        (),
+        super::dead_parts::remove_dead_snapshot_parts(state, plan)?
+    );
     let started_at = ledger_begin_run(
         state,
         &plan.export_name,
@@ -1005,6 +1062,11 @@ fn begin_batch_run(
         &plan.destination,
         run_id,
     )?;
+    seeded!(
+        "dead-parts-read-after-their-row-closes",
+        super::dead_parts::remove_dead_snapshot_parts(state, plan)?,
+        ()
+    );
     super::finalize::write_running_manifest(plan, export_family, run_id, &started_at);
     Ok(())
 }
@@ -1134,12 +1196,7 @@ fn plan_rejection_error(export_name: &str, rejected: &[String]) -> Option<anyhow
     ))
 }
 
-/// The two `--resume` / `--force` gates, pure.
-fn resume_success_gate_applies(resume: bool, force: bool) -> bool {
-    resume && !force
-}
-
-/// Sibling of [`resume_success_gate_applies`].
+/// Whether a fresh run warns about a used prefix: never under `--resume` or `--force`.
 fn rerun_warning_applies(resume: bool, force: bool) -> bool {
     !resume && !force
 }
@@ -1153,6 +1210,14 @@ fn promotes_to_success(current_status: &str) -> bool {
 fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.status = "failed".into();
     summary.error_message = Some(crate::redact::redact_secrets(why));
+}
+
+/// Mark the run failed by `e`, logging the error with its credentials masked.
+fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
+    summary.status = "failed".into();
+    let redacted = crate::redact::redact_error(e);
+    summary.error_message = Some(redacted.clone());
+    log::error!("{kind} '{}' failed: {redacted}", summary.export_name);
 }
 
 /// Does the `running` marker written under `opened` survive this run with nothing replacing it?
@@ -1211,6 +1276,61 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
     }
 }
 
+/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one.
+fn claim_export_run<'s>(
+    state: &'s StateStore,
+    plan: &ResolvedRunPlan,
+    force: bool,
+) -> Result<(
+    ProgressClaim<'s>,
+    crate::state::LoadLease<'s>,
+    Option<ResolvedRunPlan>,
+)> {
+    let lease =
+        chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
+            Some(_) => e,
+            None => state_not_writable(&plan.export_name, &e),
+        })?;
+    let progress = state.claim(plan.progress_key())?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
+    seeded!(
+        "cursor-past-manifest-continued",
+        (),
+        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
+    );
+    Ok((progress, lease, recovered))
+}
+
+/// Promote an Ok run's status to its success outcome, or mark the summary failed.
+fn settle_summary_status(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    kind: &str,
+    result: &Result<()>,
+) {
+    match result {
+        Ok(()) => {
+            if promotes_to_success(&summary.status) {
+                let (status, reason) = ok_outcome(
+                    plan.skip_empty,
+                    summary.total_rows,
+                    summary.manifest_parts.len(),
+                    &plan.strategy,
+                );
+                summary.status = status.into();
+                if reason.is_some() {
+                    summary.skip_reason = reason;
+                    log::info!(
+                        "export '{}': skipped (0 rows, skip_empty=true)",
+                        plan.export_name
+                    );
+                }
+            }
+        }
+        Err(e) => mark_failed(summary, kind, e),
+    }
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1232,21 +1352,7 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
-    let lease = chunked::claim_run(state, plan).map_err(|e| match crate::error::error_code(&e) {
-        Some(_) => e,
-        None => state_not_writable(&plan.export_name, &e),
-    });
-    let claim = lease.and_then(|lease| {
-        let progress = state.claim(plan.progress_key())?;
-        let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
-        seeded!(
-            "cursor-past-manifest-continued",
-            (),
-            refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
-        );
-        Ok((progress, lease, recovered))
-    });
-    let (progress, _run_lease, recovered) = match claim {
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
         Ok(claim) => claim,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1276,7 +1382,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = settle_columns_are_temporal(plan, summary.open_mappings.as_deref())
+    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
@@ -1311,6 +1417,9 @@ fn execute_resolved_plan(
             tail.chunk_source,
         ),
     };
+    let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
+    let lease_lost = settled.lost();
+    let result = settled.into_result();
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
@@ -1342,32 +1451,7 @@ fn execute_resolved_plan(
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let tuning_class = plan.tuning.profile_name().to_string();
     let failed = result.is_err();
-    match &result {
-        Ok(()) => {
-            if promotes_to_success(&summary.status) {
-                let (status, reason) = ok_outcome(
-                    plan.skip_empty,
-                    summary.total_rows,
-                    summary.manifest_parts.len(),
-                    &plan.strategy,
-                );
-                summary.status = status.into();
-                if reason.is_some() {
-                    summary.skip_reason = reason;
-                    log::info!(
-                        "export '{}': skipped (0 rows, skip_empty=true)",
-                        plan.export_name
-                    );
-                }
-            }
-        }
-        Err(e) => {
-            summary.status = "failed".into();
-            let redacted = crate::redact::redact_error(e);
-            summary.error_message = Some(redacted.clone());
-            log::error!("{} '{}' failed: {}", tail.kind, plan.export_name, redacted);
-        }
-    }
+    settle_summary_status(plan, &mut summary, tail.kind, &result);
 
     if let Some(line) = run_diagnosis(
         &summary,
@@ -1390,7 +1474,28 @@ fn execute_resolved_plan(
         reconcile_gate = reconcile_run_gate(&summary, could_not_verify.as_deref());
     }
 
-    let finalized = finalize_manifest(plan, tail.family, state, &summary, tail.kind);
+    let published = if lease_lost {
+        Ok(super::finalize::Finalized::nothing_written())
+    } else {
+        publish_under_lease(&run_lease, state, plan, &summary.run_id, || {
+            finalize_manifest(plan, tail.family, state, &summary, tail.kind)
+        })
+    };
+    let (finalized, result, failed, data_complete) = match published {
+        Ok(finalized) => (finalized, result, failed, data_complete),
+        Err(lost) => {
+            let result = result.and(Err(lost));
+            if let (false, Err(e)) = (failed, &result) {
+                mark_failed(&mut summary, tail.kind, e);
+            }
+            (
+                super::finalize::Finalized::nothing_written(),
+                result,
+                true,
+                false,
+            )
+        }
+    };
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         super::finalize::retire_running_marker(plan, &ledger_run_id);
     }
@@ -1772,8 +1877,8 @@ fn run_export_job_inner(
     };
     let (plan, diags) = (planned.plan, planned.diags);
 
-    if resume_success_gate_applies(opts.resume, opts.force)
-        && let Err(e) = check_success_gate_for_resume(&plan, state)
+    if opts.resume
+        && let Err(e) = check_success_gate_for_resume(config, &plan, export, state, opts.force)
     {
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
@@ -2950,24 +3055,14 @@ mod tests {
         assert_eq!(awaited_column(&ExtractionStrategy::Snapshot), None);
     }
 
-    /// The resume/force policy as ONE truth table.
+    /// The rerun warning applies only to a plain run.
     #[test]
-    fn resume_and_rerun_gates_are_opposite_halves_disabled_by_force() {
-        use super::{rerun_warning_applies, resume_success_gate_applies};
-        assert!(resume_success_gate_applies(true, false));
-        assert!(!rerun_warning_applies(true, false));
-        assert!(!resume_success_gate_applies(false, false));
+    fn rerun_warning_applies_only_without_resume_and_force() {
+        use super::rerun_warning_applies;
         assert!(rerun_warning_applies(false, false));
-        for resume in [true, false] {
-            assert!(
-                !resume_success_gate_applies(resume, true),
-                "--force must disable the resume refusal (resume={resume})"
-            );
-            assert!(
-                !rerun_warning_applies(resume, true),
-                "--force must disable the rerun warning (resume={resume})"
-            );
-        }
+        assert!(!rerun_warning_applies(true, false));
+        assert!(!rerun_warning_applies(false, true));
+        assert!(!rerun_warning_applies(true, true));
     }
 
     /// The CDC dispatch fork.
@@ -3541,6 +3636,55 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 
+    /// The no-settle warning names a date/time cursor in its pinned text and stays silent for an integer cursor or a set `settle`.
+    #[test]
+    fn a_date_time_cursor_without_settle_warns_in_pinned_text() {
+        use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
+        use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        let col = |name: &str, native: &str, t: RivetType| {
+            TypeMapping::from_source(&SourceColumn::simple(name, native, true), t)
+        };
+        let ts = RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        };
+        let mappings = [
+            col("id", "bigint", RivetType::Int64),
+            col("updated_at", "timestamp without time zone", ts.clone()),
+            col("created_at", "date", RivetType::Date),
+        ];
+        let with = |primary: &str, fallback: Option<&str>, mode, settle| {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: primary.into(),
+                fallback_column: fallback.map(Into::into),
+                mode,
+                settle,
+            });
+            unsettled_timestamp_cursor_warning(&plan, Some(&mappings))
+        };
+        let expected = "export 'orders': incremental cursor `updated_at` is a timestamp without time zone column and `settle` is not set — a row committed late, or re-stamped with a value equal to or older than the stored cursor, is never exported (the filter is `cursor > last`). Add `settle: { after: <longer than your longest write transaction> }` to this export to hold rows back until they are older than that by the source clock";
+        assert_eq!(
+            with("updated_at", None, SingleColumn, None).as_deref(),
+            Some(expected)
+        );
+        assert!(with("id", None, SingleColumn, None).is_none(), "integer");
+        let settle = Some(SettlePlan {
+            column: None,
+            after_secs: 2,
+        });
+        assert!(with("updated_at", None, SingleColumn, settle).is_none());
+        let coalesce = with("updated_at", Some("created_at"), Coalesce, None).unwrap();
+        assert!(coalesce.contains("cursor `coalesce(updated_at,created_at)` is a timestamp"));
+        assert!(with("id", Some("created_at"), Coalesce, None).is_none());
+        assert!(with("updated_at", Some("id"), Coalesce, None).is_none());
+        assert!(with("id", Some("created_at"), SingleColumn, None).is_none());
+        assert!(
+            unsettled_timestamp_cursor_warning(&chunked_plan_with_quality(None), None).is_none()
+        );
+    }
+
     #[test]
     fn a_settle_column_that_is_not_temporal_fails_before_the_query_runs() {
         use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, SettlePlan};
@@ -3601,6 +3745,16 @@ mod tests {
         );
         plan.strategy = settled(Some("absent"));
         assert!(settle_columns_are_temporal(&plan, Some(&mappings)).is_ok());
+
+        plan.strategy = settled(Some("ts"));
+        assert!(warn_then_check_settle(&plan, Some(&mappings)).is_ok());
+        plan.strategy = settled(Some("v"));
+        let err = warn_then_check_settle(&plan, Some(&mappings)).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL", 1);
+        assert!(
+            err.to_string().contains("settle column `v` is text"),
+            "{err}"
+        );
     }
 
     fn chunked_plan_with_quality(quality: Option<QualityConfig>) -> ResolvedRunPlan {

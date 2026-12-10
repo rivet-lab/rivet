@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
+use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 
 /// How an engine compares two column names (MySQL folds ASCII case).
@@ -18,7 +18,7 @@ pub(crate) fn denied_by_server(err: &anyhow::Error) -> Option<String> {
 
 /// `SELECT` of `columns` from `qualifier.table`, every name quoted for `engine`.
 pub(crate) fn projection_sql(
-    engine: SourceType,
+    engine: SqlEngine,
     qualifier: Option<&str>,
     table: &str,
     columns: &[String],
@@ -219,10 +219,10 @@ mod tests {
 
     #[test]
     fn an_identifier_is_quoted_for_any_text() {
-        assert_eq!(quote_ident(SourceType::Mysql, "a`b"), "`a``b`");
+        assert_eq!(quote_ident(SqlEngine::Mysql, "a`b"), "`a``b`");
         assert_eq!(
             projection_sql(
-                SourceType::Mysql,
+                SqlEngine::Mysql,
                 Some("d b"),
                 "t",
                 &s(&["id", "x`y", "ім'я"]) // allow-cyrillic
@@ -230,11 +230,11 @@ mod tests {
             "SELECT `id`, `x``y`, `ім'я` FROM `d b`.`t`" // allow-cyrillic
         );
         assert_eq!(
-            projection_sql(SourceType::Mysql, None, "t", &s(&["id"])),
+            projection_sql(SqlEngine::Mysql, None, "t", &s(&["id"])),
             "SELECT `id` FROM `t`"
         );
         assert_eq!(
-            projection_sql(SourceType::Postgres, Some("a\"b"), "t", &s(&["id"])),
+            projection_sql(SqlEngine::Postgres, Some("a\"b"), "t", &s(&["id"])),
             "SELECT \"id\" FROM \"a\"\"b\".\"t\""
         );
     }
@@ -394,7 +394,7 @@ mod tests {
 
     fn shown(columns: &[&str]) -> HashMap<String, ReadableColumns> {
         let columns = s(columns);
-        let select = projection_sql(SourceType::Mysql, Some("db"), "t", &columns);
+        let select = projection_sql(SqlEngine::Mysql, Some("db"), "t", &columns);
         HashMap::from([("t".to_string(), ReadableColumns { columns, select })])
     }
 

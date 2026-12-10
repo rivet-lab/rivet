@@ -45,7 +45,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .core import DEVBOX, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
+from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset
@@ -65,6 +65,7 @@ from . import (
     init_delta,
     known_red,
     live_modules,
+    memory_within_budget,
     property_no_silent_null,
     property_no_silent_null_grants,
     property_no_silent_null_cdc,
@@ -820,6 +821,7 @@ def _lanes_self_test() -> None:
             "RIVET_ORACLE_MONGO_URL": "mongodb://127.0.0.1:27017/rivet",
             "RIVET_ORACLE_ORACLE_URL": "oracle://rivet:rivet@localhost:1521/FREEPDB1",
             "RIVET_UPG_ORACLE_CDC_URL": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
+            "RIVET_ORACLE_SYSTEM_URL": "oracle://system:rivet@127.0.0.1:1521/FREEPDB1",
             "RIVET_CDC_POSTGRES_URL": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
             "RIVET_CDC_MYSQL_URL": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
             "RIVET_CDC_MSSQL_URL": "mssql://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
@@ -1064,6 +1066,7 @@ def _stages_self_test() -> None:
     property_no_silent_null_load.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
+    gifs.self_test()
     _matrix_exit_code_self_test()
     doc = {
         "preflights": [{"id": "a", "status": "test"}, {"id": "off", "status": "gap"}],
@@ -1205,6 +1208,40 @@ def _stand_down_self_test() -> None:
             raise AssertionError("an engine that cannot start raises, it does not return None")
 
 
+def _known_red_lanes_follow_the_measured_stages() -> None:
+    """A message a measured stage prints is owed by the island and by no per-run run, whatever the ledger holds today; no message is claimed by two stages."""
+    import re
+    from unittest import mock
+
+    from . import known_red as kr
+
+    table = gate_stages(parse_args([]))
+    island, measured_names = island_keys(table), {st.name for st in island_stages(table)}
+    per_run = {st.name for st in selected_stages(parse_args([]), table)}
+    assert measured_names and not measured_names & per_run, "the island is the measured stages and the per-run gate runs none of them"
+    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
+                 "field replay: x", "release regression: x", "scale[mysql]: x", "flat-rss[mysql/cdc]: x"):
+        assert kr.lane_of(owed, island) == kr.ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
+    for k in kr.KNOWN_RED:
+        for key in k.keys():
+            claims, lane = [st.name for st in island_stages(table) if re.search(st.keys, key)], kr.lane_of(key, island)
+            assert len(claims) <= 1, f"{key}: claimed by two stages {claims}"
+            assert lane == kr.NIGHTLY or (lane == kr.ISLAND) == bool(claims), f"{key}: the stages {claims} claim it but its lane is {lane}"
+    for engine in memory_within_budget.ENGINES:
+        for leg in memory_within_budget.legs(engine):
+            line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
+            assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
+            entry = kr.KnownRed(line, "2026-12-08: self-test", "2099-01-01")
+            assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
+            for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
+                led = Ledger(colour=False)
+                led._buf = []
+                with mock.patch.object(kr, "KNOWN_RED", (entry,)):
+                    led.close_known_red(lane, island)
+                assert len([c for c in led.cells if c.status is Status.FAIL]) == fails, f"{line}: a full {lane} run that never saw it owes it {bool(fails)}"
+    print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
+
+
 def _self_test() -> int:
     """Grade this module's env-flag grammar against `regression`'s.
 
@@ -1231,6 +1268,8 @@ def _self_test() -> int:
 
     seeded.self_test()
     guarantees.self_test()
+    memory_within_budget.self_test()
+    _known_red_lanes_follow_the_measured_stages()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
@@ -1256,10 +1295,14 @@ def _self_test() -> int:
         "the start floor follows the run's mode"
     assert "verify_oracle_verdict_census(led, kept, may_be_empty=(live_shard(ns) or (1, 1))[0] == 0)" in inspect.getsource(main), \
         "only slice 0 of the hosted half may log no rig oracle verdict"
-    assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE)" in inspect.getsource(main), \
+    assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    assert "stand_profiles.preflight(replica=replica)" in inspect.getsource(main), \
-        "the gate must run the stand preflight (profiles, replica topologies, stores) before any cell"
+    assert "stand_profiles.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
+        "the gate must run the stand preflight (profiles of the run's halves, replica topologies, stores) before any cell"
+    started = {mode: set(stand_profiles.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
+               {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
+    assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
+        f"a profile the registry places in the devbox half is started only where that half runs: {started}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
         "the gate must record the stand's images at the start, after every bring-up and at the end"
     _stand_down_self_test()
@@ -1511,14 +1554,15 @@ def _self_test() -> int:
     assert perf_verdict("postgres", _best(runs[:1] + runs[-1:] + runs[1:2]), Sample(True, 0.38, 0.02, 50 * 1024 * 1024, {}))
     # A plan evicted between the two SQL Server readings takes nothing away from the run's
     # own reads; an unanswered reading is not a measurement; rivet's report yields to it.
-    from .perf import measured_harm
-    assert measured_harm("mssql://h", {"old": 9000, "kept": 100}, {"kept": 130, "new": 20},
+    from .perf import Probe, measured_harm
+    mssql_p, pg_p, ora_p = Probe("mssql", "mssql://h"), Probe("postgres", "postgresql://h"), Probe("oracle", "oracle://h")
+    assert measured_harm(mssql_p, {"old": 9000, "kept": 100}, {"kept": 130, "new": 20},
                          {"mssql_logical_reads": 0, "mssql_worktables_created": 1}) == {
         "mssql_logical_reads": 50, "mssql_worktables_created": 1}
-    assert measured_harm("mssql://h", {}, {"new": 7}, {}) == {"mssql_logical_reads": 7}
-    assert measured_harm("mssql://h", {"again": 900, "kept": 100}, {"again": 120, "kept": 130}, {}) == {
+    assert measured_harm(mssql_p, {}, {"new": 7}, {}) == {"mssql_logical_reads": 7}
+    assert measured_harm(mssql_p, {"again": 900, "kept": 100}, {"again": 120, "kept": 130}, {}) == {
         "mssql_logical_reads": 150}, "a statement compiled again between the readings counts by its new total"
-    assert measured_harm("mssql://h", None, {"new": 7}, {"mssql_logical_reads": 7}) is None
+    assert measured_harm(mssql_p, None, {"new": 7}, {"mssql_logical_reads": 7}) is None
     mssql = lambda *reads: [Sample(True, 0.2, 0.02, 50 * 1024 * 1024, {"mssql_logical_reads": r, "pg_tup_returned": r}) for r in reads]
     prev_reps, cur_reps = _best(mssql(617, 1083, 1080)), _best(mssql(1150, 1153, 1160))
     assert prev_reps.harm == {"mssql_logical_reads": 1080, "pg_tup_returned": 617}, "plan-cache reads take the median, server-wide counters the minimum"
@@ -1526,13 +1570,123 @@ def _self_test() -> int:
     assert perf_verdict("mssql", _best(mssql(1083, 617, 1080)), _best(mssql(1150, 2074, 1160))) == [], "a compile spike on one rep does not fail it either"
     assert perf_verdict("mssql", _best(mssql(1083, 1080, 1081)), _best(mssql(4000, 4100, 3900))) == [
         "mssql_logical_reads 4000 > 1081×1.25+200"], "reads that grew on every rep still fail"
-    assert measured_harm("postgresql://h", {"pg_tup_returned": 5}, {"pg_tup_returned": 9}, {}) == {
+    assert measured_harm(pg_p, {"pg_tup_returned": 5}, {"pg_tup_returned": 9}, {}) == {
         "pg_tup_returned": 4}
-    assert measured_harm("", None, None, {"mongo_docs_scanned": 3}) == {"mongo_docs_scanned": 3}
+    ora = lambda lr, rp: {f"{m}@{i}/0": v for i, (a, b) in {"a": (lr, rp), "b": (0, 0)}.items() for m, v in
+                          (("oracle_logical_reads", a), ("oracle_disk_reads", 0), ("oracle_rows_processed", b))}
+    assert measured_harm(ora_p, ora(10, 100), ora(40, 700), {"junk": 1}) == {
+        "oracle_logical_reads": 30, "oracle_disk_reads": 0, "oracle_rows_processed": 600}, "a cursor's growth, nothing of rivet's own report"
+    assert measured_harm(ora_p, ora(500, 5), ora(40, 700), {}) == {
+        "oracle_logical_reads": 40, "oracle_disk_reads": 0, "oracle_rows_processed": 695}, "a cursor aged out and recompiled counts by its total"
+    assert measured_harm(ora_p, {}, {}, {"oracle_logical_reads": 9}) is None, "a V$SQL that holds no cursor of the probe is no measurement"
+    assert measured_harm(ora_p, None, ora(1, 1), {}) is None
+    assert measured_harm(ora_p, ora(5, 5), ora(5, 5), {}) is None, "cursors that did not grow are no measurement"
+    assert measured_harm(ora_p, ora(5, 5), ora(9, 5), {}) is None and measured_harm(ora_p, ora(5, 5), ora(5, 9), {}) is None, "one worked metric at zero is none either"
+    assert measured_harm(mssql_p, {"k": 5}, {"k": 5}, {}) is None, "a plan cache that read nothing is no measurement"
+    assert measured_harm(pg_p, {"pg_tup_returned": 5}, {"pg_tup_returned": 5}, {}) == {"pg_tup_returned": 0}, "a server-wide counter may read zero"
+    from .perf import unmeasured
+    carried = Sample(True, 0.2, 0.02, 50 * 1024 * 1024, {"oracle_logical_reads": 1, "oracle_rows_processed": 1})
+    assert unmeasured("oracle", carried, carried) == [] and len(unmeasured("oracle", carried, Sample(True, 0.2, 0.02, 0, {}))) == 2
+    assert len(unmeasured("mongo", Sample(True, 0.2, 0.02, 0, {"mongo_docs_scanned": 1, "mongo_keys_scanned": 1}), Sample(True, 0.2, 0.02, 0, {}))) == 2
+    whole = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 484, "oracle_disk_reads": 0, "oracle_rows_processed": 23183})
+    purged = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 368, "oracle_disk_reads": 0, "oracle_rows_processed": 7})
+    halved = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 250, "oracle_disk_reads": 0, "oracle_rows_processed": 11000})
+    evicted = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 268, "oracle_disk_reads": 0, "oracle_rows_processed": 2657})
+    live_prev = Sample(True, 0.2, 0.02, 0, {"oracle_logical_reads": 455, "oracle_disk_reads": 0, "oracle_rows_processed": 25832})
+    assert unmeasured("oracle", whole, whole) == [] and unmeasured("oracle", whole, halved) == [], "a halved read is an improvement"
+    assert len(unmeasured("oracle", whole, purged)) == 1 and "oracle_rows_processed 7" in unmeasured("oracle", whole, purged)[0], "cursors purged between the readings"
+    assert len(unmeasured("oracle", live_prev, evicted)) == 1, "the LogMiner contents cursors purged on one side only: a 9.7x row loss"
+    assert unmeasured("oracle", purged, whole) == [], "a previous release that lost cursors reads as a regression, not as a green"
+    assert regression.harm_verdict("oracle", whole.harm, purged.harm, 1.25, 200)[0], "the harm stage grades the same floor"
+    from contextlib import nullcontext
+
+    from . import value_diff as _vd
+    from .perf import COUNTERS, _grade, _login, _oracle_reads
+    lost = Ledger(colour=False)
+    lost._buf = []
+    _grade(lost, "oracle", "cdc", whole, purged)
+    assert lost.red and "lost the run's cursors" in lost._buf[-1], lost._buf
+    from .perf import implausibly_low
+    better = implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100})
+    assert len(better) == 1 and "improved more than 4x" in better[0] and "RIVET_LOSS_RATIO" in better[0], better
+    os.environ["RIVET_LOSS_RATIO"] = "5"
+    try:
+        assert implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100}) == [], "the knob widens the ratio"
+    finally:
+        del os.environ["RIVET_LOSS_RATIO"]
+    from .perf import LOSS_RATIO_CELL
+    from .perf_matrix import PERF_MATRIX
+    assert all(e in PERF_MATRIX[stage] and ratio > 4 and "2026-" in why for (e, stage), (ratio, why) in LOSS_RATIO_CELL.items()), "a wider ratio names a cell and carries a dated reason"
+    wide_prev = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 165})
+    wide_cur = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 34})
+    spread = Ledger(colour=False)
+    spread._buf = []
+    _grade(spread, "mssql", "cdc-snapshot", wide_prev, wide_cur)
+    assert not spread.red, f"the measured spread passes on its own cell: {spread._buf}"
+    gone = Ledger(colour=False)
+    gone._buf = []
+    _grade(gone, "mssql", "cdc-snapshot", wide_prev, Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 1}))
+    assert gone.red and "lost the run's cursors" in gone._buf[-1] and "/10:" in gone._buf[-1], f"a counter that lost the run is red on the wide cell too: {gone._buf}"
+    os.environ["RIVET_LOSS_RATIO"] = "abc"
+    try:
+        junk = implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 436})
+        assert len(junk) == 1 and "does not parse" in junk[0] and "0x" not in junk[0], junk
+    finally:
+        del os.environ["RIVET_LOSS_RATIO"]
+    other = Ledger(colour=False)
+    other._buf = []
+    _grade(other, "mssql", "cdc", wide_prev, wide_cur)
+    assert other.red and "lost the run's cursors" in other._buf[-1], "every other mssql cell keeps the loss rule"
+    assert _login("oracle://c%23%23rivetcdc:rivet@h:1521/FREEPDB1") == "C##RIVETCDC" and COUNTERS["oracle"].user("oracle://rivet:x@h/F") == "RIVET"
+    asked: list = []
+    loads = [2]
+
+    class _Cur:
+        def execute(self, text, **binds):
+            asked.append((text, binds))
+
+        def fetchall(self):
+            return [(3, "abc", 0, loads[0], f"t{loads[0]}", 10, 2, 7)]
+
+    real_cursor = _vd._oracle_cursor
+    _vd._oracle_cursor = lambda url: nullcontext(_Cur())
+    try:
+        assert _oracle_reads("oracle://system@h/F", "C##RIVETCDC") == {
+            "oracle_logical_reads@3/abc/0/2/t2": 10, "oracle_disk_reads@3/abc/0/2/t2": 2,
+            "oracle_rows_processed@3/abc/0/2/t2": 7}
+        assert _oracle_reads("oracle://system@h/F", "") is None, "no login is no scope"
+        first = _oracle_reads("oracle://system@h/F", "C##RIVETCDC")
+        assert measured_harm(ora_p, first, first, {}) is None, "the same load with the same totals read nothing"
+        loads[0] = 3
+        assert measured_harm(ora_p, first, _oracle_reads("oracle://system@h/F", "C##RIVETCDC"), {}) == {
+            "oracle_logical_reads": 10, "oracle_disk_reads": 2, "oracle_rows_processed": 7}, "a cursor reloaded to the same totals is a run's reads"
+    finally:
+        _vd._oracle_cursor = real_cursor
+    assert asked[-1][1] == {"u": "C##RIVETCDC"} and "like" not in asked[-1][0].lower(), asked[-1]
+    assert measured_harm(None, None, None, {"clickhouse_rows": 3}) == {"clickhouse_rows": 3}, "an engine with no counter keeps rivet's report"
+    mongo_p = Probe("mongo", "mongodb://h")
+    assert measured_harm(mongo_p, {"mongo_docs_scanned": 5, "mongo_keys_scanned": 1}, {"mongo_docs_scanned": 9, "mongo_keys_scanned": 1},
+                         {"mongo_docs_scanned": 99}) == {"mongo_docs_scanned": 4, "mongo_keys_scanned": 0}, "the server's counters, never rivet's report"
+    from types import SimpleNamespace
+
+    from . import cdc as _cdc_mod
+    from .perf import _mongo_counters, _mysql_counters
+    real_mysql, real_mongosh = _cdc_mod._mysql, _cdc_mod._mongosh
+    try:
+        _cdc_mod._mysql = lambda url, sql: SimpleNamespace(ok=True, stdout="Created_tmp_disk_tables\t0\nHandler_read_rnd_next\t77\nInnodb_rows_read\t1234\n")
+        assert _mysql_counters("u") == {"mysql_innodb_rows_read": 1234, "mysql_handler_read_rnd_next": 77, "mysql_created_tmp_disk_tables": 0}
+        _cdc_mod._mysql = lambda url, sql: SimpleNamespace(ok=True, stdout="Innodb_rows_read\t5\n")
+        assert _mysql_counters("u") is None, "a status that lacks a counter is not a measurement"
+        _cdc_mod._mongosh = lambda url, script: SimpleNamespace(ok=True, stdout="connecting\n~812~34\n")
+        assert _mongo_counters("u") == {"mongo_docs_scanned": 812, "mongo_keys_scanned": 34}
+        _cdc_mod._mongosh = lambda url, script: SimpleNamespace(ok=True, stdout="~NaN~3\n")
+        assert _mongo_counters("u") is None
+    finally:
+        _cdc_mod._mysql, _cdc_mod._mongosh = real_mysql, real_mongosh
     # A probe the harness reads itself that answered nothing is not a measurement, and never
     # rivet's own report: the @50ms cells graded the self-report through the proxy container.
-    assert measured_harm("postgresql://h", None, {"pg_tup_returned": 9}, {"pg_tup_returned": 9}) is None
-    assert measured_harm("postgresql://h", {"pg_tup_returned": 5}, None, {"pg_tup_returned": 9}) is None
+    assert measured_harm(pg_p, None, {"pg_tup_returned": 9}, {"pg_tup_returned": 9}) is None
+    assert measured_harm(pg_p, {"pg_tup_returned": 5}, None, {"pg_tup_returned": 9}) is None
     from .perf import _best, _grade, harness_read
     unread = Sample(False, 1.0, 0.02, 50 * 1024 * 1024, {}, why="harm not measured: no counters from 127.0.0.1:15432/rivet")
     assert _best([base, unread]) is unread, "a failed sample travels with its why"
@@ -1541,21 +1695,51 @@ def _self_test() -> int:
     assert not_measured.red and unread.why in not_measured.cells[-1].detail, not_measured.cells[-1]
     # The counters of a cell behind toxiproxy are read on the database, never on the proxy container.
     from .failure import PG_TOXI_URL
-    assert harness_read("postgres", PG_TOXI_URL) == "postgresql://rivet:rivet@127.0.0.1:5432/rivet"
+    assert harness_read("postgres", PG_TOXI_URL) == Probe("postgres", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
     plain = "postgresql://rivet:rivet@127.0.0.1:5432/rivet"
-    assert harness_read("postgres", plain) == plain and harness_read("mysql", PG_TOXI_URL) == ""
+    assert harness_read("postgres", plain) == Probe("postgres", plain) and harness_read("mysql", plain) == Probe("mysql", plain) and harness_read("clickhouse", plain) is None
     # cdc-conns: the ceiling holds even when the previous release was worse, and one
     # connection more than the previous release is a regression under the ceiling too.
     from .perf import conns_verdict
     assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
     assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    from unittest import mock
+
+    from . import perf_matrix, skip_allow
+    from .live_owners import SOURCE_ENGINES
+    from .perf import SCEN, _cells
+    assert perf_matrix.problems() == [], perf_matrix.problems()
+    without_mongo = {st: {e: c for e, c in row.items() if e != "mongo"} for st, row in perf_matrix.PERF_MATRIX.items()}
+    assert ("mongo", "cdc", "no cell in PERF_MATRIX") in perf_matrix.problems(without_mongo), "a source engine dropped from the matrix is a problem"
+    assert perf_matrix.problems({**perf_matrix.PERF_MATRIX, "cdc-extra": {}}) and perf_matrix.problems({"cdc": {}}), "a row no loop runs, or a stage without a row, is a problem"
+    assert perf_matrix.problems(perf_matrix.PERF_MATRIX, SOURCE_ENGINES[:-1]), "an engine the gate does not name is a problem"
+    seen = Ledger(colour=False)
+    seen._buf = []
+    with mock.patch.dict(os.environ, {perf_matrix.url_var("batch", "postgres"): "postgresql://h"}):
+        assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
+    skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
+    assert {"mysql", "oracle", "mongo"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
+    assert all(skip_allow.excused(SCEN, e, "batch") for e in ("oracle", "mongo")), "a gap carries a dated excuse"
+    assert not skip_allow.excused(SCEN, "mysql", "batch"), "an unset URL is not excused"
+    assert skip_allow.excused("harm_regression", "oracle", "local"), "the harm stage's Oracle gap carries a dated excuse"
+    assert not skip_allow.excused("harm_regression", "mongo", "local"), "a measured harm cell is not excused"
+    assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
+    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
+    dropped = Ledger(colour=False)
+    dropped._buf = []
+    assert list(_cells(dropped, "cdc-spill", without_mongo)) == [] and any(c.status is Status.NA for c in dropped.cells)
+    absent = Ledger(colour=False)
+    absent._buf = []
+    list(_cells(absent, "harm", without_mongo))
+    assert absent.red and [(c.engine, c.detail) for c in absent.cells if c.status is Status.FAIL] == [("mongo", perf_matrix.MISSING)], "an engine a row lacks fails its own stage"
     # A path graded without its wall still fails on CPU, and passes a slower wall alone.
     from .perf import _grade
     slow_wall = Ledger(colour=False)
-    _grade(slow_wall, "mongo", "p", base, Sample(True, 9.0, 0.02, 50 * 1024 * 1024, {}), wall=False)
+    scans = {"mongo_docs_scanned": 5, "mongo_keys_scanned": 5}
+    _grade(slow_wall, "mongo", "p", Sample(True, 1.0, 0.02, 50 * 1024 * 1024, scans), Sample(True, 9.0, 0.02, 50 * 1024 * 1024, scans), wall=False)
     assert not slow_wall.red, "wall=False must not grade the wall"
     hot_cpu = Ledger(colour=False)
-    _grade(hot_cpu, "mongo", "p", base, Sample(True, 1.0, 5.0, 50 * 1024 * 1024, {}), wall=False)
+    _grade(hot_cpu, "mongo", "p", Sample(True, 1.0, 0.02, 50 * 1024 * 1024, scans), Sample(True, 1.0, 5.0, 50 * 1024 * 1024, scans), wall=False)
     assert hot_cpu.red, "wall=False must still grade CPU"
     # "Declared" is one rule: a failed run's manifest delivers nothing, an uncommitted part neither.
     import json as _json
@@ -1612,12 +1796,12 @@ def _self_test() -> int:
     via = Ledger(colour=False)
     _failed(via, "-", "-", "s", "-", k.match, "detail")
     assert via.cells[-1].status is Status.KNOWN, "a scenario failure must meet the known-red registry"
-    probe.close_known_red()
+    probe.close_known_red(kr.GATE, kr.NO_ISLAND)
     assert probe.red, "an entry that matched nothing in a full run must fail"
     other = kr.KNOWN_RED[-1]
     shown = Ledger(colour=False)
     shown.passed("-", "-", "s", "-", other.match)
-    shown.close_known_red()
+    shown.close_known_red(kr.GATE, kr.NO_ISLAND)
     said = [c.detail for c in shown.cells if c.scenario == "known_red"]
     assert any(other.match in d and "PASSED" in d for d in said), said
     assert any(k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for d in said), said
@@ -1627,16 +1811,17 @@ def _self_test() -> int:
     smoke_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="smoke")
     offline_red = cloud_legs.ledger_message("check_equals_run_cloud", "offline", "CHECK_RUN_SPLIT", [])
     cloud_red = cloud_legs.ledger_message("check_equals_run_cloud", "cloud", "CHECK_RUN_SPLIT", [])
-    assert [kr.lane_of(m) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
+    island = island_keys(gate_stages(parse_args([])))
+    assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
     kr.KNOWN_RED = (kr.KnownRed(full_red, "self-test", "2099-01-01"), kr.KnownRed(smoke_red, "self-test", "2099-01-01"),
                     kr.KnownRed(offline_red, "self-test", "2099-01-01", alt=(cloud_red,)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
-    gate_run.close_known_red(kr.GATE)
+    gate_run.close_known_red(kr.GATE, island)
     assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
-    island_run.close_known_red(kr.ISLAND)
+    island_run.close_known_red(kr.ISLAND, island)
     assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
         f"known-red entry `{full_red}` matched no failure: no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
         "run that leg again, and remove the entry only after a run in which its cell passed"], "the island owes exactly the full tier"
@@ -1987,6 +2172,7 @@ class Stage:
     run: Callable[[Ledger], None]
     needs: frozenset[str]
     uses: frozenset[str] = frozenset()
+    keys: str = ""
 
     def conflicts(self, other: "Stage") -> bool:
         """Whether the two may not overlap: one measures, or one holds what the other holds or uses."""
@@ -2018,6 +2204,14 @@ def island_stages(table: Sequence[Stage]) -> list[Stage]:
     return [st for st in table if ALONE in st.needs]
 
 
+def island_keys(table: Sequence[Stage]) -> re.Pattern[str]:
+    """The failure messages the island grades: what the keys of the measured stages of `table` match."""
+    import re
+
+    keys = [st.keys for st in island_stages(table) if st.keys]
+    return re.compile("|".join(keys)) if keys else known_red.NO_ISLAND
+
+
 def selected_stages(ns: argparse.Namespace, table: Sequence[Stage]) -> list[Stage]:
     """What this run executes of the table: only the island under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
     shard = live_shard(ns)
@@ -2029,6 +2223,11 @@ def stage_names(argv: Sequence[str] = ()) -> list[str]:
     """The names of the stages a run started with `argv` executes, in table order: `[]` is the whole per-run gate, `--half H` and `--live-shard i/n` cut it exactly as the run does."""
     ns = parse_args(list(argv))
     return [st.name for st in selected_stages(ns, gate_stages(ns))]
+
+
+def run_halves(ns: argparse.Namespace) -> set[str]:
+    """The halves the per-run stages of this run sit in: none for the island, one for a half, both for the whole gate."""
+    return {stage_half(st.name) for st in selected_stages(ns, gate_stages(ns)) if ALONE not in st.needs}
 
 
 #: The stage that reads the replica topologies: the stand's replica check is a start condition only where it runs.
@@ -2070,8 +2269,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     def serial(name: str, run: Callable[[Ledger], None]) -> Stage:
         return Stage(name, run, SERIAL)
 
-    def measured(name: str, run: Callable[[Ledger], None]) -> Stage:
-        return Stage(name, run, frozenset({ALONE}))
+    def measured(name: str, run: Callable[[Ledger], None], keys: str) -> Stage:
+        return Stage(name, run, frozenset({ALONE}), keys=keys)
 
     def warehouse(name: str, run: Callable[[Ledger], None]) -> Stage:
         # Four nextest runs side by side since 2026-09: each waits on its own BigQuery dataset.
@@ -2109,18 +2308,19 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led)),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
         serial("cdc differential", lambda led: cdc.verify_cdc_differential(led)),
-        measured("release regression", regression.verify_release_regression),
+        measured("release regression", regression.verify_release_regression, r"^release regression"),
         # The offline battery under llvm-cov compiles and reads no server; the upgrade cells wait on servers and BigQuery.
         Stage("live-only coverage", lambda led: scenarios.verify_live_only_coverage(led), frozenset({CARGO})),
         Stage("upgrade continuity", lambda led: upgrade.verify_upgrade_continuity(led), frozenset({STAND})),
         Stage("upgrade from a field state", lambda led: field_state.verify_upgrade_from_field_state(led), frozenset({STAND})),
-        measured("perf regression", perf.verify_perf_regression),
-        measured("source harm regression", regression.verify_harm_regression),
-        measured("previous-release differential", regression.verify_previous_release_differential),
-        measured("field symptom replay", regression.verify_field_symptom_replay),
-        measured("scale memory", regression.verify_scale_memory),
-        measured("flat rss", guarantees.verify_flat_rss),
-        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full),
+        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)"),
+        measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
+        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
+        measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay"),
+        measured("scale memory", regression.verify_scale_memory, r"^scale\["),
+        measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
+        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full, r"\] full: "),
+        measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
         serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state)),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
@@ -2580,7 +2780,8 @@ def main(argv: list[str] | None = None) -> int:
         from ..pytools import evidence
         with tempfile.TemporaryDirectory() as d:
             evidence.LEDGER = Path(d, "last-green.yaml")  # fixture cells never reach the real ledger
-            return _self_test()
+            with cleared_rivet_env():
+                return _self_test()
     ns = parse_args(argv)
     if ns.list_stages:
         print("\n".join(stage_listing(ns)))
@@ -2615,7 +2816,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {line}")
     replica = not ns.without_replica_topologies and any(
         st.name == REPLICA_STAGE for st in selected_stages(ns, gate_stages(ns)))
-    refused = stand_profiles.preflight(replica=replica)
+    refused = stand_profiles.preflight(replica=replica, halves=run_halves(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3
@@ -2759,7 +2960,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"known-red and matrix-row closing: the {ns.half} half cannot see the other half's cells; graded on a whole run",
                         cause=SkipCause.DESIGN)
         elif full:
-            led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE)
+            led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))
             # A bless run returns before most stages on purpose (run_scenarios), so it cannot grade the matrix.
             if not (ns.bless_local or ns.bless_cdc):
                 led.close_matrix_rows(owned=(lambda fn: fn in island) if ns.island else (lambda fn: fn not in island))

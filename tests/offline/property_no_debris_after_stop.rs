@@ -1,10 +1,10 @@
 //! no_debris_after_stop (no debris after a stop, a re-run equals an uninterrupted run): the axes are read from the code and the oracle contract is strict.
 
 #[path = "../live/property_no_debris_after_stop_axes.rs"]
-mod property_no_debris_after_stop_axes;
+pub(crate) mod property_no_debris_after_stop_axes;
 
 use property_no_debris_after_stop_axes::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 fn root() -> PathBuf {
@@ -74,6 +74,78 @@ fn every_hook_is_found_in_the_code_and_belongs_to_a_family() {
         "clickhouse_full_after_exchange",
     ] {
         assert!(names.contains(known), "the scan lost {known}");
+    }
+}
+
+#[test]
+fn the_crash_phase_axis_is_the_unit_phase_enum() {
+    let variants = enum_variants(&root(), UNIT_PHASE_FILE, "UnitPhase");
+    let census: BTreeSet<String> = PHASE_SITES.iter().map(|p| p.0.to_string()).collect();
+    assert_eq!(
+        variants, census,
+        "every UnitPhase has one row of PHASE_SITES: where it is reached and which family its hook belongs to"
+    );
+    let expected: BTreeSet<(String, String, String)> = PHASE_SITES
+        .iter()
+        .map(|p| (p.0.to_string(), p.1.to_string(), p.2.to_string()))
+        .collect();
+    assert_eq!(
+        phase_reach_sites(&root()),
+        expected,
+        "every UnitPhase is reached at exactly its PHASE_SITES (variant, file, fn), and no other use of `reach` exists"
+    );
+    let driver = std::fs::read_to_string(root().join(UNIT_PHASE_FILE)).unwrap();
+    let named: BTreeMap<String, String> = variants
+        .iter()
+        .map(|v| (v.clone(), phase_hook(v)))
+        .collect();
+    assert_eq!(
+        unit_phase_arms(&driver, "hook"),
+        named,
+        "`UnitPhase::hook` names every phase `after_<snake_case variant>` in one exhaustive arm each, no `_` arm"
+    );
+    let blocks = unit_phase_arms(&driver, "blocks");
+    assert_eq!(
+        blocks.keys().cloned().collect::<BTreeSet<_>>(),
+        variants,
+        "`UnitPhase::blocks` decides every phase in one arm each, no `_` arm"
+    );
+    let parking: Vec<&str> = blocks
+        .iter()
+        .filter(|(_, b)| *b == "true")
+        .map(|(v, _)| v.as_str())
+        .collect();
+    assert_eq!(
+        parking,
+        ["SourceRead"],
+        "only the source read parks a run for a signal; a new parking phase is a new axis value"
+    );
+    let driven: Vec<Hook> = hooks(&root())
+        .into_iter()
+        .filter(|h| h.file == UNIT_PHASE_FILE)
+        .collect();
+    let driven_names: BTreeSet<&str> = driven.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(
+        driven_names,
+        named.values().map(String::as_str).collect::<BTreeSet<_>>(),
+        "every UnitPhase is one crash hook of the unit driver, and every hook there is a phase"
+    );
+    for phase in &PHASE_SITES {
+        assert_eq!(
+            phase_families_from_code(&root(), phase),
+            BTreeSet::from([phase.3]),
+            "{}: its row's family is the family of the code that reaches it",
+            phase.0
+        );
+        for h in driven.iter().filter(|h| h.name == phase_hook(phase.0)) {
+            assert_eq!(
+                h.family,
+                Some(phase.3),
+                "{} belongs to {:?}",
+                h.name,
+                phase.3
+            );
+        }
     }
 }
 

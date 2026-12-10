@@ -323,7 +323,7 @@ pub(crate) fn record_part(
     kind: PartKind,
     unit: UnitId,
 ) -> bool {
-    crate::test_hook::maybe_panic_at("after_file_write");
+    super::unit_driver::UnitPhase::FileWrite.reach();
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
         summary,
@@ -387,7 +387,7 @@ pub(crate) fn record_part(
         );
     }
 
-    crate::test_hook::maybe_panic_at("after_manifest_update");
+    super::unit_driver::UnitPhase::ManifestUpdate.reach();
     deduped
 }
 

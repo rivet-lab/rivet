@@ -120,9 +120,68 @@ fn partition_to_s3_minio_with_reconcile() {
     );
 }
 
+struct GcsPrefixCleanup {
+    bucket: String,
+    prefix: String,
+}
+
+impl Drop for GcsPrefixCleanup {
+    fn drop(&mut self) {
+        gcs_delete_prefix(&self.bucket, &self.prefix);
+    }
+}
+
+/// A partitioned `--reconcile` export to signed real GCS stores `created_at=<day>` names, read back by a GCS list.
 #[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
-fn partition_to_gcs_with_reconcile() {
+#[ignore = "live: requires docker compose postgres + the warehouse env (BIGQUERY_TEST_PROJECT, RIVET_TEST_GCS_BUCKET) and a Google credential"]
+fn partition_to_gcs_live_with_reconcile() {
+    require_alive(LiveService::Postgres);
+    let Some((_project, bucket)) = warehouse_or_skip("part_gcs_live") else {
+        return;
+    };
+    let (table, _guard) = seed_partition_source();
+    let base = format!("rivet-live/{}", unique_name("ci_part_gcs_live"));
+    let _cleanup = GcsPrefixCleanup {
+        bucket: bucket.clone(),
+        prefix: base.clone(),
+    };
+
+    let (ok, stderr) = run_partitioned_reconcile(
+        &table,
+        |r: Rig| r.dest_gcs_live(&bucket, &format!("{base}/{{partition}}")),
+        &[],
+    );
+    assert!(
+        ok,
+        "partitioned export → real GCS with --reconcile failed (reconcile/validate mismatch?):\n{stderr}"
+    );
+
+    let names = gcs_list(&bucket, &base);
+    assert!(
+        !names.iter().any(|n| n.contains("%3D")),
+        "GCS object names are encoded twice (`created_at%3D...`):\n{names:#?}"
+    );
+    for day in PART_DAYS {
+        assert!(
+            names.iter().any(|n| n.contains(&format!("/{day}/"))),
+            "GCS prefix missing partition `{day}`;\nobjects:\n{names:#?}"
+        );
+    }
+    assert!(
+        names.iter().filter(|n| n.ends_with(".parquet")).count() >= PART_DAYS.len(),
+        "GCS must hold >= {} parquet (one per day partition);\nobjects:\n{names:#?}",
+        PART_DAYS.len()
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("/_SUCCESS")),
+        "GCS prefix holds no `_SUCCESS` marker;\nobjects:\n{names:#?}"
+    );
+}
+
+/// A partitioned `--reconcile` export through the anonymous (unsigned) GCS path stores `created_at=<day>` names. Open defect #1388: the upload name is encoded twice, so it lands as `created_at%3D<day>`.
+#[test]
+#[ignore = "live+gate-only: requires docker compose postgres + fake-gcs; red until #1388"]
+fn open_defect_gcs_anonymous_partition_names() {
     require_alive(LiveService::Postgres);
     require_alive(LiveService::FakeGcs);
     let (table, _guard) = seed_partition_source();
@@ -148,12 +207,14 @@ fn partition_to_gcs_with_reconcile() {
     s.write_all(req.as_bytes()).unwrap();
     let mut resp = String::new();
     let _ = s.read_to_string(&mut resp);
-    // fake-gcs URL-encodes the `=` in object names (`created_at%3D2023-01-01`).
+    assert!(
+        !resp.contains("%3D"),
+        "GCS object names are double-encoded (`created_at%3D...`);\nlist response:\n{resp}"
+    );
     for day in PART_DAYS {
-        let encoded = day.replace('=', "%3D");
         assert!(
-            resp.contains(&encoded),
-            "GCS bucket missing partition `{day}` (looked for `{encoded}`);\nlist response:\n{resp}"
+            resp.contains(day),
+            "GCS bucket missing partition `{day}`;\nlist response:\n{resp}"
         );
     }
     assert!(
