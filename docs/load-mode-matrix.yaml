@@ -4,7 +4,7 @@
 #
 # The bug class this guards: each mode has a DIFFERENT write contract, and mixing
 # them silently loses or duplicates data. The state DB (ledger) is the source of
-# truth for what is loaded; the bucket listing is a fallback; cleanup is safe in
+# truth for what is loaded; the bucket listing never selects a part; cleanup is safe in
 # every mode. This matrix codifies + guards the four real data bugs found here:
 #   1. incremental + cleanup_source OVERWROTE and lost prior deltas (source 200
 #      rows → warehouse 100). Fixed: incremental APPENDs + a cursor-ordered view.
@@ -57,7 +57,7 @@ scenarios:
     cdc:         { na: "a cdc stream is a change log, not a key-continued batch" }
 
   - id: append_selects_only_unloaded_runs
-    what: "append modes load ONLY the runs the ledger has not yet loaded — resolved from manifest parts, with the bucket listing as fallback"
+    what: "append modes load ONLY the runs the ledger has not yet loaded — resolved from manifest parts, never from the bucket listing"
     full:        { na: "full selects the single latest run, not an unloaded set" }
     incremental: { test: select_load_keys_picks_only_the_new_runs_parts }
     cdc:         { test: select_load_keys_picks_only_the_new_runs_parts }
