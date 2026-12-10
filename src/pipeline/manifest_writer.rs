@@ -448,9 +448,8 @@ fn withdraw_success(
     let names = left.join(", ");
     cause.context(format!(
         "the run failed after its success manifest was written and withdrawing it did not \
-         complete, so {names} may still read as a delivered run (a manifest listed there still \
-         says status success): delete {names} or run the export again before a load reads this \
-         prefix"
+         complete, so {names} may still read as a delivered run: delete {names} or run the \
+         export again before a load reads this prefix"
     ))
 }
 
