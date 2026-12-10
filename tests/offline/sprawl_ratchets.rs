@@ -57,7 +57,7 @@ const LONG_FUNCTION_LINES: usize = 150;
 /// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/cli/dispatch.rs::dispatch#1", 195),
-    ("src/error/retry.rs::classify_error#1", 206),
+    ("src/error/retry.rs::classify_error#1", 187),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 243),
     ("src/load/orchestrate.rs::load_incremental_job#1", 163),
     ("src/load/orchestrate.rs::load_one_cdc_base#1", 155),
@@ -84,7 +84,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 174),
-    ("src/pipeline/job.rs::execute_resolved_plan#1", 243),
+    ("src/pipeline/job.rs::execute_resolved_plan#1", 228),
     ("src/pipeline/job.rs::run_export_job_inner#1", 204),
     ("src/pipeline/keyset.rs::run_keyset#1", 200),
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
@@ -99,7 +99,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "src/pipeline/validate_manifest.rs::verify_unredacted#1",
         222,
     ),
-    ("src/plan/build.rs::build_plan_on#1", 185),
+    ("src/plan/build.rs::build_plan_on#1", 173),
     (
         "src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,

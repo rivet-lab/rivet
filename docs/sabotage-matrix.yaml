@@ -786,6 +786,14 @@ scenarios:
     mongo:    { na: "the refusal is the state lease's under a load, which never reads the source: the postgres column carries the row" }
     oracle:   { na: "the refusal is the state lease's under a load, which never reads the source: the postgres column carries the row" }
 
+  - id: refusal_state_run_lease_lost
+    what: "RIVET_STATE_RUN_LEASE_LOST: a batch run stalled past its export lease TTL while another run took the export over stops as busy (exit 2) naming the code, publishes no manifest and no `_SUCCESS`, removes the parts it wrote, and the manifest the run that took over left names only parts that exist"
+    postgres: { gap: "refused by its code with exit 2 and no manifest of its own, the manifest of the run that took the export over naming only parts that exist and the destination holding every source id once, in property_no_debris_after_stop_published::a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_postgres, and for a stall inside the --reconcile count, after the first lease check, in property_no_debris_after_stop_published::a_lease_lost_while_the_run_counts_its_source_publishes_nothing_postgres; not walked through the rig's refusal walk (a rerun of a snapshot delivers the rows again by design, so the walk's remedy step is not graded)" }
+    mysql:   { na: "the refusal is the export run lease's, taken from the PostgreSQL state store and never read from the source: the postgres column carries the row" }
+    mssql:   { na: "the refusal is the export run lease's, taken from the PostgreSQL state store and never read from the source: the postgres column carries the row" }
+    mongo:   { na: "the refusal is the export run lease's, taken from the PostgreSQL state store and never read from the source: the postgres column carries the row" }
+    oracle:  { na: "the refusal is the export run lease's, taken from the PostgreSQL state store and never read from the source: the postgres column carries the row" }
+
   - id: refusal_state_run_in_progress
     what: "RIVET_STATE_RUN_IN_PROGRESS: `state reset` beside a live checkpointed run of the export; refused twice, `state reset-chunks` beside it is refused too and `--stuck-checkpoints` leaves its checkpoint, then `wait for it to finish` and (a second live run) `stop that process` each let the reset through, and a run then delivers the source"
     postgres: { test: a_state_reset_beside_a_live_run_is_refused_and_walked_out_postgres }

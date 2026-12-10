@@ -386,7 +386,7 @@ pub(crate) fn is_tombstone_stamp(name: &str) -> bool {
 }
 
 /// `SELECT *` over the identifiers `parts` (schema, table), quoted for `source`.
-pub(super) fn select_all(source: crate::config::SourceType, parts: &[&str]) -> String {
+pub(super) fn select_all(source: crate::sql::dialect::SqlEngine, parts: &[&str]) -> String {
     let quoted: Vec<String> = parts
         .iter()
         .map(|p| crate::sql::quote_ident(source, p))
@@ -1804,11 +1804,7 @@ fn relation_for_key(
     schema: Option<&str>,
     table: &str,
 ) -> String {
-    let quote = |part: &str| match source_type {
-        crate::config::SourceType::Mysql => format!("`{}`", part.replace('`', "``")),
-        crate::config::SourceType::Mssql => format!("[{}]", part.replace(']', "]]")),
-        _ => format!("\"{}\"", part.replace('"', "\"\"")),
-    };
+    let quote = |part: &str| crate::sql::dialect::quote_for_label(source_type.label(), part);
     match schema {
         Some(s) => format!("{}.{}", quote(s), quote(table)),
         None => quote(table),
@@ -2840,16 +2836,16 @@ mod tests {
     /// `SELECT *` quotes every part of the name the way its engine quotes identifiers.
     #[test]
     fn select_all_quotes_each_part_for_its_engine() {
-        use crate::config::SourceType;
+        use crate::sql::dialect::SqlEngine;
         for (source, expected) in [
-            (SourceType::Postgres, "SELECT * FROM \"s\".\"t\""),
-            (SourceType::Mysql, "SELECT * FROM `s`.`t`"),
-            (SourceType::Mssql, "SELECT * FROM [s].[t]"),
-            (SourceType::Oracle, "SELECT * FROM \"s\".\"t\""),
+            (SqlEngine::Postgres, "SELECT * FROM \"s\".\"t\""),
+            (SqlEngine::Mysql, "SELECT * FROM `s`.`t`"),
+            (SqlEngine::Mssql, "SELECT * FROM [s].[t]"),
+            (SqlEngine::Oracle, "SELECT * FROM \"s\".\"t\""),
         ] {
             assert_eq!(select_all(source, &["s", "t"]), expected, "{source:?}");
         }
-        assert_eq!(select_all(SourceType::Mysql, &["t"]), "SELECT * FROM `t`");
+        assert_eq!(select_all(SqlEngine::Mysql, &["t"]), "SELECT * FROM `t`");
     }
 
     /// A table of exactly 100000 rows is not large; one more is.

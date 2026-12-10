@@ -628,11 +628,7 @@ fn is_decimal_type(data_type: &str) -> bool {
 
 /// Mirror of the validation in [`crate::config::models::validate_table_shortcut_ident`].
 fn quote_ident(part: &str, source_type: &str) -> String {
-    match source_type {
-        "mysql" => format!("`{}`", part.replace('`', "``")),
-        "mssql" => format!("[{}]", part.replace(']', "]]")),
-        _ => format!("\"{}\"", part.replace('"', "\"\"")),
-    }
+    crate::sql::dialect::quote_for_label(source_type, part)
 }
 
 /// The `query:` lines reading `col_list` from `relation`.

@@ -474,6 +474,7 @@ fn derived_capture_marker_set_is_pinned() {
         "runs_at_once(",
         "spawn_args_env(",
         "spawn_mid_run(",
+        "spawn_mid_run_args(",
     ];
     let derived = derived_capture_markers();
     let derived_refs: Vec<&str> = derived.iter().map(|s| s.as_str()).collect();

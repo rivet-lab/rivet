@@ -1020,7 +1020,11 @@ fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
         return e;
     }
     if crate::source::is_tls_handshake_failure(&rendered) {
-        return crate::source::TlsHandshakeFailed::wrap(e, None);
+        return crate::unreachable::tls_handshake_failed(
+            e,
+            None,
+            crate::unreachable::Surface::Source,
+        );
     }
     if rendered.split(": ").any(|segment| {
         segment == "cdc"

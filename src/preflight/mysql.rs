@@ -2,7 +2,7 @@ use super::ExportDiagnostic;
 use super::analysis::*;
 use super::cursor_expr::incremental_key_expr;
 use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, SourceType, TlsConfig};
+use crate::config::{ExportConfig, ExportMode, TlsConfig};
 use crate::error::Result;
 
 /// Connect once and build one [`ExportDiagnostic`] per export.
@@ -95,14 +95,15 @@ fn diagnose_mysql(
     let auto_pk: Option<String> =
         auto_pk_probe_target(export, base_table).and_then(|t| single_int_pk_mysql(conn, t));
     let range_col = preflight_range_col_resolved(export, auto_pk.as_deref());
-    let effective_query = if let Some(order) = incremental_key_expr(export, SourceType::Mysql) {
-        format!(
-            "SELECT * FROM ({}) AS _rivet ORDER BY {}",
-            base_query, order
-        )
-    } else {
-        base_query.to_string()
-    };
+    let effective_query =
+        if let Some(order) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mysql) {
+            format!(
+                "SELECT * FROM ({}) AS _rivet ORDER BY {}",
+                base_query, order
+            )
+        } else {
+            base_query.to_string()
+        };
 
     if let Some(fail) = conn
         .query_drop(format!("EXPLAIN {effective_query}"))
@@ -129,7 +130,7 @@ fn diagnose_mysql(
     };
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
-        if let Some(expr) = incremental_key_expr(export, SourceType::Mysql) {
+        if let Some(expr) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Mysql) {
             let range_query = format!(
                 "SELECT CAST(min({expr}) AS CHAR), CAST(max({expr}) AS CHAR) FROM ({base}) AS _rivet",
                 expr = expr,
@@ -143,7 +144,7 @@ fn diagnose_mysql(
             (None, None)
         }
     } else if let Some(col) = range_col {
-        let expr = crate::sql::quote_ident(SourceType::Mysql, col);
+        let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mysql, col);
         let range_query = format!(
             "SELECT CAST(min({expr}) AS CHAR), CAST(max({expr}) AS CHAR) FROM ({base}) AS _rivet",
             expr = expr,

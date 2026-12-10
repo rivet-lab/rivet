@@ -497,7 +497,7 @@ fn compute_plan_data(
                 cp.chunk_count,
                 &plan.export_name,
                 cp.by_days,
-                plan.source.source_type,
+                plan.sql_engine()?,
             )?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges
