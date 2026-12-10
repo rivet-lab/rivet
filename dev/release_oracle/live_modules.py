@@ -114,6 +114,7 @@ UNIT_PHASE_HOOK = re.compile(r'^\s*[A-Z]\w* => (\w+), parks: (?:true|false);', r
 GENERATED_RUNNERS = re.compile(r'^\s*(?:#\[cfg[^\n]*\n\s*)?[A-Z]\w* => "([^"\n]*)" \[((?:\w+: \w+(?:, )?)+)\];', re.M)
 UNIT_DRIVER = Path("src") / "pipeline" / "unit_driver.rs"
 BASE_REF = "origin/main"
+PLAN_PIN_BASE_ENV = "RIVET_PLAN_PIN_BASE_REQUIRED"
 
 
 def unit_phase_hooks(text: str) -> list[str]:
@@ -505,7 +506,7 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
     assert listing_problems(shape_table, {"m::plain"}) == [] and len(listing_problems(shape_table, set())) == 1, "the listing pin is not exact"
     base = git_live_sources(BASE_REF)
     if base is None:
-        assert not os.environ.get("CI"), f"{BASE_REF} does not resolve in CI: the checkout is too shallow to compare the base-versus-head plan counts, which then guard nothing"
+        assert not os.environ.get(PLAN_PIN_BASE_ENV), f"{BASE_REF} does not resolve under {PLAN_PIN_BASE_ENV}: the checkout is too shallow to compare the base-versus-head plan counts, which then guard nothing"
         print(f"live plan pin: {BASE_REF} does not resolve here, the base-versus-head plan counts were NOT compared", file=sys.stderr)
         return
     base_counts = plan_counts(*base)

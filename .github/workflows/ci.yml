@@ -1186,6 +1186,8 @@ jobs:
   gate-scripts:
     name: Gate scripts (self-tests)
     runs-on: ubuntu-latest
+    env:
+      RIVET_PLAN_PIN_BASE_REQUIRED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
