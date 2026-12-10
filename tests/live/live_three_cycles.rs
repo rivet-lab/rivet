@@ -12,6 +12,7 @@ const FIRST: i64 = 20;
 /// The rows the third cycle adds.
 const DELTA: std::ops::RangeInclusive<i64> = 21..=25;
 /// The changes the ordering cell makes: nine in its second run, three in its third.
+#[cfg(feature = "oracle")]
 const CHANGES: i64 = 9 + 3;
 
 /// A batch pipeline of the cycle; each has its own idea of a cycle that meets no change.
