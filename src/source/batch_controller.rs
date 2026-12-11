@@ -3,10 +3,7 @@
 use crate::sql::dialect::{SqlEngine, cap_floors};
 use crate::tuning::{ADAPTIVE_SAMPLE_INTERVAL, SourceTuning, next_adaptive_batch_size};
 
-/// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
-pub(crate) const PROBE_BATCH_SIZE: usize = 500;
-
-pub(crate) use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
+pub(crate) use crate::tuning::memory::{DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE};
 
 const BYTES_PER_MB: usize = 1024 * 1024;
 

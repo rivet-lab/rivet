@@ -1,7 +1,7 @@
 //! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings and the cursor bind marker, and the floors of the memory cap.
 
 use crate::config::SourceType;
-use crate::source::batch_controller::PROBE_BATCH_SIZE;
+use crate::tuning::memory::PROBE_BATCH_SIZE;
 
 /// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -62,6 +62,9 @@ pub(crate) const DEFAULT_MEM_BUDGET_MB: u64 = 2048;
 /// is held by `work_mem` alone.
 pub(crate) const DEFAULT_BATCH_TARGET_MB: usize = 64;
 
+/// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
+pub(crate) const PROBE_BATCH_SIZE: usize = 500;
+
 /// Per-worker peak RSS (MB) under the default *adaptive* batching, fitted to the
 /// sweep in `docs/bench/reports/REPORT_full_vs_parallel.md`. Anchored on measured
 /// points — ~19 MB/worker at ~40 B/row (narrow), ~105 MB at ~4 KB/row (wide) —
