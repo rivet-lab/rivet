@@ -585,6 +585,32 @@ mod tests {
         );
     }
 
+    /// A `state_lease` table whose key column is not text stops the lease read with the coded state invariant, never a panic.
+    #[test]
+    fn pg_a_state_lease_table_of_the_wrong_column_type_stops_with_the_state_invariant() {
+        let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
+            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+        };
+        if !url.starts_with("postgres") {
+            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+        }
+        let mut client = crate::state::connect_pg(&url).expect("connect pg state");
+        client
+            .batch_execute(
+                "CREATE TEMP TABLE state_lease (lease_key INT NOT NULL, holder TEXT NOT NULL, \
+                 expires_at TIMESTAMPTZ NOT NULL); \
+                 INSERT INTO state_lease VALUES (7, 'pid 1 on elsewhere', now() + INTERVAL '1 hour')",
+            )
+            .unwrap();
+        let err = crate::state::load_lease::pg_lease_held(&mut client, |e| anyhow::anyhow!("{e}"))
+            .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(
+            format!("{err:#}").contains("error deserializing column 0: cannot convert between"),
+            "{err:#}"
+        );
+    }
+
     const INSERT: &str = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \
                           VALUES (?1, NULL, 'now')";
 
