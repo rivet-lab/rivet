@@ -101,6 +101,7 @@ pub(super) trait StateRow {
     fn i64(&self, i: usize) -> i64;
     fn opt_i64(&self, i: usize) -> Option<i64>;
     fn opt_bool(&self, i: usize) -> Option<bool>;
+    fn bool(&self, i: usize) -> bool;
 }
 
 /// The first column a state row could not give, kept so the statement fails with it and the placeholder returned meanwhile never leaves the mapper.
@@ -163,10 +164,13 @@ impl StateRow for SqliteRow<'_, '_> {
     fn opt_bool(&self, i: usize) -> Option<bool> {
         self.read(i)
     }
+    fn bool(&self, i: usize) -> bool {
+        self.read(i)
+    }
 }
 
 /// Typed cell reads of one Postgres row.
-trait PgCells {
+pub(super) trait PgCells {
     /// The name and type of column `i`, if the row has it.
     fn column(&self, i: usize) -> Option<(String, postgres::types::Type)>;
     /// Cell `i` as `T`, or why it cannot be one.
@@ -186,7 +190,7 @@ impl PgCells for postgres::Row {
         &self,
         i: usize,
     ) -> std::result::Result<T, String> {
-        self.try_get(i).map_err(|e| e.to_string())
+        self.try_get(i).map_err(|e| super::pg_detail(&e))
     }
 }
 
@@ -260,10 +264,13 @@ impl<C: PgCells> StateRow for PgRow<'_, C> {
     fn opt_bool(&self, i: usize) -> Option<bool> {
         self.read(i)
     }
+    fn bool(&self, i: usize) -> bool {
+        self.read(i)
+    }
 }
 
 /// Map one Postgres row, failing with the coded error of the first column it could not read.
-fn pg_mapped<C: PgCells, T>(cells: &C, map: &impl Fn(&dyn StateRow) -> T) -> Result<T> {
+pub(super) fn pg_mapped<C: PgCells, T>(cells: &C, map: &impl Fn(&dyn StateRow) -> T) -> Result<T> {
     let row = PgRow::new(cells);
     let mapped = map(&row);
     row.unread.finish().map(|()| mapped)
@@ -388,6 +395,34 @@ impl Drop for OpenTx<'_> {
     }
 }
 
+/// One Postgres row as the wire holds it: a name, a type and the cell bytes (`None` is NULL).
+#[cfg(test)]
+pub(super) struct WireRow(pub(super) Vec<(&'static str, postgres::types::Type, Option<Vec<u8>>)>);
+
+#[cfg(test)]
+impl PgCells for WireRow {
+    fn column(&self, i: usize) -> Option<(String, postgres::types::Type)> {
+        self.0.get(i).map(|(n, t, _)| ((*n).to_string(), t.clone()))
+    }
+    fn cell<T: for<'a> postgres::types::FromSql<'a>>(
+        &self,
+        i: usize,
+    ) -> std::result::Result<T, String> {
+        let (_, ty, raw) = self.0.get(i).ok_or("no such column")?;
+        if !T::accepts(ty) {
+            return Err(format!(
+                "cannot convert between the Rust type `{}` and the Postgres type `{ty}`",
+                std::any::type_name::<T>()
+            ));
+        }
+        match raw {
+            Some(b) => T::from_sql(ty, b),
+            None => T::from_sql_null(ty),
+        }
+        .map_err(|e| super::pg_detail(e.as_ref()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,26 +449,6 @@ mod tests {
         assert_eq!(read, vec![("x".to_string(), 7, None)]);
     }
 
-    /// One Postgres row as the wire holds it: a name, a type and the cell bytes (`None` is NULL).
-    struct WireRow(Vec<(&'static str, postgres::types::Type, Option<Vec<u8>>)>);
-
-    impl PgCells for WireRow {
-        fn column(&self, i: usize) -> Option<(String, postgres::types::Type)> {
-            self.0.get(i).map(|(n, t, _)| ((*n).to_string(), t.clone()))
-        }
-        fn cell<T: for<'a> postgres::types::FromSql<'a>>(
-            &self,
-            i: usize,
-        ) -> std::result::Result<T, String> {
-            let (_, ty, raw) = self.0.get(i).ok_or("no such column")?;
-            match raw {
-                Some(b) => T::from_sql(ty, b),
-                None => T::from_sql_null(ty),
-            }
-            .map_err(|e| e.to_string())
-        }
-    }
-
     /// A Postgres state column the mapper cannot read fails the statement with the same coded state invariant as SQLite, never a panic.
     #[test]
     fn a_postgres_state_column_that_cannot_be_read_fails_the_statement_with_the_same_code() {
@@ -455,18 +470,25 @@ mod tests {
         let null_int = WireRow(vec![("n", Type::INT8, None)]);
         let text_as_int = WireRow(vec![("t", Type::TEXT, text("x"))]);
         let past_the_end = WireRow(vec![]);
-        let refused: [anyhow::Error; 5] = [
+        let int_as_text = WireRow(vec![("n", Type::INT8, int8(1))]);
+        let refused: [anyhow::Error; 6] = [
             pg_mapped(&null_text, &|r| r.text(0)).unwrap_err(),
             pg_mapped(&null_int, &|r| r.i64(0)).unwrap_err(),
             pg_mapped(&text_as_int, &|r| r.i64(0)).unwrap_err(),
             pg_mapped(&text_as_int, &|r| r.opt_i64(0)).unwrap_err(),
             pg_mapped(&past_the_end, &|r| r.opt_i64(0)).unwrap_err(),
+            pg_mapped(&int_as_text, &|r| r.text(0)).unwrap_err(),
         ];
         for err in &refused {
             crate::error::assert_coded(err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
         }
         assert!(format!("{:#}", refused[1]).contains("NULL"));
         assert!(format!("{:#}", refused[2]).contains("not an integer"));
+        assert!(
+            format!("{:#}", refused[5]).contains("column n: cannot convert between the Rust type"),
+            "the refusal names the column and the type mismatch: {:#}",
+            refused[5]
+        );
     }
 
     /// A unit of work that reads before it writes holds the write lock from its start.
@@ -554,6 +576,13 @@ mod tests {
         let text = pg_mapped(&row, &|r| r.opt_i64(4)).unwrap_err();
         crate::error::assert_coded(&text, "RIVET_INTERNAL_STATE_INVARIANT", 6);
         assert!(format!("{text:#}").contains("column e is text, not an integer (INT2/INT4/INT8)"));
+        let mismatch = pg_mapped(&row, &|r| r.text(0)).unwrap_err();
+        crate::error::assert_coded(&mismatch, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(
+            format!("{mismatch:#}")
+                .contains("error deserializing column 0: cannot convert between"),
+            "the live driver's refusal keeps the type mismatch, not only the column index: {mismatch:#}"
+        );
     }
 
     const INSERT: &str = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \

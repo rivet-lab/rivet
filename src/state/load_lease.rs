@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{CodedError, Result, codes};
 
+use super::row::{StateRow, pg_mapped};
 use super::{StateRef, StateStore};
 
 /// One holder at a time per key (a warehouse table, an export's checkpointed run).
@@ -160,7 +161,7 @@ impl Shared {
     }
 
     /// Renew every kept row in one statement.
-    fn renew(&self, client: &mut postgres::Client) -> std::result::Result<(), postgres::Error> {
+    fn renew(&self, client: &mut postgres::Client) -> Result<()> {
         let asked = self.asked();
         if asked.is_empty() {
             return Ok(());
@@ -175,7 +176,10 @@ impl Shared {
              RETURNING l.lease_key, l.holder",
             &[&keys, &holders, &format!("{} seconds", self.ttl)],
         )?;
-        let ours = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        let ours = rows
+            .iter()
+            .map(|r| pg_mapped(r, &lease_pair))
+            .collect::<Result<HashSet<_>>>()?;
         self.settle(&asked, &ours, sent);
         Ok(())
     }
@@ -434,23 +438,33 @@ fn lease_holder_on_sqlite() -> String {
 /// The first `state_lease` row, by key, a live holder keeps (unexpired, and not a dead pid on this host), as `(key, holder)`.
 pub(super) fn pg_lease_held(
     tx: &mut impl postgres::GenericClient,
-) -> std::result::Result<Option<(String, String)>, postgres::Error> {
-    let present: bool = tx
-        .query_one("SELECT to_regclass('state_lease') IS NOT NULL", &[])?
-        .get(0);
-    if !present {
+    unreadable: impl Fn(&postgres::Error) -> anyhow::Error,
+) -> Result<Option<(String, String)>> {
+    let probe = tx
+        .query_one("SELECT to_regclass('state_lease') IS NOT NULL", &[])
+        .map_err(|e| unreadable(&e))?;
+    if !pg_mapped(&probe, &|row| row.bool(0))? {
         return Ok(None);
     }
     let host = host_name();
-    let rows = tx.query(
-        "SELECT lease_key, holder FROM state_lease WHERE expires_at > now() ORDER BY lease_key",
-        &[],
-    )?;
+    let rows = tx
+        .query(
+            "SELECT lease_key, holder FROM state_lease WHERE expires_at > now() ORDER BY lease_key",
+            &[],
+        )
+        .map_err(|e| unreadable(&e))?;
     Ok(rows
         .iter()
-        .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+        .map(|r| pg_mapped(r, &lease_pair))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
         .find(|(_, holder)| !holder_is_dead_here(holder, &host))
         .map(|(key, holder)| (key, holder_text(&holder))))
+}
+
+/// One `state_lease` row as `(key, holder)`.
+fn lease_pair(row: &dyn StateRow) -> (String, String) {
+    (row.text(0), row.text(1))
 }
 
 /// How long a take of a lease another live process holds waits, in seconds (`--lock-wait`); 0 answers at once.
@@ -906,6 +920,65 @@ mod tests {
             libc::waitpid(child, std::ptr::null_mut(), 0);
         }
         assert!(again, "the lease must be free once its holder drops it");
+    }
+}
+
+#[cfg(test)]
+mod lease_row_tests {
+    use super::*;
+    use crate::state::row::WireRow;
+    use postgres::types::Type;
+
+    /// A lease row that is not two texts stops with the coded state invariant, never a panic.
+    #[test]
+    fn a_lease_row_that_cannot_be_read_stops_with_the_state_invariant() {
+        let text = |v: &str| Some(v.as_bytes().to_vec());
+        let whole = WireRow(vec![
+            ("lease_key", Type::TEXT, text("k")),
+            ("holder", Type::TEXT, text("h")),
+        ]);
+        assert_eq!(
+            pg_mapped(&whole, &lease_pair).unwrap(),
+            ("k".to_string(), "h".to_string())
+        );
+        let keyless = WireRow(vec![
+            ("lease_key", Type::INT4, Some(7_i32.to_be_bytes().to_vec())),
+            ("holder", Type::TEXT, text("h")),
+        ]);
+        let holderless = WireRow(vec![
+            ("lease_key", Type::TEXT, text("k")),
+            ("holder", Type::TEXT, None),
+        ]);
+        for (row, column) in [(&keyless, "lease_key"), (&holderless, "holder")] {
+            let err = pg_mapped(row, &lease_pair).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+            assert!(format!("{err:#}").contains(&format!("column {column}")));
+        }
+    }
+
+    /// A `state_lease` table whose key column is not text stops the lease read with the coded state invariant, never a panic.
+    #[test]
+    fn pg_a_state_lease_table_of_the_wrong_column_type_stops_with_the_state_invariant() {
+        let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
+            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+        };
+        if !url.starts_with("postgres") {
+            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+        }
+        let mut client = crate::state::connect_pg(&url).expect("connect pg state");
+        client
+            .batch_execute(
+                "CREATE TEMP TABLE state_lease (lease_key INT NOT NULL, holder TEXT NOT NULL, \
+                 expires_at TIMESTAMPTZ NOT NULL); \
+                 INSERT INTO state_lease VALUES (7, 'pid 1 on elsewhere', now() + INTERVAL '1 hour')",
+            )
+            .unwrap();
+        let err = pg_lease_held(&mut client, |e| anyhow::anyhow!("{e}")).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(
+            format!("{err:#}").contains("error deserializing column 0: cannot convert between"),
+            "{err:#}"
+        );
     }
 }
 

@@ -6,6 +6,8 @@ use rusqlite::types::ValueRef;
 
 use crate::error::Result;
 
+use super::row::{StateRow, pg_mapped};
+
 /// Tables a copy never carries: each backend's own schema version, and leases of live processes.
 const NOT_COPIED: &[&str] = &["schema_version", "rivet_schema_version", "state_lease"];
 
@@ -215,15 +217,17 @@ fn refuse_a_target_with_rows(tx: &mut postgres::Transaction<'_>, url: &str) -> R
         )
         .map_err(|e| pg_failed("list the target's tables", &e))?
         .iter()
-        .map(|r| r.get::<_, String>(0))
+        .map(|r| pg_mapped(r, &|row| row.text(0)))
+        .collect::<Result<Vec<String>>>()?
+        .into_iter()
         .filter(|t| !NOT_COPIED.contains(&t.as_str()))
         .collect();
     let mut held = Vec::new();
     for t in tables {
-        let has: bool = tx
+        let row = tx
             .query_one(&format!("SELECT EXISTS (SELECT 1 FROM \"{t}\")"), &[])
-            .map_err(|e| pg_failed(&format!("read `{t}`"), &e))?
-            .get(0);
+            .map_err(|e| pg_failed(&format!("read `{t}`"), &e))?;
+        let has = pg_mapped(&row, &|row| row.bool(0))?;
         if has {
             held.push(t);
         }
@@ -242,6 +246,7 @@ fn refuse_a_target_with_rows(tx: &mut postgres::Transaction<'_>, url: &str) -> R
 }
 
 /// One column of a target table: its name and the type its values are cast to.
+#[derive(Debug)]
 struct Column {
     name: String,
     cast: String,
@@ -302,10 +307,10 @@ fn copy_table(
     if !batch.is_empty() {
         copied += insert(tx, table, &list, &columns, &batch)?;
     }
-    let landed: i64 = tx
+    let counted = tx
         .query_one(&format!("SELECT COUNT(*) FROM \"{table}\""), &[])
-        .map_err(|e| pg_failed(&format!("count `{table}`"), &e))?
-        .get(0);
+        .map_err(|e| pg_failed(&format!("count `{table}`"), &e))?;
+    let landed = pg_mapped(&counted, &|row| row.i64(0))?;
     if landed != source_rows {
         crate::rivet_bail!(
             crate::error::codes::STATE_COPY_COUNT_MISMATCH,
@@ -330,20 +335,24 @@ fn no_place(table: &str, what: &str) -> anyhow::Error {
 
 /// The columns of `table` in the target, with the type each value is cast to.
 fn target_columns(tx: &mut postgres::Transaction<'_>, table: &str) -> Result<Vec<Column>> {
-    Ok(tx
-        .query(
-            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a \
+    tx.query(
+        "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a \
              WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY a.attnum",
-            &[&format!("\"{table}\"")],
-        )
-        .map_err(|e| pg_failed(&format!("read the columns of `{table}`"), &e))?
-        .iter()
-        .map(|r| Column {
-            name: r.get(0),
-            cast: r.get(1),
-        })
-        .collect())
+        &[&format!("\"{table}\"")],
+    )
+    .map_err(|e| pg_failed(&format!("read the columns of `{table}`"), &e))?
+    .iter()
+    .map(|r| pg_mapped(r, &column_of))
+    .collect()
+}
+
+/// One `pg_attribute` row as a target column.
+fn column_of(r: &dyn StateRow) -> Column {
+    Column {
+        name: r.text(0),
+        cast: r.text(1),
+    }
 }
 
 /// The columns of a SQLite table, in their order.
@@ -422,13 +431,13 @@ fn resume_sequences(
         .iter()
         .take(seeded!("state-copy-leaves-sequences-behind", 0, usize::MAX))
     {
-        let seq: Option<String> = tx
+        let found = tx
             .query_one(
                 "SELECT pg_get_serial_sequence($1, $2)",
                 &[&format!("\"{table}\""), &c.name],
             )
-            .map_err(|e| pg_failed(&format!("read the sequence of `{table}`"), &e))?
-            .get(0);
+            .map_err(|e| pg_failed(&format!("read the sequence of `{table}`"), &e))?;
+        let seq = pg_mapped(&found, &|row| row.opt_text(0))?;
         let Some(seq) = seq else { continue };
         tx.execute(
             &format!(
@@ -457,6 +466,8 @@ fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::row::WireRow;
+    use postgres::types::Type;
 
     const PG: &str = "postgresql://u@h/db";
 
@@ -742,5 +753,35 @@ mod tests {
             said.contains("holds no cursor and no run") && said.contains("RIVET_STATE_URL=sqlite:"),
             "{said}"
         );
+    }
+
+    /// A target column the catalog row cannot give stops the copy with the coded state invariant, never a panic.
+    #[test]
+    fn a_target_column_row_that_cannot_be_read_stops_with_the_state_invariant() {
+        let text = |v: &str| Some(v.as_bytes().to_vec());
+        let whole = WireRow(vec![
+            ("attname", Type::TEXT, text("id")),
+            ("format_type", Type::TEXT, text("bigint")),
+        ]);
+        let col = pg_mapped(&whole, &column_of).unwrap();
+        assert_eq!((col.name.as_str(), col.cast.as_str()), ("id", "bigint"));
+        let nameless = WireRow(vec![
+            ("attname", Type::TEXT, None),
+            ("format_type", Type::TEXT, text("bigint")),
+        ]);
+        let err = pg_mapped(&nameless, &column_of).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(format!("{err:#}").contains("column attname"));
+        let typeless = WireRow(vec![
+            ("attname", Type::TEXT, text("id")),
+            (
+                "format_type",
+                Type::INT8,
+                Some(1_i64.to_be_bytes().to_vec()),
+            ),
+        ]);
+        let err = pg_mapped(&typeless, &column_of).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(format!("{err:#}").contains("column format_type: cannot convert between"));
     }
 }
