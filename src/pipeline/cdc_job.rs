@@ -159,11 +159,11 @@ pub(super) fn run_cdc_export(
     );
     #[expect(clippy::as_conversions)]
     let duration_ms = started.elapsed().as_millis() as i64;
-    #[expect(clippy::as_conversions)]
-    let peak_rss_mb = rss_sampler
-        .stop()
-        .max(crate::resource::get_rss_mb())
-        .max(rss_before) as i64;
+    let peak_rss_mb = super::job::peak_rss_mb(
+        rss_sampler.stop(),
+        crate::resource::get_rss_mb(),
+        rss_before,
+    );
 
     let (manifests, outcome) = result;
     let bytes_read = read_bytes.load(std::sync::atomic::Ordering::Relaxed);
@@ -1066,7 +1066,6 @@ fn cdc_metric_row(
     source_type: Option<String>,
     destination_type: Option<String>,
 ) -> crate::state::MetricRow {
-    #[expect(clippy::as_conversions)]
     crate::state::MetricRow {
         export_name: summary.export_name.clone(),
         run_id: summary.run_id.clone(),
@@ -1078,9 +1077,13 @@ fn cdc_metric_row(
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
         mode: Some("cdc".to_string()),
+        #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
+        #[expect(clippy::as_conversions)]
         bytes_written: summary.bytes_written as i64,
+        #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
+        #[expect(clippy::as_conversions)]
         files_committed: summary.files_committed as i64,
         source_type,
         destination_type,

@@ -1097,7 +1097,6 @@ fn build_manifest(
     started_at: &str,
     parts: &[PartRecord],
 ) -> RunManifest {
-    #[expect(clippy::as_conversions)]
     RunManifest {
         manifest_version: MANIFEST_VERSION,
         split_window: None,
@@ -1130,11 +1129,13 @@ fn build_manifest(
         compression: part_compression(format).label().to_string(),
         schema_fingerprint: String::new(),
         row_count: parts.iter().map(|p| p.rows).sum(),
+        #[expect(clippy::as_conversions)]
         part_count: parts.len() as u32,
         parts: parts
             .iter()
             .enumerate()
             .map(|(i, p)| ManifestPart {
+                #[expect(clippy::as_conversions)]
                 part_id: (i + 1) as u32,
                 path: p.file_name.clone(),
                 rows: p.rows,

@@ -576,7 +576,6 @@ pub(super) fn collect_child_entries(
             own.map(|(run_id, _)| state.get_metric_by_run_id(run_id))
         ) {
             Some(Ok(row)) => {
-                #[expect(clippy::as_conversions)]
                 if let Some(m) = row
                     && m.status != "running"
                     && m.export_name == export.name
@@ -589,7 +588,9 @@ pub(super) fn collect_child_entries(
                         answered_by_run: None,
                         rows: m.total_rows,
                         files: m.files_produced,
+                        #[expect(clippy::as_conversions)]
                         bytes: m.bytes_written.max(0) as u64,
+                        #[expect(clippy::as_conversions)]
                         bytes_read: m.bytes_read.max(0) as u64,
                         duration_ms: m.duration_ms,
                         mode: m.mode.unwrap_or_default(),

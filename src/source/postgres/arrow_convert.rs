@@ -287,9 +287,9 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
     if let Some(kind) = pg_common_kind(t) {
         return kind.rivet_type().unwrap_or_else(bare_numeric);
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match *t {
         Type::OID => RivetType::Int64,
+        #[expect(clippy::wildcard_enum_match_arm)]
         _ => match t.kind() {
             Kind::Enum(_) => RivetType::Enum,
             Kind::Array(elem_type) => RivetType::List {

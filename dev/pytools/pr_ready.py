@@ -94,7 +94,7 @@ SEAMS = (
 
 def git(*args: str, check: bool = True) -> str:
     """Run git in the repo and return stdout."""
-    p = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True)
+    p = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True, errors="replace")
     if check and p.returncode != 0:
         raise SystemExit(f"git {' '.join(args)} failed: {p.stderr.strip()}")
     return p.stdout
@@ -124,12 +124,19 @@ def _in(pattern: re.Pattern[str]):
     return lambda _path, line: bool(pattern.search(line))
 
 
-FLAG_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|.*\.ya?ml)$")
-CARGO_CONFIG = re.compile(r"^\.cargo/config(?:\.toml)?$")
-LINT_FLAG = re.compile(r"(?<![\w-])(?:-[AW] ?|--allow[= ]|--warn[= ])(?:clippy|warnings)\b|--cap-lints\b")
-RUSTFLAGS_KEY = re.compile(r"rustflags|rustdocflags|cap-lints", re.I)
+LINT_FLAG = re.compile(r"(?<![\w-])(?:-[AW] *|--allow[= ]+|--warn[= ]+)(?:clippy|warnings)\b|--cap-lints\b")
+LINT_WORDS = re.compile(
+    r"rustflags|rustdocflags|cap-lints|force-warn|CLIPPY_CONF_DIR|CLIPPY_ARGS|renamed_and_removed_lints"
+    r"|\b(?:cargo|clippy|rustc)\b(?:(?! -- ).)*--config\b",
+    re.I,
+)
+LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.toml)?$")
+LINT_WORD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|dev/.*)$")
+LINT_CONFIG_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?lint config changed\b", re.I)
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 DENY_LEVELS = ("deny", "forbid")
+DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff")
+C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
 
 
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
@@ -140,81 +147,166 @@ ADDED_LINE_RULES = (
     (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
     (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
-    (lambda p: bool(FLAG_FILES.match(p)), _in(LINT_FLAG), None,
-     "a -A/-W/--allow/--warn/--cap-lints flag that lowers a lint in a build, CI or hook file (the clippy lints are denied in Cargo.toml)"),
-    (lambda p: bool(CARGO_CONFIG.match(p)), _in(RUSTFLAGS_KEY), None, "rustflags in .cargo/config (they can lower the denied clippy lints)"),
 )
 
 
-def clippy_entries(cargo_toml: str) -> dict[str, tuple[str, int]]:
-    """The clippy lint tables of a Cargo.toml text (package and workspace): lint or group name to (level, priority)."""
-    doc = tomllib.loads(cargo_toml)
-    table = {**doc.get("lints", {}).get("clippy", {}), **doc.get("workspace", {}).get("lints", {}).get("clippy", {})}
-    return {n: ((v, 0) if isinstance(v, str) else (str(v.get("level", "")), int(v.get("priority", 0)))) for n, v in table.items()}
+def unquote_c(text: str) -> str:
+    """A git C-quoted path body (`\\t`, `\\"`, `\\303\\251`) as the path it names."""
+    raw, out, i = text.encode(), bytearray(), 0
+    while i < len(raw):
+        nxt = chr(raw[i + 1]) if i + 1 < len(raw) else ""
+        if raw[i] == 92 and nxt in C_ESCAPES:
+            out.append(C_ESCAPES[nxt])
+            i += 2
+        elif raw[i] == 92 and nxt in "01234567" and nxt:
+            j = i + 1
+            while j < len(raw) and j < i + 4 and chr(raw[j]) in "01234567":
+                j += 1
+            out.append(int(raw[i + 1:j], 8) & 255)
+            i = j
+        else:
+            out.append(raw[i])
+            i += 1
+    return out.decode(errors="replace")
 
 
-def clippy_levels(cargo_toml: str) -> dict[str, str]:
-    """The clippy lint tables of a Cargo.toml text: lint name to level."""
-    return {n: level for n, (level, _) in clippy_entries(cargo_toml).items()}
+def header_path(line: str) -> str | None:
+    """The new-side path of a `+++ ` header (`None` for /dev/null or one that names no `b/` path)."""
+    raw = line[4:].rstrip("\t")
+    if raw.startswith('"') and raw.endswith('"') and len(raw) > 1:
+        raw = unquote_c(raw[1:-1])
+    return raw[2:] if raw.startswith("b/") else None
+
+
+def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]]:
+    """(path, new-file line number, text) for every line a unified diff adds, and a note for each new shell script or unreadable header."""
+    out, notes, path, new_file, cur = [], [], None, False, None
+    for line in diff.splitlines():
+        if line.startswith("--- "):
+            new_file = line == "--- /dev/null"
+        elif line.startswith("+++ "):
+            path, cur = header_path(line), None
+            if path is None and line != "+++ /dev/null":
+                notes.append(f"cannot read the path of a diff header: {line[:100]}")
+            elif path and new_file and path.endswith(".sh"):
+                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
+        elif line.startswith("@@"):
+            m = HUNK.match(line)
+            cur = int(m.group(1)) if m else None
+        elif line.startswith("+") and path:
+            out.append((path, cur, line[1:]))
+            cur = cur + 1 if cur is not None else None
+        elif line.startswith(" ") and cur is not None:
+            cur += 1
+    return out, notes
+
+
+def lint_config_line(path: str, text: str) -> bool:
+    """True when an added line changes how lints are configured or lowered outside the Rust sources (a flag, an env var, a config key, a clippy.toml line)."""
+    if LINT_CONFIG_FILES.search(path):
+        return True
+    return bool(LINT_WORD_FILES.match(path) and (LINT_WORDS.search(text) or LINT_FLAG.search(text)))
+
+
+def lint_config_verdict(diff: str, body: str | None) -> tuple[str, str]:
+    """(verdict, line): every file whose added lines touch lint flags or lint config is declared under 'Lint config changed:' in the PR body."""
+    lines, _ = added_lines(diff)
+    paths = sorted({p for p, _, t in lines if lint_config_line(p, t)})
+    if not paths:
+        return "PASS", "no added line touches lint flags or lint config"
+    remedy = "declare each file under 'Lint config changed:' in the PR body, one line per file naming it with its reason"
+    if body is None:
+        return "DECLARE", f"{', '.join(paths)}: {remedy}"
+    entries = section(body, LINT_CONFIG_HEADING).splitlines()
+    missing = [p for p in paths if not any(p in e and len(re.findall(r"[A-Za-z]{3,}", e.replace(p, " "))) >= 3 for e in entries)]
+    if missing:
+        return "FAIL", f"not declared: {', '.join(missing)}: {remedy}"
+    return "PASS", f"declared: {', '.join(paths)}"
+
+
+def norm(name: str) -> str:
+    """A lint key as cargo and clippy read it: hyphens are underscores."""
+    return name.replace("-", "_")
+
+
+def lint_table(text: str, root: str, tool: str = "clippy") -> dict[str, list[tuple[str, int]]]:
+    """The effective `tool` lint table of a manifest (`lints.workspace = true` reads the root's `[workspace.lints]`): normalised name to every (level, priority) written for it."""
+    lints = tomllib.loads(text).get("lints", {})
+    if lints.get("workspace") is True:
+        lints = tomllib.loads(root).get("workspace", {}).get("lints", {})
+    out: dict[str, list[tuple[str, int]]] = {}
+    for name, v in lints.get(tool, {}).items():
+        out.setdefault(norm(name), []).append((v, 0) if isinstance(v, str) else (str(v.get("level", "")), int(v.get("priority", 0))))
+    return out
+
+
+def denies(entries: list[tuple[str, int]]) -> bool:
+    """True when a lint is written and every entry for it denies."""
+    return bool(entries) and all(level in DENY_LEVELS for level, _ in entries)
+
+
+def cargo_manifests(rev: str | None) -> dict[str, str]:
+    """Every Cargo.toml in the tree at `rev` (the index when None): path to text, so a member or a new crate is read like the root."""
+    listing = git("ls-tree", "-r", "--name-only", "-z", rev) if rev else git("ls-files", "-z")
+    names = [n for n in listing.split("\0") if n == "Cargo.toml" or n.endswith("/Cargo.toml")]
+    return {n: git("show", f"{rev or ''}:{n}") for n in names}
 
 
 def denied_lints(rev: str) -> frozenset[str]:
-    """The clippy lints Cargo.toml denies at `rev` (what the clippy rules start from)."""
-    levels = clippy_levels(git("show", f"{rev}:Cargo.toml"))
-    return frozenset(name for name, level in levels.items() if level in DENY_LEVELS)
+    """The clippy lints the root Cargo.toml denies at `rev` (what the clippy rules start from)."""
+    root = git("show", f"{rev}:Cargo.toml")
+    return frozenset(name for name, entries in lint_table(root, root).items() if denies(entries))
 
 
-def lowered_lints(base: str, head: str) -> list[str]:
-    """The lints the base Cargo.toml denies that the head Cargo.toml no longer denies."""
-    was, now = clippy_levels(base), clippy_levels(head)
-    return sorted(n for n, level in was.items() if level in DENY_LEVELS and now.get(n) not in DENY_LEVELS)
-
-
-def lint_table_violations(base: str, head: str) -> list[str]:
-    """A denied lint lowered, or a clippy group set below deny at a priority that overrides a denied lint."""
-    now = clippy_entries(head)
-    out = [f"Cargo.toml lowers the denied clippy lint {n}" for n in lowered_lints(base, head)]
-    floor = min((p for level, p in now.values() if level in DENY_LEVELS), default=None)
-    for name, (level, priority) in sorted(now.items()):
-        if name in rust_attrs.CLIPPY_GROUPS and level not in DENY_LEVELS and floor is not None and priority >= floor:
-            out.append(f"Cargo.toml sets the clippy group {name} to {level or 'allow'} at priority {priority}, which overrides the denied lints")
+def lint_table_violations(base: dict[str, str], head: dict[str, str]) -> list[str]:
+    """Per package manifest in `head`: a lint the base root denies that it lowers (or, in a new package, never denies), a clippy group below deny that overrides a denied lint, a lowered renamed_and_removed_lints."""
+    root_base, root_head = base["Cargo.toml"], head["Cargo.toml"]
+    wanted = sorted(n for n, entries in lint_table(root_base, root_base).items() if denies(entries))
+    out = []
+    for path, text in sorted(head.items()):
+        if "package" not in tomllib.loads(text):
+            continue
+        now = lint_table(text, root_head)
+        was = lint_table(base[path], root_base) if path in base else None
+        for name in wanted:
+            if denies(now.get(name, [])) or (was is not None and not denies(was.get(name, []))):
+                continue
+            out.append(f"{path} lowers the denied clippy lint {name}" if was is not None else f"{path} is a new package that does not deny the clippy lint {name}")
+        floor = min((p for entries in now.values() for level, p in entries if level in DENY_LEVELS), default=None)
+        for name, entries in sorted(now.items()):
+            for level, priority in entries:
+                if name in rust_attrs.CLIPPY_GROUPS and level not in DENY_LEVELS and floor is not None and priority >= floor:
+                    out.append(f"{path} sets the clippy group {name} to {level or 'allow'} at priority {priority}, which overrides the denied lints")
+        for level, _ in lint_table(text, root_head, "rust").get(rust_attrs.NEVER_LOWERED, []):
+            if level in ("allow", "expect"):
+                out.append(f"{path} sets {rust_attrs.NEVER_LOWERED} to {level}, which lets a lint be switched off under a renamed name")
     return out
 
 
 def lowered_row(base_rev: str, head_rev: str) -> tuple[str, str, str]:
-    """A summary row: no lint denied at `base_rev` is lowered, and no group overrides one, in `head_rev`'s Cargo.toml."""
-    bad = lint_table_violations(git("show", f"{base_rev}:Cargo.toml"), git("show", f"{head_rev}:Cargo.toml"))
+    """A summary row: no manifest at `head_rev` lowers a lint the base denies, overrides one with a group, or opens a renamed-lint escape."""
+    bad = lint_table_violations(cargo_manifests(base_rev), cargo_manifests(head_rev))
     return ("denied lints stay denied", "FAIL" if bad else "PASS", "; ".join(bad) or "no denied clippy lint lowered or overridden")
 
 
 def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None) -> list[str]:
     """ADDED_LINE_RULES over the lines a unified diff ADDS, a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
-    out, path, new_file, cur, added = [], None, False, None, {}
-    for line in diff.splitlines():
-        if line.startswith("--- "):
-            new_file = line == "--- /dev/null"
-        elif line.startswith("+++ "):
-            path, cur = (line[6:] if line.startswith("+++ b/") else None), None
-            if path and new_file and path.endswith(".sh"):
-                out.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
-        elif line.startswith("@@"):
-            m = HUNK.match(line)
-            cur = int(m.group(1)) if m else None
-        elif line.startswith("+") and path:
-            if cur is not None:
-                added.setdefault(path, set()).add(cur)
-                cur += 1
-            for applies, matches, marker, rule in ADDED_LINE_RULES:
-                if applies(path) and matches(path, line) and not (marker and marker in line):
-                    out.append(f"{path}: {rule} in an added line: {line[1:].strip()[:100]}")
-        elif line.startswith(" ") and cur is not None:
-            cur += 1
-    for rs, lines in added.items() if denied and read else ():
-        text = read(rs) if rs.endswith(".rs") else None
+    lines, out = added_lines(diff)
+    numbers: dict[str, set[int]] = {}
+    for path, number, text in lines:
+        if number is not None:
+            numbers.setdefault(path, set()).add(number)
+        for applies, matches, marker, rule in ADDED_LINE_RULES:
+            if applies(path) and matches(path, text) and not (marker and marker in text):
+                out.append(f"{path}: {rule} in an added line: {text.strip()[:100]}")
+    for path, rows in numbers.items() if denied and read else ():
+        if not rust_attrs.graded(path):
+            continue
+        text = read(path)
         if text:
-            out += rust_attrs.violations(rs, text, lines, denied, "allow-clippy-attr")
-        elif rs.endswith(".rs"):
-            out.append(f"{rs}: cannot read the file to grade its attributes")
+            out += rust_attrs.violations(path, text, rows, denied)
+        else:
+            out.append(f"{path}: cannot read the file to grade its attributes")
     return out
 
 
@@ -506,10 +598,11 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     if body is not None:
         bad = text_violations(body, "PR text")
         rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
-    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", f"{mb}...HEAD")
+    diff = git(*DIFF, f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = sum(1 for d in diff.splitlines() if d.startswith("+") and not d.startswith("+++ "))
-    rows.append(("added lines (Cyrillic, clippy attributes, lint flags)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
+    rows.append(("added lines (Cyrillic, clippy attributes)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
+    rows.append(("lint config declared", *lint_config_verdict(diff, body)))
     rows.append(lowered_row(mb, "HEAD"))
     rows.append(review_row(expiry))
     loose = unmarked_pins()
@@ -767,8 +860,8 @@ def run_text(args: argparse.Namespace) -> int:
     if args.message:
         bad = text_violations(Path(args.message).read_text(), "commit message", message=True)
     elif args.staged:
-        bad = added_line_violations(git("diff", "--cached", "-U0", "--no-color", "--no-ext-diff"), denied_lints("HEAD"), lambda p: git("show", f":{p}", check=False))
-        bad += lint_table_violations(git("show", "HEAD:Cargo.toml"), git("show", ":Cargo.toml"))
+        bad = added_line_violations(git(*DIFF, "--cached"), denied_lints("HEAD"), lambda p: git("show", f":{p}", check=False))
+        bad += lint_table_violations(cargo_manifests("HEAD"), cargo_manifests(None))
     else:
         bad = commit_violations(args.commits)
     for b in bad:
@@ -817,11 +910,11 @@ def self_test() -> int:
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     assert got == [
+        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",
-        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
     ], got
 
     denied = frozenset({"unwrap_used", "expect_used", "as_conversions", "wildcard_enum_match_arm", "dbg_macro", "todo", "unimplemented", "undocumented_unsafe_blocks"})
@@ -853,12 +946,14 @@ def self_test() -> int:
         "plain": "#[allow(dead_code)]\nfn f() {}\n",
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",
         "string": "const S: &str = \"#[allow(clippy::x)]\";\nconst R: &str = r#\"#![allow(clippy::y)]\"#;\n",
-        "marker": "#[expect(clippy::unwrap_used)] // allow-clippy-attr\nfn f() {}\n",
         "deny": "#![deny(clippy::restriction)]\n#![forbid(clippy::unwrap_used)]\n",
     }.items():
         assert not graded("src/a.rs", text), f"src/ must pass: {name}"
-    marker_later = "#[allow(\n    clippy::x, // allow-clippy-attr\n)]\nfn f() {}\n"
-    assert not graded("src/a.rs", marker_later), "a marker on any line of the attribute keeps it"
+    for name, text in {
+        "marker": "#[allow(clippy::as_conversions)] // allow-clippy-attr\nfn f() {}\n",
+        "marker on a later line": "#[allow(\n    clippy::x, // allow-clippy-attr\n)]\nfn f() {}\n",
+    }.items():
+        assert graded("src/a.rs", text) and graded("tests/t.rs", text.replace("clippy::x", "clippy::as_conversions")), f"no free-text marker lets an attribute stay: {name}"
 
     refused_tests = {
         "crate as_conversions": "#![allow(clippy::as_conversions)]\n",
@@ -887,7 +982,6 @@ def self_test() -> int:
         "other lint": "#[allow(clippy::too_many_arguments)]\nfn f() {}\n",
         "rustc allow": "#![allow(dead_code)]\n",
         "deny": "#![deny(clippy::restriction)]\n",
-        "marker": "#![allow(clippy::as_conversions)] // allow-clippy-attr\n",
     }.items():
         assert not graded("tests/t.rs", text), f"tests/ must pass: {name}"
     assert not graded("docs/x.md", "#![allow(clippy::as_conversions)]\n"), "only Rust files carry attributes"
@@ -896,42 +990,141 @@ def self_test() -> int:
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {"src/a.rs": old_attr}.get)
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {}.get) == ["src/a.rs: cannot read the file to grade its attributes"]
 
-    flags = (
-        "+++ b/Makefile\n+\tcargo clippy -- -A clippy::as_conversions\n+\tcargo clippy -- -Aclippy::todo\n+\tcargo clippy -- -W clippy::pedantic\n"
-        "+\tcargo clippy -- --allow warnings\n+\tcargo clippy -- --cap-lints allow\n+\tcargo clippy -- -D warnings\n+\tls -A\n"
-        "+++ b/.github/workflows/ci.yml\n+      - run: cargo clippy -- -A clippy::unwrap_used\n+      - run: cargo clippy -- -D warnings\n"
-        "+++ b/.cargo/config.toml\n+rustflags = [\"-D\", \"warnings\"]\n+[build]\n"
-        "+++ b/.cargo/mutants.toml\n+rustflags = \"x\"\n"
-        "+++ b/.githooks/pre-commit\n+cargo clippy -- --warn clippy::all\n"
-    )
-    got = [v.split(": ")[0] + ": " + v.split(" in an added line: ")[1] for v in added_line_violations(flags)]
-    assert got == [
-        "Makefile: cargo clippy -- -A clippy::as_conversions", "Makefile: cargo clippy -- -Aclippy::todo", "Makefile: cargo clippy -- -W clippy::pedantic",
-        "Makefile: cargo clippy -- --allow warnings", "Makefile: cargo clippy -- --cap-lints allow",
-        ".github/workflows/ci.yml: - run: cargo clippy -- -A clippy::unwrap_used", '.cargo/config.toml: rustflags = ["-D", "warnings"]',
-        ".githooks/pre-commit: cargo clippy -- --warn clippy::all",
-    ], got
+    for name, text in {
+        "meta forwarded": "macro_rules! q {\n    ($a:meta, $i:item) => { #[$a] $i };\n}\n",
+        "level forwarded": "macro_rules! q { ($l:ident, $i:item) => { #[$l(clippy::x)] $i }; }\n",
+        "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
+        "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
+        "matcher": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
+        "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
+    }.items():
+        assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse a macro variable in an attribute: {name}"
+    for name, text in {
+        "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
+        "no variable": "macro_rules! q { () => { #[inline] fn f() {} }; }\n",
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ must pass: {name}"
+
+    for name, text in {
+        "impl": "#[expect(clippy::as_conversions)]\nimpl S {\n    fn a() {}\n}\n",
+        "pub(crate) unsafe impl behind a second attribute": "#[expect(clippy::as_conversions)]\n#[inline]\npub(crate) unsafe impl S {}\n",
+        "mod": "#[expect(clippy::as_conversions)]\nmod m {}\n",
+        "trait": "#[expect(clippy::as_conversions)]\npub trait T {}\n",
+        "extern block": "#[expect(clippy::as_conversions)]\nunsafe extern \"C\" {\n    fn f();\n}\n",
+        "cfg_attr on an impl": "#[cfg_attr(unix, expect(clippy::as_conversions))]\nimpl S {}\n",
+    }.items():
+        assert graded("tests/t.rs", text) and not graded("tests/t.rs", text, on=False), f"tests/ must refuse an expect on a whole {name}"
+    for name, text in {
+        "fn": "#[expect(clippy::as_conversions)]\nfn f() {}\n",
+        "pub const fn": "#[expect(clippy::as_conversions)]\npub const fn f() {}\n",
+        "fn inside an impl": "impl S {\n    #[expect(clippy::as_conversions)]\n    pub fn f() {}\n}\n",
+        "const": "#[expect(clippy::as_conversions)]\nconst X: u8 = 1;\n",
+        "let": "fn f() {\n    #[expect(clippy::as_conversions)]\n    let x = 1u64 as u8;\n}\n",
+    }.items():
+        assert not graded("tests/t.rs", text), f"tests/ must pass an expect on one item: {name}"
+
+    for name, text in {
+        "renamed lint with its escape": "#[allow(renamed_and_removed_lints, clippy::option_unwrap_used)]\nfn f() {}\n",
+        "the escape alone": "#![allow(renamed_and_removed_lints)]\n",
+        "expect": "#[expect(renamed_and_removed_lints)]\nfn f() {}\n",
+        "under cfg_attr": "#[cfg_attr(all(), allow(renamed_and_removed_lints))]\nfn f() {}\n",
+    }.items():
+        assert graded("tests/t.rs", text) and graded("src/a.rs", text) and graded("fuzz/f.rs", text), f"a renamed-lint escape must be refused everywhere: {name}"
+    assert not graded("tests/t.rs", "#![warn(renamed_and_removed_lints)]\n"), "warn is the default level"
+
+    for path in ("src/types/probe_inc.in", "src/types/probe_mod.txt", "tests/common/probe_inc.in", "benches/b.dat", "examples/e.txt", "fuzz/f.rs"):
+        assert graded(path, "#![allow(clippy::restriction)]\n"), f"{path} can be include!d or #[path]-ed, so its attributes are graded"
+    for path in ("docs/x.md", "dev/pytools/x.py", "Cargo.toml", "changelog.d/x.md"):
+        assert not graded(path, "#![allow(clippy::restriction)]\n"), f"{path} is not under a Rust root"
+
+    assert header_path("+++ /dev/null") is None and header_path("+++ junk") is None
+    assert header_path("+++ b/src/é.rs") == "src/é.rs" and header_path("+++ b/src/a b.rs\t") == "src/a b.rs"
+    assert header_path('+++ "b/src/a\\tb\\"c\\\\d.rs"') == 'src/a\tb"c\\d.rs' and header_path('+++ "b/src/probe_\\303\\251.rs"') == "src/probe_é.rs"
+    quoted = '+++ "b/src/probe_\\303\\251.rs"\n@@ -0,0 +1,1 @@\n+#![allow(clippy::restriction)]\n'
+    assert added_line_violations(quoted, denied, {"src/probe_é.rs": "#![allow(clippy::restriction)]\n"}.get), "a quoted path is graded"
+    assert added_line_violations("+++ junk\n+x\n", denied, {}.get) == ["cannot read the path of a diff header: +++ junk"], "an unreadable header is a refusal"
+
+    for path, line in (
+        (".github/workflows/ci.yml", "          RUSTFLAGS: -Aclippy::as_conversions"),
+        (".github/workflows/ci.yml", "          RUSTFLAGS: >-"),
+        (".github/workflows/ci.yml", '          CARGO_ENCODED_RUSTFLAGS: "-A\\x1fclippy::as_conversions"'),
+        (".github/workflows/ci.yml", "      - run: cargo clippy -- -D warnings --force-warn clippy::x"),
+        (".github/workflows/ci.yml", "      - run: cargo clippy --config dev/lint.toml --all-targets"),
+        (".github/workflows/ci.yml", "      - run: cargo clippy -- -A  clippy::x"),
+        ("Makefile", "\tcargo clippy -- -A clippy::as_conversions"),
+        ("Makefile", "\tcargo clippy -- --cap-lints allow"),
+        ("Makefile", "\tCLIPPY_CONF_DIR=dev/clippy cargo clippy"),
+        ("dev/pytools/x.py", "env['RUSTDOCFLAGS'] = flags"),
+        ("dev/pytools/x.py", "env['CLIPPY_CONF_DIR'] = d"),
+        (".githooks/pre-commit", "cargo clippy -- --warn clippy::all"),
+        (".cargo/config.toml", "[env]"),
+        (".cargo/config", "anything"),
+        (".cargo/mutants.toml", 'rustflags = "x"'),
+        ("clippy.toml", "allow-dbg-in-tests = true"),
+        ("dev/clippy/clippy.toml", "x = 1"),
+        (".clippy.toml", "x = 1"),
+    ):
+        assert lint_config_line(path, line), f"{path}: {line!r} touches lint config"
+    for path, line in (
+        (".github/workflows/ci.yml", "      - run: cargo clippy --all-targets -- -D warnings"),
+        ("Makefile", "\tcargo run -- run --config rivet.yaml"),
+        ("Makefile", "\tls -A"),
+        (".cargo/mutants.toml", 'exclude_re = ["x"]'),
+        ("dev/pytools/x.py", "print('hello')"),
+        ("src/a.rs", "let rustflags = 1;"),
+        ("docs/x.md", "set RUSTFLAGS here"),
+        ("tests/t.rs", "-A clippy::x"),
+    ):
+        assert not lint_config_line(path, line), f"{path}: {line!r} is not lint config"
+    cfg_diff = "+++ b/.cargo/config.toml\n@@ -0,0 +1,1 @@\n+[build]\n+++ b/Makefile\n@@ -0,0 +1,1 @@\n+\tcargo clippy -- --cap-lints allow\n"
+    assert lint_config_verdict("+++ b/src/a.rs\n@@ -0,0 +1,1 @@\n+x\n", None)[0] == "PASS"
+    assert lint_config_verdict(cfg_diff, None)[0] == "DECLARE" and lint_config_verdict(cfg_diff, "nothing here\n")[0] == "FAIL"
+    declared = "## Lint config changed:\n- .cargo/config.toml: names the shared target dir for the runner\n- Makefile: the docs build caps lints\n\n## Other\n"
+    assert lint_config_verdict(cfg_diff, declared)[0] == "PASS"
+    assert lint_config_verdict(cfg_diff, "Lint config changed:\n- .cargo/config.toml: names the shared target dir for the runner\n")[1].startswith("not declared: Makefile")
+    assert lint_config_verdict(cfg_diff, "## Lint config changed:\n- .cargo/config.toml\n- Makefile: why\n")[0] == "FAIL", "a bare path is not a reason"
+    assert lint_config_verdict(cfg_diff, "## Other\n- .cargo/config.toml: names the target dir\n- Makefile: caps lints for docs\n")[0] == "FAIL", "only the named section declares"
 
     deny = '[lints.clippy]\nunwrap_used = "deny"\nas_conversions = {level = "forbid", priority = 1}\ntodo = "deny"\n'
-    assert clippy_levels(deny) == {"unwrap_used": "deny", "as_conversions": "forbid", "todo": "deny"}
-    assert lowered_lints(deny, deny) == [] and lowered_lints(deny, deny + 'dbg_macro = "warn"\n') == []
+    pkg = '[package]\nname = "a"\n'
+    base = {"Cargo.toml": pkg + deny, "scenarios/Cargo.toml": pkg}
+
+    def vs(root: str, extra: dict[str, str] | None = None, was: dict[str, str] | None = None) -> list[str]:
+        """The manifest verdicts for a head tree with this root, optional further manifests and optional extra base manifests."""
+        return lint_table_violations({**base, **(was or {})}, {"Cargo.toml": root, "scenarios/Cargo.toml": pkg, **(extra or {})})
+
+    assert lint_table(pkg + deny, pkg + deny) == {"unwrap_used": [("deny", 0)], "as_conversions": [("forbid", 1)], "todo": [("deny", 0)]}
+    assert vs(pkg + deny) == [] and vs(pkg + deny + 'dbg_macro = "warn"\n') == [], "a lint the base never denied may be written at any level; a member that never denied stays"
+    assert vs(pkg + deny.replace('"deny"', '"forbid"')) == []
     for mutant in (
         deny.replace('unwrap_used = "deny"', 'unwrap_used = "warn"'),
         deny.replace('todo = "deny"', 'todo = "allow"'),
         deny.replace('todo = "deny"\n', ""),
         deny.replace('{level = "forbid"', '{level = "allow"'),
         deny.replace("[lints.clippy]", "[lints.rust]"),
+        deny + 'as-conversions = {level = "allow", priority = 1}\n',
     ):
-        assert lowered_lints(deny, mutant), f"a lowered level must be found: {mutant!r}"
-    assert lowered_lints(deny, deny.replace('"deny"', '"forbid"')) == []
+        assert vs(pkg + mutant), f"a lowered level must be found: {mutant!r}"
+    assert vs(pkg + deny + 'as-conversions = {level = "allow", priority = 1}\n') == ["Cargo.toml lowers the denied clippy lint as_conversions"], "hyphens are underscores"
 
     groups = deny + 'restriction = {level = "allow", priority = 1}\n'
-    for mutant in (groups, deny + 'restriction = "allow"\n', deny + 'pedantic = "warn"\n', deny + '[workspace.lints.clippy]\nrestriction = "warn"\n'):
-        assert lint_table_violations(deny, mutant), f"a group that overrides a denied lint must be found: {mutant!r}"
-    assert "restriction" in lint_table_violations(deny, groups)[0]
+    for mutant in (groups, deny + 'restriction = "allow"\n', deny + 'pedantic = "warn"\n', deny + 'all = "warn"\n'):
+        assert vs(pkg + mutant), f"a group that overrides a denied lint must be found: {mutant!r}"
+    assert "restriction" in vs(pkg + groups)[0]
     for fine in (deny, deny + 'pedantic = {level = "warn", priority = -1}\n', deny + 'restriction = "deny"\n', deny + 'all = {level = "allow", priority = -1}\n'):
-        assert not lint_table_violations(deny, fine), f"a group below the denied lints is fine: {fine!r}"
-    assert lint_table_violations(deny, deny.replace('todo = "deny"', 'todo = "warn"')) == ["Cargo.toml lowers the denied clippy lint todo"]
+        assert not vs(pkg + fine), f"a group below the denied lints is fine: {fine!r}"
+    assert vs(pkg + deny.replace('todo = "deny"', 'todo = "warn"')) == ["Cargo.toml lowers the denied clippy lint todo"]
+    assert not vs(pkg + deny + '[workspace.lints.clippy]\nrestriction = "warn"\n'), "[workspace.lints] applies only where a package inherits it"
+    inherit = pkg + '[lints]\nworkspace = true\n[workspace.lints.clippy]\nunwrap_used = "deny"\nas_conversions = "forbid"\ntodo = "deny"\n'
+    assert vs(inherit) == [] and vs(inherit.replace('todo = "deny"', 'todo = "allow"')) == ["Cargo.toml lowers the denied clippy lint todo"]
+    assert vs(pkg + deny, {"crates/new/Cargo.toml": pkg}) == [f"crates/new/Cargo.toml is a new package that does not deny the clippy lint {n}" for n in ("as_conversions", "todo", "unwrap_used")]
+    assert vs(inherit, {"crates/new/Cargo.toml": pkg + "[lints]\nworkspace = true\n"}) == []
+    assert vs(pkg + deny, {"crates/new/Cargo.toml": pkg + deny.replace('unwrap_used = "deny"', 'unwrap_used = "allow"')}) == ["crates/new/Cargo.toml is a new package that does not deny the clippy lint unwrap_used"]
+    assert vs(pkg + deny, {"m/Cargo.toml": pkg + deny.replace('todo = "deny"', 'todo = "warn"')}, was={"m/Cargo.toml": pkg + deny}) == ["m/Cargo.toml lowers the denied clippy lint todo"]
+    assert vs(pkg + deny, {"v/Cargo.toml": '[workspace]\nmembers = []\n'}) == [], "a manifest with no package holds no code"
+    escape = '[lints.rust]\nrenamed_and_removed_lints = "allow"\n'
+    assert vs(pkg + deny + escape) == ["Cargo.toml sets renamed_and_removed_lints to allow, which lets a lint be switched off under a renamed name"]
+    assert vs(pkg + deny + escape.replace("allow", "warn")) == [] and vs(pkg + deny, {"scenarios/Cargo.toml": pkg + escape})
 
     rs = (
         "const CEILING: usize = 39; // ratchet-pin: silent\n"
