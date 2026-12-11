@@ -932,6 +932,7 @@ mod tests {
                 "--ignored",
                 "--test-threads=1",
             ])
+            .env("RUST_LOG", "error")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
