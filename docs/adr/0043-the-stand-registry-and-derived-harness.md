@@ -15,13 +15,13 @@
 
     | What | Count at da28da9c | Note |
     |---|---|---|
-    | Port literals (a published host port of either compose file, on an address-like line) | 562 | the draft's 555 hand-excluded ports 3000 and 9090 |
+    | Port literals (a whole token equal to a published host port of either compose file, on a line with a port, address or URL cue, or alone on a line) | 989 | comments count; the draft's 555 used a narrower address shape and hand-excluded ports 3000 and 9090 |
     | Container-name literals (names derived from the two compose files) | 229 | the draft's 245 regex also matched 16 names no compose file defines |
-    | DSN literals | 345 | |
+    | DSN literals (any `scheme://` URL carrying `@` or a loopback or `host.docker.internal` host) | 448 | any scheme, `http://` included; the draft's 345 was a hand list of six database schemes |
     | `require_alive(` calls | 1,225 | 71 are `DuckDb` calls that go through `require_docker_healthy` (`env.rs:442-443`) |
-    | `#[ignore = "..."]` reasons that name a compose service | 3,696 | of 3,741 reasons; the draft's 3,698 also counted 2 in `tests/offline` |
+    | `#[ignore = "..."]` reasons that name a compose service | 3,696 | the census counts only reasons that name a compose service, in plain, raw and multi-line `#[ignore = ...]`; the draft's 3,698 also counted 2 in `tests/offline` |
     | Hand nextest test names (`test(=...)` in `.config/nextest.toml`) | 297 | kept in step by text in `tests/offline/nextest_groups_guard.rs` |
-    | Compose containers / without a healthcheck / restart policies | 69 / 7 / 0 in the root file, 18 in `dev/stand` | |
+    | Compose containers / without a healthcheck / with a restart policy | 51 root + 18 `dev/stand` = 69 / 7, all root / 0 of 51 root, 18 of 18 `dev/stand` | |
 
   - **Readiness is answered in seven places:** compose `healthcheck:`; `dev/pytools/stand_wait.py`; `dev/release_oracle/stand_profiles.py` (`bring_up`, `unusable`, `replica_problem`, `stores_problem`); `stand_health.py` (`container_verdict`, `watchdog`); `tests/common/env.rs` `require_alive` (`:439`) and `require_url_reachable` (`:457`); 18 Rust test files and 12 Python files with their own socket probe; `_tcp_open` and `_listening` in `scenarios.py` and `shared_state.py`. Only compose and `replica_problem` look past a TCP accept. Nothing checks which server answers on a port.
   - **Preflight covers up to 33 of 69 containers:** the 17 `gate_profiles`, the replica-topology ports, the three stores and the containers that mount the worktree. 36 stay outside, among them the core sources mongo, mssql and oracle and the CDC servers mysql-cdc and postgres-cdc.
@@ -53,7 +53,7 @@ The matrix and ledger work follows the stand and reuses its typed cell identity 
 2. **The registry truth is typed labels in `docker-compose`, read by Rust.** The compose files stay the deployment form; the registry reads them, it does not generate them. Python reads a JSON view the Rust side emits.
 3. **#1468 merges before #1459.** H8 and H9 assume that order.
 4. **H1 starts after #1458 merges** (the `SourceType::ALL` axis).
-5. **Restart policies and the Mac tunnel identity probe are done along the way:** restart policies for the 36 containers outside preflight in H2, before H4 refuses on them; the identity probe in H2.
+5. **Restart policies and the Mac tunnel identity probe are done along the way:** restart policies for all 51 root containers in H2, before H4 refuses on them; the identity probe in H2.
 
 ### Not decided
 
@@ -85,7 +85,7 @@ No step changes product code. A step is done when a measured number shrinks and 
 
 | Step | Change | Done check | RED proof | Depends on |
 |---|---|---|---|---|
-| **H0** (this PR) | CONTEXT.md stand vocabulary; the shrink-only census with the six pins above | six counts equal their pins; growth fails; a shrink must lower its pin in the same diff | add `127.0.0.1:5434` to a `tests/live` file: `port literals: 563 against pin 562 (grew)` | none |
+| **H0** (this PR) | CONTEXT.md stand vocabulary; the shrink-only census with the six pins above | six counts equal their pins; growth fails; a shrink must lower its pin in the same diff | add `127.0.0.1:5434` to a `tests/live` file: `port literals: 990 against pin 989 (grew)` | none |
 | **H1** Stand registry (2 PRs) | typed compose labels joined to product types; `LiveService::addr`, `env.rs:81-83`, `registry.rs`, `registry.py` and the `sources:`/`gate_profiles:` rows of `registry.yaml` delegate, then go | Rust hand port rows 25 + 3 to 0; YAML hand rows 27 to 0; untyped readers 2 to 0 | move mysql-cdc's host port in compose: today `env.rs:82` keeps 3307 and the live-module cells die with a driver error and are graded FAIL; after, the registry follows compose and a label that does not parse is refused offline | #1458 |
 | **H2** Readiness owned by the entry (2 PRs) | one deep readiness per entry; the 7 missing healthchecks; `restart: unless-stopped` on the root file's containers; the AG and store checks of `stand_profiles.py` moved in; the identity probe | readiness places 7 to 1 module; containers without a healthcheck 7 to 0; root restart policies 0 to all; `dev/stand/README.md:47-48` "read the printed version" to a coded refusal | port open, wrong server: a tunnel or stale container answers on the entry's port with another identity; every TCP probe says up, the entry says DOWN and names both identities (the AG-secondary case is not a RED: `replica_problem` catches it) | H1 |
 | **H3** Typed needs listed by the binary (1 PR, then 6-10 migration PRs by family) | the declaration hands out the DSN; `require_alive` and the hand ignore stand words go. Verdict contract: until H4 deletes `PANIC`, the need declaration prints the same down text, held by an offline test | `require_alive` 1,225 to 0; reasons naming a service 3,696 to derived; `live_needs.py` 293 lines to 0 | a cell that uses mysql-cdc but declares only mysql gets no URL (compile error); an offline test fails if the declaration's down text stops matching `PANIC` | H1 |
@@ -104,6 +104,8 @@ No step changes product code. A step is done when a measured number shrinks and 
 
 - `tests/offline/stand_census_ratchet.rs` counts, outside `tests/offline`, the six numbers of the baseline table and fails when any differs from its pin. Each pin carries a `ratchet-pin:` marker, so `pr_ready.py pins` reports a raise.
 - Container names, service names and published host ports are read from the two compose files, never listed by hand. The offline fixtures (`tests/offline/`), `tests/fixtures/`, `dev/research/` and `dev/spikes/` are excluded by path; so are the compose files and `dev/stand/registry.yaml`, which are the source of the names.
+- The compose project of each file is read from `dev/stand/registry.yaml` (the `project` of the `gate_profiles` entry naming the file, else the prefix of the `sources` containers), never a hand pair.
+- **Stated limits.** Comments count: a port or name in a comment is a literal to migrate, and a comment is lines of the same knowledge. A port is counted only when its line has a port, address or URL cue, or holds the number alone, so a bare compose port in prose without a cue is missed and a quantity equal to a compose port on a cued line is counted. Container names built at run time (for example `format!("rivet-{}-1", ..)`) are not seen. A DSN naming neither credentials nor a loopback host (`sqlite://x`) is not counted. A `#[ignore]` reason is read only inside `#[ignore = ...]`, and `require_alive` only as a call or an `as` import. The count is a ratchet, so a blind spot narrows what it can catch and never makes a pin wrong.
 - Re-measure: `cargo test --test offline_suite stand_census_ratchet`.
 - Sync points removed: 0. Guards added: 1 (the census), which cannot be a derived list: it is the ratchet that H1-H5 shrink to zero.
 

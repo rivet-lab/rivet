@@ -15,7 +15,7 @@
   - **Real behaviour drifts that come from this shape:**
     - The memory-cap batch floor differs per engine: Oracle `.max(1)`, MSSQL and MySQL `.max(PROBE_BATCH_SIZE)`, which is 500, and Postgres `.max(100)` in `work_mem_fetch_cap` (each in the engine's own export loop on main 687c3d56, before step 5). Each floor was written in the engine's own cap formula, not in the shared pacer; step 5 moves the formula into the pacer and leaves each floor as the engine's input to it.
     - Mongo with `columns_from: grants`: check answers empty (`src/preflight/type_report.rs:320`, `_ => Ok(HashMap::new())`), while run resolves the grants through `resolve_column_grants` (`src/source/mod.rs:487-508`).
-    - MySQL row count: the row-estimate SQL returns `None` for MySQL (`src/sql.rs:344`), while the keyset sampler reads `information_schema.TABLES.TABLE_ROWS` directly (`src/pipeline/keyset.rs:396-412`).
+    - MySQL row count: the row-estimate SQL returns `None` for MySQL (`row_estimate_sql`, `src/sql.rs:265`), while the keyset sampler reads `information_schema.TABLES.TABLE_ROWS` directly (`src/pipeline/keyset.rs:379`).
     - The first two drifts are tracked. The MySQL row-count drift is not.
   - **Found while writing this ADR:**
     - Mongo `columns_from: grants` makes `check --strict` exit 1, because the type report probes the base collection through the `_` arm at `src/preflight/type_report.rs:320`, while `run --strict` exits 0. Verified live on devbox by the coordinator; not re-run for this ADR (offline scope).
@@ -166,7 +166,7 @@ Blast-radius order, as the owner ranked the steps (highest first): Mongo paralle
 
 Both items were decided on 2026-12-11 (owner).
 
-- **The MySQL row-count decision** (step 3): decided. MySQL keeps the estimate in the keyset sampler (`src/pipeline/keyset.rs:396-412` reads `TABLE_ROWS`). It is a chunking heuristic only, and its inexactness never changes delivered data. The `src/sql.rs:344` refusal stays for every other use.
+- **The MySQL row-count decision** (step 3): decided. MySQL keeps the estimate in the keyset sampler (`src/pipeline/keyset.rs:379` reads `TABLE_ROWS`). It is a chunking heuristic only. The `row_estimate_sql` refusal for MySQL (`src/sql.rs:265`) stays for every other use.
 - **Mongo resume acceptance** (step 6): accepted. Mongo parallel moves onto `run_keyset_parallel`. It lands as its own PR after #1459, with owner review, proven by the Mongo cells RED before and GREEN after.
 
 ## Consequences
