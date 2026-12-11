@@ -926,8 +926,12 @@ mod tests {
     fn a_failed_automaton_build_logs_without_holding_the_registry() {
         let exe = std::env::current_exe().unwrap();
         let mut child = std::process::Command::new(exe)
-            .args(["--exact", BUILD_FAILURE_PROBE, "--test-threads=1"])
-            .env("RIVET_REDACT_BUILD_FAILURE_PROBE", "1")
+            .args([
+                "--exact",
+                BUILD_FAILURE_PROBE,
+                "--ignored",
+                "--test-threads=1",
+            ])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -950,12 +954,10 @@ mod tests {
         assert!(out.contains("1 passed"), "the probe did not run: {out}");
     }
 
-    /// The child side of the deadlock test: a no-op unless the parent asked for it.
+    /// The child side of the deadlock test: it installs the process logger and a failing registry, so only the parent runs it.
     #[test]
+    #[ignore = "child of a_failed_automaton_build_logs_without_holding_the_registry"]
     fn build_failure_probe() {
-        if std::env::var_os("RIVET_REDACT_BUILD_FAILURE_PROBE").is_none() {
-            return;
-        }
         install_logger(|_| false);
         register_with("a-registered-canary-0123", |_| {
             Err::<Option<NFA>, _>("too many states")
