@@ -31,42 +31,6 @@ impl SourceType {
         !matches!(self, SourceType::Mongo)
     }
 
-    /// Whether an export in `mode` can run on this engine: a SQL engine takes every mode, a document store only `full` and `cdc`.
-    pub fn supports_mode(self, mode: crate::config::ExportMode) -> bool {
-        use crate::config::ExportMode::{Cdc, Chunked, Full, Incremental, TimeWindow};
-        match mode {
-            Full | Cdc => true,
-            Incremental | Chunked | TimeWindow => self.is_sql(),
-        }
-    }
-
-    /// Why this engine cannot run an export in `mode`, or `None` when it can: the one refusal text every site shares.
-    pub fn mode_refusal(self, mode: crate::config::ExportMode) -> Option<String> {
-        if self.supports_mode(mode) {
-            return None;
-        }
-        Some(self.refusal_text(mode.as_str()))
-    }
-
-    /// `mode_refusal` for a `mode:` spelling read from text: a spelling no mode has is refused by a non-SQL engine, left to later checks on a SQL one.
-    pub fn mode_label_refusal(self, label: &str) -> Option<String> {
-        match crate::config::ExportMode::from_label(label) {
-            Some(mode) => self.mode_refusal(mode),
-            None if self.is_sql() => None,
-            None => Some(self.refusal_text(label)),
-        }
-    }
-
-    /// The refusal sentence of a document store asked for `got`: the modes it runs, the spelling asked for and why the rest are absent.
-    fn refusal_text(self, got: &str) -> String {
-        format!(
-            "source type '{self:?}' supports `mode: full` (batch) and `mode: cdc` (change streams) \
-             (got `mode: {got}`). MongoDB has no SQL, so chunked / incremental / keyset / \
-             time-window are not available; every document exports as `_id` + a `document` JSON \
-             column."
-        )
-    }
-
     /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
     pub fn ledger_label(self) -> String {
         self.label().to_string()
