@@ -26,6 +26,7 @@ use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pi
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::query::build_export_query;
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -555,11 +556,12 @@ fn pg_run_export(
 
         if let Some(wm) = work_mem_bytes {
             ctl.cap_from_first_batch(
-                FirstBatch {
-                    arrow_bytes: crate::tuning::SourceTuning::batch_memory_bytes(&batch),
-                    rows: row_count,
-                },
-                &pg_cap_rule(wm, tuning.batch_size_memory_mb),
+                FirstBatch::of(&batch),
+                &CapRule::for_engine(
+                    SqlEngine::Postgres,
+                    tuning.batch_size_memory_mb,
+                    Some(pg_server_limit(wm)),
+                ),
             );
         }
 
@@ -870,22 +872,14 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     Some((precision_u, scale_i))
 }
 
-/// The memory-cap inputs of Postgres: floor 100, the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
-fn pg_cap_rule(work_mem: i64, batch_size_memory_mb: Option<usize>) -> CapRule {
-    CapRule {
-        floor_rows: PG_FETCH_FLOOR,
-        min_arrow_row_bytes: 1,
-        budget_mb: batch_size_memory_mb,
-        server: Some(ServerLimit {
-            bytes: ((work_mem as f64) * 0.7) as usize,
-            width_percent: 120,
-            min_row_bytes: 64,
-        }),
+/// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+fn pg_server_limit(work_mem: i64) -> ServerLimit {
+    ServerLimit {
+        bytes: ((work_mem as f64) * 0.7) as usize,
+        width_percent: 120,
+        min_row_bytes: 64,
     }
 }
-
-/// Fewest rows one FETCH asks for once the memory cap has run.
-const PG_FETCH_FLOOR: usize = 100;
 
 /// A FETCH that returned fewer rows than asked for drained the cursor.
 fn is_short_fetch(row_count: usize, requested: usize) -> bool {
@@ -1043,12 +1037,17 @@ mod tests {
         work_mem: i64,
         budget_mb: Option<usize>,
     ) -> Option<usize> {
-        use crate::source::batch_controller::{AdaptiveBatchController, FirstBatch};
+        use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+        use crate::sql::dialect::SqlEngine;
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let mut ctl = AdaptiveBatchController::new(&tuning, usize::MAX);
         ctl.cap_from_first_batch(
-            FirstBatch { arrow_bytes, rows },
-            &super::pg_cap_rule(work_mem, budget_mb),
+            FirstBatch::measured(arrow_bytes, rows),
+            &CapRule::for_engine(
+                SqlEngine::Postgres,
+                budget_mb,
+                Some(super::pg_server_limit(work_mem)),
+            ),
         )
     }
 

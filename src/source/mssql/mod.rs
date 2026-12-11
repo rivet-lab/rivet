@@ -20,11 +20,10 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{
-    AdaptiveBatchController, CapRule, FirstBatch, PROBE_BATCH_SIZE,
-};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, TypeMapping};
 
 type MssqlClient = Client<Compat<TcpStream>>;
@@ -648,7 +647,7 @@ impl Source for MssqlSource {
                     QueryItem::Row(row) => {
                         buf.push(row);
                         if buf.len() >= ctl.target() {
-                            let arrow_bytes = emit_mssql_batch(
+                            let first = emit_mssql_batch(
                                 &columns,
                                 &overrides,
                                 catalog_hints.as_deref(),
@@ -659,13 +658,16 @@ impl Source for MssqlSource {
                             )?;
                             let n = buf.len();
                             buf.clear();
-                            if let Some(new) = ctl.cap_from_first_batch(
-                                FirstBatch::new(arrow_bytes, n),
-                                &CapRule::budgeted(
-                                    PROBE_BATCH_SIZE,
-                                    request.tuning.batch_size_memory_mb,
-                                ),
-                            ) {
+                            if let Some(first) = first
+                                && let Some(new) = ctl.cap_from_first_batch(
+                                    first,
+                                    &CapRule::for_engine(
+                                        SqlEngine::Mssql,
+                                        request.tuning.batch_size_memory_mb,
+                                        None,
+                                    ),
+                                )
+                            {
                                 buf.reserve(new.saturating_sub(buf.capacity()));
                             }
                             ctl.after_batch(|| None);
@@ -1145,7 +1147,7 @@ fn emit_mssql_batch(
     rows: &[tiberius::Row],
     sink: &mut dyn BatchSink,
     max_value_bytes: Option<usize>,
-) -> Result<usize> {
+) -> Result<Option<FirstBatch>> {
     let schema_ref = match schema {
         Some(s) => s.clone(),
         None => {
@@ -1164,11 +1166,11 @@ fn emit_mssql_batch(
             max_value_bytes,
             overrides,
         )?;
-        let bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
+        let first = FirstBatch::of(&batch);
         sink.on_batch(&batch)?;
-        return Ok(bytes);
+        return Ok(Some(first));
     }
-    Ok(0)
+    Ok(None)
 }
 
 /// Render a T-SQL `NUMERIC` as exact decimal text.

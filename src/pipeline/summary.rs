@@ -499,11 +499,11 @@ impl RunSummary {
         ("status", value)
     }
 
-    /// `tuning` — profile + configured batch_size, noting the memory-derived FETCH override when `batch_size_memory_mb` is set.
+    /// `tuning` — profile + configured batch_size, noting the memory cap when `batch_size_memory_mb` is set.
     fn tuning_row(&self) -> Row {
         let value = match self.batch_size_memory_mb {
             Some(mem) => format!(
-                "profile={}, batch_size={} (batch_size_memory_mb={}MiB → effective FETCH in logs)",
+                "profile={}, batch_size={} (batch_size_memory_mb={}MiB → batch size capped, see `memory cap:` in the log)",
                 self.tuning_profile,
                 fmt_thousands(self.batch_size as i64),
                 mem

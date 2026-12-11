@@ -24,10 +24,9 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{
-    AdaptiveBatchController, CapRule, FirstBatch, PROBE_BATCH_SIZE,
-};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::query::build_export_query;
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
 
@@ -762,7 +761,7 @@ fn mysql_run_export(
 
             if let Some(new) = ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::budgeted(PROBE_BATCH_SIZE, tuning.batch_size_memory_mb),
+                &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb, None),
             ) {
                 row_buf.reserve(new.saturating_sub(row_buf.capacity()));
             }

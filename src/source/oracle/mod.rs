@@ -17,6 +17,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
+use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, RivetType, TypeMapping};
 
 /// `oracledb::Error` implements only `Debug`; lift it into anyhow.
@@ -715,7 +716,7 @@ impl OracleSource {
             sink.on_batch(&batch)?;
             ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::budgeted(1, request.tuning.batch_size_memory_mb),
+                &CapRule::for_engine(SqlEngine::Oracle, request.tuning.batch_size_memory_mb, None),
             );
             ctl.after_batch(|| None);
             ctl.throttle(n);
