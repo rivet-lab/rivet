@@ -509,7 +509,7 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     diff = git("diff", "-U0", "--no-color", "--no-ext-diff", f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = sum(1 for d in diff.splitlines() if d.startswith("+") and not d.startswith("+++ "))
-    rows.append(("Cyrillic in added lines", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none in {added} added lines"))
+    rows.append(("added lines (Cyrillic, clippy attributes, lint flags)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
     rows.append(lowered_row(mb, "HEAD"))
     rows.append(review_row(expiry))
     loose = unmarked_pins()
@@ -837,6 +837,7 @@ def self_test() -> int:
         "space before paren": "#[allow (clippy::x)]\nfn f() {}\n",
         "spaced path": "#[allow(clippy :: x)]\nfn f() {}\n",
         "space after hash": "# [allow(clippy::x)]\nfn f() {}\n",
+        "bracket on the next line": "#\n[allow(clippy::x)]\nfn f() {}\n",
         "lint on a later line": "#[allow(dead_code,\n    clippy::x)]\nfn f() {}\n",
         "multi-line expect": "#[expect(\n    clippy::unwrap_used,\n)]\nfn f() {}\n",
         "inner": "#![allow(clippy::as_conversions)]\n",
