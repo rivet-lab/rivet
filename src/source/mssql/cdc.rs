@@ -157,7 +157,7 @@ fn refuse_partial_with(
     columns_from_grants: bool,
 ) -> Result<()> {
     crate::source::cdc::refuse_a_partial_image(
-        crate::source::cdc::CdcEngine::Mssql,
+        crate::config::SourceType::Mssql,
         row_image_with(ask, capture_instance, None, !columns_from_grants),
     )
 }
@@ -577,7 +577,7 @@ impl MssqlChangeStream {
         if !configured_tables.is_empty()
             && !configured_tables.iter().any(|c| {
                 crate::source::cdc::sink::table_matches(
-                    crate::source::cdc::CdcEngine::Mssql,
+                    crate::config::SourceType::Mssql,
                     c,
                     &schema,
                     &table,
@@ -744,7 +744,7 @@ impl MssqlChangeStream {
         };
         let mut max_lsn: Option<String> = None;
         let mut batch = crate::source::cdc::tx_buffer::TxBuffer::new(
-            crate::source::cdc::CdcEngine::Mssql,
+            crate::config::SourceType::Mssql,
             self.spill_dir.clone(),
         );
         for r in &rows {
@@ -835,7 +835,7 @@ impl MssqlChangeStream {
             .iter()
             .find(|(cfg, _)| {
                 crate::source::cdc::sink::table_matches(
-                    crate::source::cdc::CdcEngine::Mssql,
+                    crate::config::SourceType::Mssql,
                     cfg,
                     &self.schema,
                     &self.table,
@@ -874,8 +874,8 @@ impl ChangeStream for MssqlChangeStream {
         )
     }
 
-    fn engine(&self) -> crate::source::cdc::CdcEngine {
-        crate::source::cdc::CdcEngine::Mssql
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Mssql
     }
 
     fn readable_columns(&self, configured: &str) -> Option<crate::source::cdc::ReadableColumns> {
@@ -885,7 +885,7 @@ impl ChangeStream for MssqlChangeStream {
     /// The capture instance names its source object in `cdc.change_tables`, so this engine ALWAYS knows the real pair.
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {
         crate::source::cdc::sink::table_matches(
-            crate::source::cdc::CdcEngine::Mssql,
+            crate::config::SourceType::Mssql,
             configured,
             &self.schema,
             &self.table,

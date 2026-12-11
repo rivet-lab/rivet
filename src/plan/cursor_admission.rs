@@ -87,7 +87,8 @@ fn refuse_text_declared_temporal(
     column: &str,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    use crate::types::override_table::{Engine, server_text_declared};
+    use crate::config::SourceType;
+    use crate::types::override_table::server_text_declared;
     let Some(target) = overrides.get(column) else {
         return Ok(());
     };
@@ -101,7 +102,7 @@ fn refuse_text_declared_temporal(
     let Ok(detected) = src.type_mappings(query, &crate::types::ColumnOverrides::new()) else {
         return Ok(());
     };
-    let Some(declared) = server_text_declared(Engine::Postgres, &detected, &only) else {
+    let Some(declared) = server_text_declared(SourceType::Postgres, &detected, &only) else {
         return Ok(());
     };
     crate::rivet_bail!(

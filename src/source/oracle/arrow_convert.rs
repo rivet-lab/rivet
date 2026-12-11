@@ -37,7 +37,7 @@ pub(super) fn oracle_type_to_rivet(
     overrides: &ColumnOverrides,
 ) -> crate::error::Result<RivetType> {
     crate::types::resolve_column(
-        crate::types::override_table::Engine::Oracle,
+        crate::config::SourceType::Oracle,
         overrides,
         meta.name(),
         native,

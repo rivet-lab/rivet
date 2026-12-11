@@ -249,8 +249,8 @@ fn permanent_sql_error_fails_fast_without_exhausting_retries() {
 }
 
 const CUT_ROWS: i64 = 100;
-const CUT_PAD_BYTES: usize = 60_000;
-const CUT_AFTER_BYTES: u64 = 330_000;
+const CUT_PAD_BYTES: u64 = 60_000;
+const CUT_AFTER_BYTES: u64 = 5 * CUT_PAD_BYTES + CUT_PAD_BYTES / 2;
 
 /// A table of `rows` rows, each holding `pad_bytes` of text, so one result row is one large message.
 fn seed_pg_padded_table(rows: i64, pad_bytes: usize) -> PgTable {
@@ -273,7 +273,7 @@ fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_
     require_alive(LiveService::Toxiproxy);
     reset_postgres_proxy();
 
-    let table = seed_pg_padded_table(CUT_ROWS, CUT_PAD_BYTES);
+    let table = seed_pg_padded_table(CUT_ROWS, usize::try_from(CUT_PAD_BYTES).unwrap());
     let export_name = unique_name("pg_cut_midrow");
     let (out_host, out_container) = duckdb_shared_workdir("pg_cut_midrow_oracle");
     let rig = Rig::pg_batch(&export_name)
@@ -290,7 +290,7 @@ fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_
         "postgres",
         CUT_AFTER_BYTES,
         CUT_ROWS,
-        CUT_PAD_BYTES,
+        usize::try_from(CUT_PAD_BYTES).unwrap(),
         &out_container,
     );
 }

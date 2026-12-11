@@ -5,8 +5,8 @@ use super::super::kind::OraKind;
 use super::{
     autodetect, deliver_number_text, is_bare_number, sub_microsecond, with_oracle_warning,
 };
+use crate::config::SourceType;
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
-use crate::types::override_table::Engine;
 use crate::types::{SourceColumn, TypeMapping};
 
 /// The mapping the Oracle mapper gives an un-overridden column of `kind`, driver label `base`, `precision` and `scale`.
@@ -237,11 +237,11 @@ fn table() -> Vec<Case> {
 #[test]
 fn the_oracle_type_table_is_pinned() {
     let cases = table();
-    let wrong = wrong_rows(Engine::Oracle, &cases);
+    let wrong = wrong_rows(SourceType::Oracle, &cases);
     assert_eq!(
         wrong,
         Vec::<String>::new(),
         "{}",
-        table_message(Engine::Oracle, cases.len(), &wrong)
+        table_message(SourceType::Oracle, cases.len(), &wrong)
     );
 }

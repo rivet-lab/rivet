@@ -273,7 +273,7 @@ fn snake(camel: &str) -> String {
 
 /// Every engine, read from `SourceType` and deserialised through its own serde.
 fn engines() -> Vec<SourceType> {
-    enum_idents("src/config/source.rs", "SourceType")
+    enum_idents("src/engine.rs", "SourceType")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<SourceType>(&v.to_lowercase())

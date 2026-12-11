@@ -1481,11 +1481,14 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
             .map(|i| {
                 let id = chunk * 1000 + i;
                 // Pseudo-random hex from a cheap LCG — incompressible enough.
-                let mut x: u64 = 0x9E37 ^ (u64::try_from(id).unwrap() * 2654435761);
+                let mut x: u64 = 0x9E37 ^ u64::try_from(id).unwrap().wrapping_mul(2654435761);
                 let hex: String = (0..30)
                     .map(|_| {
                         x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
-                        format!("{:08x}", u32::try_from(x >> 16).unwrap())
+                        format!(
+                            "{:08x}",
+                            u32::try_from((x >> 16) & u64::from(u32::MAX)).unwrap()
+                        )
                     })
                     .collect();
                 format!("({id}, UNHEX('{hex}'))")

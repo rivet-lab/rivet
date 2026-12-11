@@ -70,6 +70,13 @@ impl StateStore {
                 total_rows, total_files, total_bytes, details_json
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
         #[expect(clippy::as_conversions)]
+        let (total_exports, success_count, failed_count, skipped_count, total_bytes) = (
+            agg.total_exports as i64,
+            agg.success_count as i64,
+            agg.failed_count as i64,
+            agg.skipped_count as i64,
+            agg.total_bytes as i64,
+        );
         self.execute(
             sql,
             &[
@@ -79,13 +86,13 @@ impl StateStore {
                 agg.duration_ms.into(),
                 agg.config_path.clone().into(),
                 agg.parallel_mode.as_str().into(),
-                (agg.total_exports as i64).into(),
-                (agg.success_count as i64).into(),
-                (agg.failed_count as i64).into(),
-                (agg.skipped_count as i64).into(),
+                total_exports.into(),
+                success_count.into(),
+                failed_count.into(),
+                skipped_count.into(),
                 agg.total_rows.into(),
                 agg.total_files.into(),
-                (agg.total_bytes as i64).into(),
+                total_bytes.into(),
                 details.into(),
             ],
         )?;
@@ -103,7 +110,8 @@ impl StateStore {
              ORDER BY finished_at DESC
              LIMIT ?1";
         #[expect(clippy::as_conversions)]
-        self.query(sql, &[(limit as i64).into()], |r| {
+        let limit = limit as i64;
+        self.query(sql, &[limit.into()], |r| {
             let per_export: Vec<RunAggregateEntry> =
                 serde_json::from_str(&r.text(13)).unwrap_or_default();
             let total_bytes_read = per_export.iter().map(|e| e.bytes_read).sum();
@@ -114,12 +122,17 @@ impl StateStore {
                 duration_ms: r.i64(3),
                 config_path: r.opt_text(4),
                 parallel_mode: r.text(5),
+                #[expect(clippy::as_conversions)]
                 total_exports: r.i64(6) as usize,
+                #[expect(clippy::as_conversions)]
                 success_count: r.i64(7) as usize,
+                #[expect(clippy::as_conversions)]
                 failed_count: r.i64(8) as usize,
+                #[expect(clippy::as_conversions)]
                 skipped_count: r.i64(9) as usize,
                 total_rows: r.i64(10),
                 total_files: r.i64(11),
+                #[expect(clippy::as_conversions)]
                 total_bytes: r.i64(12) as u64,
                 total_bytes_read,
                 per_export,

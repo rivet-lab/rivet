@@ -8,12 +8,12 @@ use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
 use super::{Ora, connect};
-use crate::config::TlsConfig;
+use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    CdcEngine, ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
+    ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
 
 /// LogMiner returns names over 30 bytes as `UNSUPPORTED`.
@@ -1428,7 +1428,7 @@ impl OracleChangeStream {
         let mut group = vec![first];
         loop {
             crate::source::cdc::tx_buffer::check_tx_buffer_caps(
-                crate::source::cdc::CdcEngine::Oracle,
+                crate::config::SourceType::Oracle,
                 group.len(),
                 bytes.bytes(),
                 (
@@ -1687,8 +1687,8 @@ impl ChangeStream for OracleChangeStream {
         with_identity(position, &self.identity)
     }
 
-    fn engine(&self) -> CdcEngine {
-        CdcEngine::Oracle
+    fn engine(&self) -> SourceType {
+        SourceType::Oracle
     }
 
     fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {

@@ -1901,7 +1901,7 @@ const SKEW_DENSE: i64 = 180_000;
 /// Sparse keys of a skew fixture, spread over the whole key axis above the dense block.
 const SKEW_SPARSE: i64 = 20_000;
 /// Rows of a skew fixture.
-const SKEW_ROWS: usize = 200_000;
+const SKEW_ROWS: i64 = SKEW_DENSE + SKEW_SPARSE;
 
 /// The integer keys of the skew fixture.
 fn skew_int_keys() -> BTreeSet<i64> {
@@ -1960,7 +1960,7 @@ fn assert_within_twice_the_mean(spread: &std::collections::BTreeMap<usize, usize
 fn assert_skew_int_delivered(dir: &std::path::Path) {
     assert_eq!(
         (count_rows(dir), dir_parquet_id_set(dir)),
-        (SKEW_ROWS, skew_int_keys()),
+        (usize::try_from(SKEW_ROWS).unwrap(), skew_int_keys()),
         "every source id once"
     );
 }
@@ -1979,7 +1979,7 @@ fn assert_skew_uuid_delivered(dir: &std::path::Path) {
         .collect();
     assert_eq!(
         (ids.len(), distinct),
-        (SKEW_ROWS, want),
+        (usize::try_from(SKEW_ROWS).unwrap(), want),
         "every source uuid once"
     );
 }
@@ -1998,7 +1998,11 @@ fn assert_skew_mssql_uuid_delivered(dir: &std::path::Path, col: &str) {
             distinct.len(),
             distinct.contains(&"0".repeat(32))
         ),
-        (SKEW_ROWS, SKEW_ROWS, true),
+        (
+            usize::try_from(SKEW_ROWS).unwrap(),
+            usize::try_from(SKEW_ROWS).unwrap(),
+            true
+        ),
         "every source uuid once, the nil uuid among them"
     );
 }
@@ -2084,7 +2088,7 @@ fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     assert_skew_int_delivered(&rig.out_dir());
     assert_within_twice_the_mean(&spread);
     assert!(
-        read <= i64::try_from(SKEW_ROWS).unwrap() * 6 / 5,
+        read <= SKEW_ROWS * 6 / 5,
         "the run read {read} tuples for {SKEW_ROWS} rows: the seek path counts or scans the table"
     );
     let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);

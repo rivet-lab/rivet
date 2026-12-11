@@ -235,7 +235,7 @@ pub(super) fn mysql_schema_and_arrow_types(
     for col in columns {
         let native = mysql_native_type_name(col);
         let rivet = crate::types::resolve_column(
-            crate::types::override_table::Engine::Mysql,
+            crate::config::SourceType::Mysql,
             column_overrides,
             col.name_str().as_ref(),
             &native,
@@ -2695,7 +2695,9 @@ mod roast_mysql_bit_decode_tests {
             let rows = fetch_binary_rows(vec![def], vec![vec![Some(bytes)]]);
             build_array(dt, 0, &rows, false, "c", None)
         };
-        let (m53, m24) = (1i64 << 53, 1i64 << 24);
+        const F32_BITS: i32 = 24;
+        let (m53, m24) = (1i64 << 53, 1i64 << F32_BITS);
+        let f24 = 2.0_f32.powi(F32_BITS);
         for (cell, want) in [
             (v_int(7), 7.0),
             (v_int(-5), -5.0),
@@ -2712,9 +2714,9 @@ mod roast_mysql_bit_decode_tests {
         }
         for (cell, want) in [
             (v_int(7), 7.0),
-            (v_int(m24), 16_777_216.0_f32),
-            (v_int(-m24), -16_777_216.0_f32),
-            (v_uint(1 << 24), 16_777_216.0_f32),
+            (v_int(m24), f24),
+            (v_int(-m24), -f24),
+            (v_uint(1 << F32_BITS), f24),
         ] {
             let a = build(cell, &DataType::Float32).unwrap();
             assert_eq!(a.as_primitive::<Float32Type>().value(0), want);

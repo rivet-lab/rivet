@@ -11,6 +11,10 @@ LOWERING = frozenset({"allow", "warn", "expect"})
 CLIPPY_GROUPS = frozenset({"all", "correctness", "suspicious", "style", "complexity", "perf", "pedantic", "restriction", "nursery", "cargo"})
 TEST_LINT_ALLOWED = frozenset({"unwrap_used", "expect_used"})
 TEST_ROOTS = ("tests/", "benches/", "examples/")
+GRADED_ROOTS = ("src/", *TEST_ROOTS, "fuzz/")
+WHOLE_SCOPE = frozenset({"impl", "mod", "trait", "extern"})
+ITEM_PREFIX = frozenset({"pub", "unsafe", "async", "const", "default", "safe", "extern"})
+NEVER_LOWERED = "renamed_and_removed_lints"
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 RAW_OPEN = re.compile(r"(#*)\"")
 NUMBER = re.compile(r"[0-9][A-Za-z0-9_]*")
@@ -27,12 +31,13 @@ class Tok:
 
 @dataclass(frozen=True)
 class Attr:
-    """One `#[...]` or `#![...]`: its line span, whether it is inner, and the tokens between the brackets."""
+    """One `#[...]` or `#![...]`: its line span, whether it is inner, the tokens between the brackets and the index of the token after it."""
 
     start: int
     end: int
     inner: bool
     body: tuple[Tok, ...]
+    after: int
 
 
 @dataclass(frozen=True)
@@ -142,7 +147,7 @@ def attributes(tokens: list[Tok]) -> list[Attr]:
                 break
             k += 1
         if k < len(tokens):
-            out.append(Attr(t.line, tokens[k].line, inner, tuple(tokens[j + 1:k])))
+            out.append(Attr(t.line, tokens[k].line, inner, tuple(tokens[j + 1:k]), k + 1))
     return out
 
 
@@ -196,12 +201,51 @@ def is_group(lint: tuple[str, ...]) -> bool:
     return lint[0] == "clippy" and (len(lint) == 1 or lint[1] in CLIPPY_GROUPS)
 
 
-def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str]) -> str | None:
-    """Why this edit may not appear in an added attribute at `path`, or None."""
+def graded(path: str) -> bool:
+    """True for a file whose attributes are graded: any `.rs` file and everything under the Rust roots (an include! or #[path] target may carry any extension)."""
+    return path.endswith(".rs") or path.startswith(GRADED_ROOTS)
+
+
+def item_kind(tokens: list[Tok], i: int) -> str:
+    """The keyword of the item an outer attribute followed by token index `i` decorates (`fn`, `impl`, `mod`, ...), or an empty string."""
+    while i < len(tokens):
+        t = tokens[i]
+        if t.kind == "p" and t.text == "#":
+            depth, i = 0, i + 1
+            while i < len(tokens):
+                depth += (tokens[i].text == "[") - (tokens[i].text == "]")
+                i += 1
+                if depth == 0:
+                    break
+        elif t.kind == "id" and t.text in ITEM_PREFIX:
+            i += 1
+            if t.text == "pub" and i < len(tokens) and tokens[i].text == "(":
+                while i < len(tokens) and tokens[i].text != ")":
+                    i += 1
+                i += 1
+            if t.text == "extern" and i < len(tokens) and tokens[i].kind == "str":
+                i += 1
+            if t.text == "extern" and i < len(tokens) and tokens[i].text == "{":
+                return "extern"
+        else:
+            return t.text if t.kind == "id" else ""
+    return ""
+
+
+def forwards_meta(attr: Attr) -> bool:
+    """True when the attribute body holds a macro variable (`$m`), so a macro can carry a lint level into it unseen; `#[doc = $d]` cannot."""
+    head, _ = _path(attr.body)
+    return any(t.kind == "p" and t.text == "$" for t in attr.body) and head != ("doc",)
+
+
+def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str = "") -> str | None:
+    """Why this edit may not appear in an added attribute at `path` (`kind` is the item it decorates), or None."""
+    spelled = f"{edit.level}({'::'.join(edit.lint)})"
+    if edit.lint == (NEVER_LOWERED,) and edit.level in ("allow", "expect"):
+        return f"{spelled} keeps a renamed or removed lint name working, so a lint can be switched off under its old name"
     if edit.lint[0] != "clippy" or edit.level not in LOWERING:
         return None
     name = edit.lint[-1]
-    spelled = f"{edit.level}({'::'.join(edit.lint)})"
     if is_group(edit.lint):
         return f"{spelled} switches a whole clippy group, which holds denied lints"
     if path.startswith("src/"):
@@ -209,23 +253,26 @@ def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str]) -> str | 
     if name not in denied:
         return None
     if edit.level == "expect" and not attr.inner:
+        if kind in WHOLE_SCOPE:
+            return f"{spelled} on a whole {kind} switches a denied lint off for every site in it (put the expect on the statement)"
         return None
     if edit.level == "allow" and attr.inner and edit.direct and path.startswith(TEST_ROOTS) and name in TEST_LINT_ALLOWED:
         return None
     return f"{spelled} switches a denied lint off beyond one site (use an outer #[expect] on the statement)"
 
 
-def violations(path: str, text: str, added: set[int], denied: frozenset[str], marker: str) -> list[str]:
-    """Every refused attribute in `text` that has a line in `added`; a `marker` on its lines lets it stay."""
-    lines = text.splitlines()
+def violations(path: str, text: str, added: set[int], denied: frozenset[str]) -> list[str]:
+    """Every refused attribute in `text` that has a line in `added`."""
+    tokens = lex(text)
     out = []
-    for attr in attributes(lex(text)):
+    for attr in attributes(tokens):
         if not added.intersection(range(attr.start, attr.end + 1)):
             continue
-        if marker in "\n".join(lines[attr.start - 1:attr.end]):
-            continue
+        if forwards_meta(attr):
+            out.append(f"{path}:{attr.start}: an attribute that holds a macro variable (a macro can forward allow/expect through it; write the attribute out)")
+        kind = item_kind(tokens, attr.after) if not attr.inner else ""
         for edit in edits(attr.body):
-            why = refused(path, attr, edit, denied)
+            why = refused(path, attr, edit, denied, kind)
             if why:
                 out.append(f"{path}:{attr.start}: {why}")
     return out

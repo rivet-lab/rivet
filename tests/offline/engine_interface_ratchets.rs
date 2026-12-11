@@ -22,10 +22,8 @@ use crate::site_ledger::{hold, number};
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
-    ("SourceType", "src/config/source.rs"),
-    ("CdcEngine", "src/source/cdc/mod.rs"),
+    ("SourceType", "src/engine.rs"),
     ("CdcEngineOpts", "src/source/cdc/mod.rs"),
-    ("Engine", "src/types/override_table.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
     ("NanosSource", "src/types/mod.rs"),
     ("SqlEngine", "src/sql/dialect.rs"),
@@ -54,6 +52,7 @@ struct EngineEnum {
 
 /// The attributes of an item, for the item kinds that can hold code.
 fn item_attrs(i: &Item) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         Item::Fn(x) => &x.attrs,
         Item::Mod(x) => &x.attrs,
@@ -66,34 +65,31 @@ fn item_attrs(i: &Item) -> &[Attribute] {
         Item::Struct(x) => &x.attrs,
         Item::Enum(x) => &x.attrs,
         Item::Type(x) => &x.attrs,
-        Item::ExternCrate(_)
-        | Item::ForeignMod(_)
-        | Item::TraitAlias(_)
-        | Item::Union(_)
-        | Item::Verbatim(_)
-        | _ => &[],
+        _ => &[],
     }
 }
 
 /// The attributes of an impl item.
 fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         ImplItem::Fn(x) => &x.attrs,
         ImplItem::Const(x) => &x.attrs,
         ImplItem::Type(x) => &x.attrs,
         ImplItem::Macro(x) => &x.attrs,
-        ImplItem::Verbatim(_) | _ => &[],
+        _ => &[],
     }
 }
 
 /// The attributes of a trait item.
 fn trait_item_attrs(i: &TraitItem) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         TraitItem::Fn(x) => &x.attrs,
         TraitItem::Const(x) => &x.attrs,
         TraitItem::Type(x) => &x.attrs,
         TraitItem::Macro(x) => &x.attrs,
-        TraitItem::Verbatim(_) | _ => &[],
+        _ => &[],
     }
 }
 
@@ -339,12 +335,12 @@ fn segments(p: &syn::Path) -> Vec<String> {
 fn bound_names<'b>(bounds: impl IntoIterator<Item = &'b TypeParamBound>) -> Vec<String> {
     bounds
         .into_iter()
-        .filter_map(|b| match b {
-            TypeParamBound::Trait(t) => t.path.segments.last().map(|s| s.ident.to_string()),
-            TypeParamBound::Lifetime(_)
-            | TypeParamBound::PreciseCapture(_)
-            | TypeParamBound::Verbatim(_)
-            | _ => None,
+        .filter_map(|b| {
+            if let TypeParamBound::Trait(t) = b {
+                t.path.segments.last().map(|s| s.ident.to_string())
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -384,14 +380,14 @@ fn trait_label(p: &syn::Path) -> String {
         PathArguments::AngleBracketed(a) => a
             .args
             .iter()
-            .filter_map(|g| match g {
-                GenericArgument::Type(t) => Some(type_name(t)),
-                GenericArgument::Lifetime(_) => None,
-                GenericArgument::Const(_)
-                | GenericArgument::AssocType(_)
-                | GenericArgument::AssocConst(_)
-                | GenericArgument::Constraint(_)
-                | _ => Some("-".to_string()),
+            .filter_map(|g| {
+                if let GenericArgument::Type(t) = g {
+                    Some(type_name(t))
+                } else if let GenericArgument::Lifetime(_) = g {
+                    None
+                } else {
+                    Some("-".to_string())
+                }
             })
             .collect::<Vec<_>>(),
         PathArguments::None | PathArguments::Parenthesized(_) => Vec::new(),
@@ -950,14 +946,12 @@ fn pointee(p: &syn::Path) -> Option<Vec<&Type>> {
         PathArguments::AngleBracketed(a) => Some(
             a.args
                 .iter()
-                .filter_map(|g| match g {
-                    GenericArgument::Type(t) => Some(t),
-                    GenericArgument::Lifetime(_)
-                    | GenericArgument::Const(_)
-                    | GenericArgument::AssocType(_)
-                    | GenericArgument::AssocConst(_)
-                    | GenericArgument::Constraint(_)
-                    | _ => None,
+                .filter_map(|g| {
+                    if let GenericArgument::Type(t) = g {
+                        Some(t)
+                    } else {
+                        None
+                    }
                 })
                 .collect(),
         ),
@@ -1013,11 +1007,14 @@ fn self_bounds(g: &syn::Generics) -> Vec<String> {
     g.where_clause
         .iter()
         .flat_map(|w| w.predicates.iter())
-        .filter_map(|p| match p {
-            WherePredicate::Type(t) if type_name(&t.bounded_ty) == "Self" => {
+        .filter_map(|p| {
+            if let WherePredicate::Type(t) = p
+                && type_name(&t.bounded_ty) == "Self"
+            {
                 Some(bound_names(&t.bounds))
+            } else {
+                None
             }
-            WherePredicate::Lifetime(_) | WherePredicate::Type(_) | _ => None,
         })
         .flatten()
         .collect()
@@ -1040,14 +1037,14 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
             defaults: i
                 .items
                 .iter()
-                .filter_map(|it| match it {
-                    TraitItem::Fn(f) if f.default.is_some() => Some(f.sig.ident.to_string()),
-                    TraitItem::Const(_)
-                    | TraitItem::Fn(_)
-                    | TraitItem::Type(_)
-                    | TraitItem::Macro(_)
-                    | TraitItem::Verbatim(_)
-                    | _ => None,
+                .filter_map(|it| {
+                    if let TraitItem::Fn(f) = it
+                        && f.default.is_some()
+                    {
+                        Some(f.sig.ident.to_string())
+                    } else {
+                        None
+                    }
                 })
                 .collect(),
             macros: i.items.iter().any(|it| matches!(it, TraitItem::Macro(_))),
@@ -1079,13 +1076,12 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 methods: i
                     .items
                     .iter()
-                    .filter_map(|it| match it {
-                        ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
-                        ImplItem::Const(_)
-                        | ImplItem::Type(_)
-                        | ImplItem::Macro(_)
-                        | ImplItem::Verbatim(_)
-                        | _ => None,
+                    .filter_map(|it| {
+                        if let ImplItem::Fn(f) = it {
+                            Some(f.sig.ident.to_string())
+                        } else {
+                            None
+                        }
                     })
                     .collect(),
                 macros: i.items.iter().any(|it| matches!(it, ImplItem::Macro(_))),

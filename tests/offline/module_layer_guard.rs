@@ -12,6 +12,7 @@ const LAYERS: &[(&str, &str)] = &[
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
     ),
+    ("test_num", "integer to float conversions for tests"),
     (
         "test_budget",
         "wall-clock ceilings of unit tests, widened under coverage",
@@ -20,7 +21,6 @@ const LAYERS: &[(&str, &str)] = &[
         "host_env",
         "the one place product code reads process env, overlaid by unit tests",
     ),
-    ("test_num", "integer to float conversions for tests"),
     (
         "test_arrow",
         "the one unsized coercion to an Arrow array ref",
@@ -43,6 +43,7 @@ const LAYERS: &[(&str, &str)] = &[
         "the credential type every formatting prints as REDACTED",
     ),
     ("tuning", "source tuning profiles and adaptive sizing"),
+    ("engine", "the engine identity every layer names"),
     ("types", "the internal type system and delivered text forms"),
     (
         "gcp_auth",
