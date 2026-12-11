@@ -553,25 +553,29 @@ pub(crate) fn unit_failed(unit_prefix: Option<&str>, summary: &RunSummary, ok: b
         && !(ok && summary.status == "success")
 }
 
-/// Write the ONE prefix `_SUCCESS` the units suppressed, once every unit of the giant succeeded; the coded stop when it cannot be written.
+/// Write the ONE prefix `_SUCCESS` the units suppressed, once every unit of the giant succeeded (best-effort).
 pub(crate) fn seal<'a>(
     realized: &Realized,
     outcomes: impl IntoIterator<Item = (&'a RunSummary, bool)>,
-) -> crate::error::Result<()> {
+) {
     let unit_prefix = format!("{}#", realized.family);
     if outcomes
         .into_iter()
         .any(|(s, ok)| unit_failed(Some(&unit_prefix), s, ok))
     {
-        return Ok(());
+        return;
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&realized.family);
     let expanded = crate::destination::placeholder::expand_destination(realized.dest.clone(), &ctx);
-    crate::pipeline::finalize::seal_prefix_marker(
-        &expanded,
-        crate::pipeline::finalize::SPLIT_SEAL_REMEDY,
-    )
-    .stop()
+    let sealed = crate::pipeline::finalize::seal_prefix_marker(&expanded, |e| {
+        format!(
+            "apply --pool --split: could not write the prefix _SUCCESS for '{}': {e:#}",
+            realized.family
+        )
+    });
+    if let Some(why) = sealed.marker_missing() {
+        log::warn!("{why}");
+    }
 }
 
 /// The first synthesized unit name (`{giant}#i`) that collides with an existing export's name.
@@ -767,33 +771,13 @@ mod tests {
             with("users", "failed"),
         );
         let marker = dir.path().join("_SUCCESS");
-        seal(&realized, [(&ok, true), (&bad, false), (&other, false)]).unwrap();
+        seal(&realized, [(&ok, true), (&bad, false), (&other, false)]);
         assert!(!marker.exists(), "a failed unit leaves the giant unsealed");
-        seal(&realized, [(&ok, true), (&other, false)]).unwrap();
+        seal(&realized, [(&ok, true), (&other, false)]);
         assert!(
             marker.exists(),
             "a failed non-unit export does not block the seal"
         );
-    }
-
-    #[test]
-    fn a_seal_whose_marker_cannot_be_written_is_the_coded_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("manifest.json"), b"{}").unwrap();
-        std::fs::create_dir(dir.path().join("_SUCCESS")).unwrap();
-        let realized = Realized {
-            dest: crate::config::DestinationConfig {
-                destination_type: crate::config::DestinationType::Local,
-                path: Some(dir.path().to_string_lossy().into_owned()),
-                ..Default::default()
-            },
-            family: "orders".into(),
-            seeds: HashMap::new(),
-        };
-        let mut unit = RunSummary::stub_for_testing("r", "orders#0");
-        unit.status = "success".into();
-        let stop = seal(&realized, [(&unit, true)]).unwrap_err();
-        crate::error::assert_coded(&stop, "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", 1);
     }
 
     #[test]

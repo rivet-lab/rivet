@@ -1249,14 +1249,6 @@ fn pool_worker(w: &PoolWorker<'_>) {
     }
 }
 
-/// The coded stop of sealing a split giant's prefix, or none when nothing was split or the seal landed.
-fn split_seal_failure<'a>(
-    realized: Option<&super::split::Realized>,
-    outcomes: impl IntoIterator<Item = (&'a RunSummary, bool)>,
-) -> Option<anyhow::Error> {
-    super::split::seal(realized?, outcomes).err()
-}
-
 struct PoolTally {
     summaries: Vec<RunSummary>,
     failures: Vec<anyhow::Error>,
@@ -1432,7 +1424,7 @@ pub(crate) fn run_pool(
         super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
-                finalize::repair_missing_split_marker(&r.dest, &r.family)?;
+                finalize::repair_missing_split_marker(&r.dest, &r.family);
             }
             log::warn!("{}", nothing_to_run_message(realized.is_some()));
             return Ok(());
@@ -1497,14 +1489,13 @@ pub(crate) fn run_pool(
 
     let PoolTally {
         summaries,
-        mut failures,
+        failures,
         pool_windows,
         oks,
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
-    failures.extend(split_seal_failure(
-        realized.as_ref(),
-        summaries.iter().zip(oks.iter().copied()),
-    ));
+    if let Some(r) = &realized {
+        super::split::seal(r, summaries.iter().zip(oks.iter().copied()));
+    }
     let entries = summaries
         .iter()
         .map(aggregate::entry_from_summary)

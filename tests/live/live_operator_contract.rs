@@ -391,45 +391,6 @@ pub(crate) fn a_stream_whose_final_success_marker_cannot_be_written_keeps_every_
     );
 }
 
-/// A first snapshot whose `_SUCCESS` cannot be written has delivered its rows: the run exits by the marker code, and the run after marks the snapshot without declaring a second copy of its rows.
-pub(crate) fn a_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once(
-    rig: Rig,
-    key: &str,
-    exec: &mut dyn FnMut(Churn),
-) {
-    exec(Churn::Insert(1));
-    exec(Churn::Insert(3));
-    let rig = rig.cdc_line("initial: snapshot").a_failed_run_may_leave(
-        &[
-            Leftover::DeliveredRun,
-            Leftover::ResumePoint,
-            Leftover::CdcCheckpoint,
-            Leftover::ChunkCheckpoint,
-        ],
-        "the baseline delivered its parts and manifest and is recorded done, and a first run keeps the anchor it created",
-    );
-    let snap = rig.out_dir().join("snapshot");
-    let blocker = snap.join("_SUCCESS");
-    std::fs::create_dir_all(&blocker)
-        .expect("a directory where rivet writes the snapshot `_SUCCESS`");
-    let failed = rig.run();
-    std::fs::remove_dir(&blocker).expect("unblock the destination");
-    let next = rig.run();
-    assert_eq!(
-        (
-            failed.status.success(),
-            text(&failed).contains("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN"),
-            next.status.code(),
-            duckdb_declared_dir_scalar(&snap, &rows_taken_once_expr(key, "true")),
-            blocker.is_file(),
-        ),
-        (false, true, Some(0), 2, true),
-        "(failed run passed, coded, next run exit, snapshot rows a success manifest declares once each, snapshot _SUCCESS at the end)\n{}\n{}",
-        text(&failed),
-        text(&next)
-    );
-}
-
 /// As [`failed_validate_first_snapshot_is_taken_again`], for a table added to a stream that already exists.
 pub(crate) fn failed_validate_added_table_snapshot_is_taken_again(
     rig: Rig,

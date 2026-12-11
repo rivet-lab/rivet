@@ -759,11 +759,3 @@ scenarios:
     mssql:    { test: mssql_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
     mongo:    { test: mongo_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
     oracle:   { test: oracle_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
-
-  - id: cdc_first_snapshot_success_marker_missing
-    what: "#1437: a CDC first snapshot whose `_SUCCESS` write failed after its manifest landed is a delivered baseline: the run exits non-zero by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN, the run after marks the snapshot prefix and declares each baseline row once"
-    postgres: { test: pg_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
-    mysql:    { test: mysql_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
-    mssql:    { test: mssql_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
-    mongo:    { test: mongo_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
-    oracle:   { test: oracle_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }

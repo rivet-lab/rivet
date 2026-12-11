@@ -420,11 +420,6 @@ impl Delivery {
     }
 }
 
-/// Whether `stop` is the coded stop of a delivery whose only missing piece is `_SUCCESS`: the data landed and every other grade passed.
-pub fn is_unmarked_stop(stop: &anyhow::Error) -> bool {
-    crate::error::error_code(stop) == Some(crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id)
-}
-
 /// How a manifest write treats the prefix-level `_SUCCESS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Commit {
@@ -517,7 +512,7 @@ const RERUN_REMEDY: &str =
     "A rerun is safe: it takes what is new since this run and writes the marker";
 
 /// What the prefix holds when only `_SUCCESS` failed: `lead` says what failed, `names` what manifest.json names, `remedy` what the operator does.
-pub fn marker_missing_text(lead: &str, names: &str, remedy: &str, e: &anyhow::Error) -> String {
+fn marker_missing_text(lead: &str, names: &str, remedy: &str, e: &anyhow::Error) -> String {
     format!(
         "{lead}; the data is delivered: manifest.json names {names} and `rivet load` reads them. {remedy}: {e:#}"
     )
