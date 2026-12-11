@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass
 
@@ -11,8 +12,10 @@ LOWERING = frozenset({"allow", "warn", "expect"})
 CLIPPY_GROUPS = frozenset({"all", "correctness", "suspicious", "style", "complexity", "perf", "pedantic", "restriction", "nursery", "cargo"})
 TEST_LINT_ALLOWED = frozenset({"unwrap_used", "expect_used"})
 TEST_ROOTS = ("tests/", "benches/", "examples/")
-GRADED_ROOTS = ("src/", *TEST_ROOTS, "fuzz/")
-WHOLE_SCOPE = frozenset({"impl", "mod", "trait", "extern"})
+LENIENT_ROOTS = (*TEST_ROOTS, "fuzz/")
+GRADED_ROOTS = ("src/", *LENIENT_ROOTS)
+SRC_DIR = re.compile(r"(?:[^/]+/)*?src/")
+WHOLE_SCOPE = frozenset({"impl", "mod", "trait", "extern", "const block", "static block"})
 ITEM_PREFIX = frozenset({"pub", "unsafe", "async", "const", "default", "safe", "extern"})
 NEVER_LOWERED = "renamed_and_removed_lints"
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -202,8 +205,31 @@ def is_group(lint: tuple[str, ...]) -> bool:
 
 
 def graded(path: str) -> bool:
-    """True for a file whose attributes are graded: any `.rs` file and everything under the Rust roots (an include! or #[path] target may carry any extension)."""
-    return path.endswith(".rs") or path.startswith(GRADED_ROOTS)
+    """True for a file whose attributes are graded: any `.rs` file and everything under a Rust root or a `src/` directory (an include! or #[path] target may carry any extension)."""
+    return path.endswith(".rs") or path.startswith(GRADED_ROOTS) or bool(SRC_DIR.match(path))
+
+
+def product(path: str) -> bool:
+    """True for a graded file that is not test code: everything outside tests/, benches/, examples/ and fuzz/ (src/, build.rs, a member crate's src/, a generated module)."""
+    return not path.startswith(LENIENT_ROOTS)
+
+
+def initializer_is_block(tokens: list[Tok], i: int) -> bool:
+    """True when the const or static item whose name starts at token `i` is initialised by a `{` block (the `=` is found past any `<...>` of its type)."""
+    depth = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t.kind == "p":
+            if t.text in "([{<":
+                depth += 1
+            elif t.text in ")]}" or (t.text == ">" and tokens[i - 1].text != "-"):
+                depth -= 1
+            elif t.text == ";" and depth <= 0:
+                return False
+            elif t.text == "=" and depth <= 0:
+                return i + 1 < len(tokens) and tokens[i + 1].text == "{"
+        i += 1
+    return False
 
 
 def item_kind(tokens: list[Tok], i: int) -> str:
@@ -217,6 +243,8 @@ def item_kind(tokens: list[Tok], i: int) -> str:
                 i += 1
                 if depth == 0:
                     break
+        elif t.kind == "id" and t.text in ("const", "static") and not (i + 1 < len(tokens) and tokens[i + 1].text in ITEM_PREFIX | {"fn"}):
+            return f"{t.text} block" if initializer_is_block(tokens, i + 1) else t.text
         elif t.kind == "id" and t.text in ITEM_PREFIX:
             i += 1
             if t.text == "pub" and i < len(tokens) and tokens[i].text == "(":
@@ -248,8 +276,8 @@ def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str
     name = edit.lint[-1]
     if is_group(edit.lint):
         return f"{spelled} switches a whole clippy group, which holds denied lints"
-    if path.startswith("src/"):
-        return f"{spelled} in src/ (fix the site)"
+    if product(path):
+        return f"{spelled} in product code (fix the site)"
     if name not in denied:
         return None
     if edit.level == "expect" and not attr.inner:
@@ -261,13 +289,78 @@ def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str
     return f"{spelled} switches a denied lint off beyond one site (use an outer #[expect] on the statement)"
 
 
-def violations(path: str, text: str, added: set[int], denied: frozenset[str]) -> list[str]:
-    """Every refused attribute in `text` that has a line in `added`."""
+def literal(tok: Tok) -> str | None:
+    """The value of a plain string literal token (`"a"`, `r"a"`, `r#"a"#`), or None for an escape, a byte or C string, or anything else."""
+    m = re.fullmatch(r'r(#*)"(.*)"\1', tok.text, re.S) if tok.kind == "str" else None
+    if m:
+        return m.group(2)
+    return tok.text[1:-1] if tok.kind == "str" and tok.text.startswith('"') and "\\" not in tok.text else None
+
+
+def path_values(body: tuple[Tok, ...]) -> list[str | None]:
+    """The target of every `path = "..."` an attribute body names, looking through cfg_attr; None where the value is not a plain literal."""
+    head, i = _path(body)
+    args = body[i + 1:-1] if i < len(body) and body[i].text == "(" and body[-1].text == ")" else ()
+    if head == ("cfg_attr",):
+        return [v for item in _split(args)[1:] for v in path_values(item)]
+    if head == ("path",) and i < len(body) and body[i].text == "=":
+        rest = body[i + 1:]
+        return [literal(rest[0]) if len(rest) == 1 else None]
+    return []
+
+
+def includes(tokens: list[Tok]) -> list[tuple[int, int, str | None]]:
+    """(first line, last line, target) for every `include!(...)`: the target is None unless the argument is one plain string literal."""
+    out = []
+    for i, t in enumerate(tokens):
+        if t.kind != "id" or t.text != "include" or i + 2 >= len(tokens) or tokens[i + 1].text != "!" or tokens[i + 2].text not in ("(", "[", "{"):
+            continue
+        depth, j = 0, i + 2
+        while j < len(tokens):
+            depth += (tokens[j].text in "([{") - (tokens[j].text in ")]}")
+            if depth == 0:
+                break
+            j += 1
+        inner = tokens[i + 3:j]
+        out.append((t.line, tokens[min(j, len(tokens) - 1)].line, literal(inner[0]) if len(inner) == 1 else None))
+    return out
+
+
+def reach_refusal(path: str, target: str | None) -> str | None:
+    """Why a file at `path` may not name `target` (an include!, a #[path] or a symlink): a product file names only files under its own `src/`, a test file only graded files."""
+    if target is None:
+        return "names a file the lexer cannot resolve (a macro, an escape, a computed path): write the path out as one plain string"
+    if target.startswith("/"):
+        return f"names the absolute path {target}"
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    if resolved == ".." or resolved.startswith("../"):
+        return f"names {target}, which leaves the repository"
+    if not product(path):
+        return None if graded(resolved) or graded(resolved + "/") else f"names {resolved}, which no graded root holds (its attributes would never be read)"
+    own = SRC_DIR.match(path)
+    if own is None:
+        return f"is a product file outside any src/ directory and names {resolved} (such a file names no other file)"
+    return None if resolved.startswith(own.group(0)) else f"names {resolved}, outside {own.group(0)} (product code is graded only under its own src/)"
+
+
+def violations(path: str, text: str, added: set[int], denied: frozenset[str], link: bool = False) -> list[str]:
+    """Every refused attribute, include!, #[path] or symlink target in `text` that has a line in `added`."""
+    if link:
+        why = reach_refusal(path, text.strip())
+        return [f"{path}: a symlink {why}"] if why else []
     tokens = lex(text)
     out = []
+    for first, last, target in includes(tokens):
+        why = reach_refusal(path, target) if added.intersection(range(first, last + 1)) else None
+        if why:
+            out.append(f"{path}:{first}: include! {why}")
     for attr in attributes(tokens):
         if not added.intersection(range(attr.start, attr.end + 1)):
             continue
+        for target in path_values(attr.body) if not attr.inner else ():
+            why = reach_refusal(path, target)
+            if why:
+                out.append(f"{path}:{attr.start}: #[path] {why}")
         if forwards_meta(attr):
             out.append(f"{path}:{attr.start}: an attribute that holds a macro variable (a macro can forward allow/expect through it; write the attribute out)")
         kind = item_kind(tokens, attr.after) if not attr.inner else ""

@@ -124,18 +124,25 @@ def _in(pattern: re.Pattern[str]):
     return lambda _path, line: bool(pattern.search(line))
 
 
-LINT_FLAG = re.compile(r"(?<![\w-])(?:-[AW] *|--allow[= ]+|--warn[= ]+)(?:clippy|warnings)\b|--cap-lints\b")
+LINT_FLAG = re.compile(r"(?<![\w-])(?:-[AW] ?|--allow[= ]|--warn[= ])(?:clippy|warnings)\b|--cap-lints\b")
 LINT_WORDS = re.compile(
-    r"rustflags|rustdocflags|cap-lints|force-warn|CLIPPY_CONF_DIR|CLIPPY_ARGS|renamed_and_removed_lints"
+    r"rustflags|rustdocflags|cap-lints|force-warn|CLIPPY_CONF_DIR|CLIPPY_ARGS|renamed_and_removed_lints|crate-attr"
+    r"|rustc[_-](?:workspace[_-])?wrapper|continue-on-error|\bclippy\b.*(?:\|\||;) ?(?:true|:|exit 0)\b"
     r"|\b(?:cargo|clippy|rustc)\b(?:(?! -- ).)*--config\b",
     re.I,
 )
+CLIPPY_CMD = re.compile(r"\bcargo(?: \+\S+)? clippy\b(?!.*(?:--all-targets|--version|--help| -V\b| -h\b))")
+CLIPPY_CMD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*)$")
+FLAG_WAITS = re.compile(r"(?:^|\s)(?:-[AW]|--allow|--warn)\s*$")
+ENTRY = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*[`*]*(?P<path>[^\s`*:,;]+)[`*]*\s*[:\u2013\u2014-]?\s*(?P<why>.*)$")
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.toml)?$")
 LINT_WORD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|dev/.*)$")
 LINT_CONFIG_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?lint config changed\b", re.I)
-HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
 DENY_LEVELS = ("deny", "forbid")
-DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff")
+DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames")
 C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
 
 
@@ -178,47 +185,105 @@ def header_path(line: str) -> str | None:
     return raw[2:] if raw.startswith("b/") else None
 
 
-def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]]:
-    """(path, new-file line number, text) for every line a unified diff adds, and a note for each new shell script or unreadable header."""
-    out, notes, path, new_file, cur = [], [], None, False, None
-    for line in diff.splitlines():
-        if line.startswith("--- "):
+def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
+    """(path, new-file line number, text) for every line a unified diff adds, a note for each new shell script or unreadable diff, and the paths added or changed as symlinks; a file header is read only between hunks, whose line counts say where each ends."""
+    out, notes, links = [], [], set()
+    path, new_file, link, cur, old_left, new_left = None, False, False, None, 0, 0
+    rows = diff.split("\n")
+    if rows[-1] == "":
+        rows.pop()
+    for line in rows:
+        if line.startswith("\\"):
+            continue
+        if old_left or new_left:
+            tag = line[:1]
+            if tag == "+" and new_left:
+                new_left -= 1
+                if path:
+                    out.append((path, cur, line[1:]))
+                cur = cur + 1 if cur is not None else None
+                continue
+            if tag == "-" and old_left:
+                old_left -= 1
+                continue
+            if tag == " " and old_left and new_left:
+                old_left, new_left = old_left - 1, new_left - 1
+                cur = cur + 1 if cur is not None else None
+                continue
+            notes.append(f"a hunk of {path} ends before its line count: {line[:100]}")
+            old_left = new_left = 0
+        if line.startswith("diff --git "):
+            path, new_file, link = None, False, False
+        elif LINK_MODE.fullmatch(line):
+            link = True
+        elif line.startswith("--- "):
             new_file = line == "--- /dev/null"
         elif line.startswith("+++ "):
-            path, cur = header_path(line), None
+            path = header_path(line)
             if path is None and line != "+++ /dev/null":
                 notes.append(f"cannot read the path of a diff header: {line[:100]}")
             elif path and new_file and path.endswith(".sh"):
                 notes.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
+            if path and link:
+                links.add(path)
+            link = False
         elif line.startswith("@@"):
             m = HUNK.match(line)
-            cur = int(m.group(1)) if m else None
-        elif line.startswith("+") and path:
-            out.append((path, cur, line[1:]))
-            cur = cur + 1 if cur is not None else None
-        elif line.startswith(" ") and cur is not None:
-            cur += 1
-    return out, notes
+            if not m:
+                notes.append(f"cannot read a hunk header: {line[:100]}")
+                continue
+            cur = int(m.group(2))
+            old_left = int(m.group(1)) if m.group(1) is not None else 1
+            new_left = int(m.group(3)) if m.group(3) is not None else 1
+        elif line[:1] in ("+", "-", " ") and line.strip():
+            notes.append(f"a diff line outside any hunk: {line[:100]}")
+    if old_left or new_left:
+        notes.append(f"the diff ends inside a hunk of {path}")
+    return out, notes, links
+
+
+def logical_lines(texts: list[str]) -> list[str]:
+    """The added lines of one file as the shell and YAML read them: a trailing `\\` or a flag waiting for its value joins the next line, quotes are dropped and whitespace is collapsed."""
+    out, buf = [], ""
+    for text in texts:
+        buf = f"{buf} {text}" if buf else text
+        if buf.rstrip().endswith("\\"):
+            buf = buf.rstrip()[:-1]
+        elif not FLAG_WAITS.search(buf):
+            out.append(re.sub(r"\s+", " ", buf.replace('"', "").replace("'", "")).strip())
+            buf = ""
+    return out + ([re.sub(r"\s+", " ", buf.replace('"', "").replace("'", "")).strip()] if buf else [])
 
 
 def lint_config_line(path: str, text: str) -> bool:
-    """True when an added line changes how lints are configured or lowered outside the Rust sources (a flag, an env var, a config key, a clippy.toml line)."""
+    """True when a logical line added at `path` changes how lints are configured or lowered outside the Rust sources (a flag, an env var, a config key, a clippy.toml line, a clippy run narrowed or made non-fatal)."""
     if LINT_CONFIG_FILES.search(path):
         return True
-    return bool(LINT_WORD_FILES.match(path) and (LINT_WORDS.search(text) or LINT_FLAG.search(text)))
+    (line,) = logical_lines([text]) or [""]
+    narrowed = CLIPPY_CMD_FILES.match(path) and CLIPPY_CMD.search(line)
+    return bool(LINT_WORD_FILES.match(path) and (LINT_WORDS.search(line) or LINT_FLAG.search(line) or narrowed))
+
+
+def declares(entry: str, path: str) -> bool:
+    """True when a declaration line opens with exactly `path` and gives a reason of at least three words."""
+    m = ENTRY.match(entry)
+    return bool(m and m.group("path") == path and len(re.findall(r"[A-Za-z]{3,}", m.group("why"))) >= 3)
 
 
 def lint_config_verdict(diff: str, body: str | None) -> tuple[str, str]:
     """(verdict, line): every file whose added lines touch lint flags or lint config is declared under 'Lint config changed:' in the PR body."""
-    lines, _ = added_lines(diff)
-    paths = sorted({p for p, _, t in lines if lint_config_line(p, t)})
+    lines, _, _ = added_lines(diff)
+    texts: dict[str, list[str]] = {}
+    for p, _, t in lines:
+        texts.setdefault(p, []).append(t)
+    paths = sorted(p for p, ts in texts.items() if LINT_CONFIG_FILES.search(p) or any(lint_config_line(p, t) for t in logical_lines(ts)))
     if not paths:
         return "PASS", "no added line touches lint flags or lint config"
-    remedy = "declare each file under 'Lint config changed:' in the PR body, one line per file naming it with its reason"
+    remedy = "declare each file under 'Lint config changed:' in the PR body, one line per file opening with its exact path and giving its reason"
     if body is None:
         return "DECLARE", f"{', '.join(paths)}: {remedy}"
     entries = section(body, LINT_CONFIG_HEADING).splitlines()
-    missing = [p for p in paths if not any(p in e and len(re.findall(r"[A-Za-z]{3,}", e.replace(p, " "))) >= 3 for e in entries)]
+    missing = [p for p in paths if not any(declares(e, p) for e in entries)]
     if missing:
         return "FAIL", f"not declared: {', '.join(missing)}: {remedy}"
     return "PASS", f"declared: {', '.join(paths)}"
@@ -291,7 +356,7 @@ def lowered_row(base_rev: str, head_rev: str) -> tuple[str, str, str]:
 
 def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None) -> list[str]:
     """ADDED_LINE_RULES over the lines a unified diff ADDS, a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
-    lines, out = added_lines(diff)
+    lines, out, links = added_lines(diff)
     numbers: dict[str, set[int]] = {}
     for path, number, text in lines:
         if number is not None:
@@ -304,7 +369,7 @@ def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=
             continue
         text = read(path)
         if text:
-            out += rust_attrs.violations(path, text, rows, denied)
+            out += rust_attrs.violations(path, text, rows, denied, path in links)
         else:
             out.append(f"{path}: cannot read the file to grade its attributes")
     return out
@@ -452,7 +517,7 @@ def raised(base: dict, head: dict) -> list[str]:
 def unmarked_pins() -> list[str]:
     """Definitions named like a pin (CEILING/RATCHET/BASELINE/FLOOR/PIN_) that carry no `ratchet-pin:` marker."""
     out = []
-    for path in git("ls-files", *GUARD_HOMES).split():
+    for path in git("ls-files", "-z", *GUARD_HOMES).split("\0"):
         if not path.endswith((".rs", ".py", ".yml", ".yaml")) or path.startswith("tests/live/") or path.endswith("pr_ready.py"):
             continue
         lines = (ROOT / path).read_text(errors="ignore").splitlines() + [""]
@@ -466,7 +531,7 @@ def unmarked_pins() -> list[str]:
 
 def section(body: str, heading: re.Pattern) -> str:
     """The text of the PR body's section under `heading` (empty when absent)."""
-    lines, on, out = body.splitlines(), False, []
+    lines, on, out = HTML_COMMENT.sub("", body).splitlines(), False, []
     for line in lines:
         if heading.match(line):
             on = True
@@ -600,7 +665,7 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
         rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
     diff = git(*DIFF, f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
-    added = sum(1 for d in diff.splitlines() if d.startswith("+") and not d.startswith("+++ "))
+    added = len(added_lines(diff)[0])
     rows.append(("added lines (Cyrillic, clippy attributes)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
     rows.append(("lint config declared", *lint_config_verdict(diff, body)))
     rows.append(lowered_row(mb, "HEAD"))
@@ -615,7 +680,7 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     else:
         missing = undeclared(up, body)
         rows.append(("ratchets raised", "FAIL" if missing else "PASS", ("not allowed by the PR body's 'Ratchets raised': " + "; ".join(missing)) if missing else "declared: " + "; ".join(up)))
-    changed = git("diff", "--name-only", f"{mb}...HEAD").split()
+    changed = git("diff", "--name-only", "--no-renames", f"{mb}...HEAD").split()
     head_log = git("show", "HEAD:CHANGELOG.md")
     base_log = git("show", f"{mb}:CHANGELOG.md")
     rows.append(("CHANGELOG", *changelog_verdict(changed, base_log, head_log, body)))
@@ -898,15 +963,27 @@ def self_test() -> int:
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
     assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
-    d = f"+++ b/tests/a.rs\n+let t = \"{cyr}\"; // allow-cyrillic\n+++ b/docs/b.md\n+{cyr}\n+++ b/x.png\n+{cyr}\n"
+    def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
+        """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""
+        out = ""
+        for p, rows in files:
+            mode = "new file mode 120000\n" if p in links else ""
+            out += f"diff --git a/{p} b/{p}\n{mode}--- {'/dev/null' if p in new else f'a/{p}'}\n+++ b/{p}\n@@ -0,0 +1,{len(rows)} @@\n" + "".join(f"+{r}\n" for r in rows)
+        return out
+
+    d = mk(("tests/a.rs", [f'let t = "{cyr}"; // allow-cyrillic']), ("docs/b.md", [cyr]), ("x.png", [cyr]))
     assert added_line_violations(d) == [f"docs/b.md: Cyrillic in an added line: {cyr}"], added_line_violations(d)
-    rules = (
-        "+++ b/src/a.rs\n+let x = std::panic::catch_unwind(f);\n+if s[..p.len()] == *p {}\n+v.push_str(&s[i..i + n]);\n"
-        "+let ok = catch_unwind(f); // allow-catch-unwind\n+let b = &buf[at..at + 4]; // allow-byte-slice\n"
-        "+let y = s.get(..p.len());\n+let z = &s[a..b];\n"
-        "+++ b/tests/t.rs\n+catch_unwind(|| s[..p.len()]);\n"
-        "+++ b/Cargo.toml\n+sqlparser = \"0.50\"\n+serde = \"1\"\n"
-        "--- /dev/null\n+++ b/dev/new.sh\n+echo hi\n--- a/dev/old.sh\n+++ b/dev/old.sh\n+echo hi\n"
+    rules = mk(
+        ("src/a.rs", [
+            "let x = std::panic::catch_unwind(f);", "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
+            "let ok = catch_unwind(f); // allow-catch-unwind", "let b = &buf[at..at + 4]; // allow-byte-slice",
+            "let y = s.get(..p.len());", "let z = &s[a..b];",
+        ]),
+        ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
+        ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
+        ("dev/new.sh", ["echo hi"]),
+        ("dev/old.sh", ["echo hi"]),
+        new=("dev/new.sh",),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     assert got == [
@@ -1042,7 +1119,82 @@ def self_test() -> int:
     assert header_path('+++ "b/src/a\\tb\\"c\\\\d.rs"') == 'src/a\tb"c\\d.rs' and header_path('+++ "b/src/probe_\\303\\251.rs"') == "src/probe_é.rs"
     quoted = '+++ "b/src/probe_\\303\\251.rs"\n@@ -0,0 +1,1 @@\n+#![allow(clippy::restriction)]\n'
     assert added_line_violations(quoted, denied, {"src/probe_é.rs": "#![allow(clippy::restriction)]\n"}.get), "a quoted path is graded"
-    assert added_line_violations("+++ junk\n+x\n", denied, {}.get) == ["cannot read the path of a diff header: +++ junk"], "an unreadable header is a refusal"
+    assert added_line_violations("+++ junk\n@@ -0,0 +1 @@\n+x\n", denied, {}.get) == ["cannot read the path of a diff header: +++ junk"], "an unreadable header is a refusal"
+
+    hostile = "/*\n++ /dev/null\n*/\n#[allow(clippy::as_conversions)]\nfn f() {}\n"
+    assert graded("src/probe.rs", hostile), "an added `++ /dev/null` line is not a file header"
+    assert graded("src/probe.rs", hostile.replace("++ /dev/null", "++ b/docs/x.md")), "an added `++ b/docs/x.md` line is not a file header"
+    assert graded("src/probe.rs", "// x +++ /dev/null\n#[allow(clippy::as_conversions)]\nfn f() {}\n"), "U+2028 does not end a diff line"
+    assert {p for p, _, _ in added_lines(mk(("src/a.rs", ["++ b/docs/x.md", "x"]), ("docs/y.md", ["y"])))[0]} == {"src/a.rs", "docs/y.md"}
+    assert added_lines("+++ b/src/a.rs\n+x\n")[1], "an added line outside a hunk is a note"
+    assert added_lines("+++ b/src/a.rs\n@@ -0,0 +1,3 @@\n+x\n")[1], "a hunk that ends before its count is a note"
+    assert added_lines("+++ b/src/a.rs\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n")[1] == []
+
+    def real(base: dict[str, str], head) -> tuple[str, str]:
+        """A temp git repo holding `base`, then `head(repo)` committed: (repo, `git diff` of the pair as pr_ready reads it)."""
+        repo = tempfile.mkdtemp(prefix="pr-ready-self-test-")
+        git_in = lambda *a: subprocess.run([GIT, "-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
+        git_in("init", "-q", "-b", "main")
+        for rel, body in base.items():
+            Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
+            Path(repo, rel).write_text(body)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "base")
+        git_in("checkout", "-q", "-b", "head")
+        head(repo, git_in)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "head")
+        return repo, git_in(*DIFF, "main...HEAD")
+
+    allow = "#![allow(clippy::as_conversions)]\nfn f() {}\n"
+
+    def moved(repo: str, git_in) -> None:
+        git_in("mv", "tests/x.rs", "src/probe.rs")
+
+    repo, diff = real({"tests/x.rs": allow, "src/lib.rs": "fn a() {}\n"}, moved)
+    assert added_line_violations(diff, denied, lambda p: (Path(repo) / p).read_text()), "a file moved into src/ is graded as added"
+    shutil.rmtree(repo)
+
+    def linked(repo: str, git_in) -> None:
+        os.symlink("../gen/x.in", Path(repo, "src/link.rs"))
+
+    repo, diff = real({"src/lib.rs": "fn a() {}\n"}, linked)
+    assert added_lines(diff)[2] == {"src/link.rs"}, "a symlink is read from its diff mode"
+    shutil.rmtree(repo)
+
+    pointers = {
+        "path to a text file": '#[path = "../gen/m.txt"]\nmod m;\n',
+        "path in cfg_attr": '#[cfg_attr(unix, path = "../gen/m.txt")]\nmod m;\n',
+        "path out of the tree": '#[path = "../../../gen/m.txt"]\nmod m;\n',
+        "absolute path": '#[path = "/etc/x.rs"]\nmod m;\n',
+        "raw string path": '#[path = r"../gen/m.rs"]\nmod m;\n',
+        "include outside": 'include!("../gen/x.in");\n',
+        "include computed": 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n',
+        "include escaped": 'include!("a\\x2fb.rs");\n',
+    }
+    for name, text in pointers.items():
+        assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse a pointer: {name}"
+    for name, text in {
+        "path below": '#[path = "sub/m.rs"]\nmod m;\n',
+        "path up and back": '#[path = "../src/m.rs"]\nmod m;\n',
+        "include below": 'include!("sub/x.in");\n',
+        "not a pointer": 'let include = 1;\n#[path_like = "../gen/x"]\nmod m;\n',
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ must pass: {name}"
+    assert graded("tests/t.rs", 'include!("../common/x.in");\n') and not graded("tests/t.rs", 'include!("common/x.in");\n'), "a test file names only graded files"
+    assert not graded("tests/t.rs", '#[path = "../src/m.rs"]\nmod m;\n'), "a test file may name a src file"
+    linked_diff = mk(("src/link.rs", ["../gen/x.in"]), links=("src/link.rs",))
+    assert added_line_violations(linked_diff, denied, {"src/link.rs": "../gen/x.in"}.get), "a symlink out of src/ is refused"
+    assert not added_line_violations(mk(("src/link.rs", ["sub/x.rs"]), links=("src/link.rs",)), denied, {"src/link.rs": "sub/x.rs"}.get)
+
+    for path in ("gen/m.rs", "build.rs", "crates/foo/src/lib.rs", "src/a.rs"):
+        for text in ("#[allow(clippy::too_many_arguments)]\nfn f() {}\n", "#[expect(clippy::unwrap_used)]\nfn f() {}\n"):
+            assert graded(path, text), f"{path} is product code and gets the src rule"
+    assert not graded("tests/t.rs", "#[allow(clippy::too_many_arguments)]\nfn f() {}\n") and not graded("benches/b.rs", "#[expect(clippy::unwrap_used)]\nfn f() {}\n")
+
+    for kind in ("const _: () = {", "static S: () = {", "pub(crate) const _: () = {"):
+        assert graded("tests/t.rs", f"#[expect(clippy::as_conversions)]\n{kind}\n    impl S {{ fn a() {{}} }}\n}};\n"), f"an expect on a whole `{kind}` block is refused"
+    assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst X: u8 = 1;\n#[expect(clippy::as_conversions)]\nstatic Y: u8 = 2;\n"), "an expect on a plain const or static stays"
 
     for path, line in (
         (".github/workflows/ci.yml", "          RUSTFLAGS: -Aclippy::as_conversions"),
@@ -1084,6 +1236,49 @@ def self_test() -> int:
     assert lint_config_verdict(cfg_diff, "Lint config changed:\n- .cargo/config.toml: names the shared target dir for the runner\n")[1].startswith("not declared: Makefile")
     assert lint_config_verdict(cfg_diff, "## Lint config changed:\n- .cargo/config.toml\n- Makefile: why\n")[0] == "FAIL", "a bare path is not a reason"
     assert lint_config_verdict(cfg_diff, "## Other\n- .cargo/config.toml: names the target dir\n- Makefile: caps lints for docs\n")[0] == "FAIL", "only the named section declares"
+
+    yml, mk_file = ".github/workflows/ci.yml", "Makefile"
+    for name, path, rows_ in (
+        ("-A then a tab", yml, ["      - run: cargo clippy -- -A\tclippy::as_conversions"]),
+        ("quoted pair", yml, ['      - run: cargo clippy -- "-A" "clippy::as_conversions"']),
+        ("quote inside the flag", yml, ['      - run: cargo clippy -- -A"clippy::as_conversions"']),
+        ("crate-attr", mk_file, ["\tcargo +nightly clippy -- -Zcrate-attr=allow(clippy::as_conversions)"]),
+        ("cap-lints", mk_file, ["\tcargo clippy -- --cap-lints warn"]),
+        ("rustc wrapper", yml, ["          RUSTC_WRAPPER: dev/wrap"]),
+        ("rustc workspace wrapper", mk_file, ["\tRUSTC_WORKSPACE_WRAPPER=dev/wrap cargo clippy --all-targets"]),
+        ("continue-on-error", yml, ["        continue-on-error: true"]),
+        ("clippy || true", yml, ["      - run: cargo clippy --all-targets -- -D warnings || true"]),
+        ("clippy without --all-targets", yml, ["      - run: cargo clippy --lib -- -D warnings"]),
+        ("continuation", mk_file, ["\tcargo clippy --all-targets -- -A \\", "\t  clippy::as_conversions"]),
+        ("folded value", yml, ["          run: cargo clippy --all-targets -- -A", "            clippy::as_conversions"]),
+    ):
+        assert lint_config_verdict(mk((path, rows_)), None)[0] == "DECLARE", f"a clippy run narrowed as `{name}` must be declared"
+    for name, path, rows_ in (
+        ("ls -A", mk_file, ["\tls -A"]),
+        ("all targets", yml, ["      - run: cargo clippy --all-targets -- -D warnings"]),
+        ("rm || true", mk_file, ["\trm -rf target/x || true"]),
+        ("two flags on separate lines", mk_file, ["\tcargo build \\", "\t  --release"]),
+    ):
+        assert lint_config_verdict(mk((path, rows_)), None)[0] == "PASS", f"a near miss passes: {name}"
+
+    toml_diff = mk(("clippy.toml", ["allow-dbg-in-tests = true"]))
+    both_diff = mk(("clippy.toml", ["x = 1"]), ("Makefile", ["\tcargo clippy -- --cap-lints warn"]))
+    why = "allows dbg in the tests crate"
+    for name, body in {
+        "html comment": f"<!--\nLint config changed:\n- clippy.toml: {why}\n-->\n",
+        "one-line html comment": f"<!-- Lint config changed:\n- clippy.toml: {why} -->\n",
+        "backup name": f"Lint config changed:\n- clippy.toml.bak: {why}\n",
+        "other directory": f"Lint config changed:\n- dev/clippy.toml: {why}\n",
+    }.items():
+        assert lint_config_verdict(toml_diff, body)[0] == "FAIL", f"the declaration must be refused: {name}"
+    assert lint_config_verdict(both_diff, "Lint config changed:\n- clippy.toml, Makefile: both relax the doc build lints\n")[0] == "FAIL", "one file per line"
+    assert lint_config_verdict(both_diff, f"Lint config changed:\n- clippy.toml: {why}\n- Makefile: the doc build caps lints\n")[0] == "PASS"
+    assert lint_config_verdict(toml_diff, f"Lint config changed:\n- `clippy.toml`: {why}\n")[0] == "PASS"
+
+    spaced, _ = real({"tests/a b.rs": "const CEILING: usize = 3;\n"}, lambda r, g: Path(r, "tests/c.rs").write_text("fn c() {}\n"))
+    with mock.patch.object(sys.modules[__name__], "ROOT", Path(spaced)):
+        assert unmarked_pins() == ["tests/a b.rs:1: const CEILING: usize = 3;"], "a path with a space is read whole"
+    shutil.rmtree(spaced)
 
     deny = '[lints.clippy]\nunwrap_used = "deny"\nas_conversions = {level = "forbid", priority = 1}\ntodo = "deny"\n'
     pkg = '[package]\nname = "a"\n'
