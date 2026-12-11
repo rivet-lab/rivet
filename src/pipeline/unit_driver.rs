@@ -948,7 +948,7 @@ mod tests {
             .settle(&mut none)
             .unwrap();
         assert!(none.is_empty(), "a landed chunk leaves no debris");
-        assert_eq!(landed.rows, 2);
+        assert_eq!(landed.rows(), 2);
         assert_eq!(landed.parts().len(), 2);
         assert_eq!(landed.into_parts().len(), 2);
     }
