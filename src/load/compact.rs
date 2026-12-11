@@ -302,15 +302,14 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         |plan| no_outcome_error("compact", &plan.table),
     );
     let result = command_result(&run_id, &plans, &outcomes, &journals, "compacted");
-    let mut failures = failures_of(outcomes);
+    let failures = failures_of(outcomes);
     let attempted = attempted
         .load(std::sync::atomic::Ordering::Relaxed)
         .max(failures.len());
-    let tables = match failures.len() {
-        0 => Ok(()),
-        #[expect(clippy::unwrap_used)]
-        1 => Err(failures.pop().unwrap()),
-        n => Err(several_failed(n, attempted, &failures)),
+    let tables = match <[anyhow::Error; 1]>::try_from(failures) {
+        Ok([only]) => Err(only),
+        Err(none) if none.is_empty() => Ok(()),
+        Err(several) => Err(several_failed(several.len(), attempted, &several)),
     };
     load::result::exit_of(tables, args.report.finish(&result))
 }

@@ -246,11 +246,18 @@ impl TableSink<'_> {
         format: FormatType,
         run_token: &str,
     ) -> FlushedParts {
-        #[expect(clippy::expect_used)]
-        let sch = self
-            .schema
-            .as_ref()
-            .expect("prepare_schema runs before every flush");
+        let Some(sch) = self.schema.as_ref() else {
+            return (
+                Vec::new(),
+                Err(crate::error::coded(
+                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                    format!(
+                        "cdc: table '{}' reached its flush with no schema prepared",
+                        self.out.table
+                    ),
+                )),
+            );
+        };
         match flush(
             &self.buf,
             sch,
@@ -643,35 +650,36 @@ fn ensure_schema(
     events: &[ChangeEvent],
     row_hash: &crate::config::RowHash,
 ) -> Result<SchemaRef> {
-    if schema.is_none() {
-        refine_decimal_scales(columns, events);
-        let mut fields = vec![
-            Field::new("__op", DataType::Utf8, false),
-            Field::new("__pos", DataType::Utf8, false),
-            Field::new("__seq", DataType::Int64, false),
-        ];
-        for m in columns.iter() {
-            match build_arrow_field(m) {
-                Some(f) if value::is_buildable(f.data_type()) => fields.push(f),
-                _ => crate::rivet_bail!(
-                    crate::error::codes::INTERNAL_TYPE_BUILDER,
-                    "cdc: column '{}' is planned as {:?}, which the CDC builder cannot build",
-                    m.column_name,
-                    m.arrow_type
-                ),
-            }
-        }
-        if row_hash.enabled() {
-            fields.push(Field::new(
-                crate::enrich::COL_ROW_HASH,
-                DataType::Int64,
-                false,
-            ));
-        }
-        *schema = Some(Arc::new(Schema::new(fields)));
+    if let Some(built) = schema {
+        return Ok(Arc::clone(built));
     }
-    #[expect(clippy::unwrap_used)]
-    Ok(schema.clone().unwrap())
+    refine_decimal_scales(columns, events);
+    let mut fields = vec![
+        Field::new("__op", DataType::Utf8, false),
+        Field::new("__pos", DataType::Utf8, false),
+        Field::new("__seq", DataType::Int64, false),
+    ];
+    for m in columns.iter() {
+        match build_arrow_field(m) {
+            Some(f) if value::is_buildable(f.data_type()) => fields.push(f),
+            _ => crate::rivet_bail!(
+                crate::error::codes::INTERNAL_TYPE_BUILDER,
+                "cdc: column '{}' is planned as {:?}, which the CDC builder cannot build",
+                m.column_name,
+                m.arrow_type
+            ),
+        }
+    }
+    if row_hash.enabled() {
+        fields.push(Field::new(
+            crate::enrich::COL_ROW_HASH,
+            DataType::Int64,
+            false,
+        ));
+    }
+    let built = Arc::new(Schema::new(fields));
+    *schema = Some(Arc::clone(&built));
+    Ok(built)
 }
 
 /// Fill a `Decimal128` column's scale from the data when the resolved scale is the `0` placeholder (SQL Server).
@@ -3311,6 +3319,22 @@ mod tests {
             read_bytes: Default::default(),
             reschema: None,
         }
+    }
+
+    /// A table flushed before its schema was prepared stops with the source-invariant code and writes nothing.
+    #[test]
+    fn a_flush_before_the_schema_is_prepared_is_refused_with_its_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(&dir);
+        let cols = int_col();
+        let config = cfg(dest.as_ref(), &cols, FormatType::Parquet, 1);
+        let engine = config.engine;
+        let mut outputs = config.outputs;
+        let sink = TableSink::new(outputs.remove(0));
+        let (parts, result) = sink.encode_and_upload(engine, FormatType::Parquet, "tok");
+        assert!(parts.is_empty());
+        let err = result.expect_err("no schema was prepared");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
     }
 
     /// A destination that delegates to the real local one but FAILS exactly the terminal writes (`manifest*` / `_SUCCESS`).

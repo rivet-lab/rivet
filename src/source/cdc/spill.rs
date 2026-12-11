@@ -683,6 +683,32 @@ mod tests {
         );
     }
 
+    /// A fixed-width read of every kind refuses a frame cut short with the spill code, and reads the full width back.
+    #[test]
+    fn a_fixed_width_read_past_the_frame_end_is_refused_with_the_spill_code() {
+        let full = 0x0102_0304_0506_0708_u64.to_be_bytes();
+        let mut c = Cur { b: &full, at: 0 };
+        assert_eq!(c.u64().unwrap(), 0x0102_0304_0506_0708);
+        assert_eq!(c.at, 8);
+        let mut c = Cur { b: &full, at: 0 };
+        assert_eq!(c.u32().unwrap(), 0x0102_0304);
+        assert_eq!(c.at, 4);
+        for short in 0..8 {
+            let mut c = Cur {
+                b: &full[..short],
+                at: 0,
+            };
+            let err = c.i64().expect_err("a frame shorter than 8 bytes");
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_SPILL", 6);
+            assert_eq!(c.at, 0, "a refused read consumes nothing");
+        }
+        let mut c = Cur { b: &full, at: 6 };
+        assert!(
+            c.u32().is_err(),
+            "a width that starts inside but ends past the frame"
+        );
+    }
+
     /// A record whose length prefix LIES (declares 4 GiB the file does not hold) must refuse after reading what is actually there.
     #[test]
     fn a_lying_length_prefix_refuses_without_committing_the_declared_bytes() {
@@ -955,24 +981,46 @@ struct Cur<'a> {
 }
 
 impl<'a> Cur<'a> {
+    fn truncated(&self, n: usize) -> anyhow::Error {
+        anyhow::Error::new(crate::error::CodedError::new(
+            crate::error::codes::INTERNAL_SPILL,
+            format!(
+                "cdc spill: a frame asks for {n} bytes at offset {} of {} — truncated",
+                self.at,
+                self.b.len()
+            ),
+        ))
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self
             .at
             .checked_add(n)
             .filter(|e| *e <= self.b.len())
-            .ok_or_else(|| {
-                anyhow::Error::new(crate::error::CodedError::new(
-                    crate::error::codes::INTERNAL_SPILL,
-                    format!(
-                        "cdc spill: a frame asks for {n} bytes at offset {} of {} — truncated",
-                        self.at,
-                        self.b.len()
-                    ),
-                ))
-            })?;
+            .ok_or_else(|| self.truncated(n))?;
         let out = &self.b[self.at..end];
         self.at = end;
         Ok(out)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let Some(out) = self.b.get(self.at..).and_then(<[u8]>::first_chunk::<N>) else {
+            return Err(self.truncated(N));
+        };
+        self.at += N;
+        Ok(*out)
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        self.array().map(u32::from_be_bytes)
+    }
+
+    fn u64(&mut self) -> Result<u64> {
+        self.array().map(u64::from_be_bytes)
+    }
+
+    fn i64(&mut self) -> Result<i64> {
+        self.array().map(i64::from_be_bytes)
     }
 
     fn u8(&mut self) -> Result<u8> {
@@ -980,8 +1028,7 @@ impl<'a> Cur<'a> {
     }
 
     fn len(&mut self) -> Result<usize> {
-        #[expect(clippy::expect_used)]
-        let raw = u64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes"));
+        let raw = self.u64()?;
         usize::try_from(raw).map_err(|_| {
             anyhow::Error::new(crate::error::CodedError::new(
                 crate::error::codes::INTERNAL_SPILL,
@@ -1070,17 +1117,12 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
     Ok(match t {
         tag::NULL => RivetValue::Null,
         tag::BOOL => RivetValue::Bool(c.u8()? != 0),
-        #[expect(clippy::expect_used)]
-        tag::INT => RivetValue::Int(i64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
-        #[expect(clippy::expect_used)]
-        tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
-        #[expect(clippy::expect_used)]
-        tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        tag::INT => RivetValue::Int(c.i64()?),
+        tag::UINT => RivetValue::UInt(c.u64()?),
+        tag::FLOAT => RivetValue::Float(f64::from_bits(c.u64()?)),
         tag::DATETIME => {
-            #[expect(clippy::expect_used)]
-            let secs = i64::from_be_bytes(c.take(8)?.try_into().expect("8"));
-            #[expect(clippy::expect_used)]
-            let nanos = u32::from_be_bytes(c.take(4)?.try_into().expect("4"));
+            let secs = c.i64()?;
+            let nanos = c.u32()?;
             RivetValue::DateTime(
                 chrono::DateTime::from_timestamp(secs, nanos)
                     .ok_or_else(|| {
@@ -1092,16 +1134,8 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
                     .naive_utc(),
             )
         }
-        tag::TIME_MICROS =>
-        {
-            #[expect(clippy::expect_used)]
-            RivetValue::TimeMicros(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
-        }
-        tag::TIME_NANOS =>
-        {
-            #[expect(clippy::expect_used)]
-            RivetValue::TimeNanos(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
-        }
+        tag::TIME_MICROS => RivetValue::TimeMicros(c.i64()?),
+        tag::TIME_NANOS => RivetValue::TimeNanos(c.i64()?),
         tag::BYTES => RivetValue::Bytes(c.bytes()?),
         tag::ARRAY => {
             let n = c.len()?;
@@ -1259,8 +1293,7 @@ pub(crate) fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
         ))
     })?);
     let committed = c.u8()? != 0;
-    #[expect(clippy::expect_used)]
-    let seq = u64::from_be_bytes(c.take(8)?.try_into().expect("8"));
+    let seq = c.u64()?;
     let poison = if c.u8()? == 0 {
         None
     } else {

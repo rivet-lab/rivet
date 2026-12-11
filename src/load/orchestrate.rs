@@ -82,11 +82,10 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                     load::plan::LoadMode::Cdc => {
                         let pk = require_pk(plan, "cdc")?;
                         refuse_mixed_mongo_ids(&cfg, plan, &args.config)?;
-                        #[expect(clippy::expect_used)]
                         match load_one_cdc(
                             plan,
                             &run_id,
-                            engine.expect("engine resolved above for a cdc plan"),
+                            cdc_engine(engine, &plan.table)?,
                             pk,
                             drift,
                             args.rebuild_changelog,
@@ -359,6 +358,19 @@ fn lease_busy_message(target_fqtn: &str) -> String {
          lease is held; it is released when that process ends, crash included). Wait for it, \
          then retry."
     )
+}
+
+/// The source engine a cdc table loads with; a cdc plan always resolves one.
+fn cdc_engine(
+    engine: Option<load::cdc::SourceEngine>,
+    table: &str,
+) -> Result<load::cdc::SourceEngine> {
+    engine.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            format!("`{table}`: a cdc load reached its table with no source engine resolved"),
+        )
+    })
 }
 
 /// Does this invocation have to resolve the source's `__pos` parse ENGINE?
@@ -5599,6 +5611,17 @@ mod live_only_decisions {
         s.begin_run("run-live", "orders", prefix, "2026-08-21T00:00:00Z")
             .unwrap();
         s
+    }
+
+    /// A cdc table reaching its load with no resolved engine is refused with its code, not a panic.
+    #[test]
+    fn a_cdc_table_with_no_resolved_engine_is_refused_with_its_code() {
+        let err = cdc_engine(None, "orders").expect_err("no engine");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_LOAD_INVARIANT", 6);
+        assert!(matches!(
+            cdc_engine(Some(load::cdc::SourceEngine::MySql), "orders"),
+            Ok(load::cdc::SourceEngine::MySql)
+        ));
     }
 
     /// Only a `mode: cdc` table needs the `__pos` parse engine resolved.

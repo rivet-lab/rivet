@@ -259,9 +259,7 @@ impl BigQueryLoader {
         };
         let built = BigQueryApi::for_dataset(&self.project, &self.dataset, &credential)?
             .journaled(self.journal.clone());
-        let _ = self.api.set(built);
-        #[expect(clippy::expect_used)]
-        Ok(self.api.get().expect("the client was just set"))
+        Ok(self.api.get_or_init(|| built))
     }
 
     /// The automatic + user labels for a job, keyed for `configuration.labels`.

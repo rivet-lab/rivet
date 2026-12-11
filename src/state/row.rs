@@ -103,26 +103,49 @@ pub(super) trait StateRow {
     fn opt_bool(&self, i: usize) -> Option<bool>;
 }
 
-impl StateRow for rusqlite::Row<'_> {
+/// A SQLite row that keeps the first column it could not read, so `query` fails the statement with it and the placeholder it returned never leaves the mapper.
+struct SqliteRow<'r, 's> {
+    row: &'r rusqlite::Row<'s>,
+    unread: std::cell::RefCell<Option<rusqlite::Error>>,
+}
+
+impl<'r, 's> SqliteRow<'r, 's> {
+    fn new(row: &'r rusqlite::Row<'s>) -> Self {
+        Self {
+            row,
+            unread: Default::default(),
+        }
+    }
+
+    /// Column `i` as `T`, or `T`'s empty value after noting why it could not be read.
+    fn read<T: rusqlite::types::FromSql + Default>(&self, i: usize) -> T {
+        self.row.get(i).unwrap_or_else(|e| {
+            self.unread.borrow_mut().get_or_insert(e);
+            T::default()
+        })
+    }
+
+    /// The first unreadable column, as the statement's error.
+    fn finish(self) -> rusqlite::Result<()> {
+        self.unread.into_inner().map_or(Ok(()), Err)
+    }
+}
+
+impl StateRow for SqliteRow<'_, '_> {
     fn text(&self, i: usize) -> String {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn opt_text(&self, i: usize) -> Option<String> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn i64(&self, i: usize) -> i64 {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn opt_i64(&self, i: usize) -> Option<i64> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn opt_bool(&self, i: usize) -> Option<bool> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
 }
 
@@ -172,7 +195,9 @@ impl StateStore {
             StateConn::Sqlite(c) => {
                 let mut stmt = c.prepare(sql)?;
                 let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                    Ok(map(row))
+                    let row = SqliteRow::new(row);
+                    let mapped = map(&row);
+                    row.finish().map(|()| mapped)
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
                     .map_err(Into::into)
@@ -279,6 +304,26 @@ impl Drop for OpenTx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A SQLite state column the mapper cannot read fails the statement with that column, and no mapped row leaves `query`.
+    #[test]
+    fn a_state_column_that_cannot_be_read_fails_the_statement() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        let null_text = s.query("SELECT NULL", &[], |r| r.text(0)).unwrap_err();
+        assert!(
+            format!("{null_text:#}").contains("column"),
+            "a NULL where text was expected must name the column: {null_text:#}"
+        );
+        let text_int = s.query("SELECT 'x'", &[], |r| r.i64(0)).unwrap_err();
+        assert!(format!("{text_int:#}").contains("Invalid column type"));
+        let read = s
+            .query("SELECT 'x', 7, NULL", &[], |r| {
+                (r.text(0), r.i64(1), r.opt_text(2))
+            })
+            .unwrap();
+        assert_eq!(read, vec![("x".to_string(), 7, None)]);
+    }
 
     /// A unit of work that reads before it writes holds the write lock from its start.
     #[test]

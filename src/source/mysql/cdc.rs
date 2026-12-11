@@ -836,11 +836,7 @@ impl MysqlChangeStream {
                 .query_first("SHOW MASTER STATUS")?
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
         };
-        #[expect(clippy::expect_used)]
-        let file: String = row.get(0).expect("binlog file column");
-        #[expect(clippy::expect_used)]
-        let pos: u64 = row.get(1).expect("binlog pos column");
-        Ok((file, pos))
+        binlog_coordinates(&row)
     }
 
     /// Persist the source's CURRENT position to `ckpt`.
@@ -1560,6 +1556,19 @@ fn binlog_compression_is_on(raw: Option<&str>) -> bool {
         raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("1") | Some("on") | Some("true")
     )
+}
+
+/// The binlog file and position a `SHOW BINARY LOG STATUS` row names, or the internal refusal when its first two columns are not a name and a position.
+fn binlog_coordinates(row: &mysql::Row) -> Result<(String, u64)> {
+    let file = row.get_opt::<String, _>(0).and_then(|r| r.ok());
+    let pos = row.get_opt::<u64, _>(1).and_then(|r| r.ok());
+    match (file, pos) {
+        (Some(file), Some(pos)) => Ok((file, pos)),
+        _ => Err(crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            "mysql cdc: the binlog status row does not start with a file name and a position",
+        )),
+    }
 }
 
 /// The server keeps no binlog, so there is nothing to capture; `detail` is which status query said so.
@@ -2706,6 +2715,46 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// A binlog status row whose first two columns are not a name and a position is refused with the source-invariant code.
+    #[test]
+    fn a_binlog_status_row_without_file_and_position_is_refused_with_its_code() {
+        use mysql_common::constants::ColumnType;
+        use mysql_common::packets::Column;
+        use mysql_common::row::new_row;
+        use mysql_common::value::Value;
+        let columns: std::sync::Arc<[Column]> = std::sync::Arc::from(vec![
+            Column::new(ColumnType::MYSQL_TYPE_VAR_STRING),
+            Column::new(ColumnType::MYSQL_TYPE_LONGLONG),
+        ]);
+        let good = new_row(
+            vec![Value::Bytes(b"binlog.000007".to_vec()), Value::UInt(154)],
+            columns.clone(),
+        );
+        assert_eq!(
+            binlog_coordinates(&good).unwrap(),
+            ("binlog.000007".to_string(), 154)
+        );
+        let short = new_row(
+            vec![Value::Bytes(b"binlog.000007".to_vec())],
+            std::sync::Arc::from(vec![Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)]),
+        );
+        let null_pos = new_row(
+            vec![Value::Bytes(b"binlog.000007".to_vec()), Value::NULL],
+            columns.clone(),
+        );
+        let text_pos = new_row(
+            vec![
+                Value::Bytes(b"binlog.000007".to_vec()),
+                Value::Bytes(b"x".to_vec()),
+            ],
+            columns,
+        );
+        for bad in [short, null_pos, text_pos] {
+            let err = binlog_coordinates(&bad).expect_err("not a coordinate row");
+            crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+        }
+    }
+
     /// Every arm of the checkpoint-identity verdict.
     #[test]
     fn the_xa_spill_refusal_names_the_stop_the_loop_and_the_ladder() {

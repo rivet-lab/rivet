@@ -534,20 +534,23 @@ impl BigQueryApi {
     }
 }
 
-/// Which token source wins, given what is available.
-pub(crate) fn choose_token_source(static_token: Option<&str>, has_adc: bool) -> TokenSourceKind {
-    match static_token {
-        Some(t) if !t.trim().is_empty() => TokenSourceKind::Static,
-        _ if has_adc => TokenSourceKind::Adc,
-        _ => TokenSourceKind::GcloudCli,
+/// Which token source wins, given what is available, carrying what the winner reads.
+pub(crate) fn choose_token_source<'t, A>(
+    static_token: Option<&'t str>,
+    adc: Option<A>,
+) -> TokenSourceChoice<'t, A> {
+    match (static_token, adc) {
+        (Some(t), _) if !t.trim().is_empty() => TokenSourceChoice::Static(t),
+        (_, Some(adc)) => TokenSourceChoice::Adc(adc),
+        (_, None) => TokenSourceChoice::GcloudCli,
     }
 }
 
-/// The choice [`choose_token_source`] makes, named so a test can assert it without holding a credential.
+/// The choice [`choose_token_source`] makes, with the token or credentials it chose.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TokenSourceKind {
-    Static,
-    Adc,
+pub(crate) enum TokenSourceChoice<'t, A> {
+    Static(&'t str),
+    Adc(A),
     GcloudCli,
 }
 
@@ -580,17 +583,10 @@ impl Auth {
             return Ok(Auth::Static(Secret::new(tok.to_string())));
         }
         let adc = gcp_auth::load_adc_credentials()?;
-        match choose_token_source(static_token.as_deref(), adc.is_some()) {
-            #[expect(clippy::expect_used)]
-            TokenSourceKind::Static => Ok(Auth::Static(Secret::new(
-                static_token.expect("a Static choice implies a token"),
-            ))),
-            TokenSourceKind::Adc => {
-                #[expect(clippy::expect_used)]
-                let src = gcp_auth::shared_blocking_source(
-                    adc.expect("an Adc choice implies credentials"),
-                    http,
-                );
+        match choose_token_source(static_token.as_deref(), adc) {
+            TokenSourceChoice::Static(token) => Ok(Auth::Static(Secret::new(token.to_string()))),
+            TokenSourceChoice::Adc(adc) => {
+                let src = gcp_auth::shared_blocking_source(adc, http);
                 log::info!(
                     "BigQuery: authenticating with ADC {} credentials as {}",
                     src.credential_kind(),
@@ -598,7 +594,7 @@ impl Auth {
                 );
                 Ok(Auth::Adc(src))
             }
-            TokenSourceKind::GcloudCli => Ok(Auth::GcloudCli),
+            TokenSourceChoice::GcloudCli => Ok(Auth::GcloudCli),
         }
     }
 
@@ -1468,14 +1464,20 @@ mod tests {
     /// The full precedence truth table.
     #[test]
     fn an_explicit_token_wins_but_a_blank_one_falls_through_to_adc() {
-        use TokenSourceKind::*;
-        assert_eq!(choose_token_source(Some("ya29.x"), true), Static);
-        assert_eq!(choose_token_source(Some("ya29.x"), false), Static);
-        assert_eq!(choose_token_source(Some(""), true), Adc);
-        assert_eq!(choose_token_source(Some("   "), true), Adc);
-        assert_eq!(choose_token_source(None, true), Adc);
-        assert_eq!(choose_token_source(None, false), GcloudCli);
-        assert_eq!(choose_token_source(Some(""), false), GcloudCli);
+        use TokenSourceChoice::*;
+        assert_eq!(
+            choose_token_source(Some("ya29.x"), Some(1)),
+            Static("ya29.x")
+        );
+        assert_eq!(
+            choose_token_source(Some("ya29.x"), None::<u8>),
+            Static("ya29.x")
+        );
+        assert_eq!(choose_token_source(Some(""), Some(1)), Adc(1));
+        assert_eq!(choose_token_source(Some("   "), Some(1)), Adc(1));
+        assert_eq!(choose_token_source(None, Some(1)), Adc(1));
+        assert_eq!(choose_token_source(None, None::<u8>), GcloudCli);
+        assert_eq!(choose_token_source(Some(""), None::<u8>), GcloudCli);
     }
 
     #[test]
