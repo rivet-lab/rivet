@@ -631,7 +631,39 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
             }
             armed = false;
         }
+        out.extend(generated_cell_bodies(&text));
     }
+}
+
+/// The plain fns a `state_cells!(fn <body>)` invocation expands into `#[test]` cells, as `dev/pytools/test_checks.py` reads them.
+fn generated_cell_bodies(text: &str) -> Vec<String> {
+    use std::io::Write as _;
+    if !text.contains("state_cells!(") {
+        return Vec::new();
+    }
+    let mut scan = std::process::Command::new("python3")
+        .args(["dev/pytools/test_checks.py", "--cell-bodies"])
+        .current_dir(repo_root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    scan.stdin
+        .take()
+        .expect("a piped stdin")
+        .write_all(text.as_bytes())
+        .expect("the scan reads its stdin");
+    let out = scan.wait_with_output().expect("the scan ends");
+    assert!(
+        out.status.success(),
+        "python3 dev/pytools/test_checks.py --cell-bodies exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 fn collect_fn_names(dir: &Path, out: &mut HashSet<String>) {

@@ -60,7 +60,16 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
     ro.set_readonly(true);
     std::fs::set_permissions(cfgdir.path(), ro).unwrap();
 
-    let res = run_rivet_export(&cfg, &export_name);
+    let res = run_rivet_env(
+        &[
+            "run",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--export",
+            &export_name,
+        ],
+        &[("RIVET_STATE_URL", "")],
+    );
 
     // Restore write perms BEFORE asserting so TempDir cleanup always succeeds.
     use std::os::unix::fs::PermissionsExt;

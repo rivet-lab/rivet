@@ -736,9 +736,9 @@ runner_cells! {
     Mongo => "live: requires docker compose up -d mongo" [mongo: MongoKeyset, mongo_single: MongoSingle];
 }
 
-/// The cells the unfolding generated are every phase of `UnitPhase::ALL` by exactly the six runners the axis names.
+/// The cells the unfolding generated are every phase by every built runner, and the ledger's `na:` cells are the ones no body grades.
 #[test]
-fn the_generated_cells_are_every_phase_by_every_runner() {
+fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
     let cells = all_cells();
     let axis: Vec<&str> = KINDS
         .iter()
