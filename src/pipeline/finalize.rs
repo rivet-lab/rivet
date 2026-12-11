@@ -372,18 +372,26 @@ fn write_run_manifest(
 
     match write_manifest_as_planned(plan, &*dest, &manifest) {
         Ok(delivery) => {
-            log::info!(
-                "{} '{}': manifest.json written ({} parts, {} rows){}",
-                kind,
-                summary.export_name,
-                manifest.part_count,
-                manifest.row_count,
-                if delivery.marker_written() {
-                    " + _SUCCESS"
-                } else {
-                    ""
-                },
-            );
+            if delivery.skipped_streaming() {
+                log::info!(
+                    "{} '{}': manifest skipped (streaming destination)",
+                    kind,
+                    summary.export_name,
+                );
+            } else {
+                log::info!(
+                    "{} '{}': manifest.json written ({} parts, {} rows){}",
+                    kind,
+                    summary.export_name,
+                    manifest.part_count,
+                    manifest.row_count,
+                    if delivery.marker_written() {
+                        " + _SUCCESS"
+                    } else {
+                        ""
+                    },
+                );
+            }
             delivery
         }
         Err(e) => {
@@ -1353,6 +1361,26 @@ pub(crate) mod tests {
             before,
             "the next failed run leaves the earlier record as it is"
         );
+    }
+
+    /// A streaming destination skips the manifest and says so; a prefix destination writes it.
+    #[test]
+    fn a_streaming_destination_is_skipped_and_a_prefix_destination_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let mut plan = fin_plan(dir.path());
+        let written =
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+        assert!(!written.delivery.skipped_streaming() && written.delivery.marker_written());
+
+        plan.destination = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Stdout,
+            ..Default::default()
+        };
+        let skipped =
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+        assert!(skipped.delivery.skipped_streaming() && skipped.delivery.delivered());
+        assert_ne!(skipped.delivery, Delivery::nothing_owed());
     }
 
     #[test]

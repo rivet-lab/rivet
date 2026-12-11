@@ -490,7 +490,13 @@ fn streaming_destination_writes_nothing_and_does_not_error() {
         vec![part(1, 100, 4096, "xxh3:1111111111111111")],
     );
     let outcome = write_manifest(&*dest, &m).unwrap();
-    assert!(outcome == Delivery::nothing_owed());
+    assert_eq!(
+        outcome,
+        Delivery::Delivered {
+            marker: Marker::Streaming
+        }
+    );
+    assert_ne!(outcome, Delivery::nothing_owed());
 }
 
 // ─── Section 6: M4 — overwrite semantics ─────────────────────────────────────
@@ -1726,7 +1732,13 @@ fn streaming_destination_never_writes_success_marker_even_on_success_status() {
         vec![part(1, 100, 4096, "xxh3:1111111111111111")],
     );
     let outcome = write_manifest(&*dest, &m).unwrap();
-    assert!(outcome == Delivery::nothing_owed());
+    assert_eq!(
+        outcome,
+        Delivery::Delivered {
+            marker: Marker::Streaming
+        }
+    );
+    assert_ne!(outcome, Delivery::nothing_owed());
 
     // Confirm via local FS too — there is no prefix, so nothing should
     // have been touched.

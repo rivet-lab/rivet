@@ -291,8 +291,10 @@ pub fn record_committed_part_with_fingerprint(
 pub enum Marker {
     /// `_SUCCESS` is at the prefix.
     Written,
-    /// The run owes the prefix no `_SUCCESS`: not a plain success, a split unit, or a streaming destination.
+    /// The run owes the prefix no `_SUCCESS`: not a plain success, a split unit, or a run copy alone.
     NotOwed,
+    /// The destination is streaming: neither `manifest.json` nor `_SUCCESS` was written.
+    Streaming,
     /// A `--validate` verdict withheld the `_SUCCESS` the run held: the manifest is at the prefix, the marker is not.
     Withheld,
     /// The body a `--validate` run publishes once its verdict passes.
@@ -324,6 +326,19 @@ impl Delivery {
         }
     }
 
+    /// Whether the destination streams and no manifest was written.
+    pub fn skipped_streaming(&self) -> bool {
+        match self {
+            Self::Delivered {
+                marker: Marker::Streaming,
+            } => true,
+            Self::Delivered {
+                marker: Marker::Written | Marker::NotOwed | Marker::Withheld | Marker::Held(_),
+            }
+            | Self::NotDelivered { .. } => false,
+        }
+    }
+
     /// Whether `_SUCCESS` was written.
     pub fn marker_written(&self) -> bool {
         match self {
@@ -331,7 +346,7 @@ impl Delivery {
                 marker: Marker::Written,
             } => true,
             Self::Delivered {
-                marker: Marker::NotOwed | Marker::Withheld | Marker::Held(_),
+                marker: Marker::NotOwed | Marker::Streaming | Marker::Withheld | Marker::Held(_),
             }
             | Self::NotDelivered { .. } => false,
         }
@@ -346,13 +361,14 @@ impl Delivery {
     }
 
     /// The `_SUCCESS` body a `--validate` run still holds.
+    #[cfg(test)]
     pub fn held_marker(&self) -> Option<&str> {
         match self {
             Self::Delivered {
                 marker: Marker::Held(body),
             } => Some(body),
             Self::Delivered {
-                marker: Marker::Written | Marker::NotOwed | Marker::Withheld,
+                marker: Marker::Written | Marker::NotOwed | Marker::Streaming | Marker::Withheld,
             }
             | Self::NotDelivered { .. } => None,
         }
@@ -461,37 +477,57 @@ fn write_manifest_staged(
         log::info!(
             "destination is streaming; manifest.json / _SUCCESS not written (ADR-0012 §Artifacts)"
         );
-        return Ok(Delivery::nothing_owed());
+        return Ok(Delivery::Delivered {
+            marker: Marker::Streaming,
+        });
     }
 
     crate::manifest::guard_manifest_mode(dest, &manifest.mode)?;
 
     let bytes = serde_json::to_vec_pretty(manifest)?;
     let success = matches!(manifest.status, ManifestStatus::Success);
-    let write_canonical = !matches!(how, Commit::RunCopyOnly);
-    let retire_marker = matches!(how, Commit::HoldMarker);
 
     let manifest_tmp = stage(staging, &bytes)?;
-    if write_canonical && (retire_marker || !success) {
-        dest.remove(SUCCESS_FILENAME)?;
-    }
-    if write_canonical {
+    let run_copy = run_unique_manifest_name(&manifest.run_id);
+    let put_run_copy = || -> Result<()> {
+        dest.write(manifest_tmp.path(), &run_copy)?;
+        Ok(())
+    };
+    let put_canonical = |retire_marker: bool| -> Result<()> {
+        if retire_marker {
+            dest.remove(SUCCESS_FILENAME)?;
+        }
         dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
-    }
-    dest.write(
-        manifest_tmp.path(),
-        &run_unique_manifest_name(&manifest.run_id),
-    )?;
+        put_run_copy()
+    };
 
     let body = success_marker_body(&bytes);
-    let marker = match (how, success) {
-        (Commit::Plain, true) => {
-            publish_marker(dest, &body, staging)?;
-            Marker::Written
+    let marker = match how {
+        Commit::Plain => {
+            put_canonical(!success)?;
+            if success {
+                publish_marker(dest, &body, staging)?;
+                Marker::Written
+            } else {
+                Marker::NotOwed
+            }
         }
-        (Commit::HoldMarker, true) => Marker::Held(body),
-        (Commit::Plain | Commit::HoldMarker, false)
-        | (Commit::RunCopyOnly | Commit::SplitUnit, _) => Marker::NotOwed,
+        Commit::RunCopyOnly => {
+            put_run_copy()?;
+            Marker::NotOwed
+        }
+        Commit::SplitUnit => {
+            put_canonical(!success)?;
+            Marker::NotOwed
+        }
+        Commit::HoldMarker => {
+            put_canonical(true)?;
+            if success {
+                Marker::Held(body)
+            } else {
+                Marker::NotOwed
+            }
+        }
     };
     Ok(Delivery::Delivered { marker })
 }
@@ -504,7 +540,7 @@ fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -
 }
 
 /// Seal the prefix at `dest` with the `_SUCCESS` that the `manifest.json` bytes name.
-pub fn seal_manifest_bytes(dest: &dyn Destination, manifest_bytes: &[u8]) -> Result<()> {
+pub(crate) fn seal_manifest_bytes(dest: &dyn Destination, manifest_bytes: &[u8]) -> Result<()> {
     publish_marker(
         dest,
         &success_marker_body(manifest_bytes),
@@ -838,6 +874,27 @@ mod tests {
         );
         assert_eq!(read_back, None);
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A manifest that did not land stops the run under its code, with the text of `why` as the message.
+    #[test]
+    fn a_manifest_that_did_not_land_stops_with_its_why_under_its_code() {
+        let why = "the manifest write FAILED, so the prefix has 3 durable part(s): disk full";
+        let err = Delivery::NotDelivered { why: why.into() }
+            .stop()
+            .unwrap_err();
+        assert_eq!(err.to_string(), why);
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id)
+        );
+        assert!(
+            Delivery::Delivered {
+                marker: Marker::Written
+            }
+            .stop()
+            .is_ok()
+        );
     }
 
     /// Nulled cells reach the manifest only when there are some, and a manifest written without them still parses.
@@ -1220,7 +1277,14 @@ mod tests {
         let dest = StdoutDestination::new().unwrap();
         let m = build_manifest(ManifestStatus::Success);
         let outcome = write_manifest(&dest, &m).unwrap();
-        assert!(outcome == Delivery::nothing_owed());
+        assert_eq!(
+            outcome,
+            Delivery::Delivered {
+                marker: Marker::Streaming
+            }
+        );
+        assert_ne!(outcome, Delivery::nothing_owed());
+        assert!(outcome.skipped_streaming());
     }
 
     fn dummy_summary() -> crate::pipeline::summary::RunSummary {
