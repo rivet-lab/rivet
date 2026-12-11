@@ -485,13 +485,13 @@ pub(crate) fn is_server_text_projection(engine: Engine, src: &RivetType, tgt: &R
 
 /// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
 fn is_numeric_list(src: &RivetType) -> bool {
+    let RivetType::List { inner } = src else {
+        return false;
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
-    match src {
-        RivetType::List { inner } => match &**inner {
-            RivetType::Decimal { .. } => true,
-            RivetType::Unsupported { native_type, .. } => native_type == "numeric",
-            _ => false,
-        },
+    match &**inner {
+        RivetType::Decimal { .. } => true,
+        RivetType::Unsupported { native_type, .. } => native_type == "numeric",
         _ => false,
     }
 }

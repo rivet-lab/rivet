@@ -488,7 +488,7 @@ mod child_reaper {
         for slot in &SLOTS {
             let pid = slot.load(Ordering::Acquire);
             if pid != 0 {
-                // SAFETY: `kill` is async-signal-safe. A reaped PID is cleared
+                // SAFETY: `kill` is async-signal-safe and takes a plain PID, no pointer.
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
         }
@@ -504,11 +504,10 @@ mod child_reaper {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;
         }
-        // SAFETY: `handle` is async-signal-safe (see its body). No SA_RESTART, so
         #[expect(clippy::as_conversions)]
+        // SAFETY: `sigaction` is given a zeroed, fully initialised struct and `handle` is async-signal-safe.
         unsafe {
             let mut act: libc::sigaction = std::mem::zeroed();
-            // `clippy::fn_to_numeric_cast` under `-D warnings`.
             act.sa_sigaction = handle as extern "C" fn(libc::c_int) as libc::sighandler_t;
             libc::sigemptyset(&mut act.sa_mask);
             act.sa_flags = 0;

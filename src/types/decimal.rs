@@ -34,7 +34,6 @@ use arrow::datatypes::i256;
 /// assert_eq!(decimal_str_to_scaled_i128("",        2), None);
 /// ```
 /// Format a scaled `Decimal128` value as exact decimal text (no float).
-#[expect(clippy::as_conversions)]
 pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     if scale < 0 {
         #[expect(clippy::as_conversions)]
@@ -51,10 +50,11 @@ pub fn scaled_i128_to_decimal_str(value: i128, scale: i8) -> String {
     let abs = value.abs();
     let int_part = abs / factor;
     let frac = abs % factor;
+    #[expect(clippy::as_conversions)]
+    let width = scale_u as usize;
     format!(
         "{sign}{int_part}.{frac:0width$}",
         sign = if negative { "-" } else { "" },
-        width = scale_u as usize
     )
 }
 

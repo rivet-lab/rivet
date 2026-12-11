@@ -1086,7 +1086,6 @@ pub(crate) fn part_compression(format: FormatType) -> CompressionType {
 
 /// Assemble one table's `RunManifest` from its committed parts (hand-built.
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::as_conversions)]
 fn build_manifest(
     engine: CdcEngine,
     column_sums: &std::collections::BTreeMap<String, u64>,
@@ -1098,6 +1097,7 @@ fn build_manifest(
     started_at: &str,
     parts: &[PartRecord],
 ) -> RunManifest {
+    #[expect(clippy::as_conversions)]
     RunManifest {
         manifest_version: MANIFEST_VERSION,
         split_window: None,

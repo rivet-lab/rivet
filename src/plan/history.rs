@@ -25,7 +25,6 @@ pub enum LastStatus {
 
 impl HistorySnapshot {
     /// Build a snapshot from the most recent `metrics` (caller decides the window; up to ~20 is typical).
-    #[expect(clippy::as_conversions)]
     pub fn summarize(metrics: &[ExportMetric]) -> Self {
         if metrics.is_empty() {
             return Self::empty();
@@ -44,6 +43,7 @@ impl HistorySnapshot {
             "failed" | "error" => Some(LastStatus::Failed),
             _ => None,
         };
+        #[expect(clippy::as_conversions)]
         Self {
             sample_size: n,
             success_rate: successes as f64 / n as f64,

@@ -292,7 +292,6 @@ pub(super) fn unsettled_timestamp_cursor_warning(
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
-#[expect(clippy::as_conversions)]
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
@@ -312,6 +311,7 @@ pub(super) fn build_metric_row(
         ),
         _ => (None, None),
     };
+    #[expect(clippy::as_conversions)]
     crate::state::MetricRow {
         export_name: summary.export_name.clone(),
         run_id: summary.run_id.clone(),
@@ -1247,6 +1247,11 @@ fn ok_outcome(
     (status, reason)
 }
 
+/// The largest of the sampled, final and starting resident sizes, as the `i64` a run summary keeps.
+fn peak_rss_mb(sampled: usize, after: usize, before: usize) -> i64 {
+    i64::try_from(sampled.max(after).max(before)).unwrap_or(i64::MAX)
+}
+
 /// The column a run with nothing new was waiting on.
 fn awaited_column(strategy: &ExtractionStrategy) -> Option<&str> {
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -1334,7 +1339,6 @@ fn settle_summary_status(
 }
 
 /// THE post-plan execution script, written once.
-#[expect(clippy::as_conversions)]
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
     state: &StateStore,
@@ -1448,8 +1452,8 @@ fn execute_resolved_plan(
     summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
     summary.nulled_cells = plan.nulled_cells.snapshot();
     warn_nulled_cells(&summary.nulled_cells);
-    summary.duration_ms = start.elapsed().as_millis() as i64;
-    summary.peak_rss_mb = rss_peak.max(rss_after).max(rss_before) as i64;
+    summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let tuning_class = plan.tuning.profile_name().to_string();
