@@ -323,7 +323,9 @@ pub(crate) fn record_part(
     kind: PartKind,
     unit: UnitId,
 ) -> bool {
-    super::unit_driver::UnitPhase::FileWrite.reach();
+    if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
+        super::unit_driver::UnitPhase::FileWrite.reach();
+    }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
         summary,
@@ -366,7 +368,7 @@ pub(crate) fn record_part(
         _ => None,
     };
 
-    if let Some(st) = state
+    if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))
         && let Err(e) = st.record_durable_part(crate::state::DurablePart {
             run_id: &summary.run_id,
             export_name: &plan.export_name,
@@ -387,6 +389,9 @@ pub(crate) fn record_part(
         );
     }
 
+    if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
+        super::unit_driver::UnitPhase::FileWrite.reach();
+    }
     super::unit_driver::UnitPhase::ManifestUpdate.reach();
     deduped
 }

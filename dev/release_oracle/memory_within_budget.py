@@ -62,10 +62,10 @@ class Leg:
 
 @lru_cache(maxsize=1)
 def probe_rows() -> int:
-    """`PROBE_BATCH_SIZE` as the product declares it in src/source/batch_controller.rs."""
-    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "src/source/batch_controller.rs").read_text())
+    """`PROBE_BATCH_SIZE` as the product declares it in src/tuning/memory.rs."""
+    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "src/tuning/memory.rs").read_text())
     if not m:
-        raise RuntimeError("src/source/batch_controller.rs declares no PROBE_BATCH_SIZE")
+        raise RuntimeError("src/tuning/memory.rs declares no PROBE_BATCH_SIZE")
     return int(m[1])
 
 

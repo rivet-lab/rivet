@@ -8,7 +8,7 @@
 //!    its `engines:` list — no silently-missing column. Columns are dynamic
 //!    (engine names like `postgres`, or warehouse targets like `bigquery`), so
 //!    one guard covers ledgers keyed on either axis.
-//! 2. Every cell is EXACTLY one of `test:` / `gap:` / `na:`.
+//! 2. Every cell is EXACTLY one of `test:` / `guarantee:` / `gap:` / `na:`.
 //! 3. Every `test:` fn named in the ledger MUST exist in the repo — a renamed or
 //!    deleted test can't silently orphan a matrix cell.
 //! 4. The number of `gap:` cells MUST NOT exceed the ratchet baseline — you
@@ -174,8 +174,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
     ("docs/cdc-matrix.yaml", 3),
     // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
-    // batch-clobber filled with a live test; crash-after-source-read is na (that
-    // hook is single.rs-only, and Mongo runs the keyset path).
+    // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
+    // and a live cell on its single runner.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
@@ -448,6 +448,13 @@ struct Scenario {
     /// a hand-kept list here.
     #[serde(default)]
     what: Option<String>,
+    /// Guarantee ids the row's body pins; `guarantee_cells` grades them against the body.
+    #[serde(default)]
+    #[allow(dead_code)]
+    holds: Vec<String>,
+    /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
+    #[serde(default)]
+    runners: HashMap<String, Cell>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
@@ -455,6 +462,7 @@ struct Scenario {
 #[derive(Deserialize)]
 struct Cell {
     test: Option<String>,
+    guarantee: Option<String>,
     gap: Option<String>,
     na: Option<String>,
     /// Oracle STRENGTH of a `test:` cell (guard #7, on oracle-tracked matrices):
@@ -468,9 +476,16 @@ struct Cell {
 }
 
 impl Cell {
-    /// Exactly one of test/gap/na must be set.
+    /// Exactly one of test/guarantee/gap/na must be set; a `guarantee` cell may also name the test that pins its extra path.
     fn kind_count(&self) -> usize {
-        self.test.is_some() as usize + self.gap.is_some() as usize + self.na.is_some() as usize
+        [
+            self.test.is_some() || self.guarantee.is_some(),
+            self.gap.is_some(),
+            self.na.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
     }
 
     /// Is this a `test:` cell whose oracle could HIDE a shared-decode value bug?
@@ -673,11 +688,16 @@ fn matrix_every_cell_is_exactly_one_kind() {
             "{path} declares no engines/columns"
         );
         for sc in &matrix.scenarios {
-            for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
+            let runner_cells = sc.runners.iter().map(|(r, c)| (r.as_str(), c));
+            for (eng, cell) in sc
+                .resolved_cells(&matrix.engines, path)
+                .into_iter()
+                .chain(runner_cells)
+            {
                 assert_eq!(
                     cell.kind_count(),
                     1,
-                    "{path} scenario '{}' column '{}': a cell must be exactly one of test/gap/na",
+                    "{path} scenario '{}' column '{}': a cell must be exactly one of test/guarantee/gap/na",
                     sc.id,
                     eng
                 );
@@ -892,10 +912,14 @@ fn matrix_gaps_do_not_exceed_ratchet() {
 pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
     let text = std::fs::read_to_string(repo_root().join(rel))
         .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    enum_variants_in(&text, enum_name)
+        .unwrap_or_else(|| panic!("`enum {enum_name} {{` not found in {rel}"))
+}
+
+/// [`enum_variants`] over text already read; `None` when the enum is not declared there.
+pub(crate) fn enum_variants_in(text: &str, enum_name: &str) -> Option<HashSet<String>> {
     let needle = format!("enum {enum_name} {{");
-    let start = text
-        .find(&needle)
-        .unwrap_or_else(|| panic!("`{needle}` not found in {rel}"));
+    let start = text.find(&needle)?;
     let body = &text[start + needle.len()..];
     let mut out = HashSet::new();
     let mut depth = 1usize; // already inside the enum's `{`
@@ -920,7 +944,7 @@ pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
             break; // enum's closing brace
         }
     }
-    out
+    Some(out)
 }
 
 /// [`enum_variants`] lowercased — `SourceType::Postgres` → `"postgres"`,

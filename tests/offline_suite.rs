@@ -88,6 +88,8 @@ mod examples_parse;
 mod extension_seam;
 #[path = "offline/format_fuzz.rs"]
 mod format_fuzz;
+#[path = "offline/guarantee_cells.rs"]
+mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
 mod guarantee_matrix_guard;
 #[path = "offline/harness_env_hygiene_guard.rs"]
