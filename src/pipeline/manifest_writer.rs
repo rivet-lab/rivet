@@ -321,6 +321,16 @@ impl Delivery {
         matches!(self, Self::Delivered { .. })
     }
 
+    /// Whether `_SUCCESS` was written.
+    pub fn marker_written(&self) -> bool {
+        matches!(
+            self,
+            Self::Delivered {
+                marker: Marker::Written
+            }
+        )
+    }
+
     /// The text of a delivered run whose `_SUCCESS` is missing.
     pub fn marker_missing(&self) -> Option<&str> {
         match self {
@@ -761,6 +771,7 @@ mod tests {
             "{said}"
         );
         assert!(delivery.not_delivered().is_none());
+        assert!(!delivery.marker_written());
         assert!(dir.path().join(MANIFEST_FILENAME).exists());
         assert!(
             dir.path()
@@ -1124,12 +1135,7 @@ mod tests {
         let dest = local_dest(dir.path());
         let m = build_manifest(ManifestStatus::Success);
         let outcome = write_manifest(&dest, &m).unwrap();
-        assert!(matches!(
-            outcome,
-            Delivery::Delivered {
-                marker: Marker::Written
-            }
-        ));
+        assert!(outcome.marker_written());
         assert!(dir.path().join(MANIFEST_FILENAME).exists());
         assert!(dir.path().join(SUCCESS_FILENAME).exists());
     }

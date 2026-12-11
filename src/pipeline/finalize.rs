@@ -366,12 +366,7 @@ fn write_run_manifest(
                 summary.export_name,
                 manifest.part_count,
                 manifest.row_count,
-                if matches!(
-                    &delivery,
-                    Delivery::Delivered {
-                        marker: Marker::Written
-                    }
-                ) {
+                if delivery.marker_written() {
                     " + _SUCCESS"
                 } else {
                     ""
