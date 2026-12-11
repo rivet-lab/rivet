@@ -78,7 +78,7 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
         use std::os::fd::AsRawFd as _;
         match std::fs::OpenOptions::new().read(true).open(path) {
             Ok(f) => {
-                #[expect(clippy::undocumented_unsafe_blocks)]
+                // SAFETY: `f` owns the open descriptor for the whole call.
                 let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 rc != 0
             }
@@ -98,7 +98,7 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: signal 0 only probes the pid and takes no pointer.
         let rc = unsafe {
             #[expect(clippy::as_conversions)]
             libc::kill(pid as libc::pid_t, 0)
@@ -162,7 +162,7 @@ impl SpillFile {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
-            #[expect(clippy::undocumented_unsafe_blocks)]
+            // SAFETY: `file` owns the open descriptor for the whole call.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 return Err(flock_refusal(&path, std::io::Error::last_os_error()));
@@ -1903,8 +1903,11 @@ mod event_cost {
         ru.ru_maxrss.max(0) as u64
     }
     #[cfg(all(unix, not(target_os = "macos")))]
+    #[expect(clippy::as_conversions)]
     fn rss_bytes() -> u64 {
+        #[expect(clippy::undocumented_unsafe_blocks)]
         let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        #[expect(clippy::undocumented_unsafe_blocks)]
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
             return 0;
         }

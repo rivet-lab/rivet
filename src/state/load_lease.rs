@@ -31,10 +31,8 @@ impl Drop for LoadLease<'_> {
     fn drop(&mut self) {
         for file in [&self._file, &self._legacy].into_iter().flatten() {
             use std::os::unix::io::AsRawFd;
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                libc::flock(file.as_raw_fd(), libc::LOCK_UN)
-            };
+            // SAFETY: `file` owns the open descriptor for the whole call.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         }
         if let Some((keeper, id)) = self.kept.take() {
             keeper.shared.rows().remove(&id);
@@ -306,7 +304,7 @@ fn holder_text(holder: &str) -> String {
 /// This host's name, the part of a holder id that says where its pid lives.
 pub(super) fn host_name() -> String {
     let mut buf = [0u8; 256];
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: `buf` is writable for the `buf.len()` bytes passed.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     if rc == 0 {
@@ -317,7 +315,6 @@ pub(super) fn host_name() -> String {
 }
 
 /// Whether `holder` (`host:pid:nonce`) names a process on THIS host that no longer exists.
-#[expect(clippy::undocumented_unsafe_blocks)]
 fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     let mut parts = holder.splitn(3, ':');
     let (Some(h), Some(pid)) = (
@@ -328,6 +325,7 @@ fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     };
     seeded!("foreign-lease-taken-before-expiry", true, h == host)
         && pid > 0
+        // SAFETY: signal 0 only probes the pid and takes no pointer.
         && unsafe { libc::kill(pid, 0) } != 0
         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
@@ -369,7 +367,7 @@ fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::F
     } else {
         std::fs::File::create(path)?
     };
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: `file` owns the open descriptor for the whole call.
     if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0 {
         return Ok(Some(file));
     }
@@ -413,12 +411,10 @@ pub(super) fn sqlite_lease_held(db: &std::path::Path) -> std::io::Result<Option<
     leases.sort();
     for lease in leases {
         let file = std::fs::File::open(dir.join(&lease))?;
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: `file` owns the open descriptor for the whole call.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                libc::flock(file.as_raw_fd(), libc::LOCK_UN)
-            };
+            // SAFETY: `file` owns the open descriptor for the whole call.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
             continue;
         }
         let err = std::io::Error::last_os_error();
@@ -637,10 +633,8 @@ impl StateStore {
                     Some(old) => match flocked(&old, libc::LOCK_SH)? {
                         Some(f) => Some(f),
                         None => {
-                            #[expect(clippy::undocumented_unsafe_blocks)]
-                            unsafe {
-                                libc::flock(file.as_raw_fd(), libc::LOCK_UN)
-                            };
+                            // SAFETY: `file` owns the open descriptor for the whole call.
+                            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
                             return Ok(None);
                         }
                     },

@@ -492,7 +492,7 @@ mod child_reaper {
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
         }
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: `signal` and `raise` are async-signal-safe and take no pointer.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
