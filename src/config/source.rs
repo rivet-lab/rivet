@@ -600,7 +600,7 @@ impl SourceType {
     }
 
     /// Stable lowercase engine label for metrics, run records and hints.
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             SourceType::Postgres => "postgres",
             SourceType::Mysql => "mysql",

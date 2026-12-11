@@ -1048,6 +1048,9 @@ exclude_re = [
     # 2026-12-09: probe_and_synthesize reads the key span through a live source; both Ok(None) and Ok(Some(vec![])) stubs are RED by hand on chunking_stand::stand_pool_split_gappy_key_postgres (no split / no units, the oracle grade fails); its NULL-probe gate is `probes_null_keys`, unit-tested; closes never.
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(None\\)$",
     "replace probe_and_synthesize -> Result<Option<Vec<ExportConfig>>> with Ok\\(Some\\(vec!\\[\\]\\)\\)$",
+    # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
+    "replace > with .* in ExportSink::on_batch_inner$",
+    "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:633 (assertion failed: slot(all[i]) == i)
     "^src/config/source\\.rs:632:17: replace < with (==|>)$",
 ]

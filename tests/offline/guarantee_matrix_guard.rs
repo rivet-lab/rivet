@@ -53,10 +53,11 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// One cell: a Rust test, a gate stage, or an admitted gap.
+/// One cell: a Rust test, a gate stage, a boundary-body guarantee id, or an admitted gap.
 enum Cell {
     Test { name: String, asserts: String },
     Gate { stage: String, asserts: String },
+    Guarantee,
     Gap,
 }
 
@@ -69,7 +70,7 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
     let mut out = Vec::new();
     for (col, cell) in held {
         let col = col.as_str().unwrap_or("<non-string column>").to_string();
-        let kinds: Vec<&str> = ["test", "gate", "gap"]
+        let kinds: Vec<&str> = ["test", "gate", "guarantee", "gap"]
             .into_iter()
             .filter(|k| cell.get(k).is_some())
             .collect();
@@ -93,6 +94,13 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
                     }
                 }
             }
+            ["guarantee"] => {
+                let id = text(cell, "guarantee").unwrap_or_default();
+                if id.is_empty() {
+                    return Err(format!("{col}: a `guarantee:` cell names its id"));
+                }
+                Cell::Guarantee
+            }
             ["gap"] => {
                 let why = text(cell, "gap").unwrap_or_default();
                 if why.trim().len() < 20 {
@@ -102,7 +110,7 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
             }
             _ => {
                 return Err(format!(
-                    "{col}: exactly one of test / gate / gap, got {kinds:?}"
+                    "{col}: exactly one of test / gate / guarantee / gap, got {kinds:?}"
                 ));
             }
         };
@@ -274,6 +282,7 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
                     }
                 }
                 Cell::Gate { stage, asserts } => gate_cell_problem(&gate, &stage, &asserts),
+                Cell::Guarantee => None,
                 Cell::Gap => None,
             };
             if let Some(p) = problem {
@@ -397,6 +406,14 @@ fn a_malformed_cell_is_reported() {
             "held_by: { all: { gap: \"no cell reads the destination after a failed run\" } }"
         ))
         .is_ok()
+    );
+    assert!(cells(&row("held_by: { all: { guarantee: SomeId } }")).is_ok());
+    assert!(cells(&row("held_by: { all: { guarantee: \"\" } }")).is_err());
+    assert!(
+        cells(&row(
+            "held_by: { all: { guarantee: SomeId, gap: \"both kinds at once, which is not one\" } }"
+        ))
+        .is_err()
     );
 }
 

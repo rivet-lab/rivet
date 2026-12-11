@@ -1717,7 +1717,7 @@ pub(crate) fn run_keyset(
             }
         })?;
         pages += 1;
-        match next {
+        match next.filter(|_| seeded!("keyset-export-stops-after-first-page", pages < 1, true)) {
             Some(v) => last = Some(v),
             None => {
                 summary.cursor_high = high;
