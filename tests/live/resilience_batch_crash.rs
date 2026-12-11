@@ -654,7 +654,7 @@ fn cell<E: BatchEngine>(phase: UnitPhase) {
 
 /// The phase callback of `for_each_unit_phase!`: one module per phase, with a `#[test]` per runner of `runner_cells!` and the phase's `cells()`.
 macro_rules! phase_cells {
-    ([$runners:tt] $($(#[$doc:meta])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
+    ([$runners:tt] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
         $(
             pub mod $hook {
                 use super::*;

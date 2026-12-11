@@ -143,7 +143,7 @@ fn refuse_mssql_datetime_text_declared(
         return Ok(());
     };
     crate::types::override_table::refuse_cdc_text_declaration(
-        crate::types::override_table::Engine::Mssql,
+        crate::config::SourceType::Mssql,
         crate::types::override_table::CdcLeg::Baseline(parent),
         detected,
         overrides,
@@ -158,9 +158,7 @@ fn refuse_text_the_stream_renders_otherwise(
     probe: Option<&mut dyn Source>,
     connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
 ) -> Result<()> {
-    use crate::types::override_table::{
-        CdcLeg, Engine, declares_text, refuse_cdc_text_declaration,
-    };
+    use crate::types::override_table::{CdcLeg, declares_text, refuse_cdc_text_declaration};
     let Some(parent) = export.snapshot_parent.as_deref() else {
         return Ok(());
     };
@@ -178,7 +176,7 @@ fn refuse_text_the_stream_renders_otherwise(
         return Ok(());
     };
     refuse_cdc_text_declaration(
-        Engine::Postgres,
+        crate::config::SourceType::Postgres,
         CdcLeg::Baseline(parent),
         &detected,
         &plan.column_overrides,

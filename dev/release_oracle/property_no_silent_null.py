@@ -117,7 +117,7 @@ def rivet_types() -> list[str]:
 def axes() -> dict:
     """Engines, modes, formats and override targets, as the product declares them."""
     return {
-        "engines": [e for e in _enum_variants("src/config/source.rs", "SourceType")],
+        "engines": [e for e in _enum_variants("src/engine.rs", "SourceType")],
         "modes": _enum_variants("src/config/export.rs", "ExportMode"),
         "formats": _enum_variants("src/config/format.rs", "FormatType"),
         "targets": ["none", *override_targets()],

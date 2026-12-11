@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use tiberius::{Column, ColumnType};
 
 use super::{CatalogHints, mssql_type_mappings};
+use crate::config::SourceType;
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
-use crate::types::override_table::Engine;
 use crate::types::{ColumnOverrides, TypeMapping};
 
 /// The mapping the SQL Server mapper gives a column of wire type `ty` under `hints`.
@@ -259,11 +259,11 @@ fn table() -> Vec<Case> {
 #[test]
 fn the_mssql_type_table_is_pinned() {
     let cases = table();
-    let wrong = wrong_rows(Engine::Mssql, &cases);
+    let wrong = wrong_rows(SourceType::Mssql, &cases);
     assert_eq!(
         wrong,
         Vec::<String>::new(),
         "{}",
-        table_message(Engine::Mssql, cases.len(), &wrong)
+        table_message(SourceType::Mssql, cases.len(), &wrong)
     );
 }

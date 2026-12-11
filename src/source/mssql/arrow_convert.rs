@@ -263,7 +263,7 @@ fn no_mapping(ct: ColumnType) -> RivetType {
 /// Map a SQL Server column type to its `RivetType`.
 pub(super) fn mssql_type_to_rivet(col: &Column, overrides: &ColumnOverrides) -> Result<RivetType> {
     resolve_column(
-        crate::types::override_table::Engine::Mssql,
+        crate::config::SourceType::Mssql,
         overrides,
         col.name(),
         &format!("{:?}", col.column_type()).to_lowercase(),
@@ -1371,7 +1371,7 @@ mod type_map_tests {
             .into_iter()
             .map(|(ct, kind, t)| (format!("{ct:?}").to_lowercase(), kind, t));
         crate::types::kind::assert_engine_only_rows_are_declared(
-            crate::types::override_table::Engine::Mssql,
+            crate::config::SourceType::Mssql,
             rows,
         );
     }

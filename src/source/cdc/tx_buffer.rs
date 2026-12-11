@@ -4,7 +4,7 @@ use std::fmt::Display;
 use std::path::PathBuf;
 
 use super::spill::{SpillFile, SpooledGroups, SpooledTx};
-use super::{CdcEngine, ChangeEvent, Position, TxnFramer, max_tx_bytes, max_tx_rows};
+use super::{ChangeEvent, Position, SourceType, TxnFramer, max_tx_bytes, max_tx_rows};
 use crate::error::Result;
 
 /// How an engine's buffer is named to the operator.
@@ -22,32 +22,31 @@ struct Terms {
 }
 
 /// The operator's words for `engine`'s buffer.
-fn terms(engine: CdcEngine) -> Terms {
+fn terms(engine: SourceType) -> Terms {
     let (tag, subject, unit, label) = match engine {
-        CdcEngine::Postgres => ("pg", "a single transaction", "transaction", "pg-tx"),
-        CdcEngine::Mysql => ("mysql", "a single transaction", "transaction", "mysql-tx"),
-        CdcEngine::Mssql => (
+        SourceType::Postgres => ("pg", "a single transaction", "transaction", "pg-tx"),
+        SourceType::Mysql => ("mysql", "a single transaction", "transaction", "mysql-tx"),
+        SourceType::Mssql => (
             "mssql",
             "one poll batch (one or more transactions)",
             "poll batch",
             "mssql-batch",
         ),
-        CdcEngine::Oracle => (
+        SourceType::Oracle => (
             "oracle",
             "one commit SCN (one or more transactions)",
             "commit SCN",
             "oracle-scn",
         ),
-        CdcEngine::Mongo => ("mongo", "a single transaction", "transaction", "mongo-tx"),
+        SourceType::Mongo => ("mongo", "a single transaction", "transaction", "mongo-tx"),
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     let repeats = match engine {
-        CdcEngine::Postgres => {
+        SourceType::Postgres => {
             " Expect this line once per peek until the sink acks past the commit: a \
              slot peek does not consume, so an un-acked transaction is re-read (and \
              re-spilled) on the next pass."
         }
-        _ => "",
+        SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => "",
     };
     Terms {
         tag,
@@ -60,7 +59,7 @@ fn terms(engine: CdcEngine) -> Terms {
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
 pub(crate) fn check_tx_buffer_caps(
-    engine: CdcEngine,
+    engine: SourceType,
     rows: usize,
     bytes: usize,
     caps: (usize, usize),
@@ -93,7 +92,7 @@ pub(crate) fn check_tx_buffer_caps(
 
 /// One engine's in-flight transaction (or SQL Server poll batch).
 pub(crate) struct TxBuffer {
-    engine: CdcEngine,
+    engine: SourceType,
     spill_dir: Option<PathBuf>,
     caps: (usize, usize),
     head: Vec<ChangeEvent>,
@@ -111,13 +110,13 @@ pub(crate) enum SpooledTail {
 
 impl TxBuffer {
     /// An empty buffer at the process caps; `spill_dir: None` makes crossing a cap a refusal.
-    pub(crate) fn new(engine: CdcEngine, spill_dir: Option<PathBuf>) -> Self {
+    pub(crate) fn new(engine: SourceType, spill_dir: Option<PathBuf>) -> Self {
         Self::with_caps(engine, spill_dir, (max_tx_rows(), max_tx_bytes()))
     }
 
     /// An empty buffer at explicit `(row, byte)` caps.
     pub(crate) fn with_caps(
-        engine: CdcEngine,
+        engine: SourceType,
         spill_dir: Option<PathBuf>,
         caps: (usize, usize),
     ) -> Self {
@@ -225,7 +224,7 @@ impl TxBuffer {
 
 /// The line that says a buffer crossed the cap and where its tail goes.
 fn spill_line(
-    engine: CdcEngine,
+    engine: SourceType,
     at: &dyn Display,
     rows: usize,
     bytes: usize,
@@ -246,7 +245,13 @@ fn spill_line(
 }
 
 /// The line live tests and the soak parse for the memory/disk split.
-fn split_line(engine: CdcEngine, at: &dyn Display, head: usize, tail: usize, bytes: u64) -> String {
+fn split_line(
+    engine: SourceType,
+    at: &dyn Display,
+    head: usize,
+    tail: usize,
+    bytes: u64,
+) -> String {
     let Terms { tag, unit, .. } = terms(engine);
     format!(
         "{tag} cdc: {unit} at {at} delivered {head} rows from memory and {tail} from disk \
@@ -376,7 +381,7 @@ mod tests {
     fn a_spilled_transaction_closes_only_on_its_last_row_on_disk() {
         let d = tempfile::tempdir().expect("dir");
         let mut buf = TxBuffer::with_caps(
-            CdcEngine::Postgres,
+            SourceType::Postgres,
             Some(d.path().to_path_buf()),
             (2, usize::MAX),
         );
@@ -408,7 +413,7 @@ mod tests {
     /// Under the cap nothing spills: one close, last row committed, no tail.
     #[test]
     fn an_unspilled_transaction_closes_on_its_last_row_with_no_tail() {
-        let mut buf = TxBuffer::with_caps(CdcEngine::Mysql, None, (5, usize::MAX));
+        let mut buf = TxBuffer::with_caps(SourceType::Mysql, None, (5, usize::MAX));
         fill(&mut buf, &[(1, "x"), (2, "x")]);
         let commit = Position::new(json!({ "lsn": "f:9" }));
         let (head, tail) = buf.close_transaction(&commit, &"f:9").expect("close");
@@ -422,7 +427,7 @@ mod tests {
     /// With no spill directory the cap is a refusal that names it, on the row that crosses it.
     #[test]
     fn crossing_a_cap_without_a_spill_dir_refuses_naming_the_cap() {
-        let mut buf = TxBuffer::with_caps(CdcEngine::Mssql, None, (2, usize::MAX));
+        let mut buf = TxBuffer::with_caps(SourceType::Mssql, None, (2, usize::MAX));
         fill(&mut buf, &[(1, "a"), (2, "a")]);
         let err = buf
             .push(row(3, "a"), encode_event, &"a")
@@ -434,7 +439,7 @@ mod tests {
             ) && err.contains("RIVET_CDC_MAX_TX_ROWS"),
             "{err}"
         );
-        let mut buf = TxBuffer::with_caps(CdcEngine::Postgres, None, (usize::MAX, 1));
+        let mut buf = TxBuffer::with_caps(SourceType::Postgres, None, (usize::MAX, 1));
         let err = buf
             .push(row(1, "a"), encode_event, &"a")
             .expect_err("past the byte cap")
@@ -449,9 +454,9 @@ mod tests {
     /// A cap is crossed only strictly past it, on rows and on bytes.
     #[test]
     fn a_buffer_exactly_at_a_cap_still_fits() {
-        assert!(check_tx_buffer_caps(CdcEngine::Oracle, 2, 10, (2, 10)).is_ok());
-        assert!(check_tx_buffer_caps(CdcEngine::Oracle, 3, 10, (2, 10)).is_err());
-        let err = check_tx_buffer_caps(CdcEngine::Oracle, 2, 11, (2, 10)).expect_err("bytes");
+        assert!(check_tx_buffer_caps(SourceType::Oracle, 2, 10, (2, 10)).is_ok());
+        assert!(check_tx_buffer_caps(SourceType::Oracle, 3, 10, (2, 10)).is_err());
+        let err = check_tx_buffer_caps(SourceType::Oracle, 2, 11, (2, 10)).expect_err("bytes");
         assert!(
             err.to_string().contains(
                 "oracle cdc: one commit SCN (one or more transactions) needs more than 10 bytes"
@@ -464,7 +469,7 @@ mod tests {
     #[test]
     fn the_spill_lines_name_the_engine_the_cap_and_the_split() {
         let dir = std::path::Path::new("/spill");
-        let pg = spill_line(CdcEngine::Postgres, &"0/A", 3, 99, dir);
+        let pg = spill_line(SourceType::Postgres, &"0/A", 3, 99, dir);
         assert!(
             pg.starts_with(
                 "pg cdc: transaction at 0/A passed the in-memory cap at 3 rows / 99 bytes"
@@ -472,14 +477,14 @@ mod tests {
                 && pg.contains("once per peek"),
             "{pg}"
         );
-        let ms = spill_line(CdcEngine::Mssql, &"0x01", 3, 99, dir);
+        let ms = spill_line(SourceType::Mssql, &"0x01", 3, 99, dir);
         assert!(
             ms.starts_with("mssql cdc: poll batch at 0x01 passed the in-memory cap")
                 && !ms.contains("once per peek"),
             "only a non-consuming peek re-spills: {ms}"
         );
         assert_eq!(
-            split_line(CdcEngine::Mysql, &"b.000001:4", 3, 2, 70),
+            split_line(SourceType::Mysql, &"b.000001:4", 3, 2, 70),
             "mysql cdc: transaction at b.000001:4 delivered 3 rows from memory and 2 from \
              disk (70 bytes spilled)"
         );
@@ -489,8 +494,11 @@ mod tests {
     #[test]
     fn a_cleared_buffer_forgets_the_head_the_bytes_and_the_spill() {
         let d = tempfile::tempdir().expect("dir");
-        let mut buf =
-            TxBuffer::with_caps(CdcEngine::Mysql, Some(d.path().to_path_buf()), (1, 1 << 20));
+        let mut buf = TxBuffer::with_caps(
+            SourceType::Mysql,
+            Some(d.path().to_path_buf()),
+            (1, 1 << 20),
+        );
         fill(&mut buf, &[(1, "x"), (2, "x"), (3, "x")]);
         assert_eq!(buf.spilled_rows(), Some(1));
         buf.clear();
@@ -508,7 +516,7 @@ mod tests {
     fn a_spilled_batch_closes_each_group_on_its_own_last_row() {
         let d = tempfile::tempdir().expect("dir");
         let mut buf = TxBuffer::with_caps(
-            CdcEngine::Mssql,
+            SourceType::Mssql,
             Some(d.path().to_path_buf()),
             (3, usize::MAX),
         );
@@ -534,7 +542,7 @@ mod tests {
     /// An unspilled batch closes every run in memory.
     #[test]
     fn an_unspilled_batch_closes_every_run_in_memory() {
-        let mut buf = TxBuffer::with_caps(CdcEngine::Mssql, None, (10, usize::MAX));
+        let mut buf = TxBuffer::with_caps(SourceType::Mssql, None, (10, usize::MAX));
         fill(&mut buf, &[(1, "a"), (2, "a"), (3, "b")]);
         let (head, tail) = buf.close_groups(decode_event, &"b").expect("close");
         assert!(tail.is_none());
@@ -596,7 +604,7 @@ mod tests {
     fn replay_drops_the_tail_after_its_last_row_and_not_before() {
         let d = tempfile::tempdir().expect("dir");
         let mut buf = TxBuffer::with_caps(
-            CdcEngine::Mysql,
+            SourceType::Mysql,
             Some(d.path().to_path_buf()),
             (1, usize::MAX),
         );
@@ -618,15 +626,15 @@ mod tests {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
-    use crate::source::cdc::CdcEngine;
+    use crate::config::SourceType;
 
     /// Past the row cap or the byte cap: one code, usage, exit 1; under both: fine.
     #[test]
     fn a_transaction_past_the_buffer_caps_is_refused_by_code() {
-        let err = check_tx_buffer_caps(CdcEngine::Postgres, 11, 0, (10, 1 << 30)).unwrap_err();
+        let err = check_tx_buffer_caps(SourceType::Postgres, 11, 0, (10, 1 << 30)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE", 1);
-        let err = check_tx_buffer_caps(CdcEngine::Mysql, 1, 2048, (10, 1024)).unwrap_err();
+        let err = check_tx_buffer_caps(SourceType::Mysql, 1, 2048, (10, 1024)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE", 1);
-        assert!(check_tx_buffer_caps(CdcEngine::Mysql, 1, 1, (10, 1024)).is_ok());
+        assert!(check_tx_buffer_caps(SourceType::Mysql, 1, 1, (10, 1024)).is_ok());
     }
 }

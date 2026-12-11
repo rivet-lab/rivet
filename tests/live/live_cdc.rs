@@ -3,6 +3,7 @@
 use crate::common::MysqlCdcTable as Table;
 use crate::common::*;
 use mysql::prelude::Queryable;
+use rivet::config::SourceType;
 
 fn conn() -> mysql::PooledConn {
     mysql::Pool::new(MYSQL_CDC_URL)
@@ -337,7 +338,7 @@ fn cdc_sum_reconciles_across_intra_txn_updates() {
         intra_txn_multi_change_count(&changes) > 0,
         "workload must exercise intra-transaction multi-updates or the sum passes vacuously"
     );
-    let target_sum = deduped_current_sum(changes, CdcEngine::MySql);
+    let target_sum = deduped_current_sum(changes, SourceType::Mysql);
     assert_eq!(
         source_sum, target_sum,
         "deduped-by-(__pos,__seq) SUM(v) must equal the source's SUM(v)"
@@ -615,7 +616,7 @@ fn pg_cdc_sum_reconciles_across_intra_txn_updates() {
         intra_txn_multi_change_count(&changes) > 0,
         "workload must exercise intra-transaction multi-updates or the sum passes vacuously"
     );
-    let target_sum = deduped_current_sum(changes, CdcEngine::Postgres);
+    let target_sum = deduped_current_sum(changes, SourceType::Postgres);
     assert_eq!(
         source_sum, target_sum,
         "deduped-by-(__pos,__seq) SUM(v) must equal the source's SUM(v)"
