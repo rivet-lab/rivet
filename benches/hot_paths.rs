@@ -209,6 +209,13 @@ fn bench_csv(c: &mut Criterion) {
 
 // ── hash_column: before vs after ─────────────────────────────────────────────
 
+/// The low 64 bits of `h` read as a signed integer.
+fn low_i64(h: u128) -> i64 {
+    u64::try_from(h & u128::from(u64::MAX))
+        .unwrap()
+        .cast_signed()
+}
+
 /// Old: fresh Vec per row + array_value_to_string (allocates String per cell).
 fn hash_before(batch: &RecordBatch) -> Vec<i64> {
     let n = batch.num_rows();
@@ -226,7 +233,7 @@ fn hash_before(batch: &RecordBatch) -> Vec<i64> {
             }
             buf.push(b'\x1f');
         }
-        hashes.push(i64::try_from(xxh3_128(&buf)).unwrap());
+        hashes.push(low_i64(xxh3_128(&buf)));
     }
     hashes
 }
@@ -255,7 +262,7 @@ fn hash_after(batch: &RecordBatch) -> Vec<i64> {
             }
             buf.push(b'\x1f');
         }
-        hashes.push(i64::try_from(xxh3_128(&buf)).unwrap());
+        hashes.push(low_i64(xxh3_128(&buf)));
     }
     hashes
 }

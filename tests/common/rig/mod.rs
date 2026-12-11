@@ -1257,16 +1257,28 @@ impl CdcScenario {
 
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
+        self.churn(
+            |m, table| m.drop_collection(table),
+            |t| format!("TRUNCATE TABLE {t}"),
+        );
+    }
+
+    /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.
+    fn churn(
+        &mut self,
+        mongo: impl FnOnce(&super::mongo::MongoTest, &str),
+        stmt: impl FnOnce(&str) -> String,
+    ) {
         match &mut self.exec {
-            ScnExec::Mongo(m) => m.drop_collection(&self.table),
+            ScnExec::Mongo(m) => mongo(m, &self.table),
             ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => {
-                let t = self.qualified();
-                self.sql(&format!("TRUNCATE TABLE {t}"))
+                let q = stmt(&self.qualified());
+                self.sql(&q)
             }
             #[cfg(feature = "oracle")]
             ScnExec::Oracle => {
-                let t = self.qualified();
-                self.sql(&format!("TRUNCATE TABLE {t}"))
+                let q = stmt(&self.qualified());
+                self.sql(&q)
             }
         }
     }
@@ -1296,63 +1308,28 @@ impl CdcScenario {
     // MSSQL change counter stays exact.
 
     pub fn insert(&mut self, id: i64) {
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.insert_many(
-                &self.table,
-                vec![mongodb::bson::doc! { "_id": id, "v": id }],
-            ),
-            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => {
-                let t = self.qualified();
-                self.sql(&format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"))
-            }
-            #[cfg(feature = "oracle")]
-            ScnExec::Oracle => {
-                let t = self.qualified();
-                self.sql(&format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"))
-            }
-        }
+        self.churn(
+            |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
+            |t| format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"),
+        );
     }
 
+    /// SQL Server's change table holds an UPDATE as two rows, so the count `settle` waits for rises by one more.
     pub fn update(&mut self, id: i64) {
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.upsert_set(&self.table, id, "v", "99"),
-            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => {
-                let t = self.qualified();
-                self.sql(&format!("UPDATE {t} SET v = 99 WHERE id = {id}"));
-                // SQL Server's change table holds an UPDATE as TWO rows (the
-                // before and the after image), so `settle` must wait for both —
-                // counting one let a later insert slip past the wait unseen.
-                if let ScnExec::Mssql { changes, .. } = &mut self.exec {
-                    *changes += 1;
-                }
-            }
-            #[cfg(feature = "oracle")]
-            ScnExec::Oracle => {
-                let t = self.qualified();
-                self.sql(&format!("UPDATE {t} SET v = 99 WHERE id = {id}"));
-                // SQL Server's change table holds an UPDATE as TWO rows (the
-                // before and the after image), so `settle` must wait for both —
-                // counting one let a later insert slip past the wait unseen.
-                if let ScnExec::Mssql { changes, .. } = &mut self.exec {
-                    *changes += 1;
-                }
-            }
+        self.churn(
+            |m, table| m.upsert_set(table, id, "v", "99"),
+            |t| format!("UPDATE {t} SET v = 99 WHERE id = {id}"),
+        );
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            *changes += 1;
         }
     }
 
     pub fn delete(&mut self, id: i64) {
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.delete_one(&self.table, id),
-            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => {
-                let t = self.qualified();
-                self.sql(&format!("DELETE FROM {t} WHERE id = {id}"))
-            }
-            #[cfg(feature = "oracle")]
-            ScnExec::Oracle => {
-                let t = self.qualified();
-                self.sql(&format!("DELETE FROM {t} WHERE id = {id}"))
-            }
-        }
+        self.churn(
+            |m, table| m.delete_one(table, id),
+            |t| format!("DELETE FROM {t} WHERE id = {id}"),
+        );
     }
 
     /// The `(id, v)` pairs of the source table, sorted by id — the re-query oracle for values.

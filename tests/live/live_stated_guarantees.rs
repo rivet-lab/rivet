@@ -446,9 +446,9 @@ fn a_sealed_plan_carries_no_state_url_mongo() {
     a_sealed_plan_carries_no_state_url(Rig::mongo_batch("t").source_url(&url));
 }
 
-const WIRE_ROWS: i64 = 4000;
-const WIRE_PAGE: i64 = 200;
-const WIRE_PAGES: u64 = 20;
+const WIRE_ROWS: u64 = 4000;
+const WIRE_PAGE: u64 = 200;
+const WIRE_PAGES: u64 = WIRE_ROWS / WIRE_PAGE;
 
 /// The bytes of each answer the source gave to one request, over every connection through a [`wire_to`] forwarder.
 type Answers = Arc<std::sync::Mutex<Vec<u64>>>;
@@ -622,7 +622,7 @@ fn longest_answer_of_a_run(rig: Rig, url: &str, port: u16) -> (u64, u64) {
     let (longest, total) = longest_and_total(&a_run_on_the_wire(rig, url, port).0);
     eprintln!("longest answer {longest} of {total} bytes");
     assert!(
-        total > u64::try_from(WIRE_ROWS).unwrap() * 8,
+        total > WIRE_ROWS * 8,
         "fixture: the forwarder carried the table ({total} bytes)"
     );
     (longest, total)
@@ -632,7 +632,7 @@ fn longest_answer_of_a_run(rig: Rig, url: &str, port: u16) -> (u64, u64) {
 fn wire_table(engine: SqlEngine) -> (String, Box<dyn std::any::Any>) {
     engine.alive();
     let (table, guard) = engine.range_table("guar_page");
-    for lo in (1000..1000 + WIRE_ROWS).step_by(500) {
+    for lo in (1000..1000 + i64::try_from(WIRE_ROWS).unwrap()).step_by(500) {
         engine.insert(&table, lo..=lo + 499, 180, Some(10));
     }
     (table, guard)
