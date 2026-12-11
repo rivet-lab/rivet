@@ -332,12 +332,7 @@ pub(crate) fn classify_routing(rel: &RelationRouting<'_>) -> RoutingVerdict {
     let cfg = rel.configured;
     let (rs, rt) = (&rel.resolved.0, &rel.resolved.1);
 
-    if !crate::source::cdc::sink::table_matches(
-        crate::source::cdc::CdcEngine::Postgres,
-        cfg,
-        rs,
-        rt,
-    ) {
+    if !crate::source::cdc::sink::table_matches(crate::config::SourceType::Postgres, cfg, rs, rt) {
         if seeded!(
             "pg-dotted-relname-routing-refusal-names-a-spelling-that-cannot-match",
             false,
@@ -793,10 +788,7 @@ impl PgChangeStream {
         })?;
         self.refuse_grants_moved()?;
         let n_rows = rows.len();
-        let mut tx = TxBuffer::new(
-            crate::source::cdc::CdcEngine::Postgres,
-            self.spill_dir.clone(),
-        );
+        let mut tx = TxBuffer::new(crate::config::SourceType::Postgres, self.spill_dir.clone());
         let mut stopped_to_spool = false;
         let mut yielded_any = false;
         for r in rows {
@@ -1386,8 +1378,8 @@ impl ChangeStream for PgChangeStream {
         confirmed_first(position)
     }
 
-    fn engine(&self) -> crate::source::cdc::CdcEngine {
-        crate::source::cdc::CdcEngine::Postgres
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Postgres
     }
 
     fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {
@@ -1568,7 +1560,7 @@ pub(crate) fn routes(
     configured.is_empty()
         || configured.iter().any(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Postgres,
+                crate::config::SourceType::Postgres,
                 c,
                 schema,
                 table,
@@ -1593,7 +1585,7 @@ pub(crate) fn truncate_is_ours(schema: &str, table: &str, configured: &[String])
     configured.is_empty()
         || configured.iter().any(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Postgres,
+                crate::config::SourceType::Postgres,
                 c,
                 schema,
                 table,

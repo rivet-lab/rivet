@@ -1,7 +1,7 @@
 //! Guard: the "Types by kind" table in docs/type-mapping.md matches `CommonKind` and the engines' own tables.
 
 use super::kind::CommonKind;
-use super::override_table::Engine;
+use crate::engine::SourceType;
 
 const DOC: &str = include_str!("../../docs/type-mapping.md");
 const KIND_SOURCE: &str = include_str!("kind.rs");
@@ -117,13 +117,13 @@ fn check_kinds(doc: &str) -> Result<(), String> {
 }
 
 /// Fails unless the doc's column for `engine` is `none` for exactly the kinds not in `seen`.
-fn check_engine(doc: &str, engine: Engine, seen: &[CommonKind]) -> Result<(), String> {
+fn check_engine(doc: &str, engine: SourceType, seen: &[CommonKind]) -> Result<(), String> {
     let column = match engine {
-        Engine::Postgres => 0,
-        Engine::Mysql => 1,
-        Engine::Mssql => 2,
-        Engine::Oracle => 3,
-        Engine::Mongo => return Err("Mongo has no column in the by-kind table".into()),
+        SourceType::Postgres => 0,
+        SourceType::Mysql => 1,
+        SourceType::Mssql => 2,
+        SourceType::Oracle => 3,
+        SourceType::Mongo => return Err("Mongo has no column in the by-kind table".into()),
     };
     for (row, kind) in rows(doc)?.iter().zip(ALL) {
         let cell = &row.cells[column];
@@ -140,7 +140,7 @@ fn check_engine(doc: &str, engine: Engine, seen: &[CommonKind]) -> Result<(), St
 }
 
 /// Fails unless the doc's column for `engine` matches the kinds the engine's own table reads.
-pub(crate) fn assert_doc_column_matches(engine: Engine, kinds: &[CommonKind]) {
+pub(crate) fn assert_doc_column_matches(engine: SourceType, kinds: &[CommonKind]) {
     check_kinds(DOC).unwrap_or_else(|e| panic!("docs/type-mapping.md `Types by kind`: {e}"));
     check_engine(DOC, engine, kinds)
         .unwrap_or_else(|e| panic!("docs/type-mapping.md `Types by kind`: {e}"));
@@ -206,10 +206,10 @@ fn a_doc_column_that_claims_or_denies_a_kind_the_engine_does_not_is_refused() {
     let oracle = [
         Bool, I32, I64, F32, F64, Dec, Naive, Utc, Text, Binary, Json, Interval,
     ];
-    check_engine(DOC, Engine::Oracle, &oracle).unwrap();
+    check_engine(DOC, SourceType::Oracle, &oracle).unwrap();
     let mut claims_time = oracle.to_vec();
     claims_time.push(Time);
-    assert!(check_engine(DOC, Engine::Oracle, &claims_time).is_err());
+    assert!(check_engine(DOC, SourceType::Oracle, &claims_time).is_err());
     let denies: Vec<CommonKind> = oracle.into_iter().filter(|k| *k != Interval).collect();
-    assert!(check_engine(DOC, Engine::Oracle, &denies).is_err());
+    assert!(check_engine(DOC, SourceType::Oracle, &denies).is_err());
 }

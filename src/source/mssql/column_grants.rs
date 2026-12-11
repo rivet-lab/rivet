@@ -323,7 +323,7 @@ pub(crate) fn resolve_grants(
     for cfg in configured {
         let Some(c) = capture.as_ref().filter(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mssql,
+                crate::config::SourceType::Mssql,
                 cfg,
                 &c.schema,
                 &c.table,

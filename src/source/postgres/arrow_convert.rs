@@ -328,7 +328,7 @@ pub(super) fn rivet_type_for_pg_column(
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<RivetType> {
     crate::types::resolve_column(
-        crate::types::override_table::Engine::Postgres,
+        crate::config::SourceType::Postgres,
         column_overrides,
         col.name(),
         col.type_().name(),
@@ -2034,7 +2034,7 @@ mod type_map_tests {
             )
         });
         crate::types::kind::assert_engine_only_rows_are_declared(
-            crate::types::override_table::Engine::Postgres,
+            crate::config::SourceType::Postgres,
             rows,
         );
     }

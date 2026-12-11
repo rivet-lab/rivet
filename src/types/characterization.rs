@@ -1,7 +1,8 @@
 //! Offline characterization of what each source engine does per native type.
 
-use super::override_table::{Engine, override_is_read};
+use super::override_table::override_is_read;
 use super::{Delivery, RivetType, TimeUnit, TypeMapping};
+use crate::engine::SourceType;
 
 const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
 
@@ -68,7 +69,7 @@ fn probes() -> Vec<RivetType> {
 }
 
 /// The probes `engine` reads as an override of a column its mapper typed as `m`.
-fn reads(engine: Engine, m: &TypeMapping) -> String {
+fn reads(engine: SourceType, m: &TypeMapping) -> String {
     let read: Vec<String> = probes()
         .iter()
         .filter(|p| override_is_read(engine, &m.source_native_type, &m.rivet_type, p))
@@ -91,7 +92,7 @@ fn delivery(m: &TypeMapping) -> String {
 }
 
 /// The pinned line of a mapping: type, Arrow type, delivery, fidelity, and the override pairs read.
-pub(crate) fn line(engine: Engine, m: &TypeMapping) -> String {
+pub(crate) fn line(engine: SourceType, m: &TypeMapping) -> String {
     format!(
         "{} | {} | {} | {} | reads {}",
         m.rivet_type.label(),
@@ -122,7 +123,7 @@ fn marks(case: &str, expect: &str) -> (String, Vec<String>) {
 }
 
 /// The rows whose line or ledger mark differs from the pinned table; empty when the table holds.
-pub(crate) fn wrong_rows(engine: Engine, cases: &[Case]) -> Vec<String> {
+pub(crate) fn wrong_rows(engine: SourceType, cases: &[Case]) -> Vec<String> {
     assert!(
         !cases.is_empty(),
         "{engine:?}: an empty table grades nothing"
@@ -156,7 +157,7 @@ pub(crate) fn wrong_rows(engine: Engine, cases: &[Case]) -> Vec<String> {
 }
 
 /// The failure text for a table with `wrong` differing rows out of `rows`.
-pub(crate) fn table_message(engine: Engine, rows: usize, wrong: &[String]) -> String {
+pub(crate) fn table_message(engine: SourceType, rows: usize, wrong: &[String]) -> String {
     format!(
         "{engine:?}: {} of {rows} rows differ from the pinned table:\n{}",
         wrong.len(),

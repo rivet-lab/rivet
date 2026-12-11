@@ -2,18 +2,8 @@
 
 use super::kind::CommonKind;
 use super::{ColumnOverrides, RivetType, TimeUnit};
+use crate::engine::SourceType;
 use crate::error::{Result, codes};
-
-/// The source engine whose override list is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Engine {
-    Postgres,
-    Mysql,
-    Mssql,
-    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
-    Oracle,
-    Mongo,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -213,11 +203,14 @@ fn oracle_reads(native: Native, src: Kind, tgt: Kind) -> bool {
     allowed.contains(&tgt)
 }
 
-fn decimal_fits(engine: Engine, tgt: &RivetType) -> bool {
+fn decimal_fits(engine: SourceType, tgt: &RivetType) -> bool {
     match (engine, tgt) {
         (_, RivetType::Decimal { scale, .. }) if *scale < 0 => false,
-        (Engine::Mssql | Engine::Oracle, RivetType::Decimal { precision, .. }) => *precision <= 38,
-        _ => true,
+        (SourceType::Mssql | SourceType::Oracle, RivetType::Decimal { precision, .. }) => {
+            *precision <= 38
+        }
+        (SourceType::Postgres | SourceType::Mysql | SourceType::Mongo, _)
+        | (SourceType::Mssql | SourceType::Oracle, _) => true,
     }
 }
 
@@ -309,12 +302,11 @@ fn is_xml_native(native: &str) -> bool {
 }
 
 /// Whether a column of `engine` declared `native` is an XML document: PostgreSQL `xml`, or an Oracle XMLTYPE, which the driver names `object` once re-read as text.
-fn is_xml_document(engine: Engine, native: &str) -> bool {
-    #[expect(clippy::wildcard_enum_match_arm)]
+fn is_xml_document(engine: SourceType, native: &str) -> bool {
     match engine {
-        Engine::Postgres => is_xml_native(native),
-        Engine::Oracle => is_xml_native(native) || native.eq_ignore_ascii_case("object"),
-        _ => false,
+        SourceType::Postgres => is_xml_native(native),
+        SourceType::Oracle => is_xml_native(native) || native.eq_ignore_ascii_case("object"),
+        SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => false,
     }
 }
 
@@ -324,16 +316,16 @@ fn is_opaque_text_native(native: &str) -> bool {
 }
 
 /// Whether a MySQL `bit` or a MySQL or Oracle binary column is delivered as raw bytes or a bit pattern, never JSON text.
-fn is_never_json_bytes(engine: Engine, native: &str, t: &RivetType) -> bool {
+fn is_never_json_bytes(engine: SourceType, native: &str, t: &RivetType) -> bool {
     match engine {
-        Engine::Mysql => kind_of(t) == Binary || native_class(native) == Native::Bit,
-        Engine::Oracle => kind_of(t) == Binary,
-        Engine::Postgres | Engine::Mssql | Engine::Mongo => false,
+        SourceType::Mysql => kind_of(t) == Binary || native_class(native) == Native::Bit,
+        SourceType::Oracle => kind_of(t) == Binary,
+        SourceType::Postgres | SourceType::Mssql | SourceType::Mongo => false,
     }
 }
 
 /// Whether a column of `engine` read as `t` under native type `native` delivers text that is never JSON.
-fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
+fn is_never_json_column(engine: SourceType, native: &str, t: &RivetType) -> bool {
     is_never_json_type(t)
         || is_opaque_text_native(native)
         || is_xml_document(engine, native)
@@ -341,26 +333,27 @@ fn is_never_json_column(engine: Engine, native: &str, t: &RivetType) -> bool {
 }
 
 /// Whether a json override over this column mapping is the table's pair on the CDC legs: a never-JSON type, an `xml`, UDT, `sql_variant` or XMLTYPE, bytes on any engine, a MySQL `bit`, or a MySQL `TIME` delivered as duration text.
-pub(crate) fn is_never_json_mapping(engine: Option<Engine>, m: &super::TypeMapping) -> bool {
+pub(crate) fn is_never_json_mapping(engine: Option<SourceType>, m: &super::TypeMapping) -> bool {
     is_never_json_type(&m.rivet_type)
         || is_opaque_text_native(&m.source_native_type)
         || is_xml_native(&m.source_native_type)
         || (m.rivet_type == RivetType::Binary
-            || engine == Some(Engine::Mysql) && native_class(&m.source_native_type) == Native::Bit)
+            || engine == Some(SourceType::Mysql)
+                && native_class(&m.source_native_type) == Native::Bit)
             && seeded!("json-override-skips-bytes-routing", false, true)
         || m.delivery == super::Delivery::Text(super::TextForm::TimeBeyondDay)
 }
 
 /// Whether `engine` converts a column it autodetects as `src` (native type `native`) to the overridden `tgt`.
 pub(crate) fn override_is_read(
-    engine: Engine,
+    engine: SourceType,
     native: &str,
     src: &RivetType,
     tgt: &RivetType,
 ) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
     let class = native_class(native);
-    let spatial = engine == Engine::Mysql
+    let spatial = engine == SourceType::Mysql
         && class == Native::Spatial
         && seeded!("mysql-spatial-override-raw-bytes", false, true);
     if t == Json
@@ -372,7 +365,7 @@ pub(crate) fn override_is_read(
     }
     if s == Time
         && t == Time
-        && (engine == Engine::Mysql
+        && (engine == SourceType::Mysql
             || src != tgt
                 && matches!(
                     tgt,
@@ -384,7 +377,7 @@ pub(crate) fn override_is_read(
         return false;
     }
     if src == tgt
-        || s == Unsupported && engine != Engine::Postgres && !spatial
+        || s == Unsupported && engine != SourceType::Postgres && !spatial
         || s == t && !matches!(s, Dec)
     {
         return true;
@@ -411,24 +404,25 @@ pub(crate) fn override_is_read(
         t == Text
             && matches!(
                 (engine, s),
-                (Engine::Postgres, Bool | I16 | I32 | I64) | (Engine::Mssql, I16 | I32 | I64 | Dec)
+                (SourceType::Postgres, Bool | I16 | I32 | I64)
+                    | (SourceType::Mssql, I16 | I32 | I64 | Dec)
             ),
         false
     ) {
         return false;
     }
     match engine {
-        Engine::Mysql => mysql_reads(class, s, t),
-        Engine::Postgres => postgres_reads(s, t),
-        Engine::Mssql => mssql_reads(class, s, t),
-        Engine::Oracle => oracle_reads(class, s, t),
-        Engine::Mongo => s == Json && t == Text,
+        SourceType::Mysql => mysql_reads(class, s, t),
+        SourceType::Postgres => postgres_reads(s, t),
+        SourceType::Mssql => mssql_reads(class, s, t),
+        SourceType::Oracle => oracle_reads(class, s, t),
+        SourceType::Mongo => s == Json && t == Text,
     }
 }
 
 /// The type of `column`: its override when the table reads that pair, a coded refusal when it does not, else the autodetected type.
 pub(crate) fn resolve_column(
-    engine: Engine,
+    engine: SourceType,
     overrides: &ColumnOverrides,
     column: &str,
     native: &str,
@@ -452,14 +446,16 @@ fn is_mssql_datetime(src: &RivetType) -> bool {
 
 /// Whether `text` over a `src` column of `engine` is refused on a CDC baseline leg, or the change stream renders it in another spelling than the baseline does.
 pub(crate) fn text_differs_between_the_cdc_legs(
-    engine: Engine,
+    engine: SourceType,
     native: &str,
     src: &RivetType,
 ) -> bool {
-    engine == Engine::Mssql && is_mssql_datetime(src)
+    engine == SourceType::Mssql && is_mssql_datetime(src)
         || is_server_text_projection(engine, src, &RivetType::Text)
-        || engine == Engine::Mysql && native_class(native) == Native::Bit
-        || engine == Engine::Oracle && kind_of(src) == Binary && native.eq_ignore_ascii_case("raw")
+        || engine == SourceType::Mysql && native_class(native) == Native::Bit
+        || engine == SourceType::Oracle
+            && kind_of(src) == Binary
+            && native.eq_ignore_ascii_case("raw")
 }
 
 /// The first of `detected` that `overrides` declares text over a SQL Server date-time, which the batch reader delivers as the server's own text and a CDC change stream renders in its own form.
@@ -476,8 +472,12 @@ pub(crate) fn mssql_datetime_text_declared<'a>(
 }
 
 /// Whether the batch reader delivers a `src` column declared `tgt` as the server's own text, which a CDC change stream renders in its own form.
-pub(crate) fn is_server_text_projection(engine: Engine, src: &RivetType, tgt: &RivetType) -> bool {
-    engine == Engine::Postgres
+pub(crate) fn is_server_text_projection(
+    engine: SourceType,
+    src: &RivetType,
+    tgt: &RivetType,
+) -> bool {
+    engine == SourceType::Postgres
         && matches!(kind_of(src), Date | Time | Naive | Utc | List)
         && !is_numeric_list(src)
         && kind_of(tgt) == Text
@@ -507,7 +507,7 @@ pub(crate) fn mssql_unread_text_declared<'a>(
                 .get(&m.column_name)
                 .is_some_and(|target| kind_of(target) == Text)
             && !override_is_read(
-                Engine::Mssql,
+                SourceType::Mssql,
                 &m.source_native_type,
                 &m.rivet_type,
                 &RivetType::Text,
@@ -524,16 +524,15 @@ pub(crate) enum CdcLeg<'a> {
 
 /// The coded refusal when `overrides` declares text over a column of `detected` that the two CDC legs of `engine` spell differently; the one text the baseline guards and the stream share.
 pub(crate) fn refuse_cdc_text_declaration(
-    engine: Engine,
+    engine: SourceType,
     leg: CdcLeg<'_>,
     detected: &[crate::types::TypeMapping],
     overrides: &ColumnOverrides,
 ) -> Result<()> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let declared = match engine {
-        Engine::Postgres => server_text_declared(engine, detected, overrides),
-        Engine::Mssql => mssql_datetime_text_declared(detected, overrides),
-        _ => None,
+        SourceType::Postgres => server_text_declared(engine, detected, overrides),
+        SourceType::Mssql => mssql_datetime_text_declared(detected, overrides),
+        SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => None,
     };
     if let Some(m) = declared {
         return Err(crate::error::coded(
@@ -542,27 +541,38 @@ pub(crate) fn refuse_cdc_text_declaration(
         ));
     }
     match (engine, leg, mssql_unread_text_declared(detected, overrides)) {
-        (Engine::Mssql, CdcLeg::Stream, Some(m)) => Err(crate::error::coded(
+        (SourceType::Mssql, CdcLeg::Stream, Some(m)) => Err(crate::error::coded(
             codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
             refusal_message(
-                Engine::Mssql,
+                SourceType::Mssql,
                 &m.column_name,
                 &m.source_native_type,
                 &m.rivet_type,
                 &RivetType::Text,
             ),
         )),
-        _ => Ok(()),
+        (SourceType::Mssql, CdcLeg::Stream, None)
+        | (SourceType::Mssql, CdcLeg::Baseline(_), _)
+        | (
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo,
+            _,
+            _,
+        ) => Ok(()),
     }
 }
 
 /// The refusal text for a text declaration over a column the two CDC legs write in two spellings: the column, its native type, the leg and the remedy.
-fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::TypeMapping) -> String {
+fn two_spellings_message(
+    engine: SourceType,
+    leg: CdcLeg<'_>,
+    m: &crate::types::TypeMapping,
+) -> String {
     let column = &m.column_name;
-    #[expect(clippy::wildcard_enum_match_arm)]
     let native = match engine {
-        Engine::Mssql => mssql_native_label(&m.source_native_type),
-        _ => m.source_native_type.as_str(),
+        SourceType::Mssql => mssql_native_label(&m.source_native_type),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+            m.source_native_type.as_str()
+        }
     };
     let who = match leg {
         CdcLeg::Baseline(parent) => format!(
@@ -573,7 +583,7 @@ fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::Type
         ),
     };
     let range = match (engine, m.source_native_type.as_str()) {
-        (Engine::Mssql, wire @ ("datetime2" | "datetimeoffsetn")) => format!(
+        (SourceType::Mssql, wire @ ("datetime2" | "datetimeoffsetn")) => format!(
             "; if the column holds a value outside {}, declare `{column}: {}` instead, which delivers the full range at microseconds on both",
             crate::types::NANOSECOND_RANGE,
             if wire == "datetimeoffsetn" {
@@ -582,7 +592,10 @@ fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::Type
                 "timestamp"
             }
         ),
-        _ => String::new(),
+        (SourceType::Mssql, _)
+        | (SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo, _) => {
+            String::new()
+        }
     };
     format!(
         "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and the baseline and the stream both deliver the `{native}` column's own type{range}."
@@ -606,7 +619,7 @@ pub(crate) fn declares_text(overrides: &ColumnOverrides) -> bool {
 
 /// The first of `detected` that `overrides` declares text and the batch reader delivers as the server's own text.
 pub(crate) fn server_text_declared<'a>(
-    engine: Engine,
+    engine: SourceType,
     detected: &'a [crate::types::TypeMapping],
     overrides: &ColumnOverrides,
 ) -> Option<&'a crate::types::TypeMapping> {
@@ -627,14 +640,14 @@ pub fn text_remedy(column: &str) -> String {
 
 /// The refusal text for a pair the table does not read: names the column, both types and the two remedies.
 pub fn refusal_message(
-    engine: Engine,
+    engine: SourceType,
     column: &str,
     native: &str,
     detected: &RivetType,
     target: &RivetType,
 ) -> String {
-    let spatial = engine == Engine::Mysql && native_class(native) == Native::Spatial;
-    let mysql_time = engine == Engine::Mysql
+    let spatial = engine == SourceType::Mysql && native_class(native) == Native::Spatial;
+    let mysql_time = engine == SourceType::Mysql
         && matches!(
             (detected, target),
             (RivetType::Time { .. }, RivetType::Time { .. })
@@ -709,7 +722,7 @@ mod tests {
     fn time_ns_is_read_only_over_a_nanosecond_time() {
         let time = |unit| RivetType::Time { unit };
         let (us, ns) = (time(TimeUnit::Microsecond), time(TimeUnit::Nanosecond));
-        for engine in [Engine::Mssql, Engine::Postgres] {
+        for engine in [SourceType::Mssql, SourceType::Postgres] {
             assert!(!override_is_read(engine, "time", &us, &ns), "{engine:?}");
             assert!(override_is_read(engine, "time", &us, &us), "{engine:?}");
             assert!(override_is_read(engine, "time", &ns, &ns), "{engine:?}");
@@ -723,9 +736,9 @@ mod tests {
         let time = |unit| RivetType::Time { unit };
         let us = time(TimeUnit::Microsecond);
         for target in [us.clone(), time(TimeUnit::Nanosecond)] {
-            assert!(!override_is_read(Engine::Mysql, "time", &us, &target));
+            assert!(!override_is_read(SourceType::Mysql, "time", &us, &target));
             assert_eq!(
-                refusal_message(Engine::Mysql, "c", "time", &us, &target),
+                refusal_message(SourceType::Mysql, "c", "time", &us, &target),
                 format!(
                     "column `c` is time (read as {}) and `columns:` declares it {} — Mysql does not \
                      convert that pair, and a MySQL TIME is a signed duration to 838:59:59 that no \
@@ -751,12 +764,12 @@ mod tests {
         assert!(declares_text(&mixed));
     }
 
-    const ENGINES: [Engine; 5] = [
-        Engine::Postgres,
-        Engine::Mysql,
-        Engine::Mssql,
-        Engine::Oracle,
-        Engine::Mongo,
+    const ENGINES: [SourceType; 5] = [
+        SourceType::Postgres,
+        SourceType::Mysql,
+        SourceType::Mssql,
+        SourceType::Oracle,
+        SourceType::Mongo,
     ];
 
     fn one(column: &str, t: RivetType) -> ColumnOverrides {
@@ -842,32 +855,32 @@ mod tests {
             ("_int4", list.clone()),
         ] {
             assert!(
-                override_is_read(Engine::Postgres, native, &src, &RivetType::String),
+                override_is_read(SourceType::Postgres, native, &src, &RivetType::String),
                 "{native}"
             );
             assert!(
-                !override_is_read(Engine::Postgres, native, &src, &RivetType::Json),
+                !override_is_read(SourceType::Postgres, native, &src, &RivetType::Json),
                 "{native} json"
             );
             assert!(
-                !override_is_read(Engine::Postgres, native, &src, &RivetType::Int64),
+                !override_is_read(SourceType::Postgres, native, &src, &RivetType::Int64),
                 "{native} int"
             );
         }
         assert!(!override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "date",
             &RivetType::Date,
             &ts(None)
         ));
         assert!(!override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "time",
             &time,
             &RivetType::Date
         ));
         assert!(!override_is_read(
-            Engine::Mssql,
+            SourceType::Mssql,
             "date",
             &RivetType::Date,
             &RivetType::String
@@ -881,19 +894,19 @@ mod tests {
     #[test]
     fn text_is_read_over_the_typed_columns_whose_server_text_the_stream_writes() {
         let admitted = [
-            (Engine::Postgres, "bool", RivetType::Bool),
-            (Engine::Postgres, "int2", RivetType::Int16),
-            (Engine::Postgres, "int4", RivetType::Int32),
-            (Engine::Postgres, "int8", RivetType::Int64),
-            (Engine::Postgres, "oid", RivetType::Int64),
-            (Engine::Postgres, "rivet_posint", RivetType::Int32),
-            (Engine::Mssql, "bigint", RivetType::Int64),
-            (Engine::Mssql, "int", RivetType::Int32),
-            (Engine::Mssql, "smallint", RivetType::Int16),
-            (Engine::Mssql, "tinyint", RivetType::Int16),
-            (Engine::Mssql, "decimal", decimal(18, 4)),
-            (Engine::Mssql, "money", decimal(19, 4)),
-            (Engine::Mssql, "smallmoney", decimal(10, 4)),
+            (SourceType::Postgres, "bool", RivetType::Bool),
+            (SourceType::Postgres, "int2", RivetType::Int16),
+            (SourceType::Postgres, "int4", RivetType::Int32),
+            (SourceType::Postgres, "int8", RivetType::Int64),
+            (SourceType::Postgres, "oid", RivetType::Int64),
+            (SourceType::Postgres, "rivet_posint", RivetType::Int32),
+            (SourceType::Mssql, "bigint", RivetType::Int64),
+            (SourceType::Mssql, "int", RivetType::Int32),
+            (SourceType::Mssql, "smallint", RivetType::Int16),
+            (SourceType::Mssql, "tinyint", RivetType::Int16),
+            (SourceType::Mssql, "decimal", decimal(18, 4)),
+            (SourceType::Mssql, "money", decimal(19, 4)),
+            (SourceType::Mssql, "smallmoney", decimal(10, 4)),
         ];
         for (engine, native, src) in admitted {
             for tgt in [RivetType::String, RivetType::Text] {
@@ -912,16 +925,16 @@ mod tests {
             unit: TimeUnit::Microsecond,
         };
         let refused = [
-            (Engine::Postgres, "bytea", RivetType::Binary),
-            (Engine::Postgres, "float4", RivetType::Float32),
-            (Engine::Postgres, "float8", RivetType::Float64),
-            (Engine::Mssql, "bitn", RivetType::Bool),
-            (Engine::Mssql, "float8", RivetType::Float64),
-            (Engine::Mssql, "float4", RivetType::Float32),
-            (Engine::Mssql, "timen", time),
-            (Engine::Mssql, "bigbinary", RivetType::Binary),
-            (Engine::Mssql, "bigvarbin", RivetType::Binary),
-            (Engine::Mssql, "image", RivetType::Binary),
+            (SourceType::Postgres, "bytea", RivetType::Binary),
+            (SourceType::Postgres, "float4", RivetType::Float32),
+            (SourceType::Postgres, "float8", RivetType::Float64),
+            (SourceType::Mssql, "bitn", RivetType::Bool),
+            (SourceType::Mssql, "float8", RivetType::Float64),
+            (SourceType::Mssql, "float4", RivetType::Float32),
+            (SourceType::Mssql, "timen", time),
+            (SourceType::Mssql, "bigbinary", RivetType::Binary),
+            (SourceType::Mssql, "bigvarbin", RivetType::Binary),
+            (SourceType::Mssql, "image", RivetType::Binary),
         ];
         for (engine, native, src) in refused {
             assert!(
@@ -931,134 +944,140 @@ mod tests {
         }
         let neighbours = [
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "int4",
                 RivetType::Int32,
                 RivetType::Json,
                 false,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "int4",
                 RivetType::Int32,
                 RivetType::Float64,
                 false,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "int4",
                 RivetType::Int32,
                 RivetType::Int64,
                 true,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "bool",
                 RivetType::Bool,
                 RivetType::Int64,
                 false,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "bool",
                 RivetType::Bool,
                 RivetType::Json,
                 false,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "numeric",
                 decimal(18, 4),
                 RivetType::String,
                 true,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "numeric",
                 decimal(18, 4),
                 RivetType::Json,
                 true,
             ),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "int",
                 RivetType::Int32,
                 RivetType::Json,
                 false,
             ),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "int",
                 RivetType::Int32,
                 RivetType::Int64,
                 false,
             ),
-            (Engine::Mssql, "int", RivetType::Int32, decimal(18, 4), true),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
+                "int",
+                RivetType::Int32,
+                decimal(18, 4),
+                true,
+            ),
+            (
+                SourceType::Mssql,
                 "bigint",
                 RivetType::Int64,
                 decimal(18, 4),
                 true,
             ),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "decimal",
                 decimal(18, 4),
                 RivetType::Json,
                 false,
             ),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "decimal",
                 decimal(18, 4),
                 RivetType::Float64,
                 false,
             ),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "money",
                 decimal(19, 4),
                 RivetType::Float64,
                 true,
             ),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "bitn",
                 RivetType::Bool,
                 RivetType::Int64,
                 false,
             ),
             (
-                Engine::Mysql,
+                SourceType::Mysql,
                 "int",
                 RivetType::Int32,
                 RivetType::String,
                 true,
             ),
             (
-                Engine::Mysql,
+                SourceType::Mysql,
                 "decimal",
                 decimal(18, 4),
                 RivetType::String,
                 true,
             ),
             (
-                Engine::Mysql,
+                SourceType::Mysql,
                 "double",
                 RivetType::Float64,
                 RivetType::String,
                 true,
             ),
             (
-                Engine::Oracle,
+                SourceType::Oracle,
                 "number",
                 decimal(18, 4),
                 RivetType::String,
                 true,
             ),
             (
-                Engine::Oracle,
+                SourceType::Oracle,
                 "binary_double",
                 RivetType::Float64,
                 RivetType::String,
@@ -1105,15 +1124,15 @@ mod tests {
             ("datetimeoffset", ts(Some("UTC".into()))),
         ] {
             assert!(
-                override_is_read(Engine::Mssql, native, &src, &RivetType::String),
+                override_is_read(SourceType::Mssql, native, &src, &RivetType::String),
                 "{native}"
             );
             assert!(
-                !override_is_read(Engine::Mssql, native, &src, &RivetType::Json),
+                !override_is_read(SourceType::Mssql, native, &src, &RivetType::Json),
                 "{native} json"
             );
             assert!(
-                !override_is_read(Engine::Mssql, native, &src, &RivetType::Int64),
+                !override_is_read(SourceType::Mssql, native, &src, &RivetType::Int64),
                 "{native} int"
             );
         }
@@ -1127,12 +1146,13 @@ mod tests {
         for (native, src) in [("time", time), ("date", RivetType::Date)] {
             for tgt in [RivetType::String, RivetType::Text] {
                 assert!(
-                    !override_is_read(Engine::Mssql, native, &src, &tgt),
+                    !override_is_read(SourceType::Mssql, native, &src, &tgt),
                     "{native} {tgt:?}"
                 );
-                let err =
-                    resolve_column(Engine::Mssql, &one("t", tgt), "t", native, || src.clone())
-                        .unwrap_err();
+                let err = resolve_column(SourceType::Mssql, &one("t", tgt), "t", native, || {
+                    src.clone()
+                })
+                .unwrap_err();
                 assert_eq!(
                     crate::error::code_of(&err).map(|c| c.id),
                     Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
@@ -1189,7 +1209,7 @@ mod tests {
     #[test]
     fn an_unread_pair_is_refused_with_the_wire_code_and_names_column_and_both_types() {
         let err = resolve_column(
-            Engine::Mongo,
+            SourceType::Mongo,
             &one("_id", RivetType::Int64),
             "_id",
             "objectid",
@@ -1209,11 +1229,12 @@ mod tests {
 
     #[test]
     fn mongo_reads_its_document_as_plain_text_and_refuses_any_other_retype() {
-        let doc = |t: RivetType| override_is_read(Engine::Mongo, "document", &RivetType::Json, &t);
+        let doc =
+            |t: RivetType| override_is_read(SourceType::Mongo, "document", &RivetType::Json, &t);
         assert!(doc(RivetType::String));
         assert!(!doc(RivetType::Int64));
         assert!(!override_is_read(
-            Engine::Mongo,
+            SourceType::Mongo,
             "objectid",
             &RivetType::String,
             &RivetType::Json
@@ -1230,9 +1251,14 @@ mod tests {
             precision: 18,
             scale: 2,
         };
-        assert!(!override_is_read(Engine::Mssql, "decimal", &src, &wide));
-        assert!(!override_is_read(Engine::Oracle, "number", &src, &wide));
-        assert!(override_is_read(Engine::Postgres, "numeric", &src, &wide));
+        assert!(!override_is_read(SourceType::Mssql, "decimal", &src, &wide));
+        assert!(!override_is_read(SourceType::Oracle, "number", &src, &wide));
+        assert!(override_is_read(
+            SourceType::Postgres,
+            "numeric",
+            &src,
+            &wide
+        ));
     }
 
     fn dec(precision: u8, scale: i8) -> RivetType {
@@ -1264,33 +1290,43 @@ mod tests {
     #[test]
     fn the_pairs_main_delivered_whole_stay_read() {
         let read = [
-            (Engine::Mysql, "binary", RivetType::Binary, RivetType::Bool),
-            (Engine::Mysql, "decimal", dec(18, 0), RivetType::Int64),
-            (Engine::Mssql, "decimal", dec(18, 4), dec(38, 10)),
             (
-                Engine::Oracle,
+                SourceType::Mysql,
+                "binary",
+                RivetType::Binary,
+                RivetType::Bool,
+            ),
+            (SourceType::Mysql, "decimal", dec(18, 0), RivetType::Int64),
+            (SourceType::Mssql, "decimal", dec(18, 4), dec(38, 10)),
+            (
+                SourceType::Oracle,
                 "NUMBER(9)",
                 RivetType::Int32,
                 RivetType::Int64,
             ),
-            (Engine::Oracle, "NUMBER(18)", RivetType::Int64, dec(38, 10)),
             (
-                Engine::Mssql,
+                SourceType::Oracle,
+                "NUMBER(18)",
+                RivetType::Int64,
+                dec(38, 10),
+            ),
+            (
+                SourceType::Mssql,
                 "nvarchar",
                 RivetType::String,
                 RivetType::Uuid,
             ),
-            (Engine::Mssql, "int", RivetType::Int32, dec(10, 2)),
-            (Engine::Mssql, "bigint", RivetType::Int64, dec(19, 0)),
+            (SourceType::Mssql, "int", RivetType::Int32, dec(10, 2)),
+            (SourceType::Mssql, "bigint", RivetType::Int64, dec(19, 0)),
             (
-                Engine::Oracle,
+                SourceType::Oracle,
                 "BINARY_DOUBLE",
                 RivetType::Float64,
                 RivetType::Text,
             ),
-            (Engine::Mssql, "smallint", RivetType::Int16, dec(10, 2)),
+            (SourceType::Mssql, "smallint", RivetType::Int16, dec(10, 2)),
             (
-                Engine::Oracle,
+                SourceType::Oracle,
                 "DATE",
                 RivetType::Timestamp {
                     unit: TimeUnit::Microsecond,
@@ -1298,21 +1334,26 @@ mod tests {
                 },
                 RivetType::Date,
             ),
-            (Engine::Oracle, "BOOLEAN", RivetType::Bool, RivetType::Text),
             (
-                Engine::Oracle,
+                SourceType::Oracle,
+                "BOOLEAN",
+                RivetType::Bool,
+                RivetType::Text,
+            ),
+            (
+                SourceType::Oracle,
                 "INTERVAL DAY TO SECOND",
                 RivetType::Interval,
                 RivetType::String,
             ),
             (
-                Engine::Oracle,
+                SourceType::Oracle,
                 "NUMBER(38,10)",
                 dec(38, 10),
                 RivetType::String,
             ),
             (
-                Engine::Postgres,
+                SourceType::Postgres,
                 "cidr",
                 RivetType::Unsupported {
                     native_type: "cidr".into(),
@@ -1333,13 +1374,13 @@ mod tests {
     #[test]
     fn a_pair_an_engine_does_not_convert_is_refused() {
         assert!(!override_is_read(
-            Engine::Mssql,
+            SourceType::Mssql,
             "int",
             &RivetType::Int32,
             &RivetType::Json
         ));
         assert!(!override_is_read(
-            Engine::Oracle,
+            SourceType::Oracle,
             "RAW",
             &RivetType::Binary,
             &RivetType::Bool
@@ -1355,10 +1396,10 @@ mod tests {
             ("bigint unsigned", RivetType::Int64),
         ] {
             assert!(
-                override_is_read(Engine::Mysql, native, &ty, &RivetType::Bool),
+                override_is_read(SourceType::Mysql, native, &ty, &RivetType::Bool),
                 "mysql {native}"
             );
-            for engine in [Engine::Postgres, Engine::Mssql, Engine::Oracle] {
+            for engine in [SourceType::Postgres, SourceType::Mssql, SourceType::Oracle] {
                 assert!(
                     !override_is_read(engine, native, &ty, &RivetType::Bool),
                     "{engine:?} {native}"
@@ -1370,13 +1411,13 @@ mod tests {
     #[test]
     fn a_wider_bit_or_an_unmapped_postgres_type_is_not_read_as_what_it_is_not() {
         assert!(!override_is_read(
-            Engine::Mysql,
+            SourceType::Mysql,
             "bit",
             &RivetType::Int64,
             &RivetType::Bool
         ));
         assert!(override_is_read(
-            Engine::Mysql,
+            SourceType::Mysql,
             "bit",
             &RivetType::Bool,
             &RivetType::Bool
@@ -1386,13 +1427,13 @@ mod tests {
             reason: String::new(),
         };
         assert!(!override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "cidr",
             &cidr,
             &RivetType::Uuid
         ));
         assert!(!override_is_read(
-            Engine::Mysql,
+            SourceType::Mysql,
             "datetime",
             &RivetType::Timestamp {
                 unit: TimeUnit::Microsecond,
@@ -1423,7 +1464,7 @@ mod tests {
         ];
         for (native, src, tgt) in read {
             assert!(
-                override_is_read(Engine::Mysql, native, &src, &tgt),
+                override_is_read(SourceType::Mysql, native, &src, &tgt),
                 "mysql {native} -> {}",
                 tgt.label()
             );
@@ -1446,11 +1487,11 @@ mod tests {
             RivetType::Interval,
         ];
         for e in [
-            Engine::Postgres,
-            Engine::Mysql,
-            Engine::Mssql,
-            Engine::Oracle,
-            Engine::Mongo,
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+            SourceType::Mongo,
         ] {
             for src in &never {
                 assert!(
@@ -1472,11 +1513,11 @@ mod tests {
     #[test]
     fn an_unmapped_type_whose_text_is_never_json_is_not_read_as_json_on_every_engine() {
         for e in [
-            Engine::Postgres,
-            Engine::Mysql,
-            Engine::Mssql,
-            Engine::Oracle,
-            Engine::Mongo,
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+            SourceType::Mongo,
         ] {
             for native in NEVER_JSON_NATIVE {
                 let src = unmapped(native);
@@ -1515,13 +1556,13 @@ mod tests {
         };
         assert!(is_never_json_type(&pair));
         assert!(!override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "my_pair",
             &pair,
             &RivetType::Json
         ));
         assert!(override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "my_pair",
             &pair,
             &RivetType::Text
@@ -1556,7 +1597,7 @@ mod tests {
             for t in &pairs {
                 let want = matches!(t, RivetType::Text | RivetType::String | RivetType::Json);
                 assert_eq!(
-                    override_is_read(Engine::Postgres, native, &src, t),
+                    override_is_read(SourceType::Postgres, native, &src, t),
                     want,
                     "{native} -> {}",
                     t.label()
@@ -1569,25 +1610,25 @@ mod tests {
     fn an_unmapped_never_json_type_still_reads_as_text_and_its_json_refusal_names_that_remedy() {
         let inet = unmapped("inet");
         assert!(override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "inet",
             &inet,
             &RivetType::Text
         ));
         assert!(override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "inet",
             &inet,
             &RivetType::String
         ));
         assert!(!override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "inet",
             &inet,
             &RivetType::Uuid
         ));
         assert_eq!(
-            refusal_message(Engine::Postgres, "v", "inet", &inet, &RivetType::Json),
+            refusal_message(SourceType::Postgres, "v", "inet", &inet, &RivetType::Json),
             "column `v` is inet (read as unsupported(inet)) and `columns:` declares it json — Postgres does not convert that pair, and its text is never JSON. Instead: declare `v: text` to deliver the column as text, or remove the override."
         );
     }
@@ -1599,10 +1640,10 @@ mod tests {
             reason: "no mapping".into(),
         };
         for (engine, native) in [
-            (Engine::Postgres, "xml"),
-            (Engine::Oracle, "xmltype"),
-            (Engine::Oracle, "XMLTYPE"),
-            (Engine::Oracle, "object"),
+            (SourceType::Postgres, "xml"),
+            (SourceType::Oracle, "xmltype"),
+            (SourceType::Oracle, "XMLTYPE"),
+            (SourceType::Oracle, "object"),
         ] {
             let src = xml(native);
             assert!(
@@ -1616,7 +1657,7 @@ mod tests {
         }
         assert!(
             !override_is_read(
-                Engine::Oracle,
+                SourceType::Oracle,
                 "object",
                 &RivetType::String,
                 &RivetType::Json
@@ -1624,14 +1665,22 @@ mod tests {
             "an Oracle XMLTYPE re-read as text is still an XML document"
         );
         assert!(
-            override_is_read(Engine::Oracle, "clob", &RivetType::String, &RivetType::Json),
+            override_is_read(
+                SourceType::Oracle,
+                "clob",
+                &RivetType::String,
+                &RivetType::Json
+            ),
             "an Oracle CLOB is not an XML document"
         );
     }
 
     #[test]
     fn an_xml_refusal_names_the_text_remedy_and_says_its_text_is_never_json() {
-        for (engine, native) in [(Engine::Postgres, "xml"), (Engine::Oracle, "xmltype")] {
+        for (engine, native) in [
+            (SourceType::Postgres, "xml"),
+            (SourceType::Oracle, "xmltype"),
+        ] {
             let src = RivetType::Unsupported {
                 native_type: native.into(),
                 reason: "no mapping".into(),
@@ -1649,13 +1698,13 @@ mod tests {
     #[test]
     fn the_pairs_next_to_an_xml_document_keep_the_answer_main_gave() {
         let text_like = [
-            (Engine::Postgres, "text", RivetType::Text),
-            (Engine::Postgres, "varchar", RivetType::String),
-            (Engine::Postgres, "jsonb", RivetType::Json),
-            (Engine::Mssql, "nvarchar", RivetType::String),
-            (Engine::Oracle, "clob", RivetType::Text),
-            (Engine::Oracle, "varchar2", RivetType::String),
-            (Engine::Mysql, "longtext", RivetType::Text),
+            (SourceType::Postgres, "text", RivetType::Text),
+            (SourceType::Postgres, "varchar", RivetType::String),
+            (SourceType::Postgres, "jsonb", RivetType::Json),
+            (SourceType::Mssql, "nvarchar", RivetType::String),
+            (SourceType::Oracle, "clob", RivetType::Text),
+            (SourceType::Oracle, "varchar2", RivetType::String),
+            (SourceType::Mysql, "longtext", RivetType::Text),
         ];
         for (engine, native, src) in text_like {
             assert!(
@@ -1709,10 +1758,10 @@ mod tests {
         for native in ["xml", "udt", "ssvariant", "XML", "Udt"] {
             let src = RivetType::String;
             assert!(
-                !override_is_read(Engine::Mssql, native, &src, &RivetType::Json),
+                !override_is_read(SourceType::Mssql, native, &src, &RivetType::Json),
                 "{native} json"
             );
-            let said = refusal_message(Engine::Mssql, "v", native, &src, &RivetType::Json);
+            let said = refusal_message(SourceType::Mssql, "v", native, &src, &RivetType::Json);
             assert!(said.contains("and its text is never JSON"), "{said}");
             assert!(
                 said.contains("declare `v: text` to deliver the column as text"),
@@ -1720,7 +1769,7 @@ mod tests {
             );
             for tgt in [RivetType::String, RivetType::Text, RivetType::Uuid] {
                 assert!(
-                    override_is_read(Engine::Mssql, native, &src, &tgt),
+                    override_is_read(SourceType::Mssql, native, &src, &tgt),
                     "{native} {}",
                     tgt.label()
                 );
@@ -1734,13 +1783,18 @@ mod tests {
             "nvarchar", "varchar", "nchar", "char", "text", "ntext", "xmlx", "udtx",
         ] {
             assert!(
-                override_is_read(Engine::Mssql, native, &RivetType::String, &RivetType::Json),
+                override_is_read(
+                    SourceType::Mssql,
+                    native,
+                    &RivetType::String,
+                    &RivetType::Json
+                ),
                 "{native}"
             );
         }
-        for engine in [Engine::Postgres, Engine::Mysql, Engine::Oracle] {
+        for engine in [SourceType::Postgres, SourceType::Mysql, SourceType::Oracle] {
             for native in ["xml", "udt", "ssvariant"] {
-                if native == "xml" && matches!(engine, Engine::Postgres | Engine::Oracle) {
+                if native == "xml" && matches!(engine, SourceType::Postgres | SourceType::Oracle) {
                     continue;
                 }
                 assert_eq!(
@@ -1755,7 +1809,7 @@ mod tests {
     #[test]
     fn a_json_refusal_names_the_text_remedy_and_not_the_null_it_never_writes() {
         let text = refusal_message(
-            Engine::Mysql,
+            SourceType::Mysql,
             "created",
             "datetime",
             &us_stamp(),
@@ -1784,7 +1838,10 @@ mod tests {
             ("timestamp", us_stamp()),
             ("timestamptz", ts(TimeUnit::Microsecond, true)),
         ] {
-            assert!(!named(Engine::Postgres, native, &src), "postgres {native}");
+            assert!(
+                !named(SourceType::Postgres, native, &src),
+                "postgres {native}"
+            );
         }
         for (native, src) in [
             ("datetime2", us_stamp()),
@@ -1792,21 +1849,25 @@ mod tests {
             ("datetimeoffset", ts(TimeUnit::Microsecond, true)),
             ("datetimeoffset", ts(TimeUnit::Nanosecond, true)),
         ] {
-            assert!(!named(Engine::Mssql, native, &src), "mssql {native}");
+            assert!(!named(SourceType::Mssql, native, &src), "mssql {native}");
         }
-        assert!(named(Engine::Postgres, "uuid", &RivetType::Uuid));
-        assert!(named(Engine::Postgres, "interval", &RivetType::Interval));
-        assert!(named(Engine::Mysql, "datetime", &us_stamp()));
-        assert!(named(Engine::Oracle, "TIMESTAMP", &us_stamp()));
+        assert!(named(SourceType::Postgres, "uuid", &RivetType::Uuid));
+        assert!(named(
+            SourceType::Postgres,
+            "interval",
+            &RivetType::Interval
+        ));
+        assert!(named(SourceType::Mysql, "datetime", &us_stamp()));
+        assert!(named(SourceType::Oracle, "TIMESTAMP", &us_stamp()));
     }
 
     #[test]
     fn a_json_refusal_over_a_never_json_type_without_the_text_remedy_says_remove_the_override() {
         for (engine, native, src) in [
-            (Engine::Postgres, "date", RivetType::Date),
-            (Engine::Mssql, "datetime2", us_stamp()),
+            (SourceType::Postgres, "date", RivetType::Date),
+            (SourceType::Mssql, "datetime2", us_stamp()),
             (
-                Engine::Mssql,
+                SourceType::Mssql,
                 "datetimeoffset",
                 ts(TimeUnit::Microsecond, true),
             ),
@@ -1823,7 +1884,7 @@ mod tests {
     #[test]
     fn a_json_refusal_over_a_type_text_cannot_replace_keeps_the_generic_remedy() {
         let text = refusal_message(
-            Engine::Postgres,
+            SourceType::Postgres,
             "payload",
             "bytea",
             &RivetType::Binary,
@@ -1840,15 +1901,15 @@ mod tests {
     #[test]
     fn a_json_override_over_raw_bytes_or_a_bit_is_refused_on_mysql_and_oracle() {
         let bytes = [
-            (Engine::Mysql, "bit(1)", RivetType::Bool),
-            (Engine::Mysql, "bit", RivetType::Int64),
-            (Engine::Mysql, "bit", RivetType::UInt64),
-            (Engine::Mysql, "binary", RivetType::Binary),
-            (Engine::Mysql, "varbinary", RivetType::Binary),
-            (Engine::Mysql, "blob", RivetType::Binary),
-            (Engine::Mysql, "tinyblob", RivetType::Binary),
-            (Engine::Oracle, "RAW", RivetType::Binary),
-            (Engine::Oracle, "BLOB", RivetType::Binary),
+            (SourceType::Mysql, "bit(1)", RivetType::Bool),
+            (SourceType::Mysql, "bit", RivetType::Int64),
+            (SourceType::Mysql, "bit", RivetType::UInt64),
+            (SourceType::Mysql, "binary", RivetType::Binary),
+            (SourceType::Mysql, "varbinary", RivetType::Binary),
+            (SourceType::Mysql, "blob", RivetType::Binary),
+            (SourceType::Mysql, "tinyblob", RivetType::Binary),
+            (SourceType::Oracle, "RAW", RivetType::Binary),
+            (SourceType::Oracle, "BLOB", RivetType::Binary),
         ];
         for (engine, native, src) in bytes {
             assert!(
@@ -1867,11 +1928,11 @@ mod tests {
     #[test]
     fn a_json_override_over_bytes_or_a_bit_keeps_its_answer_where_main_gave_it() {
         for (engine, native, src) in [
-            (Engine::Postgres, "bytea", RivetType::Binary),
-            (Engine::Mssql, "varbinary", RivetType::Binary),
-            (Engine::Mssql, "binary", RivetType::Binary),
-            (Engine::Mssql, "image", RivetType::Binary),
-            (Engine::Mssql, "bit", RivetType::Bool),
+            (SourceType::Postgres, "bytea", RivetType::Binary),
+            (SourceType::Mssql, "varbinary", RivetType::Binary),
+            (SourceType::Mssql, "binary", RivetType::Binary),
+            (SourceType::Mssql, "image", RivetType::Binary),
+            (SourceType::Mssql, "bit", RivetType::Bool),
         ] {
             assert!(
                 !override_is_read(engine, native, &src, &RivetType::Json),
@@ -1891,12 +1952,12 @@ mod tests {
             ("enum", RivetType::String),
         ] {
             assert!(
-                override_is_read(Engine::Mysql, native, &src, &RivetType::Json),
+                override_is_read(SourceType::Mysql, native, &src, &RivetType::Json),
                 "mysql {native}"
             );
         }
         assert!(override_is_read(
-            Engine::Oracle,
+            SourceType::Oracle,
             "CLOB",
             &RivetType::String,
             &RivetType::Json
@@ -1906,18 +1967,18 @@ mod tests {
     /// A text remedy is printed for the byte columns no CDC stream reaches or whose legs spell alike, and withheld for a MySQL BIT and an Oracle RAW.
     #[test]
     fn the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently() {
-        let remedy = |engine: Engine, native: &str, src: &RivetType| {
+        let remedy = |engine: SourceType, native: &str, src: &RivetType| {
             refusal_message(engine, "v", native, src, &RivetType::Json)
                 .contains("declare `v: text` to deliver the column as text")
         };
-        assert!(!remedy(Engine::Mysql, "bit(1)", &RivetType::Bool));
-        assert!(!remedy(Engine::Mysql, "bit(8)", &RivetType::Int64));
-        assert!(remedy(Engine::Mysql, "varbinary", &RivetType::Binary));
-        assert!(remedy(Engine::Mysql, "blob", &RivetType::Binary));
-        assert!(!remedy(Engine::Oracle, "RAW", &RivetType::Binary));
-        assert!(remedy(Engine::Oracle, "BLOB", &RivetType::Binary));
-        assert!(remedy(Engine::Oracle, "LONG RAW", &RivetType::Binary));
-        assert!(remedy(Engine::Mysql, "date", &RivetType::Date));
+        assert!(!remedy(SourceType::Mysql, "bit(1)", &RivetType::Bool));
+        assert!(!remedy(SourceType::Mysql, "bit(8)", &RivetType::Int64));
+        assert!(remedy(SourceType::Mysql, "varbinary", &RivetType::Binary));
+        assert!(remedy(SourceType::Mysql, "blob", &RivetType::Binary));
+        assert!(!remedy(SourceType::Oracle, "RAW", &RivetType::Binary));
+        assert!(remedy(SourceType::Oracle, "BLOB", &RivetType::Binary));
+        assert!(remedy(SourceType::Oracle, "LONG RAW", &RivetType::Binary));
+        assert!(remedy(SourceType::Mysql, "date", &RivetType::Date));
     }
 
     /// The CDC routing names bytes on every engine and a bit on MySQL only.
@@ -1932,17 +1993,17 @@ mod tests {
         let bytes = m("varbinary", RivetType::Binary);
         let bit = m("bit", RivetType::Bool);
         for engine in [
-            Some(Engine::Mysql),
-            Some(Engine::Oracle),
-            Some(Engine::Mssql),
-            Some(Engine::Postgres),
-            Some(Engine::Mongo),
+            Some(SourceType::Mysql),
+            Some(SourceType::Oracle),
+            Some(SourceType::Mssql),
+            Some(SourceType::Postgres),
+            Some(SourceType::Mongo),
             None,
         ] {
             assert!(is_never_json_mapping(engine, &bytes), "{engine:?}");
             assert_eq!(
                 is_never_json_mapping(engine, &bit),
-                engine == Some(Engine::Mysql),
+                engine == Some(SourceType::Mysql),
                 "{engine:?} bit"
             );
         }
@@ -1967,7 +2028,7 @@ mod tests {
         ];
         for (native, src, tgt) in refused {
             assert!(
-                !override_is_read(Engine::Mysql, native, &src, &tgt),
+                !override_is_read(SourceType::Mysql, native, &src, &tgt),
                 "mysql {native} -> {}",
                 tgt.label()
             );
@@ -1986,7 +2047,7 @@ mod tests {
         let geometry = unsupported("geometry");
         for tgt in [RivetType::Text, RivetType::String, RivetType::Binary] {
             assert!(
-                override_is_read(Engine::Mysql, "geometry", &geometry, &tgt),
+                override_is_read(SourceType::Mysql, "geometry", &geometry, &tgt),
                 "mysql geometry -> {}",
                 tgt.label()
             );
@@ -2000,7 +2061,7 @@ mod tests {
             RivetType::Uuid,
         ] {
             assert!(
-                !override_is_read(Engine::Mysql, "geometry", &geometry, &tgt),
+                !override_is_read(SourceType::Mysql, "geometry", &geometry, &tgt),
                 "mysql geometry -> {}",
                 tgt.label()
             );
@@ -2010,7 +2071,13 @@ mod tests {
     #[test]
     fn a_spatial_refusal_names_the_wkb_hex_remedy_and_no_other_refusal_does() {
         let geometry = unsupported("geometry");
-        let spatial = refusal_message(Engine::Mysql, "g", "GEOMETRY", &geometry, &RivetType::Json);
+        let spatial = refusal_message(
+            SourceType::Mysql,
+            "g",
+            "GEOMETRY",
+            &geometry,
+            &RivetType::Json,
+        );
         assert!(
             spatial.contains(
                 "Instead: declare `text` (the standard WKB as lowercase hex, the form an \
@@ -2020,9 +2087,9 @@ mod tests {
         );
         assert!(!spatial.contains("NULL"), "{spatial}");
         for (engine, native, detected) in [
-            (Engine::Mysql, "bigint", RivetType::Int64),
-            (Engine::Mssql, "geometry", unsupported("geometry")),
-            (Engine::Postgres, "geometry", unsupported("geometry")),
+            (SourceType::Mysql, "bigint", RivetType::Int64),
+            (SourceType::Mssql, "geometry", unsupported("geometry")),
+            (SourceType::Postgres, "geometry", unsupported("geometry")),
         ] {
             let other = refusal_message(engine, "c", native, &detected, &RivetType::Json);
             assert!(
@@ -2044,25 +2111,25 @@ mod tests {
     fn a_column_of_no_mapping_that_is_not_mysql_spatial_keeps_the_override_it_was_read_under() {
         let other = unsupported("other");
         assert!(override_is_read(
-            Engine::Mysql,
+            SourceType::Mysql,
             "year",
             &other,
             &RivetType::Json
         ));
         assert!(override_is_read(
-            Engine::Mssql,
+            SourceType::Mssql,
             "geometry",
             &other,
             &RivetType::Json
         ));
         assert!(override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "geometry",
             &unsupported("geometry"),
             &RivetType::Json
         ));
         assert!(!override_is_read(
-            Engine::Postgres,
+            SourceType::Postgres,
             "geometry",
             &unsupported("geometry"),
             &RivetType::Int64
@@ -2073,45 +2140,75 @@ mod tests {
     fn a_native_name_is_classified_once_whatever_its_case() {
         for native in ["money", "MONEY", "Money4", "smallmoney"] {
             assert!(
-                override_is_read(Engine::Mssql, native, &dec(19, 4), &RivetType::Float64),
+                override_is_read(SourceType::Mssql, native, &dec(19, 4), &RivetType::Float64),
                 "{native}"
             );
         }
         for native in ["decimal", "moneyx", "xmoney", "money "] {
             assert!(
-                !override_is_read(Engine::Mssql, native, &dec(19, 4), &RivetType::Float64),
+                !override_is_read(SourceType::Mssql, native, &dec(19, 4), &RivetType::Float64),
                 "{native}"
             );
         }
         for native in ["NUMBER(9)", "number(9)", "Number", "numbers"] {
             assert!(
-                override_is_read(Engine::Oracle, native, &RivetType::Int32, &RivetType::Int64),
+                override_is_read(
+                    SourceType::Oracle,
+                    native,
+                    &RivetType::Int32,
+                    &RivetType::Int64
+                ),
                 "{native}"
             );
         }
         for native in ["INTEGER", "numb", "xnumber"] {
             assert!(
-                !override_is_read(Engine::Oracle, native, &RivetType::Int32, &RivetType::Int64),
+                !override_is_read(
+                    SourceType::Oracle,
+                    native,
+                    &RivetType::Int32,
+                    &RivetType::Int64
+                ),
                 "{native}"
             );
         }
         for native in ["bit", "BIT", "Bit(1)", "bit(64)"] {
             assert!(
-                !override_is_read(Engine::Mysql, native, &RivetType::Int64, &RivetType::Bool),
+                !override_is_read(
+                    SourceType::Mysql,
+                    native,
+                    &RivetType::Int64,
+                    &RivetType::Bool
+                ),
                 "{native}"
             );
             assert!(
-                !override_is_read(Engine::Mysql, native, &RivetType::Bool, &RivetType::Int16),
+                !override_is_read(
+                    SourceType::Mysql,
+                    native,
+                    &RivetType::Bool,
+                    &RivetType::Int16
+                ),
                 "{native}"
             );
         }
         for native in ["bi", "tinyint", "xbit"] {
             assert!(
-                override_is_read(Engine::Mysql, native, &RivetType::Int64, &RivetType::Bool),
+                override_is_read(
+                    SourceType::Mysql,
+                    native,
+                    &RivetType::Int64,
+                    &RivetType::Bool
+                ),
                 "{native}"
             );
             assert!(
-                override_is_read(Engine::Mysql, native, &RivetType::Bool, &RivetType::Int16),
+                override_is_read(
+                    SourceType::Mysql,
+                    native,
+                    &RivetType::Bool,
+                    &RivetType::Int16
+                ),
                 "{native}"
             );
         }
@@ -2152,20 +2249,20 @@ mod tests {
         };
         for src in [RivetType::Date, ts.clone(), list] {
             for tgt in [RivetType::String, RivetType::Text] {
-                assert!(is_server_text_projection(Engine::Postgres, &src, &tgt));
-                for other in ENGINES.into_iter().filter(|e| *e != Engine::Postgres) {
+                assert!(is_server_text_projection(SourceType::Postgres, &src, &tgt));
+                for other in ENGINES.into_iter().filter(|e| *e != SourceType::Postgres) {
                     assert!(!is_server_text_projection(other, &src, &tgt), "{other:?}");
                 }
             }
             assert!(!is_server_text_projection(
-                Engine::Postgres,
+                SourceType::Postgres,
                 &src,
                 &RivetType::Json
             ));
         }
         for src in [RivetType::Int32, RivetType::String, RivetType::Uuid] {
             assert!(!is_server_text_projection(
-                Engine::Postgres,
+                SourceType::Postgres,
                 &src,
                 &RivetType::Text
             ));
@@ -2193,11 +2290,14 @@ mod tests {
         let named = |engine, declared: &ColumnOverrides| {
             server_text_declared(engine, &detected, declared).map(|m| m.column_name.as_str())
         };
-        assert_eq!(named(Engine::Postgres, &text(&["id", "t", "d"])), Some("d"));
-        assert_eq!(named(Engine::Postgres, &text(&["t"])), Some("t"));
-        assert_eq!(named(Engine::Postgres, &text(&["id"])), None);
-        assert_eq!(named(Engine::Postgres, &text(&["absent"])), None);
-        assert_eq!(named(Engine::Postgres, &ColumnOverrides::new()), None);
-        assert_eq!(named(Engine::Mysql, &text(&["d"])), None);
+        assert_eq!(
+            named(SourceType::Postgres, &text(&["id", "t", "d"])),
+            Some("d")
+        );
+        assert_eq!(named(SourceType::Postgres, &text(&["t"])), Some("t"));
+        assert_eq!(named(SourceType::Postgres, &text(&["id"])), None);
+        assert_eq!(named(SourceType::Postgres, &text(&["absent"])), None);
+        assert_eq!(named(SourceType::Postgres, &ColumnOverrides::new()), None);
+        assert_eq!(named(SourceType::Mysql, &text(&["d"])), None);
     }
 }

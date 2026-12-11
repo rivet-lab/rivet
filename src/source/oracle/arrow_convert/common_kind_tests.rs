@@ -355,7 +355,7 @@ fn no_column_shape_outside_the_common_kinds_is_delivered_as_a_common_type() {
         .into_iter()
         .map(|(label, _, kind, t)| (label.to_string(), kind, t));
     crate::types::kind::assert_engine_only_rows_are_declared(
-        crate::types::override_table::Engine::Oracle,
+        crate::config::SourceType::Oracle,
         rows,
     );
 }
@@ -453,7 +453,7 @@ fn only_a_number_of_the_text_kind_is_labelled_plain_decimal() {
 fn an_override_wins_over_the_kind() {
     let overrides = ColumnOverrides::from([("c".to_string(), dec(18, 2))]);
     let got = crate::types::resolve_column(
-        crate::types::override_table::Engine::Oracle,
+        crate::config::SourceType::Oracle,
         &overrides,
         "c",
         "number(10,0)",
