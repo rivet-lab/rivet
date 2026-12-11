@@ -157,6 +157,8 @@ mod cli_flag_coverage_guard;
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]
 mod compose_image_pins_guard;
+#[path = "offline/compose_stand.rs"]
+mod compose_stand;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
 #[path = "offline/error_code_ratchet.rs"]
