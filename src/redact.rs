@@ -89,17 +89,12 @@ enum Built {
 }
 
 impl Built {
-    /// The state a build outcome puts the registry in; a failed build is logged and masks everything.
-    fn of(outcome: Result<Option<NFA>, impl std::fmt::Display>) -> Self {
+    /// The state a build outcome puts the registry in, and why a failed build masks everything.
+    fn of(outcome: Result<Option<NFA>, impl std::fmt::Display>) -> (Self, Option<String>) {
         match outcome {
-            Ok(Some(nfa)) => Self::Ready(std::sync::Arc::new(nfa)),
-            Ok(None) => Self::Empty,
-            Err(e) => {
-                log::error!(
-                    "redact: the registered values do not fit an automaton ({e}); all output is masked"
-                );
-                Self::Unbuildable
-            }
+            Ok(Some(nfa)) => (Self::Ready(std::sync::Arc::new(nfa)), None),
+            Ok(None) => (Self::Empty, None),
+            Err(e) => (Self::Unbuildable, Some(e.to_string())),
         }
     }
 }
@@ -183,15 +178,33 @@ fn base64_runs(value: &str) -> Vec<String> {
 
 /// Register a credential value so [`redact_secrets`] masks its raw and percent-encoded forms.
 pub fn mask_value_in_output(value: &str) {
-    let mut known = crate::sync::lock(&MASKED);
-    let before = known.values.len();
-    for form in registered_forms(value) {
-        if !known.values.contains(&form) {
-            known.values.push(form);
+    register_with(value, automaton);
+}
+
+/// [`mask_value_in_output`] over the automaton `build` makes; a failed build is logged once the registry is released, because the logger redacts through it.
+fn register_with<E: std::fmt::Display>(
+    value: &str,
+    build: impl FnOnce(&[String]) -> Result<Option<NFA>, E>,
+) {
+    let failure = {
+        let mut known = crate::sync::lock(&MASKED);
+        let before = known.values.len();
+        for form in registered_forms(value) {
+            if !known.values.contains(&form) {
+                known.values.push(form);
+            }
         }
-    }
-    if known.values.len() != before {
-        known.built = Built::of(automaton(&known.values));
+        if known.values.len() == before {
+            return;
+        }
+        let (built, failure) = Built::of(build(&known.values));
+        known.built = built;
+        failure
+    };
+    if let Some(why) = failure {
+        log::error!(
+            "redact: the registered values do not fit an automaton ({why}); all output is masked"
+        );
     }
 }
 
@@ -893,17 +906,61 @@ mod tests {
     /// A failed automaton build masks the whole text instead of letting a registered value through.
     #[test]
     fn an_automaton_that_could_not_be_built_masks_all_output() {
-        let built = Built::of(Err::<Option<NFA>, _>("too many states"));
+        let (built, failure) = Built::of(Err::<Option<NFA>, _>("too many states"));
         assert!(matches!(built, Built::Unbuildable));
+        assert_eq!(failure.as_deref(), Some("too many states"));
         assert_eq!(redact_built("plain text", &built), MASK);
-        assert!(matches!(
-            Built::of(Ok::<Option<NFA>, String>(None)),
-            Built::Empty
-        ));
+        let (empty, none) = Built::of(Ok::<Option<NFA>, String>(None));
+        assert!(matches!(empty, Built::Empty) && none.is_none());
         assert_eq!(
             redact_built("plain text", &Built::Empty),
             redact_by("plain text", None)
         );
+    }
+
+    /// The name of the probe test the deadlock test runs in a process of its own.
+    const BUILD_FAILURE_PROBE: &str = "redact::tests::build_failure_probe";
+
+    /// A failed build is logged with the registry released: the real logger redacts through it, so logging under the lock never returns. Run in a child process because the failed build leaves the whole process masking everything.
+    #[test]
+    fn a_failed_automaton_build_logs_without_holding_the_registry() {
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["--exact", BUILD_FAILURE_PROBE, "--test-threads=1"])
+            .env("RIVET_REDACT_BUILD_FAILURE_PROBE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("logging a failed automaton build deadlocked on the registry");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(status.success(), "the probe failed: {status}");
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+        assert!(out.contains("1 passed"), "the probe did not run: {out}");
+    }
+
+    /// The child side of the deadlock test: a no-op unless the parent asked for it.
+    #[test]
+    fn build_failure_probe() {
+        if std::env::var_os("RIVET_REDACT_BUILD_FAILURE_PROBE").is_none() {
+            return;
+        }
+        install_logger(|_| false);
+        register_with("a-registered-canary-0123", |_| {
+            Err::<Option<NFA>, _>("too many states")
+        });
+        assert_eq!(redact_secrets("plain text"), MASK);
     }
 
     proptest::proptest! {
