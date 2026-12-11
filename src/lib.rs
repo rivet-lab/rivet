@@ -24,6 +24,7 @@ mod seeded;
 // Public — accessed by integration tests in tests/*.rs
 pub mod config;
 pub(crate) mod connect;
+pub(crate) mod engine;
 pub mod error;
 pub mod format;
 pub(crate) mod gcp_auth;

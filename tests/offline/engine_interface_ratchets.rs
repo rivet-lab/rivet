@@ -22,10 +22,8 @@ use crate::site_ledger::{hold, number};
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
-    ("SourceType", "src/config/source.rs"),
-    ("CdcEngine", "src/source/cdc/mod.rs"),
+    ("SourceType", "src/engine.rs"),
     ("CdcEngineOpts", "src/source/cdc/mod.rs"),
-    ("Engine", "src/types/override_table.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
     ("NanosSource", "src/types/mod.rs"),
     ("SqlEngine", "src/sql/dialect.rs"),

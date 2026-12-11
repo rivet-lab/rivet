@@ -127,12 +127,12 @@ pub(crate) fn split_configured(cfg: &str) -> Option<(&str, &str)> {
 
 /// Does a config `table:` entry match an event's identity?
 pub(crate) fn table_matches(
-    engine: super::CdcEngine,
+    engine: crate::config::SourceType,
     cfg: &str,
     schema: &str,
     table: &str,
 ) -> bool {
-    if engine == super::CdcEngine::Mongo {
+    if engine == crate::config::SourceType::Mongo {
         return cfg == table;
     }
     if seeded!(
@@ -155,7 +155,7 @@ pub(crate) fn table_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::cdc::CdcEngine;
+    use crate::config::SourceType;
 
     fn m(schema: &str, table: &str) -> CatalogMatch {
         CatalogMatch {
@@ -354,19 +354,19 @@ mod tests {
     #[test]
     fn table_matches_handles_bare_and_qualified_configs() {
         assert!(
-            table_matches(CdcEngine::Postgres, "orders", "public", "orders"),
+            table_matches(SourceType::Postgres, "orders", "public", "orders"),
             "bare matches any schema"
         );
         assert!(
-            table_matches(CdcEngine::Postgres, "public.orders", "public", "orders"),
+            table_matches(SourceType::Postgres, "public.orders", "public", "orders"),
             "qualified matches"
         );
         assert!(
-            !table_matches(CdcEngine::Postgres, "audit.orders", "public", "orders"),
+            !table_matches(SourceType::Postgres, "audit.orders", "public", "orders"),
             "wrong schema differs"
         );
         assert!(
-            !table_matches(CdcEngine::Postgres, "orders", "public", "users"),
+            !table_matches(SourceType::Postgres, "orders", "public", "users"),
             "different table differs"
         );
     }
@@ -375,16 +375,21 @@ mod tests {
     #[test]
     fn a_mongo_dotted_name_never_splits_into_a_schema_qualifier() {
         assert!(
-            table_matches(CdcEngine::Mongo, "shopdb.orders", "shopdb", "shopdb.orders"),
+            table_matches(
+                SourceType::Mongo,
+                "shopdb.orders",
+                "shopdb",
+                "shopdb.orders"
+            ),
             "the collection LITERALLY named `shopdb.orders` is the only reading"
         );
         assert!(
-            !table_matches(CdcEngine::Mongo, "shopdb.orders", "shopdb", "orders"),
+            !table_matches(SourceType::Mongo, "shopdb.orders", "shopdb", "orders"),
             "the sibling collection `orders` must NOT also match — that is the \
              interleave: two collections into one destination, counts intact"
         );
         assert!(table_matches(
-            CdcEngine::Postgres,
+            SourceType::Postgres,
             "public.orders",
             "public",
             "orders"
@@ -394,13 +399,13 @@ mod tests {
     #[test]
     fn roast_dotted_collection_name_routes_by_full_name() {
         assert!(table_matches(
-            CdcEngine::Mongo,
+            SourceType::Mongo,
             "my.data",
             "shopdb",
             "my.data"
         ));
         assert!(!table_matches(
-            CdcEngine::Mongo,
+            SourceType::Mongo,
             "my.data",
             "shopdb",
             "my.other"
@@ -409,10 +414,10 @@ mod tests {
     #[test]
     fn a_qualified_sql_config_never_matches_a_table_literally_named_by_it() {
         for engine in [
-            CdcEngine::Postgres,
-            CdcEngine::Mysql,
-            CdcEngine::Mssql,
-            CdcEngine::Oracle,
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
         ] {
             assert!(
                 !table_matches(engine, "shop.orders", "other", "shop.orders"),

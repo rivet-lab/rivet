@@ -287,9 +287,9 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
     if let Some(kind) = pg_common_kind(t) {
         return kind.rivet_type().unwrap_or_else(bare_numeric);
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match *t {
         Type::OID => RivetType::Int64,
+        #[expect(clippy::wildcard_enum_match_arm)]
         _ => match t.kind() {
             Kind::Enum(_) => RivetType::Enum,
             Kind::Array(elem_type) => RivetType::List {
@@ -328,7 +328,7 @@ pub(super) fn rivet_type_for_pg_column(
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<RivetType> {
     crate::types::resolve_column(
-        crate::types::override_table::Engine::Postgres,
+        crate::config::SourceType::Postgres,
         column_overrides,
         col.name(),
         col.type_().name(),
@@ -2016,7 +2016,7 @@ mod type_map_tests {
             )
         });
         crate::types::kind::assert_engine_only_rows_are_declared(
-            crate::types::override_table::Engine::Postgres,
+            crate::config::SourceType::Postgres,
             rows,
         );
     }

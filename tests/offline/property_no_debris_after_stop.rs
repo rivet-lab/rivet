@@ -150,7 +150,7 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
 
 #[test]
 fn the_engine_axis_is_the_source_type_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "src/config/source.rs", "SourceType")
+    let scanned: BTreeSet<String> = enum_variants(&root(), "src/engine.rs", "SourceType")
         .iter()
         .map(|v| match v.as_str() {
             "Postgres" => "pg".to_string(),

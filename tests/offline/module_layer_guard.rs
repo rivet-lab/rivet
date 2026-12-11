@@ -35,6 +35,7 @@ const LAYERS: &[(&str, &str)] = &[
         "the credential type every formatting prints as REDACTED",
     ),
     ("tuning", "source tuning profiles and adaptive sizing"),
+    ("engine", "the engine identity every layer names"),
     ("types", "the internal type system and delivered text forms"),
     (
         "gcp_auth",

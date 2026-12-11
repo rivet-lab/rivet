@@ -513,7 +513,7 @@ impl Assembler {
     pub(crate) fn new(spill_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             relations: std::collections::HashMap::new(),
-            tx: TxBuffer::new(crate::source::cdc::CdcEngine::Postgres, spill_dir),
+            tx: TxBuffer::new(crate::config::SourceType::Postgres, spill_dir),
             poisoned: None,
             at: String::new(),
         }
@@ -1260,7 +1260,7 @@ mod tests {
         caps: (usize, usize),
     ) -> Assembler {
         Assembler {
-            tx: TxBuffer::with_caps(crate::source::cdc::CdcEngine::Postgres, spill_dir, caps),
+            tx: TxBuffer::with_caps(crate::config::SourceType::Postgres, spill_dir, caps),
             ..Assembler::new(None)
         }
     }
