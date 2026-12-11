@@ -391,8 +391,12 @@ fn a_delivery_whose_success_marker_is_missing_is_delivered(target: Target, reads
         String::from_utf8_lossy(&next.stderr)
     );
     if reads != Reads::Full {
+        let key = match target {
+            Target::Sql(_) => "id",
+            Target::Mongo => "json_extract_string(\"document\", '$._id')",
+        };
         assert_eq!(
-            duckdb_declared_dir_scalar(out_dir.path(), &rows_taken_once_expr("id", "true")),
+            duckdb_declared_dir_scalar(out_dir.path(), &rows_taken_once_expr(key, "true")),
             N,
             "the rows every success manifest declares, once each: a rerun must not deliver the window twice"
         );
