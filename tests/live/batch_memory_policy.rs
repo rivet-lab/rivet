@@ -14,6 +14,7 @@
 //! - `auto_shrink` + incremental: cursor state is correct — second run sees no
 //!   new rows after the full table has been exported once.
 //! - Batch below cap: export succeeds silently with no oversized-batch warning.
+//! - `batch_size_memory_mb`: a run over more rows than the probe logs the one `memory cap:` line of the engine, measured over the probe's rows (ADR-0042 D6).
 
 use crate::common::*;
 
@@ -354,4 +355,89 @@ fn auto_shrink_incremental_cursor_is_correct() {
          got {} files after run #2, expected {}",
         files_after_second, files_after_first
     );
+}
+
+// ─── batch_size_memory_mb: the one cap rule logs its line on every engine ─────
+
+const PROBE_ROWS: usize = 500;
+
+/// Run `rig` with `batch_size_memory_mb: 1` at info level and return the `memory cap:` line of the run.
+fn memory_cap_line(rig: Rig, export: &str) -> String {
+    let rig = rig
+        .mode("full")
+        .export_line("tuning:")
+        .export_line("  batch_size_memory_mb: 1");
+    let out = rig.run_args_env(&["--export", export], &[("RUST_LOG", "info")]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "a run under batch_size_memory_mb must succeed; stderr:\n{stderr}"
+    );
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("memory cap: "))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the cap rule runs once per export and logs one line; stderr:\n{stderr}"
+    );
+    lines[0].to_string()
+}
+
+fn assert_cap_line(line: &str, engine: &str, probe_rows: Option<usize>) {
+    let head = format!("memory cap: {engine}: first batch ");
+    assert!(line.contains(&head), "line must name {engine}: {line}");
+    if let Some(rows) = probe_rows {
+        let over = format!(" over {rows} row(s) = ");
+        assert!(
+            line.contains(&over),
+            "the first batch holds the probe's {rows} rows: {line}"
+        );
+    }
+    assert!(
+        line.contains("budget 1 MB") && line.contains("batch_size → "),
+        "line must carry the operator's budget and the batch size it gave: {line}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_postgres() {
+    require_alive(LiveService::Postgres);
+    let table = seed_pg_numeric_table(1200);
+    let export = unique_name("bmp_cap_pg");
+    let rig = Rig::pg_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "postgres", Some(PROBE_ROWS));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mysql() {
+    require_alive(LiveService::Mysql);
+    let table = seed_mysql_numeric_table(1200);
+    let export = unique_name("bmp_cap_my");
+    let rig = Rig::mysql_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "mysql", Some(PROBE_ROWS));
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql() {
+    require_alive(LiveService::Mssql);
+    let table = seed_mssql_numeric_table(1200);
+    let export = unique_name("bmp_cap_ms");
+    let rig = Rig::mssql_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "mssql", Some(PROBE_ROWS));
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn a_memory_budget_logs_the_cap_line_oracle() {
+    require_alive(LiveService::Oracle);
+    let table = seed_oracle_numeric_table(1200);
+    let export = unique_name("bmp_cap_or");
+    let rig = Rig::oracle_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
+    assert_cap_line(&memory_cap_line(rig, &export), "oracle", None);
 }

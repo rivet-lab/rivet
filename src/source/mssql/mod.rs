@@ -20,11 +20,10 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{
-    AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE,
-};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, TypeMapping};
 
 type MssqlClient = Client<Compat<TcpStream>>;
@@ -560,7 +559,6 @@ impl Source for MssqlSource {
         let overrides = request.column_overrides.clone();
         let mut ctl =
             AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
-        let mut cap_applied = false;
         let lock_timeout_ms = request.tuning.lock_timeout_s.saturating_mul(1000);
         let stmt_timeout = (request.tuning.statement_timeout_s > 0)
             .then(|| std::time::Duration::from_secs(request.tuning.statement_timeout_s));
@@ -582,37 +580,53 @@ impl Source for MssqlSource {
             if lock_timeout_ms > 0 {
                 session_set(client, &format!("SET LOCK_TIMEOUT {lock_timeout_ms}"))
                     .await
-                    .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: SET LOCK_TIMEOUT failed", e))?;
+                    .map_err(|e| {
+                        crate::error::coded_driver(
+                            crate::error::codes::SOURCE_QUERY_FAILED,
+                            "mssql: SET LOCK_TIMEOUT failed",
+                            e,
+                        )
+                    })?;
             }
             if snapshot_read {
                 session_set(client, "SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
                     .await
-                    .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed", e))?;
+                    .map_err(|e| {
+                        crate::error::coded_driver(
+                            crate::error::codes::SOURCE_QUERY_FAILED,
+                            "mssql: SET TRANSACTION ISOLATION LEVEL SNAPSHOT failed",
+                            e,
+                        )
+                    })?;
             }
 
             let started = std::time::Instant::now();
-            let mut stream = client
-                .query(sql.as_str(), &[])
-                .await
-                .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: query failed", e))?;
+            let mut stream = client.query(sql.as_str(), &[]).await.map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    "mssql: query failed",
+                    e,
+                )
+            })?;
 
             let mut columns: Vec<tiberius::Column> = Vec::new();
             let mut buf: Vec<tiberius::Row> = Vec::with_capacity(ctl.target());
             let mut schema: Option<SchemaRef> = None;
             let max_value_bytes = request.tuning.max_value_bytes();
 
-            while let Some(item) = stream
-                .try_next()
-                .await
-                .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: streaming rows failed", e))?
-            {
+            while let Some(item) = stream.try_next().await.map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    "mssql: streaming rows failed",
+                    e,
+                )
+            })? {
                 if let Some(budget) = stmt_timeout
                     && started.elapsed() > budget
                 {
-                    return Err(crate::source::StatementDurationTimeout::mssql(
-                        budget.as_secs(),
-                    )
-                    .into());
+                    return Err(
+                        crate::source::StatementDurationTimeout::mssql(budget.as_secs()).into(),
+                    );
                 }
                 match item {
                     QueryItem::Metadata(meta) if columns.is_empty() => {
@@ -633,7 +647,7 @@ impl Source for MssqlSource {
                     QueryItem::Row(row) => {
                         buf.push(row);
                         if buf.len() >= ctl.target() {
-                            let arrow_bytes = emit_mssql_batch(
+                            let first = emit_mssql_batch(
                                 &columns,
                                 &overrides,
                                 catalog_hints.as_deref(),
@@ -644,24 +658,12 @@ impl Source for MssqlSource {
                             )?;
                             let n = buf.len();
                             buf.clear();
-                            if !cap_applied && n > 0 {
-                                let arrow_per_row = (arrow_bytes / n).max(64);
-                                let target_mb = request
-                                    .tuning
-                                    .batch_size_memory_mb
-                                    .unwrap_or(DEFAULT_BATCH_TARGET_MB);
-                                let safe = ((target_mb * 1024 * 1024) / arrow_per_row)
-                                    .max(PROBE_BATCH_SIZE);
-                                if let Some(new) = ctl.apply_memory_cap(safe) {
-                                    log::info!(
-                                        "MSSQL batch cap: arrow≈{} B/row, target={} MB → batch_size → {}",
-                                        arrow_per_row,
-                                        target_mb,
-                                        new
-                                    );
-                                    buf.reserve(new.saturating_sub(buf.capacity()));
-                                }
-                                cap_applied = true;
+                            if let Some(new) = cap_first_batch(
+                                &mut ctl,
+                                first,
+                                request.tuning.batch_size_memory_mb,
+                            ) {
+                                buf.reserve(new.saturating_sub(buf.capacity()));
                             }
                             ctl.after_batch(|| None);
                             ctl.throttle(n);
@@ -684,7 +686,13 @@ impl Source for MssqlSource {
             if snapshot_read {
                 session_set(client, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     .await
-                    .map_err(|e| crate::error::coded_driver(crate::error::codes::SOURCE_QUERY_FAILED, "mssql: resetting the isolation level failed", e))?;
+                    .map_err(|e| {
+                        crate::error::coded_driver(
+                            crate::error::codes::SOURCE_QUERY_FAILED,
+                            "mssql: resetting the isolation level failed",
+                            e,
+                        )
+                    })?;
             }
             Ok::<_, anyhow::Error>(())
         })?;
@@ -1125,6 +1133,18 @@ pub(crate) fn sample_view_server_state(url: &str, tls: Option<&TlsConfig>) -> Op
     src.has_view_server_state()
 }
 
+/// The memory cap of the first batch SQL Server emitted; `None` when it emitted no rows or the cap kept the size.
+fn cap_first_batch(
+    ctl: &mut AdaptiveBatchController,
+    first: Option<FirstBatch>,
+    budget_mb: Option<usize>,
+) -> Option<usize> {
+    ctl.cap_from_first_batch(
+        first?,
+        &CapRule::for_engine(SqlEngine::Mssql, budget_mb, None),
+    )
+}
+
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.
 fn emit_mssql_batch(
     columns: &[tiberius::Column],
@@ -1134,7 +1154,7 @@ fn emit_mssql_batch(
     rows: &[tiberius::Row],
     sink: &mut dyn BatchSink,
     max_value_bytes: Option<usize>,
-) -> Result<usize> {
+) -> Result<Option<FirstBatch>> {
     let schema_ref = match schema {
         Some(s) => s.clone(),
         None => {
@@ -1153,11 +1173,11 @@ fn emit_mssql_batch(
             max_value_bytes,
             overrides,
         )?;
-        let bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
+        let first = FirstBatch::of(&batch);
         sink.on_batch(&batch)?;
-        return Ok(bytes);
+        return Ok(Some(first));
     }
-    Ok(0)
+    Ok(None)
 }
 
 /// Render a T-SQL `NUMERIC` as exact decimal text.
@@ -1474,6 +1494,24 @@ mod tls_posture_tests {
 
 #[cfg(test)]
 mod tests {
+    /// No emitted rows leaves the cap open; the first batch caps once, at the SQL Server floor.
+    #[test]
+    fn the_first_batch_caps_once_and_an_empty_one_leaves_the_cap_open() {
+        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let mut ctl = AdaptiveBatchController::new(&tuning, 100_000);
+        assert_eq!(cap_first_batch(&mut ctl, None, Some(1)), None);
+        let wide = FirstBatch::measured(10 << 20, 500);
+        assert_eq!(cap_first_batch(&mut ctl, Some(wide), Some(1)), None);
+        assert_eq!(ctl.target(), 500, "floor of 500 holds on a row of 20 KiB");
+        let narrow = FirstBatch::measured(500 * 64, 500);
+        assert_eq!(
+            cap_first_batch(&mut ctl, Some(narrow), Some(1)),
+            None,
+            "one shot"
+        );
+    }
+
     /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
     #[test]
     fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {

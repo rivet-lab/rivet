@@ -499,11 +499,11 @@ impl RunSummary {
         ("status", value)
     }
 
-    /// `tuning` — profile + configured batch_size, noting the memory-derived FETCH override when `batch_size_memory_mb` is set.
+    /// `tuning` — profile + configured batch_size, noting the memory cap when `batch_size_memory_mb` is set.
     fn tuning_row(&self) -> Row {
         let value = match self.batch_size_memory_mb {
             Some(mem) => format!(
-                "profile={}, batch_size={} (batch_size_memory_mb={}MiB → effective FETCH in logs)",
+                "profile={}, batch_size={} (batch_size_memory_mb={}MiB → batch size capped, see `memory cap:` in the log)",
                 self.tuning_profile,
                 fmt_thousands(self.batch_size as i64),
                 mem
@@ -1622,6 +1622,27 @@ mod tests {
         assert!(
             cursor_line.contains("unchanged"),
             "cursor line reports the position held: {cursor_line:?}"
+        );
+    }
+
+    #[test]
+    fn the_tuning_row_names_the_memory_cap_line_only_when_a_budget_is_set() {
+        let mut s = RunSummary::new(&plan_for("orders"));
+        s.tuning_profile = "balanced".into();
+        s.batch_size = 10_000;
+        s.batch_size_memory_mb = None;
+        assert_eq!(
+            s.tuning_row(),
+            ("tuning", "profile=balanced, batch_size=10,000".to_string())
+        );
+        s.batch_size_memory_mb = Some(16);
+        assert_eq!(
+            s.tuning_row(),
+            (
+                "tuning",
+                "profile=balanced, batch_size=10,000 (batch_size_memory_mb=16MiB → batch size capped, see `memory cap:` in the log)"
+                    .to_string()
+            )
         );
     }
 
