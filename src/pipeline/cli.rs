@@ -343,8 +343,12 @@ fn reset_family(
     let claim = |n: &String, done: Option<&str>| {
         super::chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
     };
-    #[expect(clippy::expect_used)]
-    let (export, children) = family.split_first().expect("the family names the export");
+    let Some((export, children)) = family.split_first() else {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "state reset: the family to reset names no export"
+        );
+    };
     let _export_lease = if seeded!("reset-under-a-live-run", false, true) {
         Some(claim(export, None)?)
     } else {
@@ -1470,6 +1474,15 @@ exports:
             .unwrap();
         drop(state);
         assert!(show_journal(&config_path, "orders", 5, Some("run_xyz")).is_ok());
+    }
+
+    /// A reset of a family that names no export is refused with its code, not a panic.
+    #[test]
+    fn a_reset_of_an_empty_family_is_refused_with_its_code() {
+        let (dir, config_path) = setup_dir();
+        let state = open_state(&dir);
+        let err = reset_family(&state, "src", &[], &config_path, || {}).expect_err("no export");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 
     #[test]

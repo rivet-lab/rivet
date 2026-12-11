@@ -1074,11 +1074,7 @@ fn export_block_lines(
                     "    # keyset is sequential; for a DENSE key where you want parallel workers, use `chunk_column: <key>` + `chunk_size` instead"
                         .to_string(),
                 );
-            } else {
-                #[expect(clippy::expect_used)]
-                let chunk_col = info
-                    .best_chunk_column()
-                    .expect("no_chunk_key downgrades a keyless table to full");
+            } else if let Some(chunk_col) = info.best_chunk_column() {
                 let parallel =
                     suggest_parallel(info.row_estimate, info.avg_row_bytes(), source_type);
                 lines.push(format!(
@@ -1107,6 +1103,13 @@ fn export_block_lines(
                             .to_string(),
                     );
                 }
+            } else {
+                return vec![skip_line(
+                    d,
+                    "",
+                    &info.table,
+                    "chunked needs an integer column or a keysettable primary key",
+                )];
             }
         }
         "incremental" => match info.chosen_cursor_column() {

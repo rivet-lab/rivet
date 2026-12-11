@@ -1061,34 +1061,34 @@ impl ValueRange {
     }
 }
 
-/// ClickHouse `Date32` and `DateTime64`: 1900-01-01 to 2299-12-31, the one place every guard and note reads.
+/// ClickHouse `Date32`: 1900-01-01 to 2299-12-31.
+const CLICKHOUSE_DATE_RANGE: ValueRange = ValueRange {
+    warehouse: "ClickHouse",
+    type_name: "Date32",
+    lo_secs: -2_208_988_800,
+    hi_secs: 10_413_791_999,
+    enforced: "rejecting the insert, and storing 2300-01-01 as 2299-12-31 silently",
+    beyond: "reject the insert, or store 2300-01-01 as 2299-12-31 silently",
+    nothing_done: "nothing was inserted",
+    silent: true,
+};
+
+/// ClickHouse `DateTime64`: 1900-01-01 to 2299-12-31.
+const CLICKHOUSE_TIMESTAMP_RANGE: ValueRange = ValueRange {
+    warehouse: "ClickHouse",
+    type_name: "DateTime64",
+    lo_secs: -2_208_988_800,
+    hi_secs: 10_413_791_999,
+    enforced: "storing the nearest end silently",
+    beyond: "store the nearest end instead, silently",
+    nothing_done: "nothing was inserted",
+    silent: true,
+};
+
+/// ClickHouse `Date32` and `DateTime64`, the one place every guard and note reads.
 pub(crate) const CLICKHOUSE_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
-    (
-        TemporalKind::Date,
-        ValueRange {
-            warehouse: "ClickHouse",
-            type_name: "Date32",
-            lo_secs: -2_208_988_800,
-            hi_secs: 10_413_791_999,
-            enforced: "rejecting the insert, and storing 2300-01-01 as 2299-12-31 silently",
-            beyond: "reject the insert, or store 2300-01-01 as 2299-12-31 silently",
-            nothing_done: "nothing was inserted",
-            silent: true,
-        },
-    ),
-    (
-        TemporalKind::Timestamp,
-        ValueRange {
-            warehouse: "ClickHouse",
-            type_name: "DateTime64",
-            lo_secs: -2_208_988_800,
-            hi_secs: 10_413_791_999,
-            enforced: "storing the nearest end silently",
-            beyond: "store the nearest end instead, silently",
-            nothing_done: "nothing was inserted",
-            silent: true,
-        },
-    ),
+    (TemporalKind::Date, CLICKHOUSE_DATE_RANGE),
+    (TemporalKind::Timestamp, CLICKHOUSE_TIMESTAMP_RANGE),
 ];
 
 /// BigQuery `DATE`, `TIMESTAMP` and `DATETIME`: 0001-01-01 to 9999-12-31, which a load job enforces by failing as a whole.
@@ -1123,12 +1123,10 @@ pub(crate) const BIGQUERY_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
 
 /// The ClickHouse range of one temporal kind.
 pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
-    #[expect(clippy::expect_used)]
-    CLICKHOUSE_TEMPORAL_RANGES
-        .iter()
-        .find(|(k, _)| *k == kind)
-        .map(|(_, r)| *r)
-        .expect("every temporal kind has a ClickHouse range")
+    match kind {
+        TemporalKind::Date => CLICKHOUSE_DATE_RANGE,
+        TemporalKind::Timestamp => CLICKHOUSE_TIMESTAMP_RANGE,
+    }
 }
 
 mod clickhouse {

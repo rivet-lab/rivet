@@ -651,6 +651,19 @@ pub(crate) fn refuse_override_wire_mismatch(
     Ok(())
 }
 
+/// Appends a uuid's 16 bytes to a `FixedSizeBinary(16)` builder; a builder of another width is an internal fault, never a value refusal.
+pub(crate) fn append_uuid(
+    b: &mut arrow::array::FixedSizeBinaryBuilder,
+    bytes: [u8; 16],
+) -> Result<()> {
+    b.append_value(bytes).map_err(|e| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_TYPE_BUILDER,
+            format!("a uuid builder refused 16 bytes: {e}"),
+        )
+    })
+}
+
 /// Pre-allocation per-value size guard, shared by every engine's `arrow_convert`.
 pub(crate) fn value_within_ceiling(
     column: &str,
@@ -1460,5 +1473,22 @@ mod json_declared_tests {
         run(&batch(false, DataType::Utf8, &garbage), &["v"]).unwrap();
         run(&batch(false, DataType::LargeUtf8, &garbage), &["v"]).unwrap();
         assert!(run(&batch(true, DataType::Utf8, &garbage), &["v"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod append_uuid_tests {
+    use super::append_uuid;
+    use arrow::array::{ArrayBuilder, FixedSizeBinaryBuilder};
+
+    /// A builder of another width is refused with the type-builder code, a 16-byte one takes the value.
+    #[test]
+    fn a_uuid_builder_of_another_width_is_refused_with_its_code() {
+        let mut wrong = FixedSizeBinaryBuilder::new(8);
+        let err = append_uuid(&mut wrong, [7; 16]).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_TYPE_BUILDER", 6);
+        let mut right = FixedSizeBinaryBuilder::new(16);
+        append_uuid(&mut right, [7; 16]).unwrap();
+        assert_eq!(right.len(), 1);
     }
 }

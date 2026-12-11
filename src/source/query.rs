@@ -1,6 +1,7 @@
 //! Shared SQL builder for incremental extraction (ADR-0007 / Epic D).
 
 use crate::config::IncrementalCursorMode;
+use crate::error::Result;
 use crate::plan::IncrementalCursorPlan;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{alias, bind_marker, derived, page_limit, quote_ident};
@@ -30,9 +31,9 @@ pub(crate) fn build_incremental_query(
     incremental: Option<&IncrementalCursorPlan>,
     cursor: Option<&CursorState>,
     engine: SqlEngine,
-) -> BuiltQuery {
+) -> Result<BuiltQuery> {
     let Some(plan) = incremental else {
-        return BuiltQuery::without_param(base_query.to_string());
+        return Ok(BuiltQuery::without_param(base_query.to_string()));
     };
 
     let cursor_value = cursor.and_then(|c| c.last_cursor_value.as_deref());
@@ -45,8 +46,8 @@ pub(crate) fn build_incremental_query(
         IncrementalCursorMode::Coalesce => format!("{rivet}."),
     };
     let prefix = prefix.as_str();
-    let cursor = cursor_expr(plan, prefix, engine);
-    let bare = cursor_expr(plan, "", engine);
+    let cursor = cursor_expr(plan, prefix, engine)?;
+    let bare = cursor_expr(plan, "", engine)?;
 
     let mut preds: Vec<String> = Vec::new();
     let mut cursor_param = None;
@@ -71,7 +72,7 @@ pub(crate) fn build_incremental_query(
             base_query,
             cursor_value,
             engine,
-        ));
+        )?);
     }
     let where_clause = if preds.is_empty() {
         String::new()
@@ -85,7 +86,7 @@ pub(crate) fn build_incremental_query(
             base = base_query,
         ),
         IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(engine, coalesce_fallback(plan));
+            let fallback = quote_ident(engine, coalesce_fallback(plan)?);
             let synthetic = quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL);
             format!(
                 "SELECT {rivet}.*, {cursor} AS {synthetic} FROM ({base}) {from_rivet}{where_clause} \
@@ -94,26 +95,32 @@ pub(crate) fn build_incremental_query(
             )
         }
     };
-    BuiltQuery { sql, cursor_param }
+    Ok(BuiltQuery { sql, cursor_param })
 }
 
-fn coalesce_fallback(plan: &IncrementalCursorPlan) -> &str {
-    #[expect(clippy::expect_used)]
-    plan.fallback_column
-        .as_deref()
-        .expect("coalesce requires fallback_column (enforced by Config::validate)")
+/// The `COALESCE` fallback column of a plan; `Config::validate` requires one, so a plan without it is an internal fault.
+fn coalesce_fallback(plan: &IncrementalCursorPlan) -> Result<&str> {
+    plan.fallback_column.as_deref().ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!(
+                "incremental cursor `{}` is a coalesce cursor with no fallback column",
+                plan.primary_column
+            ),
+        )
+    })
 }
 
 /// The cursor expression (primary column or its COALESCE) over a table prefix.
-fn cursor_expr(plan: &IncrementalCursorPlan, prefix: &str, engine: SqlEngine) -> String {
+fn cursor_expr(plan: &IncrementalCursorPlan, prefix: &str, engine: SqlEngine) -> Result<String> {
     let primary = quote_ident(engine, &plan.primary_column);
-    match plan.mode {
+    Ok(match plan.mode {
         IncrementalCursorMode::SingleColumn => format!("{prefix}{primary}"),
         IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(engine, coalesce_fallback(plan));
+            let fallback = quote_ident(engine, coalesce_fallback(plan)?);
             format!("COALESCE({prefix}{primary}, {prefix}{fallback})")
         }
-    }
+    })
 }
 
 /// Settle predicates: the row has aged past `after_secs`, and when the settle column is not the cursor, the cursor stays below the first still-settling row.
@@ -125,13 +132,13 @@ fn settle_predicates(
     base_query: &str,
     last: Option<&str>,
     engine: SqlEngine,
-) -> Vec<String> {
+) -> Result<Vec<String>> {
     let threshold = settle_threshold(engine, after_secs);
     let target = |pre: &str| match settle_column {
-        Some(c) => format!("{pre}{}", quote_ident(engine, c)),
+        Some(c) => Ok(format!("{pre}{}", quote_ident(engine, c))),
         None => cursor_expr(plan, pre, engine),
     };
-    let t = target(prefix);
+    let t = target(prefix)?;
     let mut preds = vec![format!("({t} IS NULL OR {t} < {threshold})")];
 
     let settle_is_cursor = match (settle_column, plan.mode) {
@@ -141,25 +148,25 @@ fn settle_predicates(
     };
     if !settle_is_cursor {
         let young_ref = format!("{}.", alias(engine, "_rivet_young"));
-        let young = cursor_expr(plan, &young_ref, engine);
+        let young = cursor_expr(plan, &young_ref, engine)?;
         let mut young_where = vec![format!("{young} IS NOT NULL")];
         if let Some(v) = last {
-            let bare = cursor_expr(plan, "", engine);
+            let bare = cursor_expr(plan, "", engine)?;
             let of = KeyOf {
                 base: base_query,
                 expr: &bare,
             };
             young_where.push(format!("{young} > {}", inline_literal(engine, v, of)));
         }
-        young_where.push(format!("{} >= {threshold}", target(&young_ref)));
+        young_where.push(format!("{} >= {threshold}", target(&young_ref)?));
         preds.push(format!(
             "{cursor} < ALL (SELECT {young} FROM ({base_query}) {from_young} WHERE {cond})",
             from_young = derived(engine, "_rivet_young"),
-            cursor = cursor_expr(plan, prefix, engine),
+            cursor = cursor_expr(plan, prefix, engine)?,
             cond = young_where.join(" AND "),
         ));
     }
-    preds
+    Ok(preds)
 }
 
 /// `now − after_secs` on the source clock (every engine reads in a UTC session).
@@ -213,7 +220,7 @@ pub(crate) fn build_export_query(
                 ),
             }
         }
-        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine),
+        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine)?,
     })
 }
 
@@ -700,6 +707,16 @@ mod tests {
         }
     }
 
+    /// A coalesce cursor with no fallback column is refused with its code, not a panic.
+    #[test]
+    fn a_coalesce_cursor_without_a_fallback_column_is_refused_with_its_code() {
+        let mut plan = coalesce("updated_at", "created_at");
+        plan.fallback_column = None;
+        let err = build_incremental_query("SELECT 1", Some(&plan), None, SqlEngine::Postgres)
+            .expect_err("no fallback column");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+    }
+
     fn settled(mut plan: IncrementalCursorPlan, column: Option<&str>) -> IncrementalCursorPlan {
         plan.settle = Some(crate::plan::SettlePlan {
             column: column.map(str::to_string),
@@ -710,7 +727,7 @@ mod tests {
 
     #[test]
     fn none_returns_base_query() {
-        let q = build_incremental_query("SELECT 1", None, None, SqlEngine::Postgres);
+        let q = build_incremental_query("SELECT 1", None, None, SqlEngine::Postgres).unwrap();
         assert_eq!(q.sql, "SELECT 1");
         assert_eq!(q.cursor_param, None);
     }
@@ -723,7 +740,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(None)),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(q.sql.contains("ORDER BY \"updated_at\""), "{}", q.sql);
         assert!(!q.sql.contains("WHERE"), "{}", q.sql);
         assert_eq!(q.cursor_param, None);
@@ -737,7 +755,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("42"))),
             SqlEngine::Mysql,
-        );
+        )
+        .unwrap();
         assert!(q.sql.contains("WHERE `id` > ?"), "{}", q.sql);
         assert!(
             !q.sql.contains("'42'"),
@@ -803,7 +822,9 @@ mod tests {
         let whole = build_export_query(&request(None, None), SqlEngine::Postgres).unwrap();
         assert_eq!(
             whole.sql,
-            build_incremental_query("SELECT * FROM t", Some(&plan), None, SqlEngine::Postgres).sql
+            build_incremental_query("SELECT * FROM t", Some(&plan), None, SqlEngine::Postgres)
+                .unwrap()
+                .sql
         );
         assert_ne!(whole.sql, page.sql);
     }
@@ -824,7 +845,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("42"))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(q.sql.contains("WHERE \"id\" > E'42'"), "{}", q.sql);
         assert_eq!(
             q.cursor_param, None,
@@ -840,7 +862,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("O'Brien"))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(q.sql.contains(r"E'O\'Brien'"), "{}", q.sql);
         assert_eq!(q.cursor_param, None);
     }
@@ -853,7 +876,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("O'Brien"))),
             SqlEngine::Mysql,
-        );
+        )
+        .unwrap();
         assert!(!q.sql.contains("O'Brien"), "{}", q.sql);
         assert!(q.sql.contains("> ?"), "{}", q.sql);
         assert_eq!(q.cursor_param.as_deref(), Some("O'Brien"));
@@ -868,7 +892,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some(malicious))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         let rhs_start = q.sql.find("> E'").expect("E'-quoted literal");
         let tail = &q.sql[rhs_start..];
         assert!(tail.starts_with("> E'\\';"), "payload not escaped: {tail}");
@@ -884,7 +909,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("C:\\data"))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(q.sql.contains(r"E'C:\\data'"), "{}", q.sql);
     }
 
@@ -897,7 +923,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some(malicious))),
             SqlEngine::Mysql,
-        );
+        )
+        .unwrap();
         assert!(!q.sql.contains("DROP TABLE"), "{}", q.sql);
         assert_eq!(q.cursor_param.as_deref(), Some(malicious));
     }
@@ -910,7 +937,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("2024-01-01"))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(
             q.sql.contains("AS \"_rivet_coalesced_cursor\""),
             "synthetic alias missing: {}",
@@ -1073,7 +1101,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(None)),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(!q.sql.contains("WHERE"), "{}", q.sql);
         assert!(q.sql.contains("ORDER BY COALESCE"), "{}", q.sql);
         assert_eq!(q.cursor_param, None);
@@ -1082,7 +1111,8 @@ mod tests {
     #[test]
     fn settle_on_the_cursor_itself_is_a_plain_age_filter_on_first_and_later_runs() {
         let p = settled(single("updated_at"), None);
-        let first = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Mysql);
+        let first =
+            build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Mysql).unwrap();
         assert_eq!(
             first.sql,
             "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE (`updated_at` IS NULL OR \
@@ -1095,7 +1125,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("2026-09-11 10:00:00"))),
             SqlEngine::Mysql,
-        );
+        )
+        .unwrap();
         assert_eq!(
             next.sql,
             "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE `updated_at` > ? AND \
@@ -1111,7 +1142,8 @@ mod tests {
             Some(&explicit),
             Some(&cursor_with(Some("x"))),
             SqlEngine::Mysql,
-        );
+        )
+        .unwrap();
         assert_eq!(q.sql, next.sql);
     }
 
@@ -1232,14 +1264,16 @@ mod tests {
     #[test]
     fn settle_threshold_is_the_source_clock_in_every_dialect() {
         let p = settled(single("ts"), None);
-        let pg = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Postgres);
+        let pg = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Postgres)
+            .unwrap();
         assert!(
             pg.sql
                 .contains("(\"ts\" IS NULL OR \"ts\" < (now() - INTERVAL '3600 seconds'))"),
             "{}",
             pg.sql
         );
-        let ms = build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Mssql);
+        let ms =
+            build_incremental_query("SELECT * FROM t", Some(&p), None, SqlEngine::Mssql).unwrap();
         assert!(
             ms.sql
                 .contains("([ts] IS NULL OR [ts] < DATEADD(SECOND, -3600, SYSUTCDATETIME()))"),
@@ -1256,7 +1290,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("42"))),
             SqlEngine::Mysql,
-        );
+        )
+        .unwrap();
         assert_eq!(
             q.sql,
             "SELECT * FROM (SELECT * FROM lva) AS _rivet WHERE `idlink_va` > ? AND \
@@ -1268,7 +1303,8 @@ mod tests {
         );
         assert_eq!(q.cursor_param.as_deref(), Some("42"));
 
-        let first = build_incremental_query("SELECT * FROM lva", Some(&p), None, SqlEngine::Mysql);
+        let first =
+            build_incremental_query("SELECT * FROM lva", Some(&p), None, SqlEngine::Mysql).unwrap();
         assert!(
             first.sql.contains(
                 "WHERE _rivet_young.`idlink_va` IS NOT NULL AND \
@@ -1288,14 +1324,16 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some(evil))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         assert!(pg.sql.contains(r"> E'1\' OR \'1\'=\'1'"), "{}", pg.sql);
         let ms = build_incremental_query(
             "SELECT * FROM t",
             Some(&p),
             Some(&cursor_with(Some(evil))),
             SqlEngine::Mssql,
-        );
+        )
+        .unwrap();
         assert!(ms.sql.contains("> '1'' OR ''1''=''1'"), "{}", ms.sql);
     }
 
@@ -1307,7 +1345,8 @@ mod tests {
             Some(&p),
             Some(&cursor_with(Some("2024-01-01"))),
             SqlEngine::Postgres,
-        );
+        )
+        .unwrap();
         let c = "COALESCE(_rivet.\"updated_at\", _rivet.\"created_at\")";
         assert!(
             q.sql.contains(&format!(
@@ -1319,7 +1358,8 @@ mod tests {
         assert!(!q.sql.contains("ALL ("), "{}", q.sql);
 
         let other = settled(coalesce("updated_at", "created_at"), Some("created_at"));
-        let q = build_incremental_query("SELECT * FROM t", Some(&other), None, SqlEngine::Postgres);
+        let q = build_incremental_query("SELECT * FROM t", Some(&other), None, SqlEngine::Postgres)
+            .unwrap();
         assert!(
             q.sql
                 .contains(&format!("{c} < ALL (SELECT COALESCE(_rivet_young.")),

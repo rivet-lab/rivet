@@ -48,9 +48,8 @@ pub struct MysqlSource {
 
 /// Pool options that prevent eager pre-connection.
 fn lean_pool_opts() -> PoolOpts {
-    #[expect(clippy::expect_used)]
     PoolOpts::default()
-        .with_constraints(PoolConstraints::new(1, 100).expect("valid pool constraints"))
+        .with_constraints(PoolConstraints::new_const::<1, 100>())
         .with_reset_connection(false)
 }
 

@@ -498,8 +498,7 @@ fn pg_run_export(
     } else {
         None
     });
-    let mut schema: Option<SchemaRef> = None;
-    let mut columns_cache: Option<Vec<(String, Type)>> = None;
+    let mut prepared: Option<(SchemaRef, Vec<(String, Type)>)> = None;
     let mut total_rows: usize = 0;
     let max_value_bytes = tuning.max_value_bytes();
 
@@ -525,7 +524,9 @@ fn pg_run_export(
             break;
         }
 
-        if schema.is_none() {
+        let (s, cols) = if let Some(kept) = prepared.take() {
+            kept
+        } else {
             let stmt_cols: Vec<(String, Type)> = rows[0]
                 .columns()
                 .iter()
@@ -542,20 +543,14 @@ fn pg_run_export(
             if work_mem_bytes.is_none() {
                 ctl.cap_to_estimate(tuning.effective_batch_size(Some(&s)));
             }
-            schema = Some(s);
-            columns_cache = Some(stmt_cols);
-        }
+            (s, stmt_cols)
+        };
 
         let row_count = rows.len();
         total_rows += row_count;
 
-        #[expect(clippy::expect_used)]
-        let s = schema.as_ref().expect("schema set on first iteration");
-        #[expect(clippy::expect_used)]
-        let cols = columns_cache
-            .as_ref()
-            .expect("columns set on first iteration");
-        let batch = rows_to_record_batch_typed(s, cols, &rows, max_value_bytes)?;
+        let batch = rows_to_record_batch_typed(&s, &cols, &rows, max_value_bytes)?;
+        prepared = Some((s, cols));
         drop(rows);
 
         if let Some(wm) = work_mem_bytes {
@@ -597,7 +592,7 @@ fn pg_run_export(
     drop(fetches);
     guard.client_mut().batch_execute("CLOSE _rivet")?;
     guard.commit()?;
-    Ok((total_rows, schema.is_some()))
+    Ok((total_rows, prepared.is_some()))
 }
 
 impl super::Source for PostgresSource {

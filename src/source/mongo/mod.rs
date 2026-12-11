@@ -435,16 +435,22 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
 }
 
 /// Arrow schema for the JSON-blob model (`_id: Utf8`, `document: Utf8 + json`) of `mappings`.
-fn blob_schema(mappings: &[TypeMapping]) -> SchemaRef {
+fn blob_schema(mappings: &[TypeMapping]) -> Result<SchemaRef> {
     let fields = mappings
         .iter()
         .map(|m| {
-            #[expect(clippy::expect_used)]
-            crate::types::build_arrow_field(m)
-                .expect("blob columns (String/Json) always have an Arrow mapping")
+            crate::types::build_arrow_field(m).ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::INTERNAL_TYPE_BUILDER,
+                    format!(
+                        "mongo: the blob column `{}` has no Arrow mapping",
+                        m.column_name
+                    ),
+                )
+            })
         })
-        .collect::<Vec<_>>();
-    Arc::new(Schema::new(fields))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(Schema::new(fields)))
 }
 
 /// Stringify a document `_id` for the `_id` column.
@@ -535,13 +541,17 @@ pub(super) fn hetero_id_guidance() -> &'static str {
      `mode: full` — a whole-table pass runs no MERGE at all"
 }
 
-fn encode_id_cursor(id: &Bson) -> String {
+fn encode_id_cursor(id: &Bson) -> Result<String> {
     let mut buf = Vec::new();
-    #[expect(clippy::expect_used)]
     doc! { "_id": id.clone() }
         .to_writer(&mut buf)
-        .expect("a one-field BSON document always serializes");
-    bytes_to_hex(&buf)
+        .map_err(|e| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!("mongo: the `_id` {id:?} does not serialize as a BSON cursor: {e}"),
+            )
+        })?;
+    Ok(bytes_to_hex(&buf))
 }
 
 /// Lower-case hex of raw bytes — the string half of the BSON-token round-trip (paired with [`hex_to_bytes`]), used to carry a lossless BSON value across a string-typed seam (the keyset cursor and the CDC resume token).
@@ -659,7 +669,7 @@ impl Source for MongoSource {
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;
-        let schema = blob_schema(&mappings);
+        let schema = blob_schema(&mappings)?;
         sink.on_schema(schema.clone())?;
 
         let coll = if self.snapshot {
@@ -754,7 +764,7 @@ impl Source for MongoSource {
                 flush(&schema, &mut ids, &mut docs, sink)?;
             }
             if let Some(id) = &max_id {
-                sink.set_source_cursor(encode_id_cursor(id));
+                sink.set_source_cursor(encode_id_cursor(id)?);
             }
             Ok::<usize, anyhow::Error>(total)
         })?;
@@ -1211,7 +1221,7 @@ mod tests {
             Bson::String("1001".to_string()),
             Bson::String("sku-00042".to_string()),
         ] {
-            let token = encode_id_cursor(&id);
+            let token = encode_id_cursor(&id).unwrap();
             assert_eq!(
                 decode_id_cursor(&token).unwrap(),
                 id,
@@ -1219,8 +1229,8 @@ mod tests {
             );
         }
         assert_ne!(
-            encode_id_cursor(&Bson::Int32(1001)),
-            encode_id_cursor(&Bson::String("1001".to_string()))
+            encode_id_cursor(&Bson::Int32(1001)).unwrap(),
+            encode_id_cursor(&Bson::String("1001".to_string())).unwrap()
         );
         assert_eq!(decode_id_cursor("64b8f0000000000000000000").unwrap(), oid);
     }
@@ -1252,8 +1262,17 @@ mod tests {
     }
 
     #[test]
+    fn a_blob_column_with_no_arrow_type_is_refused_with_its_code() {
+        let mut mappings = blob_mappings(&ColumnOverrides::default()).unwrap();
+        mappings[1].arrow_type = None;
+        let err = blob_schema(&mappings).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_TYPE_BUILDER", 6);
+        assert!(err.to_string().contains("document"), "{err}");
+    }
+
+    #[test]
     fn blob_schema_is_two_columns_id_and_document_json() {
-        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap());
+        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap()).unwrap();
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, vec!["_id", "document"]);
         let doc_field = schema.field_with_name("document").unwrap();
@@ -1275,7 +1294,8 @@ mod tests {
                 "{c}"
             );
         }
-        let doc = blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap());
+        let doc =
+            blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap()).unwrap();
         assert!(
             doc.field_with_name("document")
                 .unwrap()

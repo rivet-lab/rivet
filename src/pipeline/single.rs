@@ -222,11 +222,7 @@ pub(crate) fn run_export(
     } else {
         None
     };
-    #[expect(clippy::expect_used)]
-    let query = plan
-        .strategy
-        .resolve_query(&plan.base_query, plan.source.source_type)
-        .expect("non-chunked strategy must return a resolved query");
+    let query = single_query(plan)?;
 
     run_single_export(
         src,
@@ -367,10 +363,41 @@ fn is_port_closed(e: &anyhow::Error) -> bool {
         )
 }
 
+/// The one query a non-chunked plan runs, or the coded refusal for a strategy that resolves none on this source.
+fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
+    plan.strategy
+        .resolve_query(&plan.base_query, plan.source.source_type)
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!(
+                    "export '{}': its extraction strategy resolves no single query for this source",
+                    plan.export_name
+                ),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plan::test_support::test_plan;
+
+    /// A strategy that resolves no single query on its source is refused with its code, not a panic.
+    #[test]
+    fn a_plan_whose_strategy_resolves_no_single_query_is_refused_with_its_code() {
+        let mut plan = test_plan();
+        plan.source.source_type = crate::config::SourceType::Mongo;
+        plan.strategy = ExtractionStrategy::TimeWindow {
+            column: "ts".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        };
+        let err = single_query(&plan).expect_err("a time window has no dialect on mongo");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+        plan.strategy = ExtractionStrategy::Snapshot;
+        assert_eq!(single_query(&plan).as_deref().ok(), Some("SELECT 1"));
+    }
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;

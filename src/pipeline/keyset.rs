@@ -834,8 +834,12 @@ fn balance_by_density(
             worse += 1;
         }
         if worse == seeded!("keyset-recut-quits-early", 2, 3) || rounds == RECUT_ROUNDS {
-            #[expect(clippy::unwrap_used)]
-            let (ratio, cuts, rounds) = best.take().unwrap();
+            let Some((ratio, cuts, rounds)) = best.take() else {
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_RUN_INVARIANT,
+                    "keyset recut: the density rounds ended with no best cut recorded"
+                );
+            };
             return Ok((render(&cuts), Recut::Unbalanced { rounds, ratio }));
         }
         let (next, _) = snap_cuts(

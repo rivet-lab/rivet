@@ -574,12 +574,13 @@ pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
     text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
 }
 
-/// Whether a failed introspection still lets an explicit `chunk_column:` plan on the column it names.
-fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
-    export.chunk_column.is_some()
-        && export.chunk_size_memory_mb.is_none()
-        && export.chunk_by_key.is_none()
-        && crate::error::code_of(err) != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND)
+/// The explicit `chunk_column:` a failed introspection still lets the plan go on with, if there is one.
+fn plans_on_the_column<'e>(export: &'e ExportConfig, err: &anyhow::Error) -> Option<&'e String> {
+    export
+        .chunk_column
+        .as_ref()
+        .filter(|_| export.chunk_size_memory_mb.is_none() && export.chunk_by_key.is_none())
+        .filter(|_| crate::error::code_of(err) != Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND))
 }
 
 /// A failed introspection as the plan's refusal: a missing relation as it is, any other failure coded with the probe's remedy.
@@ -742,7 +743,11 @@ fn resolve_chunked_strategy(
 
     let range_sliced = export.chunk_by_days.is_none();
     let can_probe_type = range_sliced && export.table.is_some();
-    if export.chunk_column.is_some() && export.chunk_size_memory_mb.is_none() && !can_probe_type {
+    if let Some(column) = export
+        .chunk_column
+        .as_ref()
+        .filter(|_| export.chunk_size_memory_mb.is_none() && !can_probe_type)
+    {
         if range_sliced && export.table.is_none() {
             log::warn!(
                 "export '{}': chunk_column '{}' is range-sliced by integer BETWEEN, but with \
@@ -751,29 +756,28 @@ fn resolve_chunked_strategy(
                  the type is checked), `chunk_by_key:` (keyset — any orderable indexed key), or \
                  ensure the column is integer.",
                 export.name,
-                export.chunk_column.as_deref().unwrap_or("")
+                column
             );
         }
-        #[expect(clippy::unwrap_used)]
         return Ok((
-            chunked_plan(
-                export,
-                export.chunk_column.clone().unwrap(),
-                export.chunk_size,
-                max_attempts,
-            ),
+            chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
             None,
         ));
     }
 
-    #[expect(clippy::expect_used)]
     let Some(tbl) = export.table.as_ref() else {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-            "{}",
-            chunked_without_table_error(export)
-                .expect("no `table:` in chunked mode past the fast path is always an error")
-        );
+        match chunked_without_table_error(export) {
+            Some(refusal) => crate::rivet_bail!(
+                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                "{}",
+                refusal
+            ),
+            None => crate::rivet_bail!(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                "export '{}': chunked planning reached its table with neither `table:` nor a refusal for it",
+                export.name
+            ),
+        }
     };
 
     if config.source.source_type == crate::config::SourceType::Mongo {
@@ -805,27 +809,23 @@ fn resolve_chunked_strategy(
     };
     let introspection = match introspection_result {
         Ok(i) => i,
-        Err(e) if plans_on_the_column(export, &e) => {
+        Err(e) => {
+            let Some(column) = plans_on_the_column(export, &e) else {
+                return Err(unreadable_introspection(e, export));
+            };
             log::warn!(
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
                  chunk_column '{}' is integer-family. Proceeding on the explicit column; if it is \
                  numeric/decimal/float, range chunking silently drops rows between integer windows. \
                  Qualify the table as `schema.table` so the probe can reach it, or use `chunk_by_key:`.",
                 export.name,
-                export.chunk_column.as_deref().unwrap_or("")
+                column
             );
-            #[expect(clippy::unwrap_used)]
             return Ok((
-                chunked_plan(
-                    export,
-                    export.chunk_column.clone().unwrap(),
-                    export.chunk_size,
-                    max_attempts,
-                ),
+                chunked_plan(export, column.clone(), export.chunk_size, max_attempts),
                 None,
             ));
         }
-        Err(e) => return Err(unreadable_introspection(e, export)),
     };
 
     chunked_strategy_from_introspection(
@@ -1628,16 +1628,19 @@ mod tests {
         let failed = anyhow::anyhow!("the probe failed");
         let mut sliced = minimal_export();
         sliced.chunk_column = Some("id".into());
-        assert!(plans_on_the_column(&sliced, &failed));
+        assert_eq!(
+            plans_on_the_column(&sliced, &failed).map(String::as_str),
+            Some("id")
+        );
         let missing = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");
-        assert!(!plans_on_the_column(&sliced, &missing));
+        assert!(plans_on_the_column(&sliced, &missing).is_none());
         let mut keyed = sliced.clone();
         keyed.chunk_by_key = Some("id".into());
-        assert!(!plans_on_the_column(&keyed, &failed));
+        assert!(plans_on_the_column(&keyed, &failed).is_none());
         let mut budgeted = sliced.clone();
         budgeted.chunk_size_memory_mb = Some(64);
-        assert!(!plans_on_the_column(&budgeted, &failed));
-        assert!(!plans_on_the_column(&minimal_export(), &failed));
+        assert!(plans_on_the_column(&budgeted, &failed).is_none());
+        assert!(plans_on_the_column(&minimal_export(), &failed).is_none());
     }
 
     /// An introspection error is SOURCE_TABLE_NOT_FOUND only when the source names it missing and the one-row read of the table fails the same way; a table the read reaches keeps the error.

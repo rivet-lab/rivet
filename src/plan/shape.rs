@@ -83,38 +83,49 @@ fn digest(value: Option<&Value>) -> String {
     format!("{:016x}", xxh3_64(text.as_bytes()))
 }
 
+/// The fields of a plan that did not serialize: one entry naming why, so its shape equals no stored shape and a resume refuses.
+fn unserialized(reason: String) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("unserialized_plan".into(), Value::from(reason));
+    fields
+}
+
 impl ResolvedRunPlan {
     /// What shapes the bytes this plan writes: a digest per field that is not listed as non-shaping, by the config key that sets it.
     pub(crate) fn run_shape(&self) -> RunShape {
-        #[expect(clippy::expect_used)]
-        let Value::Object(mut fields) = serde_json::to_value(self)
-            .expect("a plan serializes: sealed plans hold the same bytes")
-        else {
-            unreachable!("a plan serializes as an object");
+        let fields = match serde_json::to_value(self) {
+            Ok(Value::Object(fields)) => fields,
+            Ok(other) => unserialized(format!("a plan serialized as {other}")),
+            Err(e) => unserialized(e.to_string()),
         };
-        fields.insert(
-            "base_query".into(),
-            Value::from(self.query_template.as_deref().unwrap_or(&self.base_query)),
-        );
-        let names: BTreeSet<&str> = fields
-            .keys()
-            .map(String::as_str)
-            .filter(|name| !NOT_SHAPING.contains(name))
-            .chain(SHAPING.iter().copied())
-            .collect();
-        RunShape::new(
-            names
-                .into_iter()
-                .map(|name| {
-                    let key = KEYS
-                        .iter()
-                        .find(|(field, _)| *field == name)
-                        .map_or(name, |(_, key)| key);
-                    (key.to_string(), digest(fields.get(name)))
-                })
-                .collect(),
+        shape_of(
+            fields,
+            self.query_template.as_deref().unwrap_or(&self.base_query),
         )
     }
+}
+
+/// The shape of a plan's serialized `fields` and the `base_query` it runs.
+fn shape_of(mut fields: serde_json::Map<String, Value>, base_query: &str) -> RunShape {
+    fields.insert("base_query".into(), Value::from(base_query));
+    let names: BTreeSet<&str> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !NOT_SHAPING.contains(name))
+        .chain(SHAPING.iter().copied())
+        .collect();
+    RunShape::new(
+        names
+            .into_iter()
+            .map(|name| {
+                let key = KEYS
+                    .iter()
+                    .find(|(field, _)| *field == name)
+                    .map_or(name, |(_, key)| key);
+                (key.to_string(), digest(fields.get(name)))
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -136,6 +147,17 @@ mod tests {
             .filter_map(|l| l.strip_prefix("    pub "))
             .filter_map(|l| l.split_once(':').map(|(name, _)| name.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_plan_that_did_not_serialize_has_a_shape_no_stored_shape_equals() {
+        let plan = test_plan();
+        let broken = shape_of(unserialized("boom".into()), &plan.base_query);
+        assert_ne!(broken, plan.run_shape());
+        assert_ne!(
+            broken,
+            shape_of(unserialized("other".into()), &plan.base_query)
+        );
     }
 
     #[test]

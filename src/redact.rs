@@ -77,12 +77,36 @@ const MIN_MASKED_LEN: usize = 8;
 /// The registered forms and the automaton built from them, rebuilt when a registration adds a form.
 struct Registry {
     values: Vec<String>,
-    nfa: Option<std::sync::Arc<NFA>>,
+    built: Built,
+}
+
+/// What the registered values build to: nothing to match, an automaton, or a failure that masks all output.
+#[derive(Clone)]
+enum Built {
+    Empty,
+    Ready(std::sync::Arc<NFA>),
+    Unbuildable,
+}
+
+impl Built {
+    /// The state a build outcome puts the registry in; a failed build is logged and masks everything.
+    fn of(outcome: Result<Option<NFA>, impl std::fmt::Display>) -> Self {
+        match outcome {
+            Ok(Some(nfa)) => Self::Ready(std::sync::Arc::new(nfa)),
+            Ok(None) => Self::Empty,
+            Err(e) => {
+                log::error!(
+                    "redact: the registered values do not fit an automaton ({e}); all output is masked"
+                );
+                Self::Unbuildable
+            }
+        }
+    }
 }
 
 static MASKED: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry {
     values: Vec::new(),
-    nfa: None,
+    built: Built::Empty,
 });
 
 /// `encoded` with the hex digits of every percent escape in lower case.
@@ -159,7 +183,7 @@ fn base64_runs(value: &str) -> Vec<String> {
 
 /// Register a credential value so [`redact_secrets`] masks its raw and percent-encoded forms.
 pub fn mask_value_in_output(value: &str) {
-    let mut known = MASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut known = crate::sync::lock(&MASKED);
     let before = known.values.len();
     for form in registered_forms(value) {
         if !known.values.contains(&form) {
@@ -167,20 +191,20 @@ pub fn mask_value_in_output(value: &str) {
         }
     }
     if known.values.len() != before {
-        known.nfa = automaton(&known.values).map(std::sync::Arc::new);
+        known.built = Built::of(automaton(&known.values));
     }
 }
 
 /// The automaton of the non-empty registered `known` values, none when there are none; an empty pattern would match at every byte and never let the masking pass end.
-fn automaton(known: &[String]) -> Option<NFA> {
+fn automaton(known: &[String]) -> Result<Option<NFA>, aho_corasick::BuildError> {
     let patterns: Vec<&String> = known.iter().filter(|k| !k.is_empty()).collect();
-    (!patterns.is_empty()).then(|| {
-        let nfa = NFA::builder()
-            .match_kind(MatchKind::Standard)
-            .build(patterns);
-        #[expect(clippy::expect_used)]
-        nfa.expect("registered values fit an automaton")
-    })
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    NFA::builder()
+        .match_kind(MatchKind::Standard)
+        .build(patterns)
+        .map(Some)
 }
 
 /// `spans` in order with every overlapping pair merged into one; spans that only touch stay apart.
@@ -198,8 +222,9 @@ fn merged(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 
 /// The ordered spans of `text` that hold a registered value, overlapping occurrences as one, in one pass over `text`.
 fn known_spans(text: &str, nfa: &NFA) -> Vec<(usize, usize)> {
-    #[expect(clippy::expect_used)]
-    let mut state = nfa.start_state(Anchored::No).expect("an unanchored start");
+    let Ok(mut state) = nfa.start_state(Anchored::No) else {
+        return vec![(0, text.len())];
+    };
     let mut spans = Vec::new();
     for (end, byte) in (1..).zip(text.bytes()) {
         state = nfa.next_state(Anchored::No, state, byte);
@@ -290,8 +315,10 @@ fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
 fn mask_formed(text: &str, nfa: &NFA) -> String {
     let mut pending: Vec<u8> = text.bytes().rev().collect();
     let mut out = Vec::with_capacity(text.len());
-    #[expect(clippy::expect_used)]
-    let mut states = vec![nfa.start_state(Anchored::No).expect("an unanchored start")];
+    let Ok(start) = nfa.start_state(Anchored::No) else {
+        return MASK.to_string();
+    };
+    let mut states = vec![start];
     while let Some(byte) = pending.pop() {
         let state = nfa.next_state(Anchored::No, states[states.len() - 1], byte);
         out.push(byte);
@@ -351,7 +378,7 @@ fn hidden_ranges(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
 /// `text` with every registered value masked and every credential a scanner reads in it masked, in the text as it was and in the text with the registered values read as masks.
 #[cfg(test)]
 fn redact_with(text: &str, known: &[String]) -> String {
-    redact_by(text, automaton(known).as_ref())
+    redact_by(text, automaton(known).unwrap().as_ref())
 }
 
 /// [`redact_with`] for the values of an automaton, none when none are registered.
@@ -375,8 +402,17 @@ fn redact_by(text: &str, nfa: Option<&NFA>) -> String {
 
 /// Compose every redactor; the boundary for driver errors and operator-untrusted text.
 pub fn redact_secrets(s: &str) -> String {
-    let nfa = MASKED.lock().unwrap_or_else(|e| e.into_inner()).nfa.clone();
-    redact_by(s, nfa.as_deref())
+    let built = crate::sync::lock(&MASKED).built.clone();
+    redact_built(s, &built)
+}
+
+/// [`redact_by`] for what the registry built; a failed build masks the whole text.
+fn redact_built(text: &str, built: &Built) -> String {
+    match built {
+        Built::Empty => redact_by(text, None),
+        Built::Ready(nfa) => redact_by(text, Some(nfa)),
+        Built::Unbuildable => MASK.to_string(),
+    }
 }
 
 /// `raw` with its keyword/value passwords, its whole userinfo (user included) and its query secrets masked, and whether any was found: the form a persisted plan holds.
@@ -853,6 +889,22 @@ mod logger_tests {
 
 #[cfg(test)]
 mod tests {
+
+    /// A failed automaton build masks the whole text instead of letting a registered value through.
+    #[test]
+    fn an_automaton_that_could_not_be_built_masks_all_output() {
+        let built = Built::of(Err::<Option<NFA>, _>("too many states"));
+        assert!(matches!(built, Built::Unbuildable));
+        assert_eq!(redact_built("plain text", &built), MASK);
+        assert!(matches!(
+            Built::of(Ok::<Option<NFA>, String>(None)),
+            Built::Empty
+        ));
+        assert_eq!(
+            redact_built("plain text", &Built::Empty),
+            redact_by("plain text", None)
+        );
+    }
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {
@@ -2009,7 +2061,7 @@ mod tests {
     fn a_hostile_megabyte_of_overlapping_occurrences_is_masked_in_one_pass() {
         let text = "a".repeat(1 << 20);
         assert_eq!(
-            known_spans(&text, &automaton(&known(&["aaaaaaaa"])).unwrap()),
+            known_spans(&text, &automaton(&known(&["aaaaaaaa"])).unwrap().unwrap()),
             vec![(0, 1 << 20)]
         );
     }
@@ -2239,7 +2291,8 @@ mod tests {
         let pairs = two_letter_words(3);
         for text in std::iter::once(String::new()).chain(two_letter_words(9)) {
             for v in &singles {
-                let found = known_spans(&text, &automaton(std::slice::from_ref(v)).unwrap());
+                let found =
+                    known_spans(&text, &automaton(std::slice::from_ref(v)).unwrap().unwrap());
                 assert_eq!(found, naive_spans(&text, &[v]), "{v:?} in {text:?}");
             }
             if text.len() > 7 {
@@ -2247,7 +2300,8 @@ mod tests {
             }
             for v in &pairs {
                 for w in &pairs {
-                    let found = known_spans(&text, &automaton(&[v.clone(), w.clone()]).unwrap());
+                    let found =
+                        known_spans(&text, &automaton(&[v.clone(), w.clone()]).unwrap().unwrap());
                     assert_eq!(
                         found,
                         naive_spans(&text, &[v, w]),
@@ -2611,7 +2665,7 @@ mod tests {
         let mut broken = Vec::new();
         for value in ["QZQZQZQZ", ";QZQZQZQZ", "QZ QZQZQZ"] {
             let known = known(&[value]);
-            let nfa = automaton(&known).unwrap();
+            let nfa = automaton(&known).unwrap().unwrap();
             let mut texts: Vec<Vec<usize>> = vec![Vec::new()];
             let mut level = texts.clone();
             for _ in 0..5 {
@@ -2708,7 +2762,7 @@ mod tests {
                 vec![&value]
             };
             let known = known(&values);
-            let nfa = automaton(&known).unwrap();
+            let nfa = automaton(&known).unwrap().unwrap();
             let letters = if two { "QZXJ" } else { "QZ" };
             for _ in 0..20 {
                 let mut text = String::new();
