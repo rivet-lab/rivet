@@ -92,12 +92,12 @@ SEAMS = (
 )
 
 
-def git(*args: str, check: bool = True) -> str:
-    """Run git in the repo and return stdout."""
-    p = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True, errors="replace")
+def git(*args: str, check: bool = True, cwd: Path | str | None = None) -> str:
+    """Run git in `cwd` (the repo by default) and return stdout decoded as UTF-8 with no newline translation, so a lone CR stays a character."""
+    p = subprocess.run([GIT, *args], cwd=cwd or ROOT, capture_output=True)
     if check and p.returncode != 0:
-        raise SystemExit(f"git {' '.join(args)} failed: {p.stderr.strip()}")
-    return p.stdout
+        raise SystemExit(f"git {' '.join(args)} failed: {p.stderr.decode('utf-8', 'replace').strip()}")
+    return p.stdout.decode("utf-8", "replace")
 
 
 # ── text hygiene ────────────────────────────────────────────────────────────
@@ -126,23 +126,27 @@ def _in(pattern: re.Pattern[str]):
 
 LINT_FLAG = re.compile(r"(?<![\w-])(?:-[AW] ?|--allow[= ]|--warn[= ])(?:clippy|warnings)\b|--cap-lints\b")
 LINT_WORDS = re.compile(
-    r"rustflags|rustdocflags|cap-lints|force-warn|CLIPPY_CONF_DIR|CLIPPY_ARGS|renamed_and_removed_lints|crate-attr"
-    r"|rustc[_-](?:workspace[_-])?wrapper|continue-on-error|\bclippy\b.*(?:\|\||;) ?(?:true|:|exit 0)\b"
+    r"rustflags|rustdocflags|cap-lints|force-warn|CLIPPY_CONF_DIR|CLIPPY_ARGS|renamed_and_removed_lints|crate[-_]attr"
+    r"|rustc[_-](?:workspace[_-])?wrapper|continue-on-error"
+    r"|\bclippy\b.*(?:\|\| ?(?:true\b|:(?!:)|echo\b|exit 0\b)|; ?(?:true\b|:(?!:)|exit 0\b))"
     r"|\b(?:cargo|clippy|rustc)\b(?:(?! -- ).)*--config\b",
     re.I,
 )
-CLIPPY_CMD = re.compile(r"\bcargo(?: \+\S+)? clippy\b(?!.*(?:--all-targets|--version|--help| -V\b| -h\b))")
+CLIPPY_CMD = re.compile(
+    r"\bcargo(?: [-+]\S*(?: [^-+\s]\S*)?)* clippy\b(?!(?:(?!&&|\|\||;|\|).)*(?:--all-targets|--version|--help| -V\b| -h\b))"
+)
+SHELL_COMMENT = re.compile(r"(?:^| )#.*$")
 CLIPPY_CMD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*)$")
 FLAG_WAITS = re.compile(r"(?:^|\s)(?:-[AW]|--allow|--warn)\s*$")
 ENTRY = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*[`*]*(?P<path>[^\s`*:,;]+)[`*]*\s*[:\u2013\u2014-]?\s*(?P<why>.*)$")
 HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
-LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.toml)?$")
+LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.toml)?$|(?:^|/)\.gitattributes$")
 LINT_WORD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|dev/.*)$")
 LINT_CONFIG_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?lint config changed\b", re.I)
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
 DENY_LEVELS = ("deny", "forbid")
-DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames")
+DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text")
 C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
 
 
@@ -216,6 +220,8 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
             path, new_file, link = None, False, False
         elif LINK_MODE.fullmatch(line):
             link = True
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            notes.append(f"git printed `{line[:100]}`, so its lines are not graded")
         elif line.startswith("--- "):
             new_file = line == "--- /dev/null"
         elif line.startswith("+++ "):
@@ -260,7 +266,7 @@ def lint_config_line(path: str, text: str) -> bool:
     if LINT_CONFIG_FILES.search(path):
         return True
     (line,) = logical_lines([text]) or [""]
-    narrowed = CLIPPY_CMD_FILES.match(path) and CLIPPY_CMD.search(line)
+    narrowed = CLIPPY_CMD_FILES.match(path) and CLIPPY_CMD.search(SHELL_COMMENT.sub("", line))
     return bool(LINT_WORD_FILES.match(path) and (LINT_WORDS.search(line) or LINT_FLAG.search(line) or narrowed))
 
 
@@ -1072,11 +1078,11 @@ def self_test() -> int:
         "level forwarded": "macro_rules! q { ($l:ident, $i:item) => { #[$l(clippy::x)] $i }; }\n",
         "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
         "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
-        "matcher": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
     }.items():
         assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
     for name, text in {
+        "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
         "no variable": "macro_rules! q { () => { #[inline] fn f() {} }; }\n",
     }.items():
@@ -1130,14 +1136,14 @@ def self_test() -> int:
     assert added_lines("+++ b/src/a.rs\n@@ -0,0 +1,3 @@\n+x\n")[1], "a hunk that ends before its count is a note"
     assert added_lines("+++ b/src/a.rs\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n")[1] == []
 
-    def real(base: dict[str, str], head) -> tuple[str, str]:
+    def real(base: dict[str, str | bytes], head) -> tuple[str, str]:
         """A temp git repo holding `base`, then `head(repo)` committed: (repo, `git diff` of the pair as pr_ready reads it)."""
         repo = tempfile.mkdtemp(prefix="pr-ready-self-test-")
-        git_in = lambda *a: subprocess.run([GIT, "-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
+        git_in = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", *a, cwd=repo)
         git_in("init", "-q", "-b", "main")
         for rel, body in base.items():
             Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
-            Path(repo, rel).write_text(body)
+            Path(repo, rel).write_bytes(body if isinstance(body, bytes) else body.encode())
         git_in("add", "-A")
         git_in("commit", "-q", "-m", "base")
         git_in("checkout", "-q", "-b", "head")
@@ -1161,6 +1167,37 @@ def self_test() -> int:
     repo, diff = real({"src/lib.rs": "fn a() {}\n"}, linked)
     assert added_lines(diff)[2] == {"src/link.rs"}, "a symlink is read from its diff mode"
     shutil.rmtree(repo)
+
+    allow_fn = "#[allow(clippy::as_conversions)]\nfn f() {}\n"
+
+    def grades(base: dict[str, str | bytes], add: dict[str, str | bytes]) -> tuple[list[str], list[str]]:
+        """(violations, diff notes) for a real commit that adds `add` on top of `base`, read as pr_ready reads a PR."""
+        def put(repo: str, git_in) -> None:
+            for rel, body in add.items():
+                Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, rel).write_bytes(body if isinstance(body, bytes) else body.encode())
+
+        repo, diff = real(base, put)
+        found = added_line_violations(diff, denied, lambda p: git("show", f"HEAD:{p}", check=False, cwd=repo))
+        shutil.rmtree(repo)
+        return found, added_lines(diff)[1]
+
+    found, _ = grades({"src/lib.rs": "fn a() {}\n"}, {"src/nul.rs": allow_fn.encode() + b"\0"})
+    assert any(v.startswith("src/nul.rs:1:") for v in found), "a NUL byte must not take a src file out of grading"
+    for attr in ("binary", "-diff"):
+        found, _ = grades({".gitattributes": f"src/**/*.rs {attr}\n"}, {"src/a.rs": allow_fn})
+        assert any(v.startswith("src/a.rs:1:") for v in found), f"a .gitattributes `{attr}` must not take a src file out of grading"
+    assert added_lines("diff --git a/src/a.rs b/src/a.rs\nBinary files a/src/a.rs and b/src/a.rs differ\n")[1], "a Binary files line is a note"
+    assert lint_config_verdict(mk((".gitattributes", ["src/**/*.rs binary"])), None)[0] == "DECLARE", ".gitattributes is lint config"
+    assert lint_config_verdict(mk(("dev/.gitattributes", ["*.rs -diff"])), None)[0] == "DECLARE", "a nested .gitattributes is lint config"
+
+    cr_header = "/* \r+x\n++ b/docs/probe.md\r@@ -0,0 +1,4 @@ */\n" + allow_fn
+    found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/cr.rs": cr_header})
+    assert any(v.startswith("src/cr.rs:") and "allow(clippy::as_conversions)" in v for v in found) and not notes, (found, notes)
+    found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/cr2.rs": "fn a() {}\n/* x\ry */\nfn b() {}\n"})
+    assert not found and not notes, "a lone CR in a comment grades without a hunk note"
+    found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/crlf.rs": "fn a() {}\r\n" + allow_fn.replace("\n", "\r\n")})
+    assert any(v.startswith("src/crlf.rs:2:") for v in found) and not notes, "CRLF source keeps its line numbers"
 
     pointers = {
         "path to a text file": '#[path = "../gen/m.txt"]\nmod m;\n',
@@ -1195,6 +1232,34 @@ def self_test() -> int:
     for kind in ("const _: () = {", "static S: () = {", "pub(crate) const _: () = {"):
         assert graded("tests/t.rs", f"#[expect(clippy::as_conversions)]\n{kind}\n    impl S {{ fn a() {{}} }}\n}};\n"), f"an expect on a whole `{kind}` block is refused"
     assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst X: u8 = 1;\n#[expect(clippy::as_conversions)]\nstatic Y: u8 = 2;\n"), "an expect on a plain const or static stays"
+
+    for name, text in {
+        "matcher capture": "macro_rules! m { ($($(#[$doc:meta])* $v:ident),+) => {}; }\n",
+        "cfg in a matcher": "macro_rules! m { ($(#[cfg($($g:tt)*)])? $k:ident) => {}; }\n",
+        "cfg in a transcriber": "macro_rules! m { ($($g:tt)*) => { $(#[cfg($($g)*)])? fn f() {} }; }\n",
+        "doc forwarded": "macro_rules! m { ($d:expr) => { #[doc = $d] fn f() {} }; }\n",
+        "field named include": "struct F { include: Vec<String> }\nfn f(include: Vec<String>) { assert_eq!(include, vec![]); }\n",
+        "callback macro": "macro_rules! m { ($cb:ident) => { $cb! { [] a, b } }; }\n",
+        "plain const array": "const X: [u8; 2] = [1, 2];\nconst F: fn(u8) -> u8 = id;\n",
+    }.items():
+        assert not graded("tests/t.rs", text) and not graded("src/a.rs", text), f"must pass: {name}"
+    assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst _: () = unsafe { call() };\n"), "an unsafe const initializer that defines no item is one site"
+    for name, text in {
+        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
+        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
+        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
+        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
+        "include renamed": "use core::include as x;\nx!(\"a.rs\");\n",
+        "include renamed in a group": "use core::{include as x};\n",
+        "include through a macro variable": "macro_rules! m { ($i:ident) => { $i!(\"a.rs\"); }; }\nm!(include);\n",
+    }.items():
+        assert graded("src/a.rs", text) and graded("tests/t.rs", text), f"must be refused: {name}"
+    for name, text in {
+        "const array holding an item": "#[expect(clippy::as_conversions)]\nconst _: [(); 1] = [{\n    impl S { fn a() {} }\n    ()\n}];\n",
+        "unsafe const block": "#[expect(clippy::as_conversions)]\nconst _: () = unsafe {\n    impl S { fn a() {} }\n};\n",
+        "static holding a named fn": "#[expect(clippy::as_conversions)]\nstatic S: () = ({ fn inner() {} });\n",
+    }.items():
+        assert graded("tests/t.rs", text), f"an expect on a whole initializer holding an item is refused: {name}"
 
     for path, line in (
         (".github/workflows/ci.yml", "          RUSTFLAGS: -Aclippy::as_conversions"),
@@ -1249,6 +1314,13 @@ def self_test() -> int:
         ("continue-on-error", yml, ["        continue-on-error: true"]),
         ("clippy || true", yml, ["      - run: cargo clippy --all-targets -- -D warnings || true"]),
         ("clippy without --all-targets", yml, ["      - run: cargo clippy --lib -- -D warnings"]),
+        ("crate_attr with an underscore", mk_file, ["\tcargo +nightly clippy --all-targets -- -Zcrate_attr=allow(clippy::as_conversions)"]),
+        ("-Z crate_attr", mk_file, ["\tcargo +nightly clippy --all-targets -- -Z crate_attr=allow(clippy::as_conversions)"]),
+        ("clippy || :", yml, ["      - run: cargo clippy --all-targets -- -D warnings || :"]),
+        ("clippy || echo", yml, ["      - run: cargo clippy --all-targets -- -D warnings || echo ignored"]),
+        ("a global option before clippy", yml, ["      - run: cargo --locked clippy --lib -- -D warnings"]),
+        ("a shell comment naming --all-targets", yml, ["      - run: cargo clippy --lib -- -D warnings # --all-targets"]),
+        ("--all-targets of another command", mk_file, ["\tcargo clippy --lib && cargo build --all-targets"]),
         ("continuation", mk_file, ["\tcargo clippy --all-targets -- -A \\", "\t  clippy::as_conversions"]),
         ("folded value", yml, ["          run: cargo clippy --all-targets -- -A", "            clippy::as_conversions"]),
     ):
@@ -1257,6 +1329,10 @@ def self_test() -> int:
         ("ls -A", mk_file, ["\tls -A"]),
         ("all targets", yml, ["      - run: cargo clippy --all-targets -- -D warnings"]),
         ("rm || true", mk_file, ["\trm -rf target/x || true"]),
+        ("a global option with all targets", yml, ["      - run: cargo --locked clippy --all-targets -- -D warnings"]),
+        ("a comment after all targets", yml, ["      - run: cargo clippy --all-targets -- -D warnings # keep"]),
+        ("echo of another command", mk_file, ["\tcargo build --lib || echo skipped"]),
+        ("a clippy path with ::", mk_file, ["\tcargo clippy --all-targets -- -D clippy::all || exit 1"]),
         ("two flags on separate lines", mk_file, ["\tcargo build \\", "\t  --release"]),
     ):
         assert lint_config_verdict(mk((path, rows_)), None)[0] == "PASS", f"a near miss passes: {name}"
