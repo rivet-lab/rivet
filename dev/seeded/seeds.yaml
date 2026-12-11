@@ -5604,23 +5604,6 @@ seeds:
           - a_sequential_run_cards_a_manifest_gap_as_failed_beside_a_good_export_mongo
           - a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_mongo
 
-  - name: unmarked-delivery-holds-cursor
-    class: "an incremental run whose manifest landed but whose `_SUCCESS` write failed leaves the cursor where it was, so the rerun exports the same window again, both runs' manifests say success and a manifest-authoritative `rivet load` counts every row twice"
-    history: "issue #1437: PR #1469 withdrew the manifest instead and was closed; RED on main 2026-12-10 (a directory at `_SUCCESS`, an incremental export of 40 rows, the rerun after restoring the prefix: duckdb over the declared parts counts 80 rows for 40 ids)"
-    scope: source
-    switch: unmarked-delivery-holds-cursor
-    engines:
-      postgres:
-        cells: [an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_postgres, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
-      mysql:
-        cells: [an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_mysql, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
-      mssql:
-        cells: [an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_mssql, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
-      oracle:
-        cells: [an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_oracle, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
-      mongo:
-        cells: [a_resumed_window_with_a_missing_success_marker_is_not_taken_twice_mongo, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
-
   - name: mongo-cdc-ordinal-restarts-on-resume
     class: a MongoDB CDC run opened from a checkpoint restarts its ordinal among events sharing a clusterTime at 0 instead of restoring it, so the continuation of a transaction cut between two events ranks below the events already delivered and a ClickHouse view keeps the older image of a key
     history: ClickHouse ordering probe 2026-10-30 (shuffled insertion, 2 shards on 7.0), clusterTime alone 3 wrong keys, an ordinal reset on resume 57 inversions, an ordinal restored from the checkpoint 0 wrong keys

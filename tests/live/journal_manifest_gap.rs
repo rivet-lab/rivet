@@ -3,7 +3,7 @@
 
 use crate::audit_plan_apply::{block_manifest, declare_the_manifest_gap};
 use crate::common::*;
-use crate::live_sabotage::{N, mongo_rig, seeded};
+use crate::live_sabotage::{mongo_rig, seeded};
 use std::any::Any;
 use std::path::Path;
 
@@ -27,11 +27,6 @@ struct Fixture {
 
 /// A full export of a seeded table (or collection) of `target` writing into `out`, its manifest write declared failing.
 fn fixture(target: Target, tag: &str, out: &Path) -> Fixture {
-    fixture_shaped(target, tag, out, &declare_the_manifest_gap)
-}
-
-/// [`fixture`] with `shape` applied to the rig in place of the declared manifest gap.
-fn fixture_shaped(target: Target, tag: &str, out: &Path, shape: &dyn Fn(Rig) -> Rig) -> Fixture {
     let (rig, table, envs, guard): (Rig, String, Envs, Box<dyn Any>) = match target {
         Target::Sql(engine) => {
             let (table, guard) = seeded(engine, tag);
@@ -44,7 +39,7 @@ fn fixture_shaped(target: Target, tag: &str, out: &Path, shape: &dyn Fn(Rig) -> 
         }
     };
     Fixture {
-        rig: shape(rig).dest_path(out.to_path_buf()),
+        rig: declare_the_manifest_gap(rig).dest_path(out.to_path_buf()),
         table,
         envs,
         _guard: guard,
@@ -322,169 +317,4 @@ fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_oracle() {
 #[ignore = "live: mongo"]
 fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_mongo() {
     parallel_cards_the_gap(Target::Mongo);
-}
-
-/// How the export reads its source.
-#[derive(Clone, Copy, PartialEq)]
-enum Reads {
-    Full,
-    Incremental,
-    Resume,
-}
-
-/// A run whose `_SUCCESS` write failed after its manifest landed delivered its data: it exits non-zero naming the missing marker, advances its cursor, and the rerun marks the prefix without a second copy of the rows.
-fn a_delivery_whose_success_marker_is_missing_is_delivered(target: Target, reads: Reads) {
-    let out_dir = tempfile::tempdir().unwrap();
-    let shape = |rig: Rig| match (reads, target) {
-        (Reads::Full, _) => rig,
-        (Reads::Incremental, Target::Sql(engine)) => {
-            engine.staged(rig, "incremental", &["cursor_column: id"])
-        }
-        (Reads::Incremental, Target::Mongo) => {
-            rig.mode("incremental").export_line("cursor_column: id")
-        }
-        (Reads::Resume, Target::Mongo) => rig.mongo("page_size: 20, resume: true"),
-        (Reads::Resume, Target::Sql(_)) => panic!("`resume` is a MongoDB read"),
-    };
-    let f = fixture_shaped(target, "gap_marker", out_dir.path(), &shape);
-    let rig = &f.rig;
-    let cfg = rig.config_path();
-    let export = rig.export_name().to_string();
-    let envs = f.envs();
-    let marker = out_dir.path().join("_SUCCESS");
-    std::fs::create_dir_all(&marker).expect("block _SUCCESS");
-    let out = rig.run_args_env(&[], &envs);
-    let said = String::from_utf8_lossy(&out.stderr)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(
-        !files_with_extension(out_dir.path(), "parquet").is_empty(),
-        "fixture is inert: no part landed; stderr:\n{said}"
-    );
-    assert_eq!(
-        (
-            out.status.success(),
-            said.contains("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN"),
-            said.contains("the data is delivered"),
-            said.contains(MANIFEST_GAP_TEXT),
-        ),
-        (false, true, true, false),
-        "(run passed, coded as a missing marker, says the data is delivered, claims no manifest landed)\n{said}"
-    );
-    let canonical: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(out_dir.path().join("manifest.json")).unwrap())
-            .unwrap();
-    assert_eq!(canonical["status"], "success", "{said}");
-    if reads == Reads::Incremental {
-        assert_eq!(
-            StateDb::next_to_config(&cfg).cursor_value(&export),
-            Some(N.to_string()),
-            "a delivered window moves the cursor past itself even when `_SUCCESS` is missing\n{said}"
-        );
-    }
-    std::fs::remove_dir(&marker).expect("unblock _SUCCESS");
-    let next = rig.run_args_env(&[], &envs);
-    assert!(
-        next.status.success() && out_dir.path().join("_SUCCESS").is_file(),
-        "the run after marks the prefix; stderr:\n{}",
-        String::from_utf8_lossy(&next.stderr)
-    );
-    if reads != Reads::Full {
-        let key = match target {
-            Target::Sql(_) => "id",
-            Target::Mongo => "json_extract_string(\"document\", '$._id')",
-        };
-        assert_eq!(
-            duckdb_declared_dir_scalar(out_dir.path(), &rows_taken_once_expr(key, "true")),
-            N,
-            "the rows every success manifest declares, once each: a rerun must not deliver the window twice"
-        );
-    }
-}
-
-#[test]
-#[ignore = "live: postgres"]
-fn a_missing_success_marker_is_a_delivery_postgres() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Pg),
-        Reads::Full,
-    );
-}
-
-#[test]
-#[ignore = "live: mysql"]
-fn a_missing_success_marker_is_a_delivery_mysql() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Mysql),
-        Reads::Full,
-    );
-}
-
-#[test]
-#[ignore = "live: mssql"]
-fn a_missing_success_marker_is_a_delivery_mssql() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Mssql),
-        Reads::Full,
-    );
-}
-
-#[test]
-#[cfg(feature = "oracle")]
-#[ignore = "live: oracle"]
-fn a_missing_success_marker_is_a_delivery_oracle() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Oracle),
-        Reads::Full,
-    );
-}
-
-#[test]
-#[ignore = "live: mongo"]
-fn a_missing_success_marker_is_a_delivery_mongo() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(Target::Mongo, Reads::Full);
-}
-
-#[test]
-#[ignore = "live: mongo"]
-fn a_resumed_window_with_a_missing_success_marker_is_not_taken_twice_mongo() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(Target::Mongo, Reads::Resume);
-}
-
-#[test]
-#[ignore = "live: postgres"]
-fn an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_postgres() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Pg),
-        Reads::Incremental,
-    );
-}
-
-#[test]
-#[ignore = "live: mysql"]
-fn an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_mysql() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Mysql),
-        Reads::Incremental,
-    );
-}
-
-#[test]
-#[ignore = "live: mssql"]
-fn an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_mssql() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Mssql),
-        Reads::Incremental,
-    );
-}
-
-#[test]
-#[cfg(feature = "oracle")]
-#[ignore = "live: oracle"]
-fn an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_oracle() {
-    a_delivery_whose_success_marker_is_missing_is_delivered(
-        Target::Sql(SqlEngine::Oracle),
-        Reads::Incremental,
-    );
 }

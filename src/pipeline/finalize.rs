@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
-use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
+use super::manifest_writer::{Commit, Delivery, write_manifest_as};
 use super::summary::RunSummary;
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
@@ -372,9 +372,6 @@ fn write_run_manifest(
                     ""
                 },
             );
-            if let Some(why) = delivery.marker_missing() {
-                log::error!("{} '{}': {}", kind, summary.export_name, why);
-            }
             delivery
         }
         Err(e) => {
@@ -418,21 +415,10 @@ pub(super) fn release_held_marker(
     pass: bool,
     kind: &str,
 ) -> Delivery {
-    let Some(body) = delivery.held_marker().map(str::to_owned) else {
-        return delivery;
-    };
-    let dest = crate::destination::create_destination(&plan.destination);
-    let released = delivery.release_marker(pass, &dest);
-    if let (
-        Delivery::Delivered {
-            marker: Marker::Written,
-        },
-        Ok(d),
-    ) = (&released, &dest)
-    {
-        let read_back = d
-            .read(crate::manifest::SUCCESS_FILENAME)
-            .is_ok_and(|b| b == body.as_bytes());
+    let (released, read_back) = delivery.release_marker(pass, || {
+        crate::destination::create_destination(&plan.destination)
+    });
+    if let Some(read_back) = read_back {
         if let Some(v) = summary.manifest_verification.as_mut() {
             v.success_marker_consistent = read_back;
         }
@@ -441,7 +427,7 @@ pub(super) fn release_held_marker(
             summary.export_name
         );
     }
-    if let Some(why) = released.marker_missing() {
+    if let Some(why) = released.not_delivered() {
         log::error!("{kind} '{}': {why}", summary.export_name);
     }
     released
@@ -521,26 +507,16 @@ pub(super) fn finalize_validate_manifest(
     }
 }
 
-/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names; the delivery as it then stands, a missing marker included, worded by `text`.
-pub(crate) fn seal_prefix_marker(
+/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names (ADR-0012 M8).
+pub(crate) fn write_split_success_marker(
     dest_config: &crate::config::DestinationConfig,
-    text: impl Fn(&anyhow::Error) -> String,
-) -> Delivery {
-    use crate::manifest::MANIFEST_FILENAME;
-    let missing = |e: anyhow::Error| Delivery::Delivered {
-        marker: Marker::Missing(text(&e)),
-    };
-    let dest = match crate::destination::create_destination(dest_config) {
-        Ok(d) => d,
-        Err(e) => return missing(e),
-    };
+) -> Result<()> {
+    let dest = crate::destination::create_destination(dest_config)?;
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
-        return Delivery::nothing_owed();
+        return Ok(());
     }
-    match dest.read(MANIFEST_FILENAME) {
-        Ok(bytes) => crate::pipeline::manifest_writer::seal_written_manifest(&*dest, &bytes, &text),
-        Err(e) => missing(e),
-    }
+    let manifest_bytes = dest.read(crate::manifest::MANIFEST_FILENAME)?;
+    crate::pipeline::manifest_writer::seal_manifest_bytes(&*dest, &manifest_bytes)
 }
 
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
@@ -667,20 +643,15 @@ pub(crate) fn repair_missing_split_marker(
         );
         return;
     }
-    let sealed = seal_prefix_marker(&expanded, |e| {
-        format!(
-            "apply --pool --split: prefix _SUCCESS for '{family}' is missing and could \
-             not be repaired: {e:#}"
-        )
-    });
-    if sealed.marker_written() {
-        log::info!(
+    match write_split_success_marker(&expanded) {
+        Ok(()) => log::info!(
             "apply --pool --split: every unit of '{family}' is complete but the prefix \
              _SUCCESS was missing (a crash between the last unit and the marker) — wrote it"
-        );
-    }
-    if let Some(why) = sealed.marker_missing() {
-        log::warn!("{why}");
+        ),
+        Err(e) => log::warn!(
+            "apply --pool --split: prefix _SUCCESS for '{family}' is missing and could \
+             not be repaired: {e:#}"
+        ),
     }
 }
 
@@ -1486,7 +1457,7 @@ pub(crate) mod tests {
         assert_eq!(
             release_held_marker(&plan, &mut next, done.delivery, true, "export"),
             Delivery::Delivered {
-                marker: Marker::Written
+                marker: crate::pipeline::manifest_writer::Marker::Written
             }
         );
         let manifest = std::fs::read(dir.path().join("manifest.json")).unwrap();

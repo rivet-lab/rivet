@@ -1671,12 +1671,6 @@ pub mod codes {
         Retry::ByCause,
         "restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there",
     );
-    /// The run delivered: its parts and `manifest.json` are at the destination, and only the prefix-level `_SUCCESS` could not be written.
-    pub const DEST_SUCCESS_MARKER_NOT_WRITTEN: Code = environment(
-        "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
-        Retry::ByCause,
-        "restore write access to the destination prefix and run again: the data is delivered and `manifest.json` names it, so a rerun is safe and writes `_SUCCESS`",
-    );
     /// A control artifact the destination listed a moment earlier is gone.
     pub const DEST_OBJECT_NOT_FOUND: Code = environment(
         "RIVET_DEST_OBJECT_NOT_FOUND",
@@ -2189,7 +2183,6 @@ pub mod codes {
         STATE_CHUNK_RUN_UNFINISHED,
         DEST_MANIFEST_MISSING,
         DEST_MANIFEST_NOT_WRITTEN,
-        DEST_SUCCESS_MARKER_NOT_WRITTEN,
         DEST_OBJECT_NOT_FOUND,
         DEST_UPLOAD_CORRUPTED,
         DEST_PREFIX_UNLISTABLE,

@@ -610,7 +610,7 @@ pub(crate) fn run_to_files(
             .map(|(s, m)| (s.out.dest, m))
             .collect();
         crate::workers::run_each(&jobs, |(dest, manifest)| {
-            write_manifest(*dest, manifest).and_then(|d| d.stop())
+            write_manifest(*dest, manifest).map(|_| ())
         })
         .into_iter()
         .collect::<Result<()>>()

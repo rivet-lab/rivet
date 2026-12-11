@@ -647,11 +647,8 @@ fn resolve_final_result(
     if failed {
         return run_result;
     }
-    if delivery.not_delivered().is_some() {
-        return delivery.stop();
-    }
-    gates.into_iter().collect::<crate::error::Result<()>>()?;
-    delivery.stop()
+    delivery.stop()?;
+    gates.into_iter().collect()
 }
 
 /// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
@@ -934,19 +931,14 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
     )
 }
 
-/// Whether the incremental cursor may advance: only a successful run whose manifest landed (its `_SUCCESS` may be missing) and whose `--validate` did not fail.
+/// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
 fn cursor_may_advance(summary: &RunSummary, delivery: &Delivery) -> bool {
     let validated = seeded!(
         "failed-validation-advances-cursor",
         true,
         validate_run_gate(summary).is_ok()
     );
-    let delivered = seeded!(
-        "unmarked-delivery-holds-cursor",
-        delivery.delivered() && delivery.marker_missing().is_none(),
-        delivery.delivered()
-    );
-    summary.status == "success" && delivered && validated
+    summary.status == "success" && delivery.delivered() && validated
 }
 
 /// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
@@ -2424,7 +2416,6 @@ mod tests {
     #[test]
     fn a_failed_run_holds_the_incremental_cursor_even_when_its_manifest_landed() {
         let gap = not_delivered();
-        let unmarked = marker_missing();
         let landed = Delivery::nothing_owed();
         let run = |status: &str, validated: Option<bool>| {
             let mut summary = RunSummary::stub_for_testing("run-1", "orders");
@@ -2434,10 +2425,6 @@ mod tests {
         };
         assert!(cursor_may_advance(&run("success", None), &landed));
         assert!(cursor_may_advance(&run("success", Some(true)), &landed));
-        assert!(
-            cursor_may_advance(&run("success", None), &unmarked),
-            "a run whose only missing piece is `_SUCCESS` delivered: the rerun must take the next window"
-        );
         assert!(
             !cursor_may_advance(&run("success", Some(false)), &landed),
             "a run that failed `--validate` exits non-zero: the next run must read its rows again"
@@ -2451,15 +2438,6 @@ mod tests {
     fn not_delivered() -> Delivery {
         Delivery::NotDelivered {
             why: "the manifest write FAILED".into(),
-        }
-    }
-
-    /// A delivery whose only missing piece is `_SUCCESS`.
-    fn marker_missing() -> Delivery {
-        Delivery::Delivered {
-            marker: crate::pipeline::manifest_writer::Marker::Missing(
-                "_SUCCESS could not be written".into(),
-            ),
         }
     }
 
@@ -2493,10 +2471,6 @@ mod tests {
             !keyset_anchor_survives(&outcome(false, &landed), false),
             "a genuinely complete run MUST clear it, or the next run is misread as a resume of \
              this finished one and reuses its frozen run_id"
-        );
-        assert!(
-            !keyset_anchor_survives(&outcome(false, &marker_missing()), false),
-            "a delivered run whose `_SUCCESS` is missing is complete: its anchor is released"
         );
         assert!(
             !keyset_anchor_survives(&outcome(false, &landed), true),
@@ -2996,33 +2970,6 @@ mod tests {
         assert_eq!(stored("success", Some("gap")), None, "a manifest gap");
     }
 
-    /// A run whose manifest landed but whose `_SUCCESS` did not moves the cursor past its window and stops by the missing-marker code.
-    #[test]
-    fn a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code() {
-        use super::{resolve_final_result, settle_incremental_cursor};
-        let st = crate::state::StateStore::open_in_memory().unwrap();
-        let plan = cursor_plan();
-        let mut summary = RunSummary::stub_for_testing("run-1", "orders");
-        summary.status = "success".into();
-        summary.cursor_high = Some("2026-05-30T12:00:00Z".into());
-        let delivery = marker_missing();
-        settle_incremental_cursor(&st, &plan, &summary, &delivery, "export").unwrap();
-        assert_eq!(
-            st.get("orders", &plan.source.state_key())
-                .unwrap()
-                .last_cursor_value
-                .as_deref(),
-            Some("2026-05-30T12:00:00Z")
-        );
-        let stop = resolve_final_result(false, Ok(()), &delivery, [Ok(()), Ok(()), Ok(())])
-            .expect_err("a missing marker is a stop");
-        assert_eq!(
-            crate::error::error_code(&stop),
-            Some("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN"),
-            "{stop:#}"
-        );
-    }
-
     #[test]
     fn settle_incremental_cursor_raises_the_stop_of_a_cursor_that_could_not_be_stored() {
         use super::settle_incremental_cursor;
@@ -3255,12 +3202,6 @@ mod tests {
         assert_eq!(err.to_string(), "validate");
         let gap = resolve_final_result(false, Ok(()), &not_delivered(), gate(0));
         assert_eq!(gap.unwrap_err().to_string(), "the manifest write FAILED");
-        let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), gate(0));
-        assert_eq!(
-            unmarked.unwrap_err().to_string(),
-            "gate 0",
-            "a gate's stop outranks a missing `_SUCCESS`"
-        );
     }
 
     /// A verdict holding `failures`, as the manifest pass leaves it on the summary.
@@ -4677,10 +4618,6 @@ mod tests {
         };
         let err = resolve_final_result(false, Ok(()), &gap, [Ok(()), Ok(()), Ok(())]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
-        let unmarked = marker_missing();
-        let err =
-            resolve_final_result(false, Ok(()), &unmarked, [Ok(()), Ok(()), Ok(())]).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", 1);
 
         let summary = RunSummary {
             export_name: "orders".into(),

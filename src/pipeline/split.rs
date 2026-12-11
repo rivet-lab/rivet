@@ -567,14 +567,11 @@ pub(crate) fn seal<'a>(
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&realized.family);
     let expanded = crate::destination::placeholder::expand_destination(realized.dest.clone(), &ctx);
-    let sealed = crate::pipeline::finalize::seal_prefix_marker(&expanded, |e| {
-        format!(
+    if let Err(e) = crate::pipeline::finalize::write_split_success_marker(&expanded) {
+        log::warn!(
             "apply --pool --split: could not write the prefix _SUCCESS for '{}': {e:#}",
             realized.family
-        )
-    });
-    if let Some(why) = sealed.marker_missing() {
-        log::warn!("{why}");
+        );
     }
 }
 
