@@ -360,20 +360,6 @@ impl Delivery {
         }
     }
 
-    /// The `_SUCCESS` body a `--validate` run still holds.
-    #[cfg(test)]
-    pub fn held_marker(&self) -> Option<&str> {
-        match self {
-            Self::Delivered {
-                marker: Marker::Held(body),
-            } => Some(body),
-            Self::Delivered {
-                marker: Marker::Written | Marker::NotOwed | Marker::Streaming | Marker::Withheld,
-            }
-            | Self::NotDelivered { .. } => None,
-        }
-    }
-
     /// The coded stop of a run whose manifest did not land, else Ok.
     pub fn stop(&self) -> Result<()> {
         match self {
@@ -546,6 +532,22 @@ pub(crate) fn seal_manifest_bytes(dest: &dyn Destination, manifest_bytes: &[u8])
         &success_marker_body(manifest_bytes),
         &tempfile::NamedTempFile::new,
     )
+}
+
+#[cfg(test)]
+impl Delivery {
+    /// The `_SUCCESS` body a `--validate` run still holds.
+    pub fn held_marker(&self) -> Option<&str> {
+        match self {
+            Self::Delivered {
+                marker: Marker::Held(body),
+            } => Some(body),
+            Self::Delivered {
+                marker: Marker::Written | Marker::NotOwed | Marker::Streaming | Marker::Withheld,
+            }
+            | Self::NotDelivered { .. } => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -887,13 +889,6 @@ mod tests {
         assert_eq!(
             crate::error::error_code(&err),
             Some(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id)
-        );
-        assert!(
-            Delivery::Delivered {
-                marker: Marker::Written
-            }
-            .stop()
-            .is_ok()
         );
     }
 

@@ -372,26 +372,7 @@ fn write_run_manifest(
 
     match write_manifest_as_planned(plan, &*dest, &manifest) {
         Ok(delivery) => {
-            if delivery.skipped_streaming() {
-                log::info!(
-                    "{} '{}': manifest skipped (streaming destination)",
-                    kind,
-                    summary.export_name,
-                );
-            } else {
-                log::info!(
-                    "{} '{}': manifest.json written ({} parts, {} rows){}",
-                    kind,
-                    summary.export_name,
-                    manifest.part_count,
-                    manifest.row_count,
-                    if delivery.marker_written() {
-                        " + _SUCCESS"
-                    } else {
-                        ""
-                    },
-                );
-            }
+            log_manifest_landed(kind, summary, &manifest, &delivery);
             delivery
         }
         Err(e) => {
@@ -404,6 +385,35 @@ fn write_run_manifest(
             Delivery::NotDelivered { why }
         }
     }
+}
+
+/// Say what the manifest write left at the prefix: written (with its `_SUCCESS`) or skipped for a streaming destination.
+fn log_manifest_landed(
+    kind: &str,
+    summary: &RunSummary,
+    manifest: &crate::manifest::RunManifest,
+    delivery: &Delivery,
+) {
+    if delivery.skipped_streaming() {
+        log::info!(
+            "{} '{}': manifest skipped (streaming destination)",
+            kind,
+            summary.export_name,
+        );
+        return;
+    }
+    log::info!(
+        "{} '{}': manifest.json written ({} parts, {} rows){}",
+        kind,
+        summary.export_name,
+        manifest.part_count,
+        manifest.row_count,
+        if delivery.marker_written() {
+            " + _SUCCESS"
+        } else {
+            ""
+        },
+    );
 }
 
 /// Write the run's manifest the way the plan says; a successful `--validate` run's `_SUCCESS` stays held in the delivery.
