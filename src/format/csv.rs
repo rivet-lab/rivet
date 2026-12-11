@@ -57,7 +57,6 @@ impl super::Format for CsvFormat {
 }
 
 impl super::FormatWriter for CsvFormatWriter {
-    #[expect(clippy::as_conversions)]
     fn write_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         let mut buf = Vec::with_capacity(batch.num_rows() * batch.num_columns() * 8);
         for row_idx in 0..batch.num_rows() {
@@ -70,7 +69,9 @@ impl super::FormatWriter for CsvFormatWriter {
             }
             buf.push(b'\n');
         }
-        self.bytes_written += buf.len() as u64;
+        #[expect(clippy::as_conversions)]
+        let written = buf.len() as u64;
+        self.bytes_written += written;
         self.writer.write_all(&buf)?;
         Ok(())
     }

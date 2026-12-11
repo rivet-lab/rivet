@@ -1051,6 +1051,6 @@ exclude_re = [
     # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
     "replace > with .* in ExportSink::on_batch_inner$",
     "replace - with .* in ExportSink::on_batch_inner$",
-    # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:633 (assertion failed: slot(all[i]) == i)
+    # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:634 (assertion failed: slot(all[i]) == i)
     "^src/config/source\\.rs:633:17: replace < with (==|>)$",
 ]

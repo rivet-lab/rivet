@@ -1310,7 +1310,6 @@ fn marked_exports_warning(d: &yaml_scaffold::ScaffoldDecisions) -> String {
     out
 }
 
-#[expect(clippy::as_conversions)]
 fn snapshot_of(
     info: &TableInfo,
     mode_override: Option<&str>,
@@ -1319,6 +1318,7 @@ fn snapshot_of(
     let keyset_form =
         source_type(source_url).is_ok_and(|st| yaml_scaffold::table_form_ok(info, st));
     let d = yaml_scaffold::decided_strategy(info, mode_override, keyset_form);
+    #[expect(clippy::as_conversions)]
     crate::state::StrategySnapshot {
         export_name: info.table.clone(),
         source_schema: (!info.schema.is_empty()).then(|| info.schema.clone()),

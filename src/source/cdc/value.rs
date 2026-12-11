@@ -614,6 +614,7 @@ pub(crate) fn build_column(
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => Arc::new(typed_col!(
             BinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
@@ -621,6 +622,7 @@ pub(crate) fn build_column(
                 _ => Err(NO_READING.to_string()),
             }
         )),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::LargeBinary => Arc::new(typed_col!(
             LargeBinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
@@ -789,7 +791,6 @@ const NOT_ONE_DIMENSIONAL: &str = "is a multi-dimensional or non-representable a
                                    identically";
 
 /// Build a `List<element>` column from [`RivetValue::Array`] cells, keeping the list field (batch parity).
-#[expect(clippy::as_conversions)]
 fn build_list_column(
     field: &arrow::datatypes::FieldRef,
     cells: &[Option<&RivetValue>],
@@ -825,7 +826,8 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
@@ -869,7 +871,8 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
@@ -899,6 +902,7 @@ fn build_list_column(
                 Ok::<(), String>(())
             }
         ),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::FixedSizeBinary(16) => list_mapped!(
             FixedSizeBinaryBuilder::new(16),
             |e: &RivetValue| match e {
@@ -908,6 +912,7 @@ fn build_list_column(
             b,
             x => b.append_value(&x).map_err(|e| format!("is refused by the 16-byte builder: {e}"))
         ),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => list_mapped!(
             BinaryBuilder::new(),
             |e: &RivetValue| match e {
