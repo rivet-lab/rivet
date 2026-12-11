@@ -3958,9 +3958,10 @@ mod tests {
             assert_eq!(
                 err,
                 format!(
-                    "init: --mode {m}: source type 'Mongo' supports `mode: full` and `mode: cdc` \
-                     (got `mode: {m}`). MongoDB has no SQL; every document exports as `_id` + a \
-                     `document` JSON column."
+                    "init: --mode {m}: source type 'Mongo' supports `mode: full` (batch) and \
+                     `mode: cdc` (change streams) (got `mode: {m}`). MongoDB has no SQL, so \
+                     chunked / incremental / keyset / time-window are not available; every \
+                     document exports as `_id` + a `document` JSON column."
                 )
             );
         }

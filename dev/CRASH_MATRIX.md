@@ -71,7 +71,7 @@ relaxed atomic load per call (≈ 1 ns).
 | `after_manifest_update` | After `record_file`, before cursor advance | I2 written, I3 pending | File + manifest, cursor absent |
 | `after_cursor_commit` | After `state.update`, before final metric | I3 written, I4 pending | File + manifest + cursor; metric may or may not exist |
 
-The crash-point recovery matrix lives in `tests/live/resilience_batch_crash.rs` (one body per `UnitPhase` crash point, one cell per phase and runner, unfolded from `UnitPhase::ALL` and `runner_cells!`, whose runners cover every `BatchRunner` on every engine; the values of every delivered row are read back through DuckDB and compared with the source) —
+The crash-point recovery matrix lives in `tests/live/resilience_batch_crash.rs` (one body per `UnitPhase` crash point, one cell per phase and runner, unfolded from `UnitPhase::ALL` and `runner_cells!`, whose runners cover every `BatchRunner` that does not resume (`BatchRunner::resumes`) on every engine; the two checkpoint runners resume from a checkpoint and are graded by `tests/live/live_chunked_recovery.rs`; the values of every delivered row are read back through DuckDB and compared with the source) —
 each row in the table above has an automated test that (1) injects the crash,
 (2) asserts the observable state, (3) re-runs without the injection and
 asserts recovery produces the full export.  Run with:

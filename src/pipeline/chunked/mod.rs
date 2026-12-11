@@ -15,7 +15,7 @@ pub(crate) use detect::detect_and_generate_chunks;
 pub(in crate::pipeline) use exec::run_chunked_parallel;
 pub(crate) use exec::run_chunked_sequential;
 pub use math::generate_chunks;
-pub(crate) use math::{build_chunk_query_sql, chunk_plan_fingerprint, strip_select_star_from};
+pub(crate) use math::{chunk_plan_fingerprint, strip_select_star_from};
 pub(in crate::pipeline) use parallel_checkpoint::run_chunked_parallel_checkpoint;
 pub(crate) use resume_m8::Listed;
 #[cfg(test)]
@@ -27,43 +27,8 @@ pub(crate) use resume_m8::rehydrate_manifest_parts_probed;
 pub(crate) use sequential_checkpoint::run_chunked_sequential_checkpoint;
 
 /// Fire the `chunk_write` transient test hook once before a chunk's parts are written.
-pub(crate) fn arm_chunk_write_fault() -> Result<()> {
+pub(super) fn arm_chunk_write_fault() -> Result<()> {
     crate::test_hook::maybe_transient_once("chunk_write")
-}
-
-/// Build a chunk output filename that is **collision-proof**.
-pub(crate) fn chunk_part_filename(
-    export_name: &str,
-    chunk_index: impl std::fmt::Display,
-    ext: &str,
-) -> String {
-    use rand::RngExt;
-    format!(
-        "{}_{}_chunk{}_{:016x}.{}",
-        export_name,
-        chrono::Utc::now().format("%Y%m%d_%H%M%S"),
-        chunk_index,
-        rand::rng().random::<u64>(),
-        ext,
-    )
-}
-
-/// The chunk index encoded in a part produced by [`chunk_part_filename`].
-pub(crate) fn chunk_index_of(file_name: &str) -> Option<&str> {
-    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
-    let stem = match stem.rsplit_once("_p") {
-        Some((h, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => h,
-        _ => stem,
-    };
-    let (head, nonce) = stem.rsplit_once('_')?;
-    if nonce.len() != 16 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let idx = head
-        .rsplit_once('_')
-        .map_or(head, |(_, f)| f)
-        .strip_prefix("chunk")?;
-    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some(idx)
 }
 
 /// Determines how chunk ranges are obtained at execution time.
@@ -816,80 +781,7 @@ mod tests {
         }
     }
 
-    /// An export whose NAME contains `_chunk<digits>_` must not fool the index parser.
-    #[test]
-    fn the_chunk_index_comes_from_the_writers_suffix_not_the_export_name() {
-        let name = chunk_part_filename("orders_chunk1_daily", 7, "parquet");
-        assert_eq!(
-            chunk_index_of(&name),
-            Some("7"),
-            "the writer wrote chunk 7; the export NAME's `_chunk1_` must not win: {name}"
-        );
-
-        let plain = chunk_part_filename("orders", 12, "parquet");
-        assert_eq!(chunk_index_of(&plain), Some("12"), "{plain}");
-
-        for i in 0..2 {
-            let rotated = crate::pipeline::commit::part_indexed_name(&name, i, 2);
-            assert_eq!(
-                chunk_index_of(&rotated),
-                Some("7"),
-                "a rotation sibling is still a part of chunk 7: {rotated}"
-            );
-        }
-
-        assert_eq!(
-            chunk_index_of("orders_chunk1_daily_20260101_000000_123_keyset3.parquet"),
-            None,
-            "a keyset page is not a chunk part — treating it as chunk 1 drops it on resume"
-        );
-
-        assert_eq!(chunk_index_of("orders_20260101_000000.parquet"), None);
-        assert_eq!(chunk_index_of("orders_20260101_chunkzz_aabb.parquet"), None);
-    }
-
-    /// A name is a chunk part only with BOTH halves of the writer's suffix: a digit index and the 16-hex nonce.
-    #[test]
-    fn a_name_is_a_chunk_part_only_with_a_digit_index_and_the_16_hex_nonce() {
-        const NONCE: &str = "00000000deadbeef";
-        let named = |index: &str, nonce: &str| format!("orders_20260101_000000_{index}_{nonce}");
-        for (stem, index) in [
-            (named("chunk7", NONCE), Some("7")),
-            (named("chunk7", "aabb"), None),
-            (named("chunk7", "00000000deadbeef0"), None),
-            (named("chunk7", "zzzzzzzzzzzzzzzz"), None),
-            (named("chunk7", "0000000-deadbeef"), None),
-            (named("chunkzz", NONCE), None),
-            (named("chunk7a", NONCE), None),
-            (named("chunk", NONCE), None),
-            (named("keyset7", NONCE), None),
-        ] {
-            for name in [format!("{stem}.parquet"), format!("{stem}_p3.parquet")] {
-                assert_eq!(chunk_index_of(&name), index, "{name}");
-            }
-        }
-
-        for export in ["user_profiles", "orders_p", "metrics_p95"] {
-            let name = chunk_part_filename(export, 7, "parquet");
-            assert_eq!(chunk_index_of(&name), Some("7"), "{name}");
-            let rotated = crate::pipeline::commit::part_indexed_name(&name, 1, 2);
-            assert_eq!(chunk_index_of(&rotated), Some("7"), "{rotated}");
-        }
-    }
-
     use super::*;
-
-    #[test]
-    fn chunk_part_filename_is_collision_proof_for_same_chunk() {
-        let a = chunk_part_filename("orders", 0usize, "parquet");
-        let b = chunk_part_filename("orders", 0usize, "parquet");
-        assert_ne!(a, b, "same (export, chunk) must yield distinct filenames");
-        for n in [&a, &b] {
-            assert!(n.starts_with("orders_"), "keeps export prefix: {n}");
-            assert!(n.contains("_chunk0_"), "keeps chunk index: {n}");
-            assert!(n.ends_with(".parquet"), "keeps extension: {n}");
-        }
-    }
 
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};

@@ -2262,7 +2262,7 @@ mod tests {
         let err = plan(&cfg).expect_err("Mongo cannot be chunk-planned, whatever is held");
         assert!(
             format!("{err:#}").contains(
-                "source type 'Mongo' supports `mode: full` and `mode: cdc` (got `mode: chunked`)"
+                "source type 'Mongo' supports `mode: full` (batch) and `mode: cdc` (change streams) (got `mode: chunked`)"
             ),
             "{err:#}"
         );

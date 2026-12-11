@@ -620,20 +620,14 @@ impl SourceType {
         }
     }
 
-    /// The refusal sentence: the engine, the modes it supports and the spelling asked for.
+    /// The refusal sentence of a document store asked for `got`: the modes it runs, the spelling asked for and why the rest are absent.
     fn refusal_text(self, got: &str) -> String {
-        let supported = super::ExportMode::ALL
-            .into_iter()
-            .filter(|m| self.supports_mode(*m))
-            .map(|m| format!("`mode: {}`", m.as_str()))
-            .collect::<Vec<_>>()
-            .join(" and ");
-        let no_sql = if self.is_sql() {
-            ""
-        } else {
-            " MongoDB has no SQL; every document exports as `_id` + a `document` JSON column."
-        };
-        format!("source type '{self:?}' supports {supported} (got `mode: {got}`).{no_sql}")
+        format!(
+            "source type '{self:?}' supports `mode: full` (batch) and `mode: cdc` (change streams) \
+             (got `mode: {got}`). MongoDB has no SQL, so chunked / incremental / keyset / \
+             time-window are not available; every document exports as `_id` + a `document` JSON \
+             column."
+        )
     }
 
     /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
@@ -836,8 +830,10 @@ mod tests {
         assert_eq!(
             SourceType::Mongo.mode_refusal(Chunked).as_deref(),
             Some(
-                "source type 'Mongo' supports `mode: full` and `mode: cdc` (got `mode: chunked`). \
-                 MongoDB has no SQL; every document exports as `_id` + a `document` JSON column."
+                "source type 'Mongo' supports `mode: full` (batch) and `mode: cdc` (change streams) \
+                 (got `mode: chunked`). MongoDB has no SQL, so chunked / incremental / keyset / \
+                 time-window are not available; every document exports as `_id` + a `document` \
+                 JSON column."
             )
         );
         assert_eq!(

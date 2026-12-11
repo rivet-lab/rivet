@@ -12,7 +12,7 @@ use super::sink::{ExportSink, PipelinedSink};
 use crate::config::{ExportMode, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
-use crate::plan::{ChunkedPlan, ResolvedRunPlan};
+use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
@@ -31,23 +31,6 @@ macro_rules! for_each_unit_phase {
             ManifestUpdate => after_manifest_update, parks: false;
             /// The cursor is advanced and the run's last metric is not written.
             CursorCommit => after_cursor_commit, parks: false;
-        }
-    };
-}
-
-/// The one table of batch runners that order their units through the driver, in the shape of [`for_each_unit_phase`].
-#[doc(hidden)]
-#[macro_export]
-macro_rules! for_each_batch_runner {
-    ($callback:ident $(, $carry:tt)*) => {
-        $callback! {
-            [$($carry)*]
-            /// One unit for the whole run: a full or incremental export.
-            Single => single;
-            /// Key-range chunks, one after another.
-            ChunkedSequential => chunked_sequential;
-            /// Key-range chunks across `parallel` workers.
-            ChunkedParallel => chunked_parallel;
         }
     };
 }
@@ -83,42 +66,108 @@ macro_rules! define_unit_phase {
 
 for_each_unit_phase!(define_unit_phase);
 
-macro_rules! define_batch_runner {
-    ([] $($(#[$doc:meta])* $variant:ident => $label:ident;)+) => {
-        /// A batch runner whose units the driver orders; the crash cells unfold this list.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum BatchRunner {
-            $($(#[$doc])* $variant),+
-        }
-
-        impl BatchRunner {
-            /// Every runner on the driver, in table order.
-            pub const ALL: &'static [BatchRunner] = &[$(BatchRunner::$variant),+];
-
-            /// The `mode:` an export runs in to reach this runner.
-            pub const fn mode(self) -> ExportMode {
-                match self {
-                    BatchRunner::Single => ExportMode::Full,
-                    BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => ExportMode::Chunked,
-                }
-            }
-
-            /// Whether the engine has this runner: the config check accepts the runner's mode on it.
-            pub fn runs_on(self, source: SourceType) -> bool {
-                source.supports_mode(self.mode())
-            }
-
-            /// The name a cell module and a ledger key carry for this runner.
-            pub const fn label(self) -> &'static str {
-                match self {
-                    $(BatchRunner::$variant => stringify!($label)),+
-                }
-            }
-        }
-    };
+/// A batch runner of the product: the arm the dispatch takes for a plan's strategy, and the axis the crash cells and the ledger read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchRunner {
+    /// One unit for the whole run: a full, incremental or time-window export.
+    Single,
+    /// Key-range chunks, one after another.
+    ChunkedSequential,
+    /// Key-range chunks across `parallel` workers.
+    ChunkedParallel,
+    /// Key-range chunks one after another, with a checkpoint a rerun resumes from.
+    ChunkedSequentialCheckpoint,
+    /// Key-range chunks across `parallel` workers, with a checkpoint a rerun resumes from.
+    ChunkedParallelCheckpoint,
 }
 
-for_each_batch_runner!(define_batch_runner);
+impl BatchRunner {
+    /// The runner the dispatch takes for `strategy`; none for a strategy that has its own loop off the driver.
+    pub fn of(strategy: &ExtractionStrategy) -> Option<BatchRunner> {
+        match strategy {
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::TimeWindow { .. } => Some(BatchRunner::Single),
+            ExtractionStrategy::Chunked(_) => Some(
+                match (
+                    strategy.requires_parallel_execution(),
+                    strategy.is_resumable(),
+                ) {
+                    (false, false) => BatchRunner::ChunkedSequential,
+                    (true, false) => BatchRunner::ChunkedParallel,
+                    (false, true) => BatchRunner::ChunkedSequentialCheckpoint,
+                    (true, true) => BatchRunner::ChunkedParallelCheckpoint,
+                },
+            ),
+            ExtractionStrategy::Keyset(_) => None,
+        }
+    }
+
+    /// Every runner the dispatch can take, in declaration order; a variant added without a slot here fails to compile.
+    pub const ALL: &'static [BatchRunner] = &{
+        const fn slot(r: BatchRunner) -> usize {
+            match r {
+                BatchRunner::Single => 0,
+                BatchRunner::ChunkedSequential => 1,
+                BatchRunner::ChunkedParallel => 2,
+                BatchRunner::ChunkedSequentialCheckpoint => 3,
+                BatchRunner::ChunkedParallelCheckpoint => 4,
+            }
+        }
+        let all = [
+            BatchRunner::Single,
+            BatchRunner::ChunkedSequential,
+            BatchRunner::ChunkedParallel,
+            BatchRunner::ChunkedSequentialCheckpoint,
+            BatchRunner::ChunkedParallelCheckpoint,
+        ];
+        let mut i = 0;
+        while i < all.len() {
+            assert!(slot(all[i]) == i);
+            i += 1;
+        }
+        all
+    };
+
+    /// The `mode:` an export runs in to reach this runner.
+    pub const fn mode(self) -> ExportMode {
+        match self {
+            BatchRunner::Single => ExportMode::Full,
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => ExportMode::Chunked,
+        }
+    }
+
+    /// Whether a rerun resumes this runner's stopped run from a checkpoint rather than restarting it.
+    pub const fn resumes(self) -> bool {
+        match self {
+            BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
+                false
+            }
+            BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
+                true
+            }
+        }
+    }
+
+    /// Whether the engine has this runner: the config check accepts the runner's mode on it.
+    pub fn runs_on(self, source: SourceType) -> bool {
+        source.supports_mode(self.mode())
+    }
+
+    /// The name a cell module and a ledger key carry for this runner.
+    pub const fn label(self) -> &'static str {
+        match self {
+            BatchRunner::Single => "single",
+            BatchRunner::ChunkedSequential => "chunked_sequential",
+            BatchRunner::ChunkedParallel => "chunked_parallel",
+            BatchRunner::ChunkedSequentialCheckpoint => "chunked_sequential_checkpoint",
+            BatchRunner::ChunkedParallelCheckpoint => "chunked_parallel_checkpoint",
+        }
+    }
+}
 
 impl UnitPhase {
     /// Reach this phase: every test hook armed for it fires here, and nowhere else.
@@ -257,23 +306,28 @@ fn read_into_sink(
     }
 }
 
-/// A chunk of a chunked export: its index, its key window, and whether the `chunk_write` test hook arms before its write.
+/// A chunk of a chunked export: its index, its key window, and the step its runner runs before the chunk's parts are written.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ChunkSpec {
     pub(super) index: i64,
     pub(super) start: i64,
     pub(super) end: i64,
-    pub(super) write_fault: bool,
+    pub(super) before_write: Option<fn() -> Result<()>>,
 }
 
 impl ChunkSpec {
-    /// The chunk `index` over `start..=end`, with the `chunk_write` hook armed before its write where `write_fault`.
-    pub(super) fn new(index: i64, start: i64, end: i64, write_fault: bool) -> Self {
+    /// The chunk `index` over `start..=end`, with `before_write` run before its parts are written.
+    pub(super) fn new(
+        index: i64,
+        start: i64,
+        end: i64,
+        before_write: Option<fn() -> Result<()>>,
+    ) -> Self {
         Self {
             index,
             start,
             end,
-            write_fault,
+            before_write,
         }
     }
 }
@@ -315,7 +369,7 @@ pub(super) struct SealedChunk {
 
 /// A sealed chunk whose write succeeded.
 pub(super) struct Landed {
-    pub(super) rows: i64,
+    rows: i64,
     parts: Vec<PartRecord>,
     shape: Observations,
     checksums: UnitChecksums,
@@ -348,7 +402,7 @@ pub(super) fn read_chunk(
     chunk: ChunkSpec,
     ticks: RowTicks<'_>,
 ) -> Result<ReadChunk> {
-    let query = super::chunked::build_chunk_query_sql(
+    let query = crate::plan::partition::build_chunk_query_sql(
         &plan.base_query,
         &cp.column,
         chunk.start,
@@ -389,8 +443,8 @@ impl ReadChunk {
                 checksums: Ok(sink.take_checksums()),
             });
         }
-        if chunk.write_fault {
-            super::chunked::arm_chunk_write_fault()?;
+        if let Some(before_write) = chunk.before_write {
+            before_write()?;
         }
         let opened;
         let (dest, ext) = match dest {
@@ -400,7 +454,7 @@ impl ReadChunk {
             }
             ChunkDest::Shared(shared) => (shared, RunnerFrame::extension(plan)),
         };
-        let base = super::chunked::chunk_part_filename(&plan.export_name, chunk.index, &ext);
+        let base = super::commit::chunk_part_filename(&plan.export_name, chunk.index, &ext);
         let (parts, wrote) = super::commit::write_sink_parts(
             dest,
             &mut sink,
@@ -463,7 +517,9 @@ pub(super) fn commit_debris(
 pub(super) fn chunk_part_kind(unit: UnitId) -> PartKind {
     match unit {
         UnitId::Chunk(chunk_index) => PartKind::Chunk { chunk_index },
-        other => unreachable!("chunked parts are recorded under a chunk unit, not {other:?}"),
+        other @ (UnitId::Run | UnitId::Page(_) | UnitId::Range(_)) => {
+            unreachable!("chunked parts are recorded under a chunk unit, not {other:?}")
+        }
     }
 }
 
@@ -755,12 +811,16 @@ mod tests {
                 assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
             }
         }
-        assert!(BatchRunner::Single.runs_on(SourceType::Mongo));
-        assert!(!BatchRunner::ChunkedSequential.runs_on(SourceType::Mongo));
-        assert!(!BatchRunner::ChunkedParallel.runs_on(SourceType::Mongo));
-        assert_eq!(BatchRunner::Single.mode(), ExportMode::Full);
-        assert_eq!(BatchRunner::ChunkedSequential.mode(), ExportMode::Chunked);
-        assert_eq!(BatchRunner::ChunkedParallel.mode(), ExportMode::Chunked);
+        for &runner in BatchRunner::ALL {
+            let single = runner == BatchRunner::Single;
+            assert_eq!(runner.runs_on(SourceType::Mongo), single, "{runner:?}");
+            let mode = if single {
+                ExportMode::Full
+            } else {
+                ExportMode::Chunked
+            };
+            assert_eq!(runner.mode(), mode, "{runner:?}");
+        }
     }
 
     #[test]
@@ -772,6 +832,58 @@ mod tests {
             Some("single"),
             "the single runner leads the list"
         );
+    }
+
+    fn chunked(parallel: usize, checkpoint: bool) -> ExtractionStrategy {
+        ExtractionStrategy::Chunked(ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel,
+            by_days: None,
+            checkpoint,
+            max_attempts: 1,
+        })
+    }
+
+    #[test]
+    fn the_dispatch_takes_the_runner_its_strategy_names() {
+        assert_eq!(
+            BatchRunner::of(&ExtractionStrategy::Snapshot),
+            Some(BatchRunner::Single)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(1, false)),
+            Some(BatchRunner::ChunkedSequential)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(2, false)),
+            Some(BatchRunner::ChunkedParallel)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(1, true)),
+            Some(BatchRunner::ChunkedSequentialCheckpoint)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(2, true)),
+            Some(BatchRunner::ChunkedParallelCheckpoint)
+        );
+    }
+
+    #[test]
+    fn only_the_checkpoint_runners_resume() {
+        for &runner in BatchRunner::ALL {
+            assert_eq!(
+                runner.resumes(),
+                runner.label().ends_with("_checkpoint"),
+                "{runner:?}"
+            );
+        }
+        for (parallel, checkpoint) in [(1, false), (2, false), (1, true), (2, true)] {
+            let strategy = chunked(parallel, checkpoint);
+            let runner = BatchRunner::of(&strategy).expect("a chunked strategy has a runner");
+            assert_eq!(runner.resumes(), strategy.is_resumable(), "{runner:?}");
+        }
     }
 
     use crate::pipeline::progress::ChunkProgress;
@@ -839,7 +951,7 @@ mod tests {
                 index,
                 start: 1,
                 end: 10,
-                write_fault: false,
+                before_write: None,
             },
             ChunkDest::Fresh,
             (&progress.handle(), &Arc::new(AtomicI64::new(0))),

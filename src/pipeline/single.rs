@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::RunSummary;
 use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
+use super::unit_driver::BatchRunner;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
@@ -201,8 +202,8 @@ pub(crate) fn run_export(
         return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
     }
 
-    if matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
-        if plan.strategy.is_resumable() {
+    match BatchRunner::of(&plan.strategy) {
+        Some(BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint) => {
             return run_chunked_sequential_checkpoint(
                 src,
                 state,
@@ -212,9 +213,11 @@ pub(crate) fn run_export(
                 chunk_source,
                 progress,
             );
-        } else {
+        }
+        Some(BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel) => {
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
+        Some(BatchRunner::Single) | None => {}
     }
 
     let cursor_state = if plan.strategy.needs_cursor_state() {

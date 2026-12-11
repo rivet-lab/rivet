@@ -163,7 +163,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                                 &mut **thread_src,
                                 &plan_w,
                                 &cp_w,
-                                ChunkSpec::new(chunk_index, start, end, false),
+                                ChunkSpec::new(chunk_index, start, end, None),
                                 ChunkDest::Shared(&**shared_destination),
                                 (&pb_w, &streamed_rows),
                                 Fingerprint::Shared(shared_fingerprint),

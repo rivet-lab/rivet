@@ -103,7 +103,12 @@ pub(crate) fn run_chunked_sequential(
             src,
             plan,
             cp,
-            ChunkSpec::new(chunk_index, *start, *end, true),
+            ChunkSpec::new(
+                chunk_index,
+                *start,
+                *end,
+                Some(super::arm_chunk_write_fault),
+            ),
             ChunkDest::Fresh,
             (&pb.handle(), &streamed_rows),
             Fingerprint::Summary(summary),
@@ -214,7 +219,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                         index: chunk_index,
                         start,
                         end,
-                        write_fault: false,
+                        before_write: None,
                     },
                     (&pb_thread, &streamed_rows),
                 )?;

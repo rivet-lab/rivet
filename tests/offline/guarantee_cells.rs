@@ -383,11 +383,23 @@ fn source_types() -> Vec<SourceType> {
         .collect()
 }
 
+/// The runners the crash matrix grades: every runner of the dispatch that does not resume from a checkpoint.
+fn crash_runners() -> Vec<BatchRunner> {
+    BatchRunner::ALL
+        .iter()
+        .copied()
+        .filter(|r| !r.resumes())
+        .collect()
+}
+
 /// The ledger key of a runner on an engine: the engine column for the single runner, else `<engine>_<runner label>` under `runners:`.
 fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
     match runner {
         BatchRunner::Single => &row[kind.label()],
-        BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
+        BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedParallel
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::ChunkedParallelCheckpoint => {
             &row["runners"][format!("{}_{}", kind.label(), runner.label())]
         }
     }
@@ -399,7 +411,7 @@ fn cells_where_ledger_and_product_disagree(
     has_runner: impl Fn(SourceType, BatchRunner) -> bool,
 ) -> Vec<String> {
     let mut found = Vec::new();
-    for &runner in BatchRunner::ALL {
+    for runner in crash_runners() {
         for kind in source_types() {
             let na_by_phase: Vec<(String, Option<bool>)> = UnitPhase::ALL
                 .iter()
@@ -444,7 +456,7 @@ fn the_ledger_na_cells_are_exactly_the_runners_the_product_refuses() {
         apart.is_empty(),
         "the ledger's na cells and the product's answer part: {apart:?}"
     );
-    let refused = BatchRunner::ALL
+    let refused = crash_runners()
         .iter()
         .map(|r| source_types().iter().filter(|k| !r.runs_on(**k)).count())
         .sum::<usize>();

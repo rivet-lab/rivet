@@ -64,7 +64,7 @@ fn is_surviving_attempt(
     file_name: &str,
     surviving: &std::collections::BTreeMap<String, String>,
 ) -> bool {
-    match super::chunk_index_of(file_name) {
+    match crate::pipeline::commit::chunk_index_of(file_name) {
         Some(idx) => surviving
             .get(idx)
             .is_some_and(|key| attempt_key(file_name) == key),
@@ -115,7 +115,7 @@ fn under_logged_chunks(
         .iter()
         .filter(|t| t.status == "completed")
         .filter_map(|t| t.file_name.as_deref().map(|f| (t, f)))
-        .filter(|(_, f)| super::chunk_index_of(f).is_some())
+        .filter(|(_, f)| crate::pipeline::commit::chunk_index_of(f).is_some())
         .filter(|(t, f)| {
             let logged: Vec<i64> = files
                 .iter()
@@ -200,8 +200,11 @@ pub(crate) fn rehydrate_manifest_parts_probed(
                 !present.contains_key(base),
                 present.get(base).copied() != u64::try_from(f.bytes).ok()
             ) {
-                let idx = super::chunk_index_of(&f.file_name).and_then(|i| i.parse::<u32>().ok());
-                surviving.remove(super::chunk_index_of(&f.file_name).unwrap_or_default());
+                let idx = crate::pipeline::commit::chunk_index_of(&f.file_name)
+                    .and_then(|i| i.parse::<u32>().ok());
+                surviving.remove(
+                    crate::pipeline::commit::chunk_index_of(&f.file_name).unwrap_or_default(),
+                );
                 missing.push((idx, f.file_name.clone()));
                 continue;
             }
@@ -985,8 +988,8 @@ pub(crate) mod tests {
             .insert_chunk_tasks(run_id, &[(1, 100), (101, 200)])
             .unwrap();
 
-        let done_base = super::super::chunk_part_filename("orders", 0, "parquet");
-        let lost_base = super::super::chunk_part_filename("orders", 1, "parquet");
+        let done_base = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
+        let lost_base = crate::pipeline::commit::chunk_part_filename("orders", 1, "parquet");
         let done: Vec<String> = (0..2)
             .map(|i| crate::pipeline::commit::part_indexed_name(&done_base, i, 2))
             .collect();
@@ -1048,8 +1051,8 @@ pub(crate) mod tests {
         let run_id = "r_twice";
         state.insert_chunk_tasks(run_id, &[(1, 100)]).unwrap();
 
-        let abandoned = super::super::chunk_part_filename("orders", 0, "parquet");
-        let survivor = super::super::chunk_part_filename("orders", 0, "parquet");
+        let abandoned = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
+        let survivor = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
         assert_ne!(
             abandoned, survivor,
             "fixture is inert — two attempts must produce DIFFERENT names, which is what the \
@@ -1105,8 +1108,8 @@ pub(crate) mod tests {
         let state =
             crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
         let run_id = "r_partial";
-        let done_part = super::super::chunk_part_filename("orders", 0, "parquet");
-        let abandoned_part = super::super::chunk_part_filename("orders", 1, "parquet");
+        let done_part = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
+        let abandoned_part = crate::pipeline::commit::chunk_part_filename("orders", 1, "parquet");
         state
             .insert_chunk_tasks(run_id, &[(1, 100), (101, 200)])
             .unwrap();
@@ -1329,8 +1332,8 @@ pub(crate) mod tests {
         let run_id = "m8stale";
         let dir = tempfile::tempdir().unwrap();
 
-        let p0 = super::super::chunk_part_filename("orders", 0, "parquet");
-        let p1 = super::super::chunk_part_filename("orders", 1, "parquet");
+        let p0 = crate::pipeline::commit::chunk_part_filename("orders", 0, "parquet");
+        let p1 = crate::pipeline::commit::chunk_part_filename("orders", 1, "parquet");
         std::fs::write(dir.path().join(&p0), b"AAAAA").unwrap();
         std::fs::write(dir.path().join(&p1), b"BBBBBBB").unwrap();
 

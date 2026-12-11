@@ -940,8 +940,8 @@ exports:
         let msg = format!("{:#}", Config::from_yaml(&yaml).unwrap_err());
         assert!(
             msg.contains(&format!(
-                "export 't': source type 'Mongo' supports `mode: full` and `mode: cdc` \
-                 (got `mode: {mode}`). MongoDB has no SQL"
+                "export 't': source type 'Mongo' supports `mode: full` (batch) and `mode: cdc` \
+                 (change streams) (got `mode: {mode}`). MongoDB has no SQL"
             )),
             "mongo mode:{mode} must be rejected with the mode-unsupported message, got: {msg}"
         );

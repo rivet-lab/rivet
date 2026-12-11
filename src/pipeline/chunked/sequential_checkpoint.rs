@@ -116,7 +116,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
                             &mut **src,
                             plan,
                             cp,
-                            ChunkSpec::new(chunk_index, start, end, false),
+                            ChunkSpec::new(chunk_index, start, end, None),
                             ChunkDest::Fresh,
                             (&pb_handle, &streamed_rows),
                             Fingerprint::Summary(summary),
