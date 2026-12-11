@@ -745,11 +745,11 @@ scenarios:
     oracle:   { test: a_missing_success_marker_is_a_delivery_oracle }
 
   - id: incremental_window_success_marker_missing
-    what: "#1437: an incremental run whose `_SUCCESS` write failed advances its cursor past the window it delivered, so the run after does not export it again and the declared parts hold each row once"
+    what: "#1437: an incremental run (MongoDB: `resume`) whose `_SUCCESS` write failed advances its cursor past the window it delivered, so the run after does not export it again and the declared parts hold each row once"
     postgres: { test: an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_postgres }
     mysql:    { test: an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_mysql }
     mssql:    { test: an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only, so no incremental cursor stands between a run and its rerun" }
+    mongo:    { test: a_resumed_window_with_a_missing_success_marker_is_not_taken_twice_mongo }
     oracle:   { test: an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_oracle }
 
   - id: cdc_stream_final_success_marker_missing
@@ -759,3 +759,11 @@ scenarios:
     mssql:    { test: mssql_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
     mongo:    { test: mongo_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
     oracle:   { test: oracle_cdc_stream_whose_final_success_marker_cannot_be_written_keeps_every_change_once }
+
+  - id: cdc_first_snapshot_success_marker_missing
+    what: "#1437: a CDC first snapshot whose `_SUCCESS` write failed after its manifest landed is a delivered baseline: the run exits non-zero by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN, the run after marks the snapshot prefix and declares each baseline row once"
+    postgres: { test: pg_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
+    mysql:    { test: mysql_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
+    mssql:    { test: mssql_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
+    mongo:    { test: mongo_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }
+    oracle:   { test: oracle_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once }

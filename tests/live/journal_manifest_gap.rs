@@ -329,6 +329,7 @@ fn a_parallel_run_cards_a_manifest_gap_as_failed_beside_a_good_export_mongo() {
 enum Reads {
     Full,
     Incremental,
+    Resume,
 }
 
 /// A run whose `_SUCCESS` write failed after its manifest landed delivered its data: it exits non-zero naming the missing marker, advances its cursor, and the rerun marks the prefix without a second copy of the rows.
@@ -342,6 +343,8 @@ fn a_delivery_whose_success_marker_is_missing_is_delivered(target: Target, reads
         (Reads::Incremental, Target::Mongo) => {
             rig.mode("incremental").export_line("cursor_column: id")
         }
+        (Reads::Resume, Target::Mongo) => rig.mongo("page_size: 20, resume: true"),
+        (Reads::Resume, Target::Sql(_)) => panic!("`resume` is a MongoDB read"),
     };
     let f = fixture_shaped(target, "gap_marker", out_dir.path(), &shape);
     let rig = &f.rig;
@@ -387,9 +390,9 @@ fn a_delivery_whose_success_marker_is_missing_is_delivered(target: Target, reads
         "the run after marks the prefix; stderr:\n{}",
         String::from_utf8_lossy(&next.stderr)
     );
-    if reads == Reads::Incremental {
+    if reads != Reads::Full {
         assert_eq!(
-            declared_rows_taken_once(out_dir.path(), "id", "true"),
+            duckdb_declared_dir_scalar(out_dir.path(), &rows_taken_once_expr("id", "true")),
             N,
             "the rows every success manifest declares, once each: a rerun must not deliver the window twice"
         );
@@ -437,6 +440,12 @@ fn a_missing_success_marker_is_a_delivery_oracle() {
 #[ignore = "live: mongo"]
 fn a_missing_success_marker_is_a_delivery_mongo() {
     a_delivery_whose_success_marker_is_missing_is_delivered(Target::Mongo, Reads::Full);
+}
+
+#[test]
+#[ignore = "live: mongo"]
+fn a_resumed_window_with_a_missing_success_marker_is_not_taken_twice_mongo() {
+    a_delivery_whose_success_marker_is_missing_is_delivered(Target::Mongo, Reads::Resume);
 }
 
 #[test]

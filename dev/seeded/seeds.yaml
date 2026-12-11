@@ -5619,7 +5619,24 @@ seeds:
       oracle:
         cells: [an_incremental_window_with_a_missing_success_marker_is_not_taken_twice_oracle, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only, so no incremental cursor stands between a run and its rerun; the full-mode cell a_missing_success_marker_is_a_delivery_mongo grades the stop"
+        cells: [a_resumed_window_with_a_missing_success_marker_is_not_taken_twice_mongo, "lib:a_delivered_run_with_a_missing_marker_advances_the_cursor_and_exits_by_code"]
+
+  - name: unmarked-baseline-is-retaken
+    class: "a CDC first snapshot whose `_SUCCESS` write failed after its manifest landed is not recorded done, so the run after takes the table again and a manifest-authoritative `rivet load` counts every baseline row twice"
+    history: "issue #1437: found on PR #1479 by the verifier (a directory at `snapshot/_SUCCESS`, a first snapshot of 2 rows, the rerun after restoring the prefix: duckdb over the declared parts counts 4 rows for 2 keys); RED on main on all 5 engines 2026-12-11"
+    scope: source
+    switch: unmarked-baseline-is-retaken
+    engines:
+      postgres:
+        cells: [pg_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once, "lib:a_baseline_leg_is_done_when_it_succeeded_or_failed_only_at_its_marker"]
+      mysql:
+        cells: [mysql_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once, "lib:a_baseline_leg_is_done_when_it_succeeded_or_failed_only_at_its_marker"]
+      mssql:
+        cells: [mssql_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once, "lib:a_baseline_leg_is_done_when_it_succeeded_or_failed_only_at_its_marker"]
+      mongo:
+        cells: [mongo_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once, "lib:a_baseline_leg_is_done_when_it_succeeded_or_failed_only_at_its_marker"]
+      oracle:
+        cells: [oracle_cdc_first_snapshot_whose_success_marker_cannot_be_written_keeps_every_row_once, "lib:a_baseline_leg_is_done_when_it_succeeded_or_failed_only_at_its_marker"]
 
   - name: mongo-cdc-ordinal-restarts-on-resume
     class: a MongoDB CDC run opened from a checkpoint restarts its ordinal among events sharing a clusterTime at 0 instead of restoring it, so the continuation of a transaction cut between two events ranks below the events already delivered and a ClickHouse view keeps the older image of a key

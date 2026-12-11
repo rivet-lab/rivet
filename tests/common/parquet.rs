@@ -256,14 +256,11 @@ pub fn duckdb_declared_dir_scalar(dir: &Path, expr: &str) -> i64 {
         .unwrap_or_else(|| panic!("duckdb returned no scalar for `{sql}`: {v}"))
 }
 
-/// The rows under `dir`'s declared parts that satisfy `filter`: their count when no `key` repeats among them, else that count negated.
-pub fn declared_rows_taken_once(dir: &Path, key: &str, filter: &str) -> i64 {
+/// The DuckDB scalar over declared parts: the count of rows satisfying `filter` when no `key` repeats among them, else that count negated.
+pub fn rows_taken_once_expr(key: &str, filter: &str) -> String {
     let rows = format!("count(*) FILTER (WHERE {filter})");
     let keys = format!("count(DISTINCT {key}) FILTER (WHERE {filter})");
-    duckdb_declared_dir_scalar(
-        dir,
-        &format!("CASE WHEN {rows} = {keys} THEN {rows} ELSE -{rows} END"),
-    )
+    format!("CASE WHEN {rows} = {keys} THEN {rows} ELSE -{rows} END")
 }
 
 pub fn duckdb_dir_parquet_id_set(dir: &Path) -> BTreeSet<i64> {

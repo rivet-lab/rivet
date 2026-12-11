@@ -1663,7 +1663,19 @@ fn record_snapshot_done(
     }
 }
 
-/// Run a CDC export's pending snapshot legs, recording each that succeeded; a serial run stops at the first failure.
+/// Whether a baseline leg's outcome leaves its table's snapshot done: it succeeded, or it delivered and failed only at its `_SUCCESS`.
+fn baseline_landed(result: &Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(stop) => seeded!(
+            "unmarked-baseline-is-retaken",
+            false,
+            super::manifest_writer::is_unmarked_stop(stop)
+        ),
+    }
+}
+
+/// Run a CDC export's pending snapshot legs, recording each that landed; a serial run stops at the first failure.
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
@@ -1679,7 +1691,7 @@ fn run_snapshot_legs(
         let legs: Vec<&ExportConfig> = pending.iter().collect();
         let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(own, export_name, synth, &outcome.1);
             }
             outcome
@@ -1690,7 +1702,7 @@ fn run_snapshot_legs(
         let mut done = Vec::with_capacity(pending.len());
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(state, export_name, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
@@ -2461,6 +2473,30 @@ mod tests {
                 "_SUCCESS could not be written".into(),
             ),
         }
+    }
+
+    #[test]
+    fn a_baseline_leg_is_done_when_it_succeeded_or_failed_only_at_its_marker() {
+        let unmarked =
+            resolve_final_result(false, Ok(()), &marker_missing(), [Ok(()), Ok(()), Ok(())]);
+        let gate = resolve_final_result(
+            false,
+            Ok(()),
+            &Delivery::nothing_owed(),
+            [Ok(()), Err(anyhow::anyhow!("reconcile mismatch")), Ok(())],
+        );
+        let unwritten =
+            resolve_final_result(false, Ok(()), &not_delivered(), [Ok(()), Ok(()), Ok(())]);
+        assert_eq!(
+            (
+                baseline_landed(&Ok(())),
+                baseline_landed(&unmarked),
+                baseline_landed(&gate),
+                baseline_landed(&unwritten),
+                baseline_landed(&Err(anyhow::anyhow!("source read failed"))),
+            ),
+            (true, true, false, false, false)
+        );
     }
 
     /// A run that broke off mid-data.

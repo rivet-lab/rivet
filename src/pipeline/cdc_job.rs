@@ -592,6 +592,10 @@ pub(crate) fn pending_snapshot_legs(
     Ok(legs)
 }
 
+/// What a rerun does about a baseline whose `_SUCCESS` is missing: it writes the marker from the manifest the baseline delivered.
+const UNMARKED_BASELINE_REMEDY: &str =
+    "A rerun is safe: it keeps the baseline already delivered and writes the marker";
+
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
 pub(super) fn initial_snapshot_pending(
     config: &Config,
@@ -619,10 +623,13 @@ pub(super) fn initial_snapshot_pending(
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
         let dest = crate::destination::create_destination(&target.dcfg)?;
-        done_flags.push(
-            state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
-                || dest.head("_SUCCESS")?.is_some(),
-        );
+        let recorded =
+            state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?;
+        let marked = dest.head("_SUCCESS")?.is_some();
+        if recorded && !marked && dest.head(crate::manifest::MANIFEST_FILENAME)?.is_some() {
+            super::finalize::seal_prefix_marker(&target.dcfg, UNMARKED_BASELINE_REMEDY).stop()?;
+        }
+        done_flags.push(recorded || marked);
     }
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
     let capture_dest = export.destination.state_key();
@@ -1484,6 +1491,45 @@ mod tests {
                 .unwrap();
         let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(legs, Vec::<&str>::new());
+        assert!(
+            !dir.path().join("out/snapshot/_SUCCESS").exists(),
+            "no manifest at the prefix: nothing to seal"
+        );
+    }
+
+    #[test]
+    fn a_recorded_baseline_that_delivered_without_its_marker_is_sealed_by_the_next_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, export, state, key) = mongo_baseline_scenario(&dir);
+        let snap = dir.path().join("out/snapshot");
+        std::fs::write(snap.join("manifest.json"), b"{\"parts\":[]}").unwrap();
+        state
+            .mark_snapshot_done("o", "orders", &key, "run-1")
+            .unwrap();
+        let pending =
+            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
+                .unwrap();
+        assert!(pending.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(snap.join("_SUCCESS")).unwrap(),
+            crate::manifest::success_marker_body(b"{\"parts\":[]}")
+        );
+    }
+
+    #[test]
+    fn a_recorded_baseline_whose_marker_cannot_be_sealed_stops_the_run_with_the_coded_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, export, state, key) = mongo_baseline_scenario(&dir);
+        let snap = dir.path().join("out/snapshot");
+        std::fs::write(snap.join("manifest.json"), b"{\"parts\":[]}").unwrap();
+        std::fs::create_dir(snap.join("_SUCCESS")).unwrap();
+        state
+            .mark_snapshot_done("o", "orders", &key, "run-1")
+            .unwrap();
+        let stop =
+            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
+                .expect_err("the marker cannot be written");
+        crate::error::assert_coded(&stop, "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", 1);
     }
 
     #[test]
