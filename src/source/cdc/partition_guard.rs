@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use super::value::{RivetValue, mysql_cell_fix};
-use super::{CdcEngine, ChangeEvent, ChangeOp};
+use super::{ChangeEvent, ChangeOp, SourceType};
 use crate::config::load::{Granularity, PartitionForm};
 use crate::types::TypeMapping;
 
@@ -137,22 +137,22 @@ pub(crate) fn split_move(
     key: &[String],
     guard: Option<&PartitionGuard>,
     columns: &[TypeMapping],
-    engine: CdcEngine,
+    engine: SourceType,
 ) -> Result<Option<(ChangeEvent, ChangeEvent)>> {
     if ev.op != ChangeOp::Update {
         return Ok(None);
     }
     let moved = (seeded!(
         "pk-move-without-delete-mysql",
-        engine != CdcEngine::Mysql,
+        engine != SourceType::Mysql,
         true
     ) && seeded!(
         "pk-move-without-delete-oracle",
-        engine != CdcEngine::Oracle,
+        engine != SourceType::Oracle,
         true
     ) && seeded!(
         "pk-move-without-delete-postgres",
-        engine != CdcEngine::Postgres,
+        engine != SourceType::Postgres,
         true
     ) && key_moves(ev, key))
         || match guard {
@@ -300,7 +300,7 @@ fn partition_moves(
     ev: &ChangeEvent,
     guard: &PartitionGuard,
     columns: &[TypeMapping],
-    engine: CdcEngine,
+    engine: SourceType,
 ) -> Result<bool> {
     let table = &ev.table;
     let col = &guard.column;
@@ -309,7 +309,7 @@ fn partition_moves(
         .and_then(|(n, v)| cell(n, v, col).cloned());
     let pair = old.zip(new);
     let Some((before, after)) = pair else {
-        if engine == CdcEngine::Mysql {
+        if engine == SourceType::Mysql {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
                 "mysql cdc: `{table}` is loaded as base + buffer partitioned by `{col}`, and an \
@@ -479,7 +479,7 @@ mod tests {
     fn a_mysql_timestamp_update_splits_only_when_its_utc_day_changes() {
         let (cols, g) = (ts_col(), day_guard());
         let ev = update(Some("1704067199"), "1704067200");
-        let (delete, insert) = split_move(&ev, &[], Some(&g), &cols, CdcEngine::Mysql)
+        let (delete, insert) = split_move(&ev, &[], Some(&g), &cols, SourceType::Mysql)
             .unwrap()
             .expect("a day boundary crossed");
         assert_eq!(
@@ -504,7 +504,7 @@ mod tests {
         );
         let same_day = update(Some("1704067200"), "1704153599");
         assert!(
-            split_move(&same_day, &[], Some(&g), &cols, CdcEngine::Mysql)
+            split_move(&same_day, &[], Some(&g), &cols, SourceType::Mysql)
                 .unwrap()
                 .is_none(),
             "the same UTC day is an ordinary update"
@@ -520,7 +520,7 @@ mod tests {
             &[],
             Some(&g),
             &cols,
-            CdcEngine::Mysql,
+            SourceType::Mysql,
         )
         .expect_err("no before-image");
         assert_eq!(
@@ -534,7 +534,7 @@ mod tests {
                 &[],
                 Some(&g),
                 &cols,
-                CdcEngine::Postgres
+                SourceType::Postgres
             )
             .unwrap()
             .is_none(),
@@ -587,7 +587,7 @@ mod tests {
                 let want = a_old.is_some() && b_old.is_some() && (sa != "equal" || sb != "equal");
                 assert_eq!(key_moves(&ev, &key), want, "a {sa}, b {sb}");
                 if let Some((delete, _)) =
-                    split_move(&ev, &key, None, &[], CdcEngine::Postgres).unwrap()
+                    split_move(&ev, &key, None, &[], SourceType::Postgres).unwrap()
                 {
                     let names = delete.image_names.clone().unwrap();
                     let old = delete.before.clone().unwrap();
@@ -644,7 +644,7 @@ mod tests {
                         before_poison: undecodable.then(|| "old cell undecodable".to_string()),
                         ..update(None, "0")
                     };
-                    let got = split_move(&ev, &key, None, &[], CdcEngine::Postgres);
+                    let got = split_move(&ev, &key, None, &[], SourceType::Postgres);
                     let case = format!(
                         "key cell {undecodable_is_key}, key changes {key_changes}, undecodable {undecodable}"
                     );
@@ -759,7 +759,7 @@ mod tests {
         };
         for (guard, after_p) in [(None, 5), (Some(&range), 5), (Some(&range), 55)] {
             let ev = row(&["id", "p"], Some(vec![1, 5]), vec![2, after_p]);
-            let (delete, insert) = split_move(&ev, &key, guard, &[], CdcEngine::Postgres)
+            let (delete, insert) = split_move(&ev, &key, guard, &[], SourceType::Postgres)
                 .unwrap()
                 .expect("a key move");
             assert_eq!(
@@ -773,7 +773,7 @@ mod tests {
         }
         let same_key = row(&["id", "p"], Some(vec![1, 5]), vec![1, 6]);
         assert!(
-            split_move(&same_key, &key, Some(&range), &[], CdcEngine::Postgres)
+            split_move(&same_key, &key, Some(&range), &[], SourceType::Postgres)
                 .unwrap()
                 .is_none(),
             "neither the key nor the partition moved"
@@ -783,7 +783,7 @@ mod tests {
             ..row(&["id", "p"], Some(vec![1, 5]), vec![2, 5])
         };
         assert!(
-            split_move(&insert, &key, None, &[], CdcEngine::Postgres)
+            split_move(&insert, &key, None, &[], SourceType::Postgres)
                 .unwrap()
                 .is_none(),
             "only an UPDATE moves"
@@ -817,7 +817,7 @@ mod tests {
                 ev.after = None;
             }
             seq.stamp(&mut ev);
-            match split_move(&ev, &key, None, &[], CdcEngine::Oracle).unwrap() {
+            match split_move(&ev, &key, None, &[], SourceType::Oracle).unwrap() {
                 Some((delete, mut insert)) => {
                     insert.seq = seq.next(&insert.position);
                     moved.push(&mut buf, delete, &key, false);

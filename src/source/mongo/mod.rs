@@ -419,7 +419,7 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
     .into_iter()
     .map(|(name, native, nullable, detected)| {
         let t = crate::types::override_table::resolve_column(
-            crate::types::override_table::Engine::Mongo,
+            crate::config::SourceType::Mongo,
             overrides,
             name,
             native,

@@ -194,7 +194,7 @@ pub(crate) fn readable_of<'a>(
         .iter()
         .find(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Postgres,
+                crate::config::SourceType::Postgres,
                 c,
                 schema,
                 table,

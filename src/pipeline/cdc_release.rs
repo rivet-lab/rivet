@@ -1,9 +1,9 @@
 //! What a stream's first CDC run created is released when that run ends in a stop.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::cdc::{CdcEngine, Position};
+use crate::source::cdc::Position;
 use crate::state::{ProgressKey, StateStore};
 
 /// How to ask a server whether a slot exists.
@@ -63,8 +63,8 @@ impl FirstRun {
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
-        match CdcEngine::from(config.source.source_type) {
-            CdcEngine::Postgres => {
+        match config.source.source_type {
+            SourceType::Postgres => {
                 let held = HeldConnection(std::cell::RefCell::new(meta?));
                 seeded!(
                     "cdc-first-run-probe-opens-its-own-connection",
@@ -78,7 +78,9 @@ impl FirstRun {
                     Self::proven(config, export, state, config_path, Some(&held))
                 )
             }
-            _ => Self::proven(config, export, state, config_path, None),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Self::proven(config, export, state, config_path, None)
+            }
         }
     }
 
@@ -139,12 +141,25 @@ impl FirstRun {
 
     /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
-        let server = match (&self.slot, CdcEngine::from(config.source.source_type)) {
-            (Some(_), CdcEngine::Postgres) => config.source.resolve_url().ok().map(|url| PgSlots {
-                url,
-                tls: config.source.tls.as_ref(),
-            }),
-            _ => None,
+        let server = match (&self.slot, config.source.source_type) {
+            (Some(_), SourceType::Postgres) => {
+                config.source.resolve_url().ok().map(|url| PgSlots {
+                    url,
+                    tls: config.source.tls.as_ref(),
+                })
+            }
+            (
+                None,
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle
+                | SourceType::Mongo,
+            )
+            | (
+                Some(_),
+                SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo,
+            ) => None,
         };
         self.release(
             state,
