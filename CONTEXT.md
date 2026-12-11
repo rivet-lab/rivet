@@ -190,6 +190,39 @@ the process running an export holds for the whole run;
 a second process waits for it up to `--lock-wait`. It lives in the state, so it
 does not fence two hosts with separate state. _Avoid_: run lock, config lock.
 
+## Stand (ADR-0043)
+
+**Stand**:
+The set of containers and cloud buckets the live cells and the release gate run
+against, described once by the compose files (`docker-compose.yaml`,
+`dev/stand/docker-compose.yaml`). Not the test database a cell creates inside it.
+_Avoid_: environment, fixture DB, rig (the rig is the Rust test runner, `tests/common/rig*`).
+
+**Registry entry**:
+One stand member the product's types demand, keyed by engine type: its
+container, published ports, DSN, role (batch, cdc, replica, standby, shard
+router, proxy, pooler, store, warehouse), version, seed and readiness. The
+truth is, from H1 on, the typed labels in compose, read by Rust; `dev/stand/registry.yaml`
+and the per-file port, container and DSN literals are what it replaces.
+_Avoid_: service (a compose key), source (an engine the product reads).
+
+**Need**:
+The registry entries a live cell declares it uses. The handle a need returns is
+the only way to the entry's DSN, and the test binary lists every cell's needs.
+Not `tests/common::Need`, the environment class (Credential, MacOs, Stand,
+Timing) that does not say which entry. _Avoid_: requirement, dependency, ignore reason.
+
+**Readiness**:
+One answer per registry entry to "can a cell use this now": the compose
+healthcheck is the definition, and each entry adds what a TCP accept does not
+show (standby replay, shard routers, pool backends, the identity of the server
+behind the port). _Avoid_: liveness, reachable, up.
+
+**Preflight**:
+The gate's check, before the first cell, of the entries the selected cells need.
+A down entry refuses the run naming the entry and its cells; no cell discovers
+it by panicking. _Avoid_: health check, stand check.
+
 ## Pool predictor
 
 The single constructor of a `PoolItem`'s predicted duration

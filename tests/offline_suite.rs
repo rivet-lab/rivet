@@ -203,6 +203,8 @@ mod site_ledger;
 mod slot_guard_order_guard;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
+#[path = "offline/stand_census_ratchet.rs"]
+mod stand_census_ratchet;
 #[path = "offline/stand_registry_guard.rs"]
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]
