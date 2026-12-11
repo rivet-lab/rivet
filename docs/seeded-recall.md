@@ -128,6 +128,13 @@ delete the row.
    warehouse loader or one store belongs on `target` or `destination`, with `na:` for the others:
    - `cells: [test_fn, ...]` for the tests expected to catch the seed. Live tests are
      named bare; a unit test is written `lib:<fn>`.
+   - A generated cell (one `runner_cells!` table in `tests/live/<scenario>.rs`, unfolded over the `UnitPhase` crash points) is named
+     by a selector, never by its generated test id: `{scenario: resilience_batch_crash,
+     boundary: after_file_write, engines: all}`. At the seed level, `cells:` is a list of
+     selectors and an engine entry `{}` takes the ones that name it (`engines:` is `all` or a
+     list); in an engine's own `cells:` list a selector without `engines:` is for that engine.
+     The manifest resolves it to `<scenario>::<boundary>::<engine>` and refuses a selector
+     whose file, unfolding, crash point or runner cell is missing; the runner of a Mongo single-runner cell is `mongo_single`.
    - `cells: []` where the code path exists but nothing covers it. That row records a
      MISSED, which is the point.
    - `na: <reason>` only where the code path does not exist on that engine.

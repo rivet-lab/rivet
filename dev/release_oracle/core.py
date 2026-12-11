@@ -761,7 +761,7 @@ HARNESS_ENV: frozenset[str] = frozenset((
     "RIVET_ORACLE_VERSIONS", "RIVET_ORACLE_WITHOUT_PREV_RELEASE", "RIVET_ORACLE_WITHOUT_REPLICA_TOPOLOGIES",
     "RIVET_ORACLE_WORK",
     "RIVET_NO_DEBRIS_AFTER_STOP_CELLS",
-    "RIVET_PREV_RELEASE_BIN", "RIVET_REGENERATE_FIXTURES",
+    "RIVET_PLAN_PIN_BASE_REQUIRED", "RIVET_PREV_RELEASE_BIN", "RIVET_REGENERATE_FIXTURES",
     "RIVET_STATE_COPY_FROM_BIN", "RIVET_REGRESSION_SOURCE_URL",
     "RIVET_SF_CONNECTION", "RIVET_SF_DATABASE", "RIVET_SF_SCHEMA", "RIVET_SF_STORAGE_INTEGRATION",
     "RIVET_SEEDED_DIR", "RIVET_SF_WAREHOUSE", "RIVET_SKIP_LOG", "RIVET_SNOWFLAKE_ACCOUNT", "RIVET_SNOWFLAKE_KEY",
@@ -794,11 +794,15 @@ def is_harness_env(name: str) -> bool:
     return name in HARNESS_ENV or name in GRADING_KNOBS or bool(HARNESS_ENV_FAMILY.match(name))
 
 
+PLAN_PIN_BASE_ENV = "RIVET_PLAN_PIN_BASE_REQUIRED"
+SELF_TEST_KEPT_ENV: frozenset[str] = frozenset((PLAN_PIN_BASE_ENV,))
+
+
 @contextmanager
 def cleared_rivet_env():
-    """Run with every RIVET_* variable unset, the inherited environment back afterwards."""
+    """Run with every RIVET_* variable unset but SELF_TEST_KEPT_ENV (the CI's own requirements on a self-test), the inherited environment back afterwards."""
     with mock.patch.dict(os.environ):
-        for name in [k for k in os.environ if k.startswith("RIVET_")]:
+        for name in [k for k in os.environ if k.startswith("RIVET_") and k not in SELF_TEST_KEPT_ENV]:
             del os.environ[name]
         yield
 

@@ -256,6 +256,30 @@ pub fn duckdb_declared_dir_scalar(dir: &Path, expr: &str) -> i64 {
         .unwrap_or_else(|| panic!("duckdb returned no scalar for `{sql}`: {v}"))
 }
 
+/// `(id, value)` of every row of the MANIFEST-DECLARED parts, read by DuckDB; `value` is `value_expr` cast to text.
+pub fn duckdb_declared_dir_pairs(dir: &Path, id: &str, value_expr: &str) -> Vec<(i64, String)> {
+    let staged = stage_declared_for_duckdb(dir);
+    let sql = format!(
+        "SELECT CAST({id} AS BIGINT), CAST({value_expr} AS VARCHAR) FROM read_parquet('{staged}/**/*.parquet')"
+    );
+    let v = super::duckdb_run_sql_json(&sql);
+    let rows = v["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("duckdb returned no rows array for `{sql}`: {v}"));
+    rows.iter()
+        .map(|r| {
+            let id = r[0]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or_else(|| panic!("unparseable id cell in `{sql}`: {r}"));
+            let value = r[1]
+                .as_str()
+                .unwrap_or_else(|| panic!("null value cell in `{sql}`: {r}"));
+            (id, value.to_string())
+        })
+        .collect()
+}
+
 pub fn duckdb_dir_parquet_id_set(dir: &Path) -> BTreeSet<i64> {
     duckdb_dir_parquet_ids(dir).into_iter().collect()
 }
@@ -815,7 +839,8 @@ pub fn declared_manifests(dir: &Path) -> Vec<std::path::PathBuf> {
     copies
 }
 
-pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
+/// Each part the success manifests declare, with the row count the manifest claims for it.
+pub fn declared_part_claims(dir: &Path) -> Vec<(std::path::PathBuf, i64)> {
     let copies = declared_manifests(dir);
     let mut declared = Vec::new();
     for m in &copies {
@@ -853,8 +878,9 @@ pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
             }
             if let Some(name) = part.get("path").and_then(|p| p.as_str()) {
                 let cand = dir.join(name);
+                let rows = part.get("rows").and_then(|r| r.as_i64()).unwrap_or(0);
                 if cand.is_file() {
-                    declared.push(cand);
+                    declared.push((cand, rows));
                 }
             }
         }
@@ -862,6 +888,14 @@ pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
     declared.sort();
     declared.dedup();
     declared
+}
+
+/// Every part the success manifests declare.
+pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
+    declared_part_claims(dir)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
 }
 
 /// Read every CDC change (`id, v, __op, __pos, __seq`) from the `.parquet`

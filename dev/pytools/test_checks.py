@@ -169,28 +169,32 @@ def is_test(attrs: str) -> bool:
     return bool(re.search(r"#\[(?:\w+::)*test\b", attrs))
 
 
+def first_arg(body: str, m: re.Match) -> str:
+    """The first argument of the assert macro that `m` (an `ASSERT_OPEN` match) opens."""
+    args = body[m.end() : _close(body, m.end() - 1)]
+    depth = 0
+    for k, c in enumerate(args):
+        depth += c in "([{"
+        depth -= c in ")]}"
+        if c == "," and depth == 0:
+            return args[:k]
+    return args
+
+
 def only_weak(body: str) -> bool:
     """Every assertion in the body is `assert!(x.is_ok())`-shaped, and there is at least one."""
     if STRONG.search(body):
         return False
     seen = False
     for m in ASSERT_OPEN.finditer(body):
-        args = body[m.end() : _close(body, m.end() - 1)]
-        depth, first = 0, args
-        for k, c in enumerate(args):
-            depth += c in "([{"
-            depth -= c in ")]}"
-            if c == "," and depth == 0:
-                first = args[:k]
-                break
-        if m.group(1) not in ("assert", "debug_assert", "prop_assert") or not WEAK_ARG.fullmatch(first):
+        if m.group(1) not in ("assert", "debug_assert", "prop_assert") or not WEAK_ARG.fullmatch(first_arg(body, m)):
             return False
         seen = True
     return seen
 
 
-def scan(files: dict[str, str]) -> dict:
-    """Grade every test in `path → source`: totals, the tests with no check, the weak-only tests."""
+def index(files: dict[str, str]) -> tuple[dict, dict, dict]:
+    """(every fn per file, test-code helper bodies per (file, name), the same per tree and name) of `path → source`."""
     per_file, local, shared = {}, {}, {"src": {}, "tests": {}}
     for path, src in sorted(files.items()):
         text = scrub(src)
@@ -200,6 +204,12 @@ def scan(files: dict[str, str]) -> dict:
             if not is_test(attrs) and 0 <= test_from <= at:
                 local.setdefault((path, name), []).append(body)
                 shared[path.split("/")[0]].setdefault(name, []).append(body)
+    return per_file, local, shared
+
+
+def scan(files: dict[str, str]) -> dict:
+    """Grade every test in `path → source`: totals, the tests with no check, the weak-only tests."""
+    per_file, local, shared = index(files)
 
     def helper_checks(path: str, name: str, seen: tuple = ()) -> bool:
         """A test-code fn of that name (this file first, else its tree) checks, two levels deep."""
