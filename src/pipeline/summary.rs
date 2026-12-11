@@ -1626,6 +1626,27 @@ mod tests {
     }
 
     #[test]
+    fn the_tuning_row_names_the_memory_cap_line_only_when_a_budget_is_set() {
+        let mut s = RunSummary::new(&plan_for("orders"));
+        s.tuning_profile = "balanced".into();
+        s.batch_size = 10_000;
+        s.batch_size_memory_mb = None;
+        assert_eq!(
+            s.tuning_row(),
+            ("tuning", "profile=balanced, batch_size=10,000".to_string())
+        );
+        s.batch_size_memory_mb = Some(16);
+        assert_eq!(
+            s.tuning_row(),
+            (
+                "tuning",
+                "profile=balanced, batch_size=10,000 (batch_size_memory_mb=16MiB → batch size capped, see `memory cap:` in the log)"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
     fn incremental_position_line_only_for_cursor_skips() {
         assert_eq!(
             incremental_position_line(Some("no new rows since cursor 'ts'")),
