@@ -1111,14 +1111,7 @@ impl MysqlChangeStream {
                     return Ok(true);
                 };
                 for cfg in &self.configured_tables {
-                    if cfg.contains('.')
-                        || !crate::source::cdc::sink::table_matches(
-                            crate::config::SourceType::Mysql,
-                            cfg,
-                            &schema,
-                            &table,
-                        )
-                    {
+                    if !bare_name_matches(cfg, &schema, &table) {
                         continue;
                     }
                     match bare_event_route(self.bare_db.get(cfg).map(String::as_str), &schema) {
@@ -1358,6 +1351,17 @@ fn boundary_marker(op: ChangeOp, position: &Position) -> ChangeEvent {
         before_poison: None,
         image_labels: None,
     }
+}
+
+/// Is `cfg` a bare (schema-less) configured name that the event's `schema.table` matches?
+fn bare_name_matches(cfg: &str, schema: &str, table: &str) -> bool {
+    !cfg.contains('.')
+        && crate::source::cdc::sink::table_matches(
+            crate::config::SourceType::Mysql,
+            cfg,
+            schema,
+            table,
+        )
 }
 
 /// Does an UNDECODABLE rows event belong to a table this run captures?
@@ -2853,6 +2857,14 @@ mod tests {
             BareRoute::Elsewhere
         );
         assert_eq!(bare_event_route(None, "archive"), BareRoute::Unresolved);
+    }
+
+    #[test]
+    fn only_a_bare_name_naming_the_events_table_is_matched_by_bare_name() {
+        assert!(bare_name_matches("orders", "shop", "orders"));
+        assert!(!bare_name_matches("orders", "shop", "items"));
+        assert!(!bare_name_matches("shop.orders", "shop", "orders"));
+        assert!(!bare_name_matches("shop.orders", "shop", "items"));
     }
 
     #[test]
