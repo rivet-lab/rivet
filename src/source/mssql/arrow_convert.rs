@@ -676,7 +676,6 @@ fn float64_array(
 }
 
 /// Build one Arrow array for column `idx`, dispatching on the Arrow target type (so the array always matches the schema field by construction).
-#[expect(clippy::as_conversions)]
 fn build_array(
     target: &DataType,
     idx: usize,
@@ -708,7 +707,7 @@ fn build_array(
                     }
                 }
             }
-            Arc::new(b.finish()) as ArrayRef
+            Arc::new(b.finish())
         }};
     }
 
