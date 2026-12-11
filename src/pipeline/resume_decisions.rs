@@ -112,6 +112,7 @@ mod tests {
         ManifestStatus, PartStatus, RunManifest, SUCCESS_FILENAME,
     };
 
+    #[expect(clippy::as_conversions)]
     fn part(part_id: u32, path: &str, size: u64) -> ManifestPart {
         ManifestPart {
             part_id,
@@ -130,6 +131,7 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
+        #[expect(clippy::as_conversions)]
         let part_count = parts
             .iter()
             .filter(|p| p.status == PartStatus::Committed)

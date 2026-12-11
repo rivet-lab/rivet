@@ -162,6 +162,7 @@ fn bytes_of(text: &str, byte_per_char: bool) -> Vec<u8> {
     let mut buf = [0u8; 4];
     for c in text.chars() {
         match u32::from(c).checked_sub(BYTE_BASE) {
+            #[expect(clippy::as_conversions)]
             Some(n @ 0x80..=0xFF) => out.push(n as u8),
             _ => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
         }
@@ -432,6 +433,7 @@ mod tests {
         let alphabet = [b'k', b'K', b'i', b'x', 0x81, 0x90, 0xaa, 0x32, 0x60, b'y'];
         let name_letters = [b'k', b'i', b'x', b'K'];
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        #[expect(clippy::as_conversions)]
         let mut roll = move |n: usize| {
             seed = seed
                 .wrapping_mul(6364136223846793005)
@@ -455,6 +457,7 @@ mod tests {
 
     fn spelled_in(spelling: Spelling, cp: u32) -> Vec<u8> {
         let letter = FOLDED_TO_ASCII.iter().find(|&&(c, _)| c == cp).unwrap().1;
+        #[expect(clippy::wildcard_enum_match_arm)]
         let set: &[(&[u8], u8)] = match spelling {
             Spelling::Utf8 => UTF8_SPELLINGS,
             Spelling::Gb18030 => GB18030_SPELLINGS,

@@ -98,6 +98,7 @@ pub(crate) fn build_incremental_query(
 }
 
 fn coalesce_fallback(plan: &IncrementalCursorPlan) -> &str {
+    #[expect(clippy::expect_used)]
     plan.fallback_column
         .as_deref()
         .expect("coalesce requires fallback_column (enforced by Config::validate)")

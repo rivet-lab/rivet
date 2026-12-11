@@ -9,6 +9,7 @@ use crate::gcp_auth;
 
 /// Build the async GCS [`Operator`] for `config`, using the same auth chain (ADC refreshing loader / credentials_file / anonymous emulator) as the streaming export destination.
 pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match config.destination_type {
         crate::config::DestinationType::S3 => super::s3::S3Backend::build_operator(config),
         crate::config::DestinationType::Azure => super::azure::AzureBackend::build_operator(config),
@@ -28,6 +29,7 @@ fn dir_boundary(path: &str) -> String {
 /// Append one streamed chunk; `Some(len)` once the body has grown past `cap` (stop reading).
 fn push_within(buf: &mut Vec<u8>, chunk: &[u8], cap: u64) -> Option<u64> {
     buf.extend_from_slice(chunk);
+    #[expect(clippy::as_conversions)]
     (buf.len() as u64 > cap).then_some(buf.len() as u64)
 }
 
@@ -122,6 +124,7 @@ impl GcsStore {
                         return Ok(None);
                     };
                     let mut chunks = reader.into_bytes_stream(..).await?;
+                    #[expect(clippy::as_conversions)]
                     let mut buf = Vec::with_capacity(size as usize);
                     while let Some(chunk) = chunks.try_next().await? {
                         if let Some(over) = push_within(&mut buf, &chunk, cap) {
@@ -256,7 +259,10 @@ mod tests {
             bucket: Some("b".into()),
             ..extra
         };
-        unsafe { std::env::set_var("RIVET_OP_TEST_KEY", "a2V5") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var("RIVET_OP_TEST_KEY", "a2V5")
+        };
         let s3 = dest(
             DestinationType::S3,
             DestinationConfig {

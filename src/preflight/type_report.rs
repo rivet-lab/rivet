@@ -625,6 +625,7 @@ fn refuse_unmapped(m: crate::types::TypeMapping) -> crate::types::TypeMapping {
     if m.arrow_type.is_some() || m.refusal.is_some() {
         return m;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     let reason = match &m.rivet_type {
         crate::types::RivetType::Unsupported { reason, .. } => reason.clone(),
         _ => "no Rivet mapping for this source type".to_string(),
@@ -884,6 +885,7 @@ fn col_width(rows: &[TypeReportRow], f: impl Fn(&TypeReportRow) -> usize) -> usi
 }
 
 fn fidelity_marker(f: TypeFidelity) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match f {
         TypeFidelity::Lossy | TypeFidelity::Unsupported => " ✗",
         TypeFidelity::LogicalString => " ~",

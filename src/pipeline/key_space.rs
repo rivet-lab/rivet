@@ -51,6 +51,7 @@ impl Axis {
     pub(crate) fn ord(self, key: &str) -> Option<i128> {
         match self {
             Axis::Int => key.parse().ok(),
+            #[expect(clippy::as_conversions)]
             Axis::Uuid { .. } => (key.len() == 36)
                 .then(|| uuid::Uuid::try_parse(key).ok())
                 .flatten()
@@ -84,6 +85,7 @@ impl Axis {
         match self {
             Axis::Int => at.to_string(),
             Axis::Uuid { upper } => {
+                #[expect(clippy::as_conversions)]
                 let s = uuid::Uuid::from_u128((at.max(0) as u128) << 1)
                     .hyphenated()
                     .to_string();
@@ -95,6 +97,7 @@ impl Axis {
 
 /// The `i`-th of `n` even steps from `lo` across `span`, without overflow.
 fn step(lo: u128, span: u128, i: usize, n: usize) -> u128 {
+    #[expect(clippy::as_conversions)]
     let (i, n) = (i as u128, n as u128);
     lo.wrapping_add(span / n * i + span % n * i / n)
 }
@@ -109,6 +112,7 @@ fn steps(a: u128, b: u128, parts: usize, show: impl Fn(u128) -> String) -> Vec<S
 /// Integer keys (and text that reads as integers in the same order).
 fn ints(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     let (a, b) = (lo.parse::<i128>().ok()?, hi.parse::<i128>().ok()?);
+    #[expect(clippy::as_conversions)]
     (a < b).then(|| steps(a as u128, b as u128, parts, |v| (v as i128).to_string()))
 }
 
@@ -121,6 +125,7 @@ fn floats(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     (a < b).then(|| {
         (1..parts)
             .map(|i| {
+                #[expect(clippy::as_conversions)]
                 let t = i as f64 / parts as f64;
                 let v = a + (b - a) * t;
                 let v = if v.is_finite() {
@@ -222,6 +227,7 @@ fn stamps(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
         ..sa
     };
     (same && a < b).then(|| {
+        #[expect(clippy::as_conversions)]
         (1..parts)
             .filter_map(|i| show_stamp(step(a as u128, (b - a) as u128, i, parts) as i128, &st))
             .collect()
@@ -230,11 +236,13 @@ fn stamps(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
 
 /// The digit a character counts as in [`text`]: 0 ends the string, control characters count as a space and non-ASCII as one digit above `~`.
 fn digit(c: char) -> u128 {
+    #[expect(clippy::as_conversions)]
     u128::from((c as u32).clamp(0x20, 0x7F) - 0x1F)
 }
 
 /// The printable ASCII character a [`text`] digit is written as.
 fn glyph(d: u128) -> char {
+    #[expect(clippy::as_conversions)]
     char::from(d.min(0x5F) as u8 + 0x1F)
 }
 

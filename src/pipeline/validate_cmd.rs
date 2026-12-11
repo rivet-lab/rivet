@@ -860,6 +860,7 @@ mod tests {
 
     fn success_manifest(parts: Vec<ManifestPart>) -> RunManifest {
         let row_count: i64 = parts.iter().map(|p| p.rows).sum();
+        #[expect(clippy::as_conversions)]
         let part_count = parts.len() as u32;
         RunManifest {
             split_window: None,
@@ -1298,6 +1299,7 @@ mod tests {
         let part_body: &[u8] = b"AAAA";
         std::fs::write(prefix.join("part-000001.parquet"), part_body).unwrap();
 
+        #[expect(clippy::as_conversions)]
         let mut m = success_manifest(vec![ManifestPart {
             part_id: 1,
             path: "part-000001.parquet".into(),
@@ -1647,6 +1649,7 @@ mod tests {
         let mut parts = Vec::new();
         for (i, (ids, values)) in rows.into_iter().enumerate() {
             let path = format!("part-{i}.parquet");
+            #[expect(clippy::as_conversions)]
             let batch = arrow::record_batch::RecordBatch::try_from_iter_with_nullable([
                 (
                     "id",
@@ -1661,6 +1664,7 @@ mod tests {
                 parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
             writer.write(&batch).unwrap();
             writer.close().unwrap();
+            #[expect(clippy::as_conversions)]
             parts.push(ManifestPart {
                 part_id: i as u32,
                 size_bytes: std::fs::metadata(prefix.join(&path)).unwrap().len(),
@@ -1739,6 +1743,7 @@ mod tests {
                     continue;
                 }
                 assert!(!v.passed, "{v:?}");
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let details: Vec<&str> = v
                     .failures
                     .iter()

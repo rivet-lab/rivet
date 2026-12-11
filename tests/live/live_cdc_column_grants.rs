@@ -531,6 +531,7 @@ fn an_open_run_through<'a>(
         ))
         .unwrap();
     rig.replace_cdc_line("until_current", "until_current: false");
+    #[expect(clippy::as_conversions)]
     let during: Vec<Box<dyn FnOnce() + '_>> = acts
         .into_iter()
         .map(|act| {

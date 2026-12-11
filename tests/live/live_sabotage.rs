@@ -946,6 +946,7 @@ fn shaped(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn s
 /// [`shaped`], slowed so its run can be met, and declared as a run a cell stops mid-export.
 fn live(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std::any::Any>) {
     let (table, rig, guard) = shaped(engine, tag, shape);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let anchor: &[Leftover] = match shape {
         Shape::KeysetCheckpoint => &[Leftover::ResumePoint],
         _ => &[],
@@ -1647,6 +1648,7 @@ fn killed_with_no_recorded_top_then_source_grows(engine: SqlEngine) {
         recorded > 0,
         "fixture: no committed range recorded a highest key, so there is none to forget"
     );
+    #[expect(clippy::as_conversions)]
     rig.edit_state(
         "UPDATE keyset_range SET max_key = NULL WHERE export_name = '{export}' AND max_key IS NOT NULL",
         recorded as u64,
@@ -1756,6 +1758,7 @@ fn walks_out_of_a_cursor_destination_mismatch(
 ) {
     let export = rig.export_name().to_string();
     let refused = Refused::by_code("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let (restore, reset) = match edit {
         ConfigEdit::Format => (
             "restore the destination and format the export had to continue",
@@ -1817,6 +1820,7 @@ fn cursor_destination_mismatch_mongo(edit: ConfigEdit) {
         db: db.clone(),
     };
     let mongo = MongoTest::connect(MONGO_PORT, &db);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let collection = match edit {
         ConfigEdit::Format => "reformatted",
         _ => "moved",

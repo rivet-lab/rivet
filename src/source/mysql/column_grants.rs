@@ -23,6 +23,7 @@ const DENIED: [u16; 2] = [1142, 1143];
 
 /// The server's text when `err` is its typed "not yours to read" verdict (1142, 1143).
 pub(crate) fn denied_by_server(err: &anyhow::Error) -> Option<String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     err.chain()
         .find_map(|e| e.downcast_ref::<mysql::Error>())
         .and_then(|e| match e {

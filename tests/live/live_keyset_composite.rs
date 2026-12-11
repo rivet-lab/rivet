@@ -55,6 +55,7 @@ fn composite_table(e: SqlEngine, prefix: &str) -> (String, Box<dyn std::any::Any
 const ROWS_ONCE: &str = "CASE WHEN count(*) = count(DISTINCT (id, kind)) THEN count(*) ELSE -1 END";
 
 /// A chunked export keyed by `[id, kind]` pages the whole table, the wide id across pages, every row once.
+#[expect(clippy::as_conversions)]
 fn composite_key_pages_every_row_once(e: SqlEngine) {
     e.alive();
     let (table, _guard, rows) = composite_table(e, "ck_pages");
@@ -76,6 +77,7 @@ fn composite_key_pages_every_row_once(e: SqlEngine) {
 }
 
 /// A checkpointed composite-key export that crashes after its second page resumes to every row once.
+#[expect(clippy::as_conversions)]
 fn composite_key_resume_after_a_crash_is_exact(e: SqlEngine) {
     e.alive();
     let (table, _guard, rows) = composite_table(e, "ck_resume");
@@ -120,6 +122,7 @@ fn worker_ranges(dir: &std::path::Path) -> usize {
 }
 
 /// Four workers over `[id, kind]` split the table by `id`, the wide id whole in one range, every row once.
+#[expect(clippy::as_conversions)]
 fn composite_key_parallel_reads_every_row_once(e: SqlEngine) {
     e.alive();
     let (table, _guard, rows) = composite_table(e, "ck_par");
@@ -145,6 +148,7 @@ fn composite_key_parallel_reads_every_row_once(e: SqlEngine) {
 }
 
 /// A checkpointed parallel composite-key export that crashes after its first range commits resumes to every row once.
+#[expect(clippy::as_conversions)]
 fn composite_key_parallel_resume_after_a_crash_is_exact(e: SqlEngine) {
     e.alive();
     let (table, _guard, rows) = composite_table(e, "ck_parres");

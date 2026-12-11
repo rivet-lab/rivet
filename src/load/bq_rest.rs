@@ -581,10 +581,12 @@ impl Auth {
         }
         let adc = gcp_auth::load_adc_credentials()?;
         match choose_token_source(static_token.as_deref(), adc.is_some()) {
+            #[expect(clippy::expect_used)]
             TokenSourceKind::Static => Ok(Auth::Static(Secret::new(
                 static_token.expect("a Static choice implies a token"),
             ))),
             TokenSourceKind::Adc => {
+                #[expect(clippy::expect_used)]
                 let src = gcp_auth::shared_blocking_source(
                     adc.expect("an Adc choice implies credentials"),
                     http,
@@ -995,6 +997,7 @@ pub(crate) fn parse_scalar_u64(results: &Value) -> Result<u64> {
         .and_then(|fields| fields.first())
         .and_then(|f| f.get("v"))
         .context("BigQuery getQueryResults returned no rows[0].f[0].v")?;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match cell {
         Value::String(s) => s
             .parse::<u64>()

@@ -35,13 +35,16 @@ fn thread_cpu() -> Duration {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    #[expect(clippy::undocumented_unsafe_blocks)]
     let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
     assert_eq!(rc, 0, "no thread CPU clock");
+    #[expect(clippy::as_conversions)]
     Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
 }
 
 /// The most CPU time a large run may use for a small run's cost: `SCALE` times, with `LINEAR_SLACK`, never under the floor.
 fn linear_allowance(small: Duration) -> Duration {
+    #[expect(clippy::as_conversions)]
     small.max(COST_FLOOR).mul_f64(SCALE as f64 * LINEAR_SLACK)
 }
 
@@ -116,6 +119,7 @@ mod tests {
     #[test]
     fn the_allowance_passes_a_linear_cost_and_refuses_a_quadratic_one() {
         let small = Duration::from_millis(10);
+        #[expect(clippy::as_conversions)]
         let scale = SCALE as u32;
         assert!(small * scale * 2 <= linear_allowance(small));
         assert!(small * scale * scale > linear_allowance(small));
@@ -125,6 +129,7 @@ mod tests {
     /// The measured costs of a quadratic reading overrun the allowance and those of a linear one do not.
     #[test]
     fn the_cost_of_a_quadratic_reading_overruns_the_allowance_and_a_linear_one_does_not() {
+        #[expect(clippy::as_conversions)]
         let spin = |n: usize| (0..n).fold(0u64, |a, i| std::hint::black_box(a + i as u64));
         let quadratic = move |n: &usize| spin(*n * *n / 64);
         let linear = move |n: &usize| spin(*n * 64);

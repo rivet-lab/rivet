@@ -87,6 +87,7 @@ pub fn seed_mysql_numeric_table(row_count: i64) -> MysqlTable {
             if i > 0 {
                 sql.push_str(", ");
             }
+            #[expect(clippy::as_conversions)]
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, DATE_SUB(NOW(), INTERVAL {} SECOND))",
                 (i as f64) * 1.5,
@@ -133,6 +134,7 @@ pub fn mysql_globals_guard() -> MysqlGlobalsGuard {
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open mysql globals lock {}: {e}", path.display()));
+    #[expect(clippy::undocumented_unsafe_blocks)]
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc != 0 {
         panic!(

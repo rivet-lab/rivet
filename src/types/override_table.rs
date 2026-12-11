@@ -131,6 +131,7 @@ fn native_class(native: &str) -> Native {
 }
 
 fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         Bool if native == Native::Bit => &[Bool, I64, Binary, Text],
         I16 | I32 | I64 | U64 if native == Native::Bit => &[I64, Binary, Text],
@@ -159,6 +160,7 @@ fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
 }
 
 fn postgres_reads(src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         I16 | I32 | I64 => &[I16, I32, I64, Dec, Text],
         Bool => &[Text],
@@ -175,6 +177,7 @@ fn postgres_reads(src: Kind, tgt: Kind) -> bool {
 }
 
 fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         Dec if native == Native::Money => &[Dec, F64, Text],
         Dec => &[Dec, Text],
@@ -196,6 +199,7 @@ fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
 }
 
 fn oracle_reads(native: Native, src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         _ if native == Native::Number => &[I16, I32, I64, F64, Dec, Text, Json],
         F32 => &[F32, F64, Text, Json],
@@ -219,6 +223,7 @@ fn decimal_fits(engine: Engine, tgt: &RivetType) -> bool {
 
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
 fn narrows(src: &RivetType, t: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match src {
         RivetType::Decimal { scale, .. } => *scale > 0 && matches!(t, I16 | I32 | I64) || t == F32,
         RivetType::Float64 => t == F32,
@@ -305,6 +310,7 @@ fn is_xml_native(native: &str) -> bool {
 
 /// Whether a column of `engine` declared `native` is an XML document: PostgreSQL `xml`, or an Oracle XMLTYPE, which the driver names `object` once re-read as text.
 fn is_xml_document(engine: Engine, native: &str) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match engine {
         Engine::Postgres => is_xml_native(native),
         Engine::Oracle => is_xml_native(native) || native.eq_ignore_ascii_case("object"),
@@ -479,6 +485,7 @@ pub(crate) fn is_server_text_projection(engine: Engine, src: &RivetType, tgt: &R
 
 /// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
 fn is_numeric_list(src: &RivetType) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match src {
         RivetType::List { inner } => match &**inner {
             RivetType::Decimal { .. } => true,
@@ -522,6 +529,7 @@ pub(crate) fn refuse_cdc_text_declaration(
     detected: &[crate::types::TypeMapping],
     overrides: &ColumnOverrides,
 ) -> Result<()> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let declared = match engine {
         Engine::Postgres => server_text_declared(engine, detected, overrides),
         Engine::Mssql => mssql_datetime_text_declared(detected, overrides),
@@ -551,6 +559,7 @@ pub(crate) fn refuse_cdc_text_declaration(
 /// The refusal text for a text declaration over a column the two CDC legs write in two spellings: the column, its native type, the leg and the remedy.
 fn two_spellings_message(engine: Engine, leg: CdcLeg<'_>, m: &crate::types::TypeMapping) -> String {
     let column = &m.column_name;
+    #[expect(clippy::wildcard_enum_match_arm)]
     let native = match engine {
         Engine::Mssql => mssql_native_label(&m.source_native_type),
         _ => m.source_native_type.as_str(),
@@ -630,6 +639,7 @@ pub fn refusal_message(
             (detected, target),
             (RivetType::Time { .. }, RivetType::Time { .. })
         );
+    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match target {
         _ if mysql_time => "Remove the override: the column is delivered as \
              `[-]hh:mm:ss.ffffff` text on batch and on CDC."

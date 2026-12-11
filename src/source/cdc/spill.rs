@@ -21,6 +21,7 @@ pub(crate) struct SpillFile {
 fn process_token() -> &'static str {
     static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TOKEN.get_or_init(|| {
+        #[expect(clippy::as_conversions)]
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20))
@@ -77,6 +78,7 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
         use std::os::fd::AsRawFd as _;
         match std::fs::OpenOptions::new().read(true).open(path) {
             Ok(f) => {
+                #[expect(clippy::undocumented_unsafe_blocks)]
                 let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 rc != 0
             }
@@ -96,7 +98,11 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        let rc = unsafe {
+            #[expect(clippy::as_conversions)]
+            libc::kill(pid as libc::pid_t, 0)
+        };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
@@ -156,6 +162,7 @@ impl SpillFile {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
+            #[expect(clippy::undocumented_unsafe_blocks)]
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 return Err(flock_refusal(&path, std::io::Error::last_os_error()));
@@ -279,8 +286,10 @@ impl SpillReader {
                 ),
             ))
         })?;
+        #[expect(clippy::as_conversions)]
         let len = u32::from_be_bytes(len) as usize;
         let mut buf = Vec::with_capacity(len.min(1 << 20));
+        #[expect(clippy::as_conversions)]
         let got = std::io::Read::take(&mut self.reader, len as u64)
             .read_to_end(&mut buf)
             .map_err(|e| {
@@ -376,6 +385,7 @@ mod tests {
     fn a_record_larger_than_the_write_buffer_round_trips() {
         let d = dir();
         let mut s = SpillFile::create(d.path(), "big").expect("create");
+        #[expect(clippy::as_conversions)]
         let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         s.push(b"before").expect("push");
         s.push(&big).expect("push");
@@ -531,6 +541,7 @@ mod tests {
     /// An UNLOCKED spill is collected; a LOCKED one is spared; a foreign file is untouched.
     #[cfg(unix)]
     #[test]
+    #[expect(clippy::undocumented_unsafe_blocks)]
     fn a_sweep_collects_unlocked_spills_and_spares_locked_ones() {
         use std::os::fd::AsRawFd as _;
         let d = dir();
@@ -924,6 +935,7 @@ mod tag {
 }
 
 fn put_len(out: &mut Vec<u8>, n: usize) {
+    #[expect(clippy::as_conversions)]
     out.extend_from_slice(&(n as u64).to_be_bytes());
 }
 
@@ -968,6 +980,7 @@ impl<'a> Cur<'a> {
     }
 
     fn len(&mut self) -> Result<usize> {
+        #[expect(clippy::expect_used)]
         let raw = u64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes"));
         usize::try_from(raw).map_err(|_| {
             anyhow::Error::new(crate::error::CodedError::new(
@@ -1057,11 +1070,16 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
     Ok(match t {
         tag::NULL => RivetValue::Null,
         tag::BOOL => RivetValue::Bool(c.u8()? != 0),
+        #[expect(clippy::expect_used)]
         tag::INT => RivetValue::Int(i64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        #[expect(clippy::expect_used)]
         tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        #[expect(clippy::expect_used)]
         tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
         tag::DATETIME => {
+            #[expect(clippy::expect_used)]
             let secs = i64::from_be_bytes(c.take(8)?.try_into().expect("8"));
+            #[expect(clippy::expect_used)]
             let nanos = u32::from_be_bytes(c.take(4)?.try_into().expect("4"));
             RivetValue::DateTime(
                 chrono::DateTime::from_timestamp(secs, nanos)
@@ -1074,10 +1092,14 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
                     .naive_utc(),
             )
         }
-        tag::TIME_MICROS => {
+        tag::TIME_MICROS =>
+        {
+            #[expect(clippy::expect_used)]
             RivetValue::TimeMicros(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
         }
-        tag::TIME_NANOS => {
+        tag::TIME_NANOS =>
+        {
+            #[expect(clippy::expect_used)]
             RivetValue::TimeNanos(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
         }
         tag::BYTES => RivetValue::Bytes(c.bytes()?),
@@ -1237,6 +1259,7 @@ pub(crate) fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
         ))
     })?);
     let committed = c.u8()? != 0;
+    #[expect(clippy::expect_used)]
     let seq = u64::from_be_bytes(c.take(8)?.try_into().expect("8"));
     let poison = if c.u8()? == 0 {
         None
@@ -1557,6 +1580,7 @@ mod frame_tests {
         let d = tempfile::tempdir().expect("dir");
         const N: usize = 3;
         let mut f = SpillFile::create(d.path(), "tail").expect("create");
+        #[expect(clippy::as_conversions)]
         for i in 0..N {
             let mut e = ev();
             e.after = Some(vec![RivetValue::Int(i as i64)]);
@@ -1603,6 +1627,7 @@ mod frame_tests {
         let d = tempfile::tempdir().expect("dir");
         let lsns = ["0/A", "0/A", "0/B", "0/C", "0/C"];
         let mut f = SpillFile::create(d.path(), "groups").expect("create");
+        #[expect(clippy::as_conversions)]
         for (i, l) in lsns.iter().enumerate() {
             let mut e = ev();
             e.position = Position::new(json!({ "lsn": l }));
@@ -1687,6 +1712,7 @@ mod spill_cost {
     }
 
     /// A row shaped like a real captured one: a key, some text, a timestamp, a decimal carried as bytes, a flag, and a wide column.
+    #[expect(clippy::as_conversions)]
     fn realistic(i: u64) -> ChangeEvent {
         ChangeEvent {
             op: ChangeOp::Update,
@@ -1724,6 +1750,7 @@ mod spill_cost {
     /// Bytes ON DISK per row, against the in-memory footprint the cap counts.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
+    #[expect(clippy::as_conversions)]
     fn how_much_disk_does_a_spilled_row_take() {
         if !measuring() {
             return;
@@ -1752,6 +1779,7 @@ mod spill_cost {
     /// How fast the log is written and read back.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
+    #[expect(clippy::as_conversions)]
     fn how_fast_is_a_spilled_transaction_written_and_parsed() {
         if !measuring() {
             return;
@@ -1795,6 +1823,7 @@ mod spill_cost {
     /// The same two numbers for PostgreSQL's RAW-ROW encoding, which is a different shape.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
+    #[expect(clippy::as_conversions)]
     fn how_much_does_a_raw_wire_row_cost() {
         if !measuring() {
             return;
@@ -1815,6 +1844,7 @@ mod spill_cost {
         for i in 0..N {
             let (lsn, data) = ("0/16B2E00", line(i));
             let mut rec = Vec::with_capacity(4 + lsn.len() + data.len());
+            #[expect(clippy::as_conversions)]
             rec.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
             rec.extend_from_slice(lsn.as_bytes());
             rec.extend_from_slice(data.as_bytes());
@@ -1862,8 +1892,11 @@ mod event_cost {
     }
 
     #[cfg(target_os = "macos")]
+    #[expect(clippy::as_conversions)]
     fn rss_bytes() -> u64 {
+        #[expect(clippy::undocumented_unsafe_blocks)]
         let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        #[expect(clippy::undocumented_unsafe_blocks)]
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
             return 0;
         }
@@ -1878,6 +1911,7 @@ mod event_cost {
         (ru.ru_maxrss.max(0) as u64) * 1024
     }
 
+    #[expect(clippy::as_conversions)]
     fn narrow(i: u64, names: &std::sync::Arc<[String]>, pos: &Position) -> ChangeEvent {
         ChangeEvent {
             op: ChangeOp::Insert,
@@ -1904,6 +1938,7 @@ mod event_cost {
     /// Where a buffered transaction's memory actually goes.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
+    #[expect(clippy::as_conversions)]
     fn what_does_one_buffered_change_actually_cost() {
         if !measuring() {
             return;
@@ -1920,11 +1955,13 @@ mod event_cost {
         );
 
         let before = rss_bytes();
+        #[expect(clippy::as_conversions)]
         let mut v: Vec<ChangeEvent> = Vec::with_capacity(N as usize);
         for i in 0..N {
             v.push(narrow(i, &names, &pos));
         }
         let after = rss_bytes();
+        #[expect(clippy::as_conversions)]
         let per = (after - before) as f64 / N as f64;
         let estimated: usize = v.iter().map(ChangeEvent::estimated_bytes).sum();
         println!(
@@ -1946,6 +1983,7 @@ mod event_cost {
         assert_eq!(v.len(), N as usize);
         assert_eq!(shared.len(), N as usize);
 
+        #[expect(clippy::as_conversions)]
         let ratio = (estimated as f64 / N as f64) / per;
         println!(
             "budget check: charged {:.0} B/event vs real {per:.0} B/event — {ratio:.2}x",

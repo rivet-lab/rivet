@@ -481,6 +481,7 @@ impl RunManifest {
     /// `parts` are `(path, rows)`; everything else is a defensible constant. Adjust
     /// what a test cares about with struct-update syntax and let the compiler name
     /// anything new.
+    #[expect(clippy::as_conversions)]
     pub(crate) fn for_test(run_id: &str, parts: &[(&str, i64)]) -> Self {
         Self {
             manifest_version: MANIFEST_VERSION,
@@ -559,6 +560,7 @@ impl RunManifest {
             });
         }
         let actual_parts = self.committed_part_count();
+        #[expect(clippy::as_conversions)]
         if actual_parts != self.part_count as usize {
             return Err(ManifestInconsistency::PartCountMismatch {
                 declared: self.part_count,
@@ -631,6 +633,7 @@ mod tests {
         );
     }
 
+    #[expect(clippy::as_conversions)]
     fn part(id: u32, rows: i64, size: u64) -> ManifestPart {
         ManifestPart {
             part_id: id,
@@ -649,6 +652,7 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
+        #[expect(clippy::as_conversions)]
         let part_count = parts
             .iter()
             .filter(|p| p.status == PartStatus::Committed)

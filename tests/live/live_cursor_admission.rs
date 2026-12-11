@@ -109,6 +109,7 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("an id column");
         let column = batch.column(at);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match column.data_type() {
             DataType::Int32 => ids.extend(
                 column
@@ -118,6 +119,7 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
                     .map(i64::from),
             ),
             DataType::Int64 => ids.extend(column.as_primitive::<Int64Type>().iter().flatten()),
+            #[expect(clippy::as_conversions)]
             DataType::Decimal128(_, 0) => ids.extend(
                 column
                     .as_primitive::<Decimal128Type>()

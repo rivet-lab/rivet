@@ -1,0 +1,1 @@
+- **The Rust rules are enforced by clippy at deny instead of a census ledger.** The eight `[lints.clippy]` lints are `deny` and the sites that predate them carry `#[expect(clippy::<lint>)]`, so a fixed site fails clippy until its attribute is deleted. Product behaviour does not change. **What to do:** nothing.

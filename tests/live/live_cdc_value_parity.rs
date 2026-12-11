@@ -80,6 +80,7 @@ fn source_text(url: &str, table: &str, cols: &[Col]) -> Vec<Vec<Option<String>>>
     pg.simple_query("SET datestyle = 'ISO, MDY'; SET TimeZone = 'UTC'; SET extra_float_digits = 3")
         .expect("the oracle session settings");
     let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+    #[expect(clippy::wildcard_enum_match_arm)]
     pg.simple_query(&format!(
         "SELECT id, {} FROM {table} ORDER BY id",
         names.join(", ")
@@ -103,6 +104,7 @@ fn source_form(kind: Kind, v: &str) -> String {
             "f64:{:016x}",
             norm64(v.parse::<f64>().expect("a float text"))
         ),
+        #[expect(clippy::as_conversions)]
         Kind::F32 => format!(
             "f64:{:016x}",
             norm64(v.parse::<f32>().expect("a float text") as f64)
@@ -166,6 +168,7 @@ fn delivered(
                                 "f64:{:016x}",
                                 norm64(a.as_any().downcast_ref::<Float64Array>().unwrap().value(r))
                             ),
+                            #[expect(clippy::as_conversions)]
                             Kind::F32 => format!(
                                 "f64:{:016x}",
                                 norm64(a.as_any().downcast_ref::<Float32Array>().unwrap().value(r)
@@ -415,6 +418,7 @@ fn modes_against_source(
     } else {
         bad.push(format!("batch refused: {}", refusal_line(&out.stderr)));
     }
+    #[expect(clippy::as_conversions)]
     settle(want.len() as i64);
     let out = if snapshot.status.success() {
         cdc.run()

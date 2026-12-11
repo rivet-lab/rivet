@@ -114,6 +114,7 @@ impl StateStore {
         let cols =
             "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
         match export_name {
+            #[expect(clippy::as_conversions)]
             Some(name) => self.query(
                 &format!(
                     "SELECT {cols} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
@@ -121,6 +122,7 @@ impl StateStore {
                 &[name.into(), (limit as i64).into()],
                 file_record,
             ),
+            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
                 &[(limit as i64).into()],
@@ -231,6 +233,7 @@ mod tests {
     fn recording_a_durable_part_projects_the_run_aggregate_from_the_parts() {
         let s = StateStore::open_in_memory().expect("in-memory state");
         for (i, rows) in [(0, 10i64), (1, 25), (2, 7)] {
+            #[expect(clippy::as_conversions)]
             s.record_durable_part(DurablePart {
                 run_id: "r1",
                 export_name: "orders",

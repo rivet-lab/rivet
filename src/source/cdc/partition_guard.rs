@@ -348,6 +348,7 @@ fn partition_moves(
 
 /// A partition value as the warning names it.
 fn shown(v: &RivetValue, zoned: bool) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(dt) => crate::types::iso_timestamp_nanos(*dt, zoned),
         RivetValue::Int(i) => i.to_string(),
@@ -834,6 +835,7 @@ mod tests {
             let RivetValue::Int(id) = img[0] else {
                 panic!()
             };
+            #[expect(clippy::wildcard_enum_match_arm)]
             let v = e.after.as_ref().map(|a| match a[1] {
                 RivetValue::Int(v) => v,
                 _ => panic!(),

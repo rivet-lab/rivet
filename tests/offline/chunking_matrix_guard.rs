@@ -1180,6 +1180,7 @@ fn matrix_oracle_strength_ratchet() {
         let matrix = load_matrix(path);
         let mut weak = 0usize;
         for sc in &matrix.scenarios {
+            #[expect(clippy::as_conversions)]
             for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
                 // Typo-guard any declared strength.
                 if let Some(o) = cell.oracle.as_deref() {
@@ -1435,6 +1436,7 @@ fn scan_top_level_callers(text: &str, rel: &str, needle: &str, out: &mut BTreeMa
     // `Some(d)` while inside a `#[cfg(test)]` item whose body opened at depth d.
     let mut skip_below: Option<i64> = None;
     let mut pending_cfg_test = false;
+    #[expect(clippy::as_conversions)]
     for (i, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
         let before = depth;

@@ -246,6 +246,7 @@ impl TableSink<'_> {
         format: FormatType,
         run_token: &str,
     ) -> FlushedParts {
+        #[expect(clippy::expect_used)]
         let sch = self
             .schema
             .as_ref()
@@ -291,6 +292,7 @@ impl TableSink<'_> {
             *self.nulled.entry(name).or_insert(0) += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
+        #[expect(clippy::as_conversions)]
         if let Some((state, export_name, run_id)) = ledger
             && let Err(e) = state.record_durable_part(crate::state::DurablePart {
                 run_id,
@@ -524,6 +526,7 @@ pub(crate) fn run_to_files(
                         }
                     }
                     let sink = &mut sinks[at];
+                    #[expect(clippy::as_conversions)]
                     read_bytes.fetch_add(
                         ev.payload_bytes() as u64,
                         std::sync::atomic::Ordering::Relaxed,
@@ -667,6 +670,7 @@ fn ensure_schema(
         }
         *schema = Some(Arc::new(Schema::new(fields)));
     }
+    #[expect(clippy::unwrap_used)]
     Ok(schema.clone().unwrap())
 }
 
@@ -676,6 +680,7 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
         let Some(DataType::Decimal128(p, 0)) = m.arrow_type else {
             continue;
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         let scale = events
             .iter()
             .filter_map(|e| {
@@ -693,6 +698,7 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
                 _ => None,
             })
             .max();
+        #[expect(clippy::as_conversions)]
         if let Some(s) = scale {
             m.arrow_type = Some(DataType::Decimal128(p, s as i8));
         }
@@ -761,6 +767,7 @@ type NameMemo<'a> = Option<(&'a Arc<[String]>, Option<usize>)>;
 
 /// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
 fn cut_to_micros(v: RivetValue) -> RivetValue {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeNanos(ns) => RivetValue::TimeMicros(ns.div_euclid(1_000)),
         other => other,
@@ -834,6 +841,7 @@ fn flush(
             .map(|e| Some(e.position.json().to_string()))
             .collect::<StringArray>(),
     );
+    #[expect(clippy::as_conversions)]
     let seqs: ArrayRef = Arc::new(events.iter().map(|e| e.seq as i64).collect::<Int64Array>());
     for ev in events {
         if ev.image_names.is_none() {
@@ -888,8 +896,10 @@ fn flush(
                 })
                 .count();
             if nulled > 0 {
+                #[expect(clippy::as_conversions)]
                 nulled_cells.push((m.column_name.clone(), nulled as u64));
             }
+            #[expect(clippy::as_conversions)]
             if nulled > 0 && seeded!("mysql-zero-date-null-without-warn", false, true) {
                 log::warn!(
                     "{}",
@@ -982,6 +992,7 @@ fn upload_slices(
             w.finish()?;
             let file_name = format!("cdc-{run_token}-{:06}.{}", seq + k, format.label());
             let landed = std::sync::atomic::AtomicU64::new(0);
+            #[expect(clippy::as_conversions)]
             let part = write_part_file(dest, tmp.path(), rows.len() as i64, file_name, &landed)?;
             Ok((part, slice_column_sums(&data, columns)))
         };
@@ -1075,6 +1086,7 @@ pub(crate) fn part_compression(format: FormatType) -> CompressionType {
 
 /// Assemble one table's `RunManifest` from its committed parts (hand-built.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::as_conversions)]
 fn build_manifest(
     engine: CdcEngine,
     column_sums: &std::collections::BTreeMap<String, u64>,
@@ -1169,6 +1181,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
         };
+        #[expect(clippy::as_conversions)]
         let arrays: Vec<ArrayRef> = (0..5i64)
             .map(|k| {
                 std::sync::Arc::new(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])) as ArrayRef
@@ -1629,6 +1642,7 @@ mod tests {
             "fixture is inert — nothing was acked, so there is no durable work to forget"
         );
         let rows: i64 = manifests.iter().map(|m| m.row_count).sum();
+        #[expect(clippy::as_conversions)]
         let parts: usize = manifests.iter().map(|m| m.part_count as usize).sum();
         assert!(
             rows > 0 && parts > 0,
@@ -4046,7 +4060,9 @@ mod tests {
         let dest = local_dest(&d);
         let cols = int_col();
         let events: Vec<ChangeEvent> = (1..=4).map(insert).collect();
+        #[expect(clippy::as_conversions)]
         let payload: u64 = events.iter().map(|e| e.payload_bytes() as u64).sum();
+        #[expect(clippy::as_conversions)]
         let resident: u64 = events.iter().map(|e| e.estimated_bytes() as u64).sum();
         assert!(
             resident > payload * 2,
@@ -4627,6 +4643,7 @@ mod tests {
     ) -> (Vec<i64>, Vec<i64>, Option<String>, Vec<String>) {
         let (dir, ck_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (dest, cols, ck) = (local_dest(&dir), int_col(), ck_dir.path().join("ck.json"));
+        #[expect(clippy::wildcard_enum_match_arm)]
         let source: Vec<i64> = events
             .iter()
             .map(|e| match &e.after.as_ref().unwrap()[0] {

@@ -16,6 +16,7 @@ use crate::common::*;
 /// to the decider by the test.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
+#[expect(clippy::as_conversions)]
 fn single_commit_error_still_counts_the_durable_parts_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("single_abort");

@@ -422,6 +422,7 @@ impl SourceConfig {
 
     /// The `search_path` this source's URL sets, which decides the schema an unqualified name is read from.
     pub fn search_path(&self) -> String {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self.source_type {
             SourceType::Postgres => self
                 .resolve_url()
@@ -914,6 +915,7 @@ mod tests {
     }
 
     fn declared_variant_names(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             serde_json::Value::Object(m) => {
                 for (k, x) in m {
@@ -1363,7 +1365,10 @@ mod tests {
         // SAFETY: a name unique to this test, set before the read and removed after.
         unsafe { std::env::set_var("RIVET_TEST_I4_SCHEME_ENV", wrong) };
         let env_err = env_src.check_url_scheme_offline();
-        unsafe { std::env::remove_var("RIVET_TEST_I4_SCHEME_ENV") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_I4_SCHEME_ENV")
+        };
         assert_eq!(
             crate::error::error_code(&env_err.expect_err("url_env scheme")),
             Some("RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH")

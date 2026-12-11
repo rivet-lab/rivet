@@ -10,6 +10,7 @@ pub fn expected_chunk_count(min: i64, max: i64, window: u128) -> u128 {
     if max < min || window == 0 {
         return 0;
     }
+    #[expect(clippy::as_conversions)]
     let span = (i128::from(max) - i128::from(min)) as u128;
     span / window + 1
 }
@@ -37,10 +38,12 @@ pub fn generate_windows(min: i64, max: i64, window: u128) -> Vec<(i64, i64)> {
     if max < min || window == 0 {
         return vec![];
     }
+    #[expect(clippy::as_conversions)]
     let reach = (window - 1).min(u128::from(u64::MAX)) as i128;
     let mut chunks = Vec::new();
     let mut start = min;
     loop {
+        #[expect(clippy::as_conversions)]
         let end = (i128::from(start) + reach).min(i128::from(max)) as i64;
         chunks.push((start, end));
         if end == max {
@@ -56,6 +59,7 @@ pub fn generate_chunks(min: i64, max: i64, chunk_size: i64) -> Vec<(i64, i64)> {
     if chunk_size <= 0 {
         return vec![];
     }
+    #[expect(clippy::as_conversions)]
     generate_windows(min, max, chunk_size as u128)
 }
 
@@ -97,6 +101,7 @@ pub(crate) fn build_chunk_query_sql(
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
+            #[expect(clippy::expect_used)]
             let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
             let start_date = epoch + chrono::Duration::days(start);
             let end_date = epoch + chrono::Duration::days(end + 1);
@@ -118,6 +123,7 @@ pub(crate) fn build_chunk_query_sql(
     }
 
     if chunk_by_days {
+        #[expect(clippy::expect_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
         let start_date = epoch + chrono::Duration::days(start);
         let end_date = epoch + chrono::Duration::days(end + 1);
@@ -151,12 +157,14 @@ pub(crate) fn chunk_plan_fingerprint(
     use xxhash_rust::xxh3::xxh3_64;
     let kind = match chunk_by_days {
         Some(d) => format!("date_{d}d"),
+        #[expect(clippy::unwrap_used)]
         None if chunk_count.is_some() => format!("count_{}", chunk_count.unwrap()),
         None => format!("range_{chunk_size}"),
     };
     let mut buf: Vec<u8> =
         Vec::with_capacity(base_query.len() + chunk_column.len() + kind.len() + 24);
     for part in [base_query, chunk_column, kind.as_str()] {
+        #[expect(clippy::as_conversions)]
         buf.extend_from_slice(&(part.len() as u64).to_le_bytes());
         buf.extend_from_slice(part.as_bytes());
     }
@@ -169,6 +177,7 @@ mod tests {
 
     #[test]
     fn expected_chunk_count_matches_generated_len() {
+        #[expect(clippy::as_conversions)]
         for (min, max, cs) in [(0, 100, 25), (1, 100, 25), (42, 42, 100), (10, 20, 10_000)] {
             assert_eq!(
                 expected_chunk_count(min, max, cs as u128),
@@ -191,6 +200,7 @@ mod tests {
             "names an escape hatch: {msg}"
         );
         crate::error::assert_coded(&err, "RIVET_PLAN_CHUNK_KEY_SPARSE", 1);
+        #[expect(clippy::as_conversions)]
         let just_over = (MAX_CHUNK_WINDOWS as i64).saturating_mul(2);
         assert!(generate_chunks_checked(0, just_over, 1).is_err());
     }

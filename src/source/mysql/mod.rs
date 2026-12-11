@@ -48,6 +48,7 @@ pub struct MysqlSource {
 
 /// Pool options that prevent eager pre-connection.
 fn lean_pool_opts() -> PoolOpts {
+    #[expect(clippy::expect_used)]
     PoolOpts::default()
         .with_constraints(PoolConstraints::new(1, 100).expect("valid pool constraints"))
         .with_reset_connection(false)
@@ -435,6 +436,7 @@ fn refuse_a_session_off_utc(zone: &str, offset_s: i64) -> Result<()> {
     if offset_s == 0 || seeded!("mysql-session-off-utc-read", !zone.is_empty(), false) {
         return Ok(());
     }
+    #[expect(clippy::as_conversions)]
     let hours = offset_s as f64 / 3600.0;
     crate::rivet_bail!(
         crate::error::codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,

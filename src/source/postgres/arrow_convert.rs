@@ -287,6 +287,7 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
     if let Some(kind) = pg_common_kind(t) {
         return kind.rivet_type().unwrap_or_else(bare_numeric);
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match *t {
         Type::OID => RivetType::Int64,
         _ => match t.kind() {
@@ -491,6 +492,7 @@ pub(super) fn pg_delivery(mapping: TypeMapping, overridden: bool) -> TypeMapping
 
 /// The refusal line of a column with no Arrow field: the mapping's own reason, else the generic unmapped one.
 fn unmapped_column_line(name: &str, pg_type: &str, rivet: &RivetType) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let reason = match rivet {
         RivetType::Unsupported { reason, .. } => reason.as_str(),
         _ => crate::types::override_table::PG_UNMAPPED_REASON,
@@ -691,6 +693,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         };
         let wire = wire?;
         let bd = crate::source::pg_numeric_wire::wire_to_big_decimal(wire.0)?;
+        #[expect(clippy::as_conversions)]
         let scaled = bd.with_scale_round(scale as i64, bigdecimal::RoundingMode::Down);
         bigdecimal::num_traits::ToPrimitive::to_i128(&scaled.into_bigint_and_exponent().0)
     }
@@ -699,7 +702,9 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             .try_get::<_, Option<chrono::NaiveDate>>(col)
             .ok()
             .flatten()?;
+        #[expect(clippy::expect_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch valid");
+        #[expect(clippy::as_conversions)]
         Some((d - epoch).num_days() as i32)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
@@ -793,6 +798,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                     })
             };
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         match elem {
             DataType::Boolean => l!(bool, E::Bool),
             DataType::Int16 => l!(i16, E::I16),
@@ -817,6 +823,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
 }
 
 /// Microseconds since midnight, truncating sub-microsecond nanos.
+#[expect(clippy::as_conversions)]
 fn naive_time_to_micros(t: chrono::NaiveTime) -> i64 {
     t.num_seconds_from_midnight() as i64 * 1_000_000 + t.nanosecond() as i64 / 1_000
 }
@@ -829,6 +836,7 @@ fn build_array(
     column: &str,
     max_value_bytes: Option<usize>,
 ) -> Result<Arc<dyn Array>> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match target_type {
         DataType::Boolean => {
             let mut b = BooleanBuilder::with_capacity(rows.len());
@@ -895,8 +903,10 @@ fn build_array(
                     .map_err(|e| unrepresentable_temporal(column, "DATE", e))?
                 {
                     Some(d) => {
+                        #[expect(clippy::expect_used)]
                         let epoch =
                             chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+                        #[expect(clippy::as_conversions)]
                         b.append_value((d - epoch).num_days() as i32);
                     }
                     None => b.append_null(),
@@ -951,6 +961,7 @@ fn build_array(
             for row in rows {
                 match row.try_get::<_, Option<PgUuidBytes>>(col_idx)? {
                     None => b.append_null(),
+                    #[expect(clippy::expect_used)]
                     Some(PgUuidBytes(bytes)) => b
                         .append_value(bytes)
                         .expect("16 bytes always matches FixedSizeBinary(16)"),
@@ -1230,6 +1241,7 @@ fn build_pg_list_array(
         }};
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     match inner_dt {
         DataType::Boolean => list_of!(bool, BooleanBuilder),
         DataType::Int16 => list_of!(i16, Int16Builder),
@@ -1241,6 +1253,8 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
+        #[expect(clippy::as_conversions)]
+        #[expect(clippy::expect_used)]
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
@@ -1275,6 +1289,7 @@ fn build_pg_list_array(
                 ts => b.append_value(ts.and_utc().timestamp_micros())
             )
         }
+        #[expect(clippy::expect_used)]
         DataType::FixedSizeBinary(16)
             if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) =>
         {
@@ -2055,12 +2070,14 @@ mod type_map_tests {
     /// The two timestamp arms differ ONLY in the timezone field, which is the whole point (roadmap §13.
     #[test]
     fn timestamptz_carries_utc_and_timestamp_does_not() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match pg_type_to_rivet(&Type::TIMESTAMP) {
             RivetType::Timestamp { timezone, .. } => {
                 assert_eq!(timezone, None, "naive TIMESTAMP must carry NO timezone")
             }
             other => panic!("TIMESTAMP mapped to {other:?}"),
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         match pg_type_to_rivet(&Type::TIMESTAMPTZ) {
             RivetType::Timestamp { timezone, .. } => assert_eq!(
                 timezone.as_deref(),
@@ -2097,6 +2114,7 @@ mod type_map_tests {
     /// NUMERIC without declared precision is Unsupported ON PURPOSE, and the reason must stay actionable.
     #[test]
     fn bare_numeric_is_unsupported_with_an_actionable_reason() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match pg_type_to_rivet(&Type::NUMERIC) {
             RivetType::Unsupported { reason, .. } => {
                 for needle in ["override", "decimal("] {

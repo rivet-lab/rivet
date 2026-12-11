@@ -67,6 +67,7 @@ pub(crate) fn refuse_recorded_microseconds(
 }
 
 /// Whether a probed unit now delivers the recorded column at nanoseconds, as the same kind of value.
+#[expect(clippy::wildcard_enum_match_arm)]
 fn delivered_at_nanoseconds(
     recorded: &Recorded,
     table: Option<&str>,
@@ -118,6 +119,7 @@ fn recorded_microseconds(
         };
         let declared = crate::types::overrides_for_unit(overrides, unit.as_deref());
         recorded.extend(spec.columns.into_iter().filter_map(|c| {
+            #[expect(clippy::wildcard_enum_match_arm)]
             let declare = match c.rivet_type {
                 RivetType::Time {
                     unit: TimeUnit::Microsecond,

@@ -177,9 +177,11 @@ fn plan_artifact_row_estimate_matches_the_real_table() {
     // Fixture liveness: a plan that computed nothing at all would also have no
     // chunks, and then the estimate assertion below would be grading absence
     // against absence.
+    #[expect(clippy::as_conversions)]
     let chunks = doc["computed"]["chunk_count"]
         .as_u64()
         .or_else(|| {
+            #[expect(clippy::as_conversions)]
             doc["computed"]["chunk_ranges"]
                 .as_array()
                 .map(|c| c.len() as u64)

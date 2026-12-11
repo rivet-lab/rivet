@@ -664,6 +664,7 @@ fn parquet_one_timestamp(dir: &std::path::Path, col: &str) -> String {
     let batch = r.next().expect("a row").unwrap();
     let idx = batch.schema().index_of(col).expect("column present");
     let column = batch.column(idx);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let instant = match column.data_type() {
         DataType::Timestamp(TimeUnit::Nanosecond, _) => column
             .as_primitive::<TimestampNanosecondType>()
@@ -1071,6 +1072,7 @@ fn mssql_cdc_until_current_terminates_under_sustained_writes() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[expect(clippy::as_conversions)]
 fn roast_mssql_until_current_open_bound_two_runs_lose_nothing() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_cdc_msob");
@@ -2026,6 +2028,7 @@ impl Drop for NoCdcDb {
 /// A SQL Server poll batch past the memory cap spills.
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[expect(clippy::as_conversions)]
 fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
     const ROWS: usize = 400;
     const CAP: usize = 50;
@@ -2046,6 +2049,7 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
 
     mssql_seed_one_transaction(&table, 1..=ROWS);
     mssql_seed_one_transaction(&table, ROWS + 1..=ROWS + TAIL_TX);
+    #[expect(clippy::as_conversions)]
     wait_for_capture(&ci, (ROWS + TAIL_TX) as i64);
 
     let out = rig.run_with_envs(&[
@@ -2114,6 +2118,7 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
     for t in 0..TXS {
         mssql_seed_one_transaction(&table, t * PER_TX + 1..=(t + 1) * PER_TX);
     }
+    #[expect(clippy::as_conversions)]
     wait_for_capture(&ci, (TXS * PER_TX) as i64);
 
     let ckpt = d.path().join("cdc.ckpt");
@@ -2150,6 +2155,7 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
 
     let got: std::collections::BTreeSet<i64> =
         duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
+    #[expect(clippy::as_conversions)]
     let want: std::collections::BTreeSet<i64> = (1..=(TXS * PER_TX) as i64).collect();
     assert_eq!(
         got, want,
@@ -2882,6 +2888,7 @@ fn delivered_bytes(batch: &arrow::record_batch::RecordBatch, col: &str) -> Optio
     let c = batch
         .column_by_name(col)
         .unwrap_or_else(|| panic!("{col} column"));
+    #[expect(clippy::wildcard_enum_match_arm)]
     (!c.is_null(0)).then(|| match c.data_type() {
         arrow::datatypes::DataType::Binary => c.as_binary::<i32>().value(0).to_vec(),
         arrow::datatypes::DataType::LargeBinary => c.as_binary::<i64>().value(0).to_vec(),

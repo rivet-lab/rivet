@@ -259,6 +259,7 @@ impl Rig {
                 .expect("connect to the rig's Postgres state")
                 .execute(sql.as_str(), &[])
                 .unwrap_or_else(|e| panic!("sabotage: `{sql}`: {e}")),
+            #[expect(clippy::as_conversions)]
             None => {
                 rusqlite::Connection::open(self.config_path().with_file_name(".rivet_state.db"))
                     .expect("open the SQLite state")

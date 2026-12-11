@@ -245,6 +245,7 @@ fn csv_writer_handles_very_wide_schema_without_panic() {
         .map(|i| Field::new(format!("c{i}"), DataType::Int32, false))
         .collect();
     let schema = Arc::new(Schema::new(fields));
+    #[expect(clippy::as_conversions)]
     let columns: Vec<ArrayRef> = (0..256i32)
         .map(|i| Arc::new(Int32Array::from(vec![i])) as ArrayRef)
         .collect();

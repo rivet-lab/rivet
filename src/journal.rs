@@ -265,6 +265,7 @@ impl RunJournal {
             std::collections::HashMap::new();
         let mut max_ms: Option<i64> = None;
         for e in &self.entries {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match &e.event {
                 RunEvent::ChunkStarted { chunk_index, .. } => {
                     started.insert(*chunk_index, e.recorded_at);

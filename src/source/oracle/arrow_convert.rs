@@ -55,6 +55,7 @@ pub(super) fn oracle_type_to_rivet(
 
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.
 fn oracle_common_kind(kind: OraKind, native: &str, precision: u8, scale: i8) -> Option<CommonKind> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match kind {
         _ if native.starts_with("timestamp_tz") || native.starts_with("timestamp_ltz") => {
             CommonKind::Utc
@@ -237,6 +238,7 @@ fn schema_from_mappings(mappings: Vec<TypeMapping>, overrides: &ColumnOverrides)
                 fields.push(f)
             }
             None => {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let reason = match &mapping.rivet_type {
                     RivetType::Unsupported { reason, .. } => reason.clone(),
                     other => format!("no Arrow type for {other:?}"),
@@ -257,6 +259,7 @@ fn schema_from_mappings(mappings: Vec<TypeMapping>, overrides: &ColumnOverrides)
 
 /// An Oracle interval cell as the ISO 8601 duration rivet writes for every engine.
 fn interval_iso(row: &Row, idx: usize, kind: OraKind, column: &str) -> Result<Option<String>> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match kind {
         OraKind::IntervalDs => row
             .get::<Option<OracleIntervalDS>>(idx)
@@ -325,7 +328,9 @@ pub(super) fn chrono_year(oracle: i32) -> i32 {
 
 /// An Oracle timestamp's fields as a proleptic-Gregorian date-time, read as UTC.
 fn timestamp_datetime(t: &OracleTimestamp) -> Result<chrono::NaiveDateTime> {
+    #[expect(clippy::as_conversions)]
     let year = chrono_year(t.year() as i32);
+    #[expect(clippy::as_conversions)]
     let date = chrono::NaiveDate::from_ymd_opt(year, t.month() as u32, t.day() as u32).ok_or_else(
         || {
             crate::error::coded(
@@ -334,6 +339,7 @@ fn timestamp_datetime(t: &OracleTimestamp) -> Result<chrono::NaiveDateTime> {
             )
         },
     )?;
+    #[expect(clippy::as_conversions)]
     let time = chrono::NaiveTime::from_hms_nano_opt(
         t.hour() as u32,
         t.minute() as u32,
@@ -603,6 +609,7 @@ fn build_column(
         .first()
         .and_then(|r| r.columns().get(idx))
         .map_or(OraKind::Other, OraKind::of);
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match dt {
         DataType::Int16 => {
             let mut b = Int16Builder::with_capacity(rows.len());
@@ -653,6 +660,7 @@ fn build_column(
         DataType::Float64 => {
             let mut b = Float64Builder::with_capacity(rows.len());
             for r in rows {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 b.append_option(match kind {
                     OraKind::BinaryFloat => r.get::<Option<f32>>(idx).ora()?.map(f64::from),
                     OraKind::Number => match number(r)? {
@@ -719,6 +727,7 @@ fn build_column(
         DataType::Utf8 => {
             let mut b = StringBuilder::with_capacity(rows.len(), 0);
             for r in rows {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let v = match kind {
                     OraKind::Number => number(r)?,
                     OraKind::IntervalDs | OraKind::IntervalYm => interval_iso(r, idx, kind, name)?,
@@ -959,6 +968,7 @@ mod tests {
             let (prec, scale) = match (data_type, p, s) {
                 ("FLOAT", ..) => (126u8, -127i8),
                 (_, None, None) => (0, -127),
+                #[expect(clippy::as_conversions)]
                 (_, p, s) => (p.unwrap_or(0) as u8, s.unwrap_or(0) as i8),
             };
             let rivet = autodetect(OraKind::Number, "number", prec, scale, "number");
@@ -1338,6 +1348,7 @@ mod tests {
         assert_eq!(a(OraKind::Clob, "clob"), RivetType::String);
         assert_eq!(a(OraKind::Raw, "raw"), RivetType::Binary);
         assert_eq!(a(OraKind::Blob, "blob"), RivetType::Binary);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match a(OraKind::Other, "bfile") {
             RivetType::Unsupported {
                 native_type,

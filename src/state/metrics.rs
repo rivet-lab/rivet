@@ -305,6 +305,7 @@ impl StateStore {
         let extract = metric_from_row;
         let cols = METRIC_COLUMNS;
         match export_name {
+            #[expect(clippy::as_conversions)]
             Some(name) => self.query(
                 &format!(
                     "SELECT {cols} FROM export_metrics WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
@@ -312,6 +313,7 @@ impl StateStore {
                 &[name.into(), (limit as i64).into()],
                 extract,
             ),
+            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
                 &[(limit as i64).into()],

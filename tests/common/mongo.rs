@@ -446,6 +446,7 @@ impl MongoTest {
             while let Some(d) = cur.try_next().await.expect("mongo: cursor") {
                 let id = match d.get("_id") {
                     Some(Bson::Int64(i)) => *i,
+                    #[expect(clippy::as_conversions)]
                     Some(Bson::Int32(i)) => *i as i64,
                     _ => continue,
                 };
@@ -495,6 +496,7 @@ impl MongoTest {
         let padding = "x".repeat(pad);
         let mut it = ids.peekable();
         while it.peek().is_some() {
+            #[expect(clippy::as_conversions)]
             let docs: Vec<Document> = it
                 .by_ref()
                 .take(PER_BATCH)

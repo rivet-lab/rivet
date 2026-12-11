@@ -195,6 +195,7 @@ fn gcs_fake_destination_produces_one_parquet_with_all_rows() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres + minio + fake-gcs"]
+#[expect(clippy::as_conversions)]
 fn destination_parity_row_counts_match_across_local_s3_gcs() {
     // The crown-jewel parity check: same seed, three exports, one assertion.
     require_alive(LiveService::Postgres);

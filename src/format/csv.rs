@@ -42,6 +42,7 @@ impl super::Format for CsvFormat {
             })
             .collect::<Vec<String>>()
             .join(",");
+        #[expect(clippy::as_conversions)]
         let header_bytes = header.len() as u64 + 1;
         writeln!(writer, "{}", header)?;
         Ok(Box::new(CsvFormatWriter {
@@ -56,6 +57,7 @@ impl super::Format for CsvFormat {
 }
 
 impl super::FormatWriter for CsvFormatWriter {
+    #[expect(clippy::as_conversions)]
     fn write_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         let mut buf = Vec::with_capacity(batch.num_rows() * batch.num_columns() * 8);
         for row_idx in 0..batch.num_rows() {
@@ -106,6 +108,7 @@ pub(crate) fn csv_serializable(dt: &DataType) -> bool {
     {
         return false;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match dt {
         DataType::List(item) => scalar_serializable(item.data_type()),
         other => scalar_serializable(other),
@@ -142,6 +145,7 @@ fn write_lower_hex(writer: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     let mut chunk = [0u8; 1024];
     for slab in bytes.chunks(chunk.len() / 2) {
         let mut n = 0;
+        #[expect(clippy::as_conversions)]
         for &b in slab {
             chunk[n] = HEX[(b >> 4) as usize];
             chunk[n + 1] = HEX[(b & 0x0f) as usize];
@@ -159,6 +163,7 @@ fn write_time64(
     idx: usize,
     unit: &TimeUnit,
 ) -> Result<()> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let (value, per_second, digits) = match unit {
         TimeUnit::Nanosecond => (
             array.as_primitive::<Time64NanosecondType>().value(idx),
@@ -195,6 +200,7 @@ fn write_csv_value(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Res
     if array.is_null(idx) {
         return Ok(());
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
         DataType::List(_) => write_list_cell(writer, array.as_list::<i32>(), idx),
         DataType::Utf8 => write_text_field(writer, array.as_string::<i32>().value(idx).as_bytes()),
@@ -246,6 +252,7 @@ fn write_json_element(out: &mut Vec<u8>, array: &dyn Array, idx: usize) -> Resul
     }
     let mut text = Vec::new();
     write_scalar_text(&mut text, array, idx)?;
+    #[expect(clippy::wildcard_enum_match_arm)]
     let bare = match array.data_type() {
         DataType::Boolean | DataType::Int16 | DataType::Int32 | DataType::Int64 => true,
         DataType::UInt64 => true,
@@ -265,6 +272,7 @@ fn write_json_element(out: &mut Vec<u8>, array: &dyn Array, idx: usize) -> Resul
 
 /// The text of one non-null scalar, with no CSV quoting.
 fn write_scalar_text(writer: &mut dyn Write, array: &dyn Array, idx: usize) -> Result<()> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
         DataType::Boolean => write!(writer, "{}", array.as_boolean().value(idx))?,
         DataType::Int16 => write_primitive::<Int16Type>(writer, array, idx)?,
@@ -351,7 +359,9 @@ fn name_column(err: anyhow::Error, column: &str) -> anyhow::Error {
 
 /// A `Date32` cell as `YYYY-MM-DD`, or the coded refusal for a day count chrono cannot hold.
 fn write_date32(writer: &mut dyn Write, days: i32) -> Result<()> {
+    #[expect(clippy::expect_used)]
     let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+    #[expect(clippy::as_conversions)]
     let date = chrono::Duration::try_days(days as i64).and_then(|d| epoch.checked_add_signed(d));
     let Some(date) = date else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
@@ -374,6 +384,7 @@ fn write_timestamp(
 ) -> Result<()> {
     let per_second = 1_000_000_000 / nanos_per_unit;
     let secs = value.div_euclid(per_second);
+    #[expect(clippy::as_conversions)]
     let nsecs = (value.rem_euclid(per_second) * nanos_per_unit) as u32;
     let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
@@ -516,6 +527,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::as_conversions)]
     fn write_batch_layout_and_byte_accounting_are_exact() {
         use arrow::array::Int64Array;
         use std::sync::{Arc as SArc, Mutex};
@@ -886,6 +898,7 @@ mod tests {
 
     #[test]
     fn binary_hex_spans_chunk_boundary() {
+        #[expect(clippy::as_conversions)]
         let big: Vec<u8> = (0..2000u32).map(|i| (i % 256) as u8).collect();
         let expected: String = big.iter().map(|b| format!("{b:02x}")).collect();
         let got = cell(BinaryArray::from_vec(vec![&big[..]]), 0);
@@ -904,6 +917,7 @@ mod tests {
         for micros in cases {
             let got = cell(TimestampMicrosecondArray::from(vec![micros]), 0);
             let secs = micros.div_euclid(1_000_000);
+            #[expect(clippy::as_conversions)]
             let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
             let expected = chrono::DateTime::from_timestamp(secs, nsecs)
                 .expect("every case is inside chrono's range")
@@ -1216,6 +1230,7 @@ mod out_of_range_tests {
     use arrow::datatypes::{Field, Schema};
     use std::sync::Arc;
 
+    #[expect(clippy::as_conversions)]
     fn natural_days(date: chrono::NaiveDate) -> i32 {
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
         (date - epoch).num_days() as i32

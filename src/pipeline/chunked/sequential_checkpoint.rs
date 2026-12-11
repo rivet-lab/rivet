@@ -205,6 +205,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         let kind = |_| super::super::commit::PartKind::Chunk { chunk_index };
         match chunk_result {
             Ok((rows, parts, chunk_checksums, chunk_shape)) => {
+                #[expect(clippy::as_conversions)]
                 pb.inc(summary.total_rows + rows as i64);
                 let fname = parts.first().map(|p| p.file_name.clone());
                 crate::pipeline::fan_in::commit_unit(
@@ -218,6 +219,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
                     Ok(chunk_checksums),
                     |_| {
                         crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
+                        #[expect(clippy::as_conversions)]
                         state.complete_chunk_task(
                             &run_id,
                             chunk_index,

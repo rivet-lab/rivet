@@ -178,6 +178,7 @@ fn automaton(known: &[String]) -> Option<NFA> {
         let nfa = NFA::builder()
             .match_kind(MatchKind::Standard)
             .build(patterns);
+        #[expect(clippy::expect_used)]
         nfa.expect("registered values fit an automaton")
     })
 }
@@ -197,6 +198,7 @@ fn merged(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 
 /// The ordered spans of `text` that hold a registered value, overlapping occurrences as one, in one pass over `text`.
 fn known_spans(text: &str, nfa: &NFA) -> Vec<(usize, usize)> {
+    #[expect(clippy::expect_used)]
     let mut state = nfa.start_state(Anchored::No).expect("an unanchored start");
     let mut spans = Vec::new();
     for (end, byte) in (1..).zip(text.bytes()) {
@@ -218,6 +220,7 @@ type Edit = (usize, usize, &'static str);
 
 /// The edit replacing `part`, a slice of `whole`, by `token`.
 fn edit_of(whole: &str, part: &str, token: &'static str) -> Edit {
+    #[expect(clippy::as_conversions)]
     let start = part.as_ptr() as usize - whole.as_ptr() as usize;
     (start, start + part.len(), token)
 }
@@ -287,6 +290,7 @@ fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
 fn mask_formed(text: &str, nfa: &NFA) -> String {
     let mut pending: Vec<u8> = text.bytes().rev().collect();
     let mut out = Vec::with_capacity(text.len());
+    #[expect(clippy::expect_used)]
     let mut states = vec![nfa.start_state(Anchored::No).expect("an unanchored start")];
     while let Some(byte) = pending.pop() {
         let state = nfa.next_state(Anchored::No, states[states.len() - 1], byte);
@@ -547,6 +551,7 @@ fn query_edits(s: &str) -> Vec<Edit> {
             continue;
         }
         let rest = &s[q + 1..];
+        #[expect(clippy::as_conversions)]
         let key_end = rest
             .find(|c: char| {
                 seeded!(
@@ -597,6 +602,7 @@ pub(crate) fn redact_query_secrets(s: &str) -> String {
 /// never examined in isolation.
 pub(crate) fn sanitize_terminal(text: &str) -> String {
     let needs_escape = |c: char| {
+        #[expect(clippy::as_conversions)]
         let cp = c as u32;
         (cp <= 0x1f && c != '\t' && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
     };
@@ -606,6 +612,7 @@ pub(crate) fn sanitize_terminal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if needs_escape(c) {
+            #[expect(clippy::as_conversions)]
             out.push_str(&format!("\\u{{{:02x}}}", c as u32));
         } else {
             out.push(c);
@@ -812,6 +819,7 @@ mod logger_tests {
         ));
         lg.log(&record(log::Level::Info, format_args!("chatter")));
         crate::pipeline::ipc::clear_in_process_tx();
+        #[expect(clippy::wildcard_enum_match_arm)]
         let routed: Vec<String> = rx
             .try_iter()
             .map(|m| match m {
@@ -2507,6 +2515,7 @@ mod tests {
     struct Xorshift(u64);
 
     impl Xorshift {
+        #[expect(clippy::as_conversions)]
         fn below(&mut self, n: usize) -> usize {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;

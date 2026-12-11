@@ -1427,6 +1427,7 @@ fn migrate_locked(conn: &Connection) -> Result<()> {
 }
 
 /// The advisory-lock key for state migrations.
+#[expect(clippy::as_conversions)]
 const PG_MIGRATION_LOCK: i64 = 0x7269_7665_745f_6d69_u64 as i64;
 
 pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
@@ -3007,6 +3008,7 @@ mod tests {
     }
 
     /// The lease file `token` beside the state file `db`, locked as a live rivet holds it; released when dropped.
+    #[expect(clippy::undocumented_unsafe_blocks)]
     fn hold_lease_beside(db: &std::path::Path, token: &str) -> std::fs::File {
         use std::os::unix::io::AsRawFd;
         let mut name = db.file_name().unwrap().to_os_string();

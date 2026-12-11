@@ -245,6 +245,7 @@ mod tests {
 
     #[test]
     fn missing_webhook_url_env_skips_silently() {
+        #[expect(clippy::undocumented_unsafe_blocks)]
         unsafe {
             std::env::remove_var("RIVET_TEST_SLACK_NONEXISTENT");
         }

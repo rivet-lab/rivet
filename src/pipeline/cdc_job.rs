@@ -120,6 +120,7 @@ pub(super) fn run_cdc_export(
         &run_id,
     ) {
         if seeded!("cdc-run-without-ledger-row", false, true) {
+            #[expect(clippy::as_conversions)]
             let summary = cdc_summary(
                 &run_id,
                 export,
@@ -156,7 +157,9 @@ pub(super) fn run_cdc_export(
         strict,
         grants,
     );
+    #[expect(clippy::as_conversions)]
     let duration_ms = started.elapsed().as_millis() as i64;
+    #[expect(clippy::as_conversions)]
     let peak_rss_mb = rss_sampler
         .stop()
         .max(crate::resource::get_rss_mb())
@@ -169,6 +172,7 @@ pub(super) fn run_cdc_export(
         .flat_map(|m| &m.parts)
         .map(|p| p.size_bytes)
         .sum();
+    #[expect(clippy::as_conversions)]
     let mut summary = cdc_summary(
         &run_id,
         export,
@@ -367,6 +371,7 @@ pub(super) type RunGrants =
 
 /// What `until_current: false` means on `engine`, said in the continuous-model warning.
 fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match engine {
         crate::config::SourceType::Mysql => "blocks on the binlog and stays up until stopped",
         crate::config::SourceType::Mongo => {
@@ -487,6 +492,7 @@ fn snapshot_targets(
         }
         _ => None,
     };
+    #[expect(clippy::wildcard_enum_match_arm)]
     let mysql_reads = match engine {
         CdcEngine::Mysql => {
             crate::source::mysql::cdc::MysqlChangeStream::baseline_reads(url.expose(), tls, tables)?
@@ -1055,6 +1061,7 @@ fn cdc_summary(
 }
 
 /// Write the `export_metrics` row.
+#[expect(clippy::as_conversions)]
 fn cdc_metric_row(
     summary: &RunSummary,
     source_type: Option<String>,

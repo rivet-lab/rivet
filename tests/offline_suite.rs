@@ -7,6 +7,7 @@
 //! harness still collects every `#[test]` from each module.
 //!
 //! Run under cargo-nextest (process per test): the CI `Tests` shards do.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "offline/attestation_matrix_guard.rs"]
 mod attestation_matrix_guard;

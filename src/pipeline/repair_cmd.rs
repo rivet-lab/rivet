@@ -316,6 +316,7 @@ fn manifest_update_failure(e: anyhow::Error, chunks: usize) -> anyhow::Error {
 }
 
 /// Read the destination `manifest.json`, mark each repaired chunk's original parts `Superseded`, append the repair-written parts as committed, and rewrite it.
+#[expect(clippy::as_conversions)]
 fn record_repair_parts_in_manifest(
     destination: &crate::config::DestinationConfig,
     repaired: &[(i64, Vec<ManifestPart>)],

@@ -77,6 +77,7 @@ pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
 
 /// The resolved strategy's `(label, key column)` — the column the run pages by.
 fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Keyset(k) => Some(("keyset", &k.key_column)),
         ExtractionStrategy::Chunked(c) => Some(("chunked", &c.column)),
@@ -291,16 +292,20 @@ pub(super) fn unsettled_timestamp_cursor_warning(
 }
 
 /// Assemble the full `export_metrics` row (v9) from the finished run summary + plan.
+#[expect(clippy::as_conversions)]
 pub(super) fn build_metric_row(
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
     tuning_class: &str,
 ) -> crate::state::MetricRow {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
+        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => (
             Some(crate::config::quantity::Knob::saturating_i64(cp.chunk_size)),
             Some(cp.parallel as i64),
         ),
+        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => (
             Some(crate::config::quantity::Knob::saturating_i64(kp.chunk_size)),
             Some(kp.parallel.max(1) as i64),
@@ -513,6 +518,7 @@ fn pg_temp_bytes_warning(
     if delta <= PG_TEMP_BYTES_WARN_MIN {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let mb = delta as f64 / (1024.0 * 1024.0);
     let remedy = "Consider lowering `tuning.batch_size` or setting \
                   `tuning.batch_size_memory_mb` below PG's `work_mem`.";
@@ -1243,6 +1249,7 @@ fn ok_outcome(
 
 /// The column a run with nothing new was waiting on.
 fn awaited_column(strategy: &ExtractionStrategy) -> Option<&str> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match strategy {
         ExtractionStrategy::Keyset(k) if k.incremental => Some(k.key_column.as_str()),
         other => other.cursor_column(),
@@ -1327,6 +1334,7 @@ fn settle_summary_status(
 }
 
 /// THE post-plan execution script, written once.
+#[expect(clippy::as_conversions)]
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
     state: &StateStore,
@@ -1849,6 +1857,7 @@ fn run_export_job_inner(
     } else {
         meta.get()
     };
+    #[expect(clippy::as_conversions)]
     let planned = match super::planning::plan_batch_export(
         probe.map(|s| s as &mut dyn crate::source::Source),
         config,
@@ -2117,6 +2126,7 @@ mod snapshot_leg_tests {
 
     /// One finished run of `name` that wrote `rows` rows in `files` parts.
     fn wrote(name: &str, status: &str, rows: i64, files: usize) -> (Result<()>, RunSummary) {
+        #[expect(clippy::as_conversions)]
         let summary = RunSummary {
             run_id: format!("{name}_run"),
             export_name: name.into(),
@@ -4538,6 +4548,7 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-reconcile", export);
             summary.total_rows = total_rows;
             for (i, rows) in part_rows.iter().enumerate() {
+                #[expect(clippy::as_conversions)]
                 summary.manifest_parts.push(crate::manifest::ManifestPart {
                     part_id: i as u32,
                     path: format!("part-{i}.parquet"),

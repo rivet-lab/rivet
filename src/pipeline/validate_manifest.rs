@@ -907,6 +907,7 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
+        #[expect(clippy::as_conversions)]
         let part_count = parts
             .iter()
             .filter(|p| p.status == PartStatus::Committed)
@@ -1253,6 +1254,7 @@ mod tests {
 
         let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.passed);
+        #[expect(clippy::wildcard_enum_match_arm)]
         let mismatch = v
             .failures
             .iter()
@@ -1424,6 +1426,7 @@ mod tests {
             "a destination whose manifest cannot be parsed has not passed: {v:?}"
         );
 
+        #[expect(clippy::wildcard_enum_match_arm)]
         let detail = v
             .failures
             .iter()

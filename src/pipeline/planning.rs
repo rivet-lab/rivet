@@ -44,6 +44,7 @@ pub(crate) fn plan_batch_export(
         refuse_unvalidatable_export(export)?;
     }
     let mut probe = probe;
+    #[expect(clippy::as_conversions)]
     let plan = crate::plan::build::build_plan_on(
         probe.as_deref_mut().map(|s| s as &mut dyn Source),
         config,
@@ -55,6 +56,7 @@ pub(crate) fn plan_batch_export(
         params,
     )
     .map_err(missing_relation_of(export))?;
+    #[expect(clippy::as_conversions)]
     refuse_mssql_datetime_text_in_a_cdc_baseline(
         probe.as_mut().map(|p| &mut **p as &mut dyn Source),
         config,
@@ -287,6 +289,7 @@ fn plan_and_admit(
     flags: PlanFlags,
     params: Option<&HashMap<String, String>>,
 ) -> Result<PlannedExport> {
+    #[expect(clippy::as_conversions)]
     plan_batch_export(
         src.as_deref_mut().ok().map(|s| s as &mut dyn Source),
         config,
@@ -719,6 +722,7 @@ mod tests {
         move |_| {
             let column = crate::types::SourceColumn::simple("d", native, true);
             let mapping = crate::types::TypeMapping::from_source(&column, rivet_type);
+            #[expect(clippy::as_conversions)]
             Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
         }
     }
@@ -835,6 +839,7 @@ mod tests {
         let pg = one_export_config("postgres", "");
         let leg = named_leg(&pg, "warn_describe");
         let admitted = run(&pg, &leg, &declared_text_plan("d"), |_| {
+            #[expect(clippy::as_conversions)]
             Ok(Box::new(DescribeFails) as Box<dyn Source>)
         });
         assert!(admitted.is_ok());
@@ -1018,6 +1023,7 @@ mod tests {
         ];
         for (name, config, export, plan) in cases {
             let connect: ConnectFn = if name == "silent_clean_read" {
+                #[expect(clippy::as_conversions)]
                 Box::new(|_| Ok(Box::new(ScriptedSource(Vec::new())) as Box<dyn Source>))
             } else if name == "silent_text_over_text" {
                 Box::new(|_| {
@@ -1026,6 +1032,7 @@ mod tests {
                         &column,
                         crate::types::RivetType::String,
                     );
+                    #[expect(clippy::as_conversions)]
                     Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
                 })
             } else {
@@ -1371,6 +1378,7 @@ mod tests {
         );
         assert!(warnings_of("mssql_nanos_only").is_empty());
         plan.column_overrides = declare(RivetType::Text);
+        #[expect(clippy::as_conversions)]
         let err = refuse_mssql_datetime_text_in_a_cdc_baseline(
             None,
             &mssql,

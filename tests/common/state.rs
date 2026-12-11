@@ -559,6 +559,7 @@ pub fn clear_cdc_snapshot(cfg: &std::path::Path, export: &str, dest: &str) -> u6
             })
             .execute(SQL, &[&export, &dest])
             .expect("delete cdc_snapshot rows"),
+        #[expect(clippy::as_conversions)]
         None => StateDb::next_to_config(cfg)
             .conn
             .execute(&SQL.replace("$1", "?1").replace("$2", "?2"), [export, dest])
@@ -577,6 +578,7 @@ pub fn stamp_runs_running(cfg: &std::path::Path, export: &str) -> u64 {
             })
             .execute(SQL, &[&export])
             .expect("stamp run_status running"),
+        #[expect(clippy::as_conversions)]
         None => StateDb::next_to_config(cfg)
             .conn
             .execute(&SQL.replace("$1", "?1"), [export])
@@ -594,6 +596,7 @@ pub fn stamp_runs_without_the_lease_stop_mark(cfg: &std::path::Path, export: &st
             })
             .execute(SQL, &[&export])
             .expect("clear the lease stop mark"),
+        #[expect(clippy::as_conversions)]
         None => StateDb::next_to_config(cfg)
             .conn
             .execute(&SQL.replace("$1", "?1"), [export])

@@ -755,6 +755,7 @@ pub(super) fn destination_error_hint(
     category: &'static str,
     dest: &crate::config::DestinationConfig,
 ) -> Option<&'static str> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match category {
         "sas expired" => Some(
             "Azure SAS token is expired or near-expiry. Generate a new SAS via `az storage container generate-sas --permissions rwdlc --expiry <future-date>` and re-export AZURE_STORAGE_SAS_TOKEN.",

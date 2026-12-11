@@ -823,6 +823,7 @@ fn dropped_source_table(engine: SqlEngine) {
         .also_batch_export("sibling", &sibling, "full");
     rig.run_ok();
     engine.exec(&format!("DROP TABLE {table}"));
+    #[expect(clippy::as_conversions)]
     for cycle in 1..=2 {
         let out = rig.run();
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
@@ -856,6 +857,7 @@ fn concurrent_full_runs_on(rig: Rig) {
 
 /// Start `rig`, start it again `after_ms` later while the first is alive: both exiting 0 must not leave more than `N` rows, and at least one delivers. Each run is reaped, and so graded, as it ends: a refused run is graded while the other is still alive, so the other one's writes are not taken for its own. Which of the two is refused is not fixed: a first run that is still creating its state database takes the lease no earlier than the second.
 #[allow(non_snake_case)]
+#[expect(clippy::as_conversions)]
 fn two_full_runs(rig: Rig, N: i64, after_ms: u64) {
     let mut first = rig.spawn_args_env(&[], &[]);
     std::thread::sleep(std::time::Duration::from_millis(after_ms));
@@ -1975,6 +1977,7 @@ fn mongo_second_run_beside_a_live_resumable_one() {
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 500, resume: true");
+    #[expect(clippy::as_conversions)]
     second_run_beside(rig, MONGO_SLOW as usize);
 }
 
@@ -2476,6 +2479,7 @@ fn keyed_table_with_stale_estimate(
         int
     };
     let (table, guard) = engine.create(tag, &format!("{id} {key} PRIMARY KEY, {v} {int} NOT NULL"));
+    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     match engine {
         SqlEngine::Mysql => engine.exec(&format!("ALTER TABLE {table} STATS_AUTO_RECALC = 0")),
         SqlEngine::Pg => engine.exec(&format!(
@@ -2490,6 +2494,7 @@ fn keyed_table_with_stale_estimate(
 }
 
 /// What `check` printed for `rig`, then how many range-chunk parts its `run` wrote (0 for one unchunked pass).
+#[expect(clippy::as_conversions)]
 fn check_then_run(rig: Rig) -> (String, usize) {
     let c = rig.run_after(&["check"], &[], Pairing::SameRefusal);
     let check = text(&c.preflight);
@@ -4078,6 +4083,7 @@ fn a_nameless_backlog_is_refused_by_code_mysql() {
 fn an_unrepresentable_value_is_refused_by_code(e: SqlEngine) {
     e.alive();
     let (id, t) = (e.col("id"), e.col("t"));
+    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     let (col_type, plain, hostile, mapped, cast_sentence) = match e {
         SqlEngine::Pg => (
             "TIMESTAMP",
@@ -5655,6 +5661,7 @@ fn resume_without_a_checkpoint_is_refused(engine: SqlEngine) {
 /// `table` under the name `to` in the same schema, so a run of it fails before it writes.
 fn rename_table(engine: SqlEngine, from: &str, to: &str) {
     let target = to.rsplit('.').next().unwrap_or(to);
+    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     match engine {
         SqlEngine::Mssql => engine.exec(&format!("EXEC sp_rename '{from}', '{target}'")),
         SqlEngine::Mysql => engine.exec(&format!("RENAME TABLE {from} TO {to}")),

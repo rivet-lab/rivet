@@ -25,6 +25,7 @@ fn compact_ok(rig: &Rig) -> String {
 }
 
 fn num(v: &serde_json::Value) -> i64 {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         serde_json::Value::String(s) => s.parse().expect("a number"),
         other => other.as_i64().expect("a number"),

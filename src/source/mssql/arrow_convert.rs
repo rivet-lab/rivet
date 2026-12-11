@@ -99,6 +99,7 @@ pub(crate) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
         )
     };
     let nanos = |t: tiberius::time::Time| t.increments() * 10u64.pow(9 - u32::from(t.scale()));
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match c {
         ColumnData::String(Some(s)) => s.to_string(),
         ColumnData::Bit(Some(b)) => u8::from(*b).to_string(),
@@ -119,6 +120,7 @@ pub(crate) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
             date(i64::from(dt.date().days()))?,
             clock(nanos(dt.time()), dt.time().scale())
         ),
+        #[expect(clippy::as_conversions)]
         ColumnData::DateTimeOffset(Some(dto)) => {
             let dt = dto.datetime2();
             let off = i64::from(dto.offset());
@@ -153,6 +155,7 @@ pub(crate) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
 
 /// Render a tiberius `Numeric` (unscaled `value` + `scale`) to exact decimal text.
 pub(crate) fn numeric_to_decimal_string(value: i128, scale: u8) -> String {
+    #[expect(clippy::as_conversions)]
     let scale = scale as usize;
     if scale == 0 {
         return value.to_string();
@@ -191,6 +194,7 @@ use crate::source::value_within_ceiling;
 
 /// The common kind a SQL Server wire type is read as, or `None` for a type this engine alone carries.
 fn mssql_common_kind(ct: ColumnType) -> Option<CommonKind> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match ct {
         ColumnType::Bit | ColumnType::Bitn => CommonKind::Bool,
         ColumnType::Int1 | ColumnType::Int2 => CommonKind::I16,
@@ -228,6 +232,7 @@ fn bare_decimal() -> RivetType {
 
 /// The type of a wire type this engine alone carries, or `Unsupported` for one it does not map.
 fn mssql_engine_type(ct: ColumnType) -> RivetType {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match ct {
         ColumnType::Money => RivetType::Decimal {
             precision: 19,
@@ -317,6 +322,7 @@ pub(super) fn mssql_columns_to_schema(
                 decoders.push((col.name().to_string(), col.column_type()));
             }
             None => {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let reason = match &mapping.rivet_type {
                     RivetType::Unsupported { reason, .. } => reason.as_str(),
                     _ => "no Rivet mapping for this SQL Server type",
@@ -481,6 +487,7 @@ fn resolve_catalog_type(
                 |scale| scale > 6
             )
     );
+    #[expect(clippy::wildcard_enum_match_arm)]
     match rivet {
         RivetType::Timestamp {
             unit: RivetTimeUnit::Microsecond,
@@ -569,10 +576,12 @@ fn resolve_decimal(
     if overrides.contains_key(col_name) {
         return rivet;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     let precision = match &rivet {
         RivetType::Decimal { precision, .. } => *precision,
         _ => return rivet,
     };
+    #[expect(clippy::as_conversions)]
     if let Some(&(p, s)) = decimal_hints.and_then(|h| h.get(col_name)) {
         RivetType::Decimal {
             precision: p,
@@ -667,6 +676,7 @@ fn float64_array(
 }
 
 /// Build one Arrow array for column `idx`, dispatching on the Arrow target type (so the array always matches the schema field by construction).
+#[expect(clippy::as_conversions)]
 fn build_array(
     target: &DataType,
     idx: usize,
@@ -702,6 +712,7 @@ fn build_array(
         }};
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     let arr: ArrayRef = match target {
         DataType::Boolean => simple!(BooleanBuilder, Some(ColumnData::Bit(Some(v))) => *v),
         DataType::Int16 => {
@@ -709,6 +720,7 @@ fn build_array(
             for row in rows {
                 match cell(row, idx) {
                     Some(ColumnData::I16(Some(v))) => b.append_value(*v),
+                    #[expect(clippy::as_conversions)]
                     Some(ColumnData::U8(Some(v))) => b.append_value(*v as i16),
                     Some(ColumnData::U8(None))
                     | Some(ColumnData::I16(None))
@@ -801,6 +813,7 @@ fn build_array(
             Arc::new(b.finish())
         }
         DataType::Decimal128(_p, s) => {
+            #[expect(clippy::as_conversions)]
             let scale = (*s).max(0) as u8;
             let mut b = Decimal128Builder::with_capacity(rows.len()).with_data_type(target.clone());
             for (r, row) in rows.iter().enumerate() {
@@ -817,6 +830,8 @@ fn build_array(
             let mut b = Date32Builder::with_capacity(rows.len());
             for row in rows {
                 match row.try_get::<NaiveDate, _>(idx) {
+                    #[expect(clippy::as_conversions)]
+                    #[expect(clippy::unwrap_used)]
                     Ok(Some(d)) => b.append_value(
                         (d - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
                             + UNIX_EPOCH_DAY,
@@ -913,6 +928,7 @@ fn build_time64(
     let mut values = Vec::with_capacity(rows.len());
     for row in rows {
         values.push(match row.try_get::<chrono::NaiveTime, _>(idx) {
+            #[expect(clippy::as_conversions)]
             Ok(t) => t.map(|t| {
                 t.num_seconds_from_midnight() as i64 * per_second + t.nanosecond() as i64 / divisor
             }),
@@ -927,6 +943,7 @@ fn build_time64(
             }
         });
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match unit {
         TimeUnit::Nanosecond => Arc::new(arrow::array::Time64NanosecondArray::from(values)),
         _ => Arc::new(arrow::array::Time64MicrosecondArray::from(values)),
@@ -1039,6 +1056,7 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
     match to_scale.cmp(&from_scale) {
         Ordering::Equal => Ok(value),
         Ordering::Greater => {
+            #[expect(clippy::as_conversions)]
             let factor = 10i128.pow((to_scale - from_scale) as u32);
             value.checked_mul(factor).ok_or_else(|| {
                 crate::error::coded(
@@ -1051,6 +1069,7 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
             })
         }
         Ordering::Less => {
+            #[expect(clippy::as_conversions)]
             let factor = 10i128.pow((from_scale - to_scale) as u32);
             if value % factor != 0 {
                 crate::rivet_bail!(
@@ -1120,6 +1139,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
         match cell(&self.rows[row], col) {
             Some(ColumnData::I16(Some(v))) => Some(*v),
+            #[expect(clippy::as_conversions)]
             Some(ColumnData::U8(Some(v))) => Some(*v as i16),
             _ => None,
         }
@@ -1154,10 +1174,14 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn decimal128(&self, col: usize, row: usize, scale: i8) -> Option<i128> {
         use bigdecimal::{BigDecimal, RoundingMode, num_bigint::BigInt, num_traits::ToPrimitive};
+        #[expect(clippy::as_conversions)]
         let target_scale = scale.max(0) as i64;
+        #[expect(clippy::as_conversions)]
         let int = |v: i128| v.checked_mul(10i128.pow(target_scale as u32));
         match cell(&self.rows[row], col) {
-            Some(ColumnData::Numeric(Some(n))) => {
+            Some(ColumnData::Numeric(Some(n))) =>
+            {
+                #[expect(clippy::as_conversions)]
                 BigDecimal::new(BigInt::from(n.value()), n.scale() as i64)
                     .with_scale_round(target_scale, RoundingMode::Down)
                     .into_bigint_and_exponent()
@@ -1173,7 +1197,9 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
         let d = self.rows[row].try_get::<NaiveDate, _>(col).ok().flatten()?;
+        #[expect(clippy::unwrap_used)]
         let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        #[expect(clippy::as_conversions)]
         Some((d - epoch).num_days() as i32 + UNIX_EPOCH_DAY)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
@@ -1206,6 +1232,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         }
     }
     fn time64_micros(&self, col: usize, row: usize) -> Option<i64> {
+        #[expect(clippy::as_conversions)]
         self.rows[row]
             .try_get::<chrono::NaiveTime, _>(col)
             .ok()
@@ -2221,6 +2248,7 @@ mod renderer_twins {
 
     #[test]
     fn numeric_text_matches_decimal_plain() {
+        #[expect(clippy::as_conversions)]
         for (u, s) in [
             (12345, 2),
             (-12345, 2),
@@ -2618,6 +2646,7 @@ mod money_tests {
     /// A `float64` override over MONEY stores the same f64 the driver used to deliver, NULL kept.
     #[test]
     fn a_float64_override_over_money_keeps_the_old_f64() {
+        #[expect(clippy::as_conversions)]
         for (scaled, want) in [(123_456_i64, 12.3456_f64), (-5, -0.0005), (0, 0.0)] {
             let rows = rows_of(
                 ColumnType::Money,

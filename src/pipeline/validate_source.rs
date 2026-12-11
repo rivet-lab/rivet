@@ -123,6 +123,7 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                 )));
             }
         };
+        #[expect(clippy::as_conversions)]
         for batch in reader {
             let batch = match batch {
                 Ok(b) => b,
@@ -136,6 +137,7 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
             out.rows += batch.num_rows() as u64;
             for (i, f) in batch.schema().fields().iter().enumerate() {
                 let col = batch.column(i);
+                #[expect(clippy::as_conversions)]
                 let n = (col.len() - col.null_count()) as u64;
                 *out.non_null.entry(f.name().clone()).or_insert(0) += n;
             }
@@ -356,6 +358,7 @@ mod tests {
 
     /// Columns past one statement's share are asked in a second one, and each count lands on its own column.
     #[test]
+    #[expect(clippy::as_conversions)]
     fn many_columns_are_counted_in_groups_and_keep_their_own_count() {
         let columns: Vec<String> = (0..COUNTS_PER_STATEMENT)
             .map(|i| format!("c{i:03}"))
@@ -364,6 +367,7 @@ mod tests {
         let mut next = 0u64;
         let got = source_counts(
             &mut |sql| {
+                #[expect(clippy::as_conversions)]
                 let n = sql.matches("COUNT(").count() as u64;
                 asked.push(n);
                 let answer: Vec<String> = (next..next + n).map(|v| v.to_string()).collect();

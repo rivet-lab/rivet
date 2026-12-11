@@ -174,6 +174,7 @@ fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
+#[expect(clippy::as_conversions)]
 fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce() {
     require_alive(LiveService::Mssql);
 
@@ -260,6 +261,7 @@ fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleas
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
+#[expect(clippy::as_conversions)]
 fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates() {
     // MSSQL twin of `mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates`.
     // See the PG twin's module doc-comment for the load-bearing invariants
@@ -373,6 +375,7 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
+#[expect(clippy::as_conversions)]
 fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk() {
     require_alive(LiveService::Mssql);
 

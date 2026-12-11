@@ -5,6 +5,7 @@
 //! via its stdin pipe.  They assert the protocol structure (initialize,
 //! tools/list, error responses) but NOT actual query results — those require
 //! live infrastructure and are covered by live_* tests.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 

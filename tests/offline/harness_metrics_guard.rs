@@ -289,6 +289,7 @@ fn the_emitter_passes_its_own_self_test() {
 /// 40 counted vs 39 independently counted, and `nonvacuity.rs` — a helper with
 /// no test in it — is what the disagreement names).
 #[test]
+#[expect(clippy::as_conversions)]
 fn the_census_counts_the_guards_this_repo_actually_holds() {
     let out = emitter(&["census"]);
     assert!(
@@ -343,6 +344,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
         ("tests", "offline_declared", 120),
         ("tests", "lib_declared", 800),
     ] {
+        #[expect(clippy::as_conversions)]
         super::nonvacuity::require_enumerated(
             n(block, field) as usize,
             floor,

@@ -450,6 +450,7 @@ fn stored_partitions(rig: &Rig, count: usize) {
     let numbers = format!(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count})"
     );
+    #[expect(clippy::as_conversions)]
     rig.edit_state(
         &format!(
             "{numbers} INSERT INTO export_state (export_name, prefix, last_cursor_value) \
@@ -459,6 +460,7 @@ fn stored_partitions(rig: &Rig, count: usize) {
         ),
         count as u64,
     );
+    #[expect(clippy::as_conversions)]
     rig.edit_state(
         &format!(
             "{numbers} INSERT INTO export_progression \
@@ -509,6 +511,7 @@ fn text_of(out: &std::process::Output) -> String {
 }
 
 /// A reset of a family larger than the files one process may hold open clears every member, and the next run delivers every row.
+#[expect(clippy::as_conversions)]
 fn reset_of_a_family_larger_than_the_open_file_limit(engine: SqlEngine, state: Option<&str>) {
     engine.alive();
     let (table, _guard) = three_days(engine);
@@ -540,6 +543,7 @@ fn reset_takes_partitions_stored_under_a_respelled_source(engine: SqlEngine) {
     let respelled = without_default_port(&source_key(&rig));
     let children = child_rows(&rig, "export_state");
     assert!(children >= 3, "fixture: the run stored its partitions");
+    #[expect(clippy::as_conversions)]
     rig.edit_state(
         &format!(
             "UPDATE export_state SET prefix = '{respelled}' WHERE export_name <> '{{export}}' \
@@ -547,6 +551,7 @@ fn reset_takes_partitions_stored_under_a_respelled_source(engine: SqlEngine) {
         ),
         children as u64,
     );
+    #[expect(clippy::as_conversions)]
     rig.edit_state(
         "DELETE FROM export_progression WHERE export_name <> '{export}' \
          AND export_name LIKE '{export}%'",
@@ -699,6 +704,7 @@ fn reset_after_a_granularity_change_takes_every_partition(engine: SqlEngine, sta
     let shown = rig.cli(&["state", "progression", "--export", &export]);
     let said = text_of(&shown);
     assert!(shown.status.success(), "{said}");
+    #[expect(clippy::as_conversions)]
     let day_lines = said
         .lines()
         .filter(|l| {

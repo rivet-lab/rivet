@@ -507,6 +507,7 @@ fn grade(
     if pre.exit < 0 || exec.exit < 0 {
         return (Outcome::Red, format!("{ev} killed by a signal"));
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match (pre.exit == 0, exec.exit == 0) {
         (true, true) => match expect {
             Expect::Refuse => (
@@ -557,6 +558,7 @@ fn grade(
                     format!("{ev} same code, different exit class"),
                 );
             }
+            #[expect(clippy::wildcard_enum_match_arm)]
             match expect {
                 Expect::Pass => (
                     Outcome::NotGraded,
@@ -1405,6 +1407,7 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
     caught(|| match sql_of(engine) {
         Some(eng) => {
             eng.alive();
+            #[expect(clippy::wildcard_enum_match_arm)]
             let (table, guard) = match mode {
                 ExportMode::Chunked => eng.range_table("pm_check_equals_run_t"),
                 _ => eng.table("pm_check_equals_run_t"),
@@ -1455,6 +1458,7 @@ fn cdc_rig(engine: SourceType, table: &str, slot: &str) -> Rig {
 /// The export lines the mode needs, with the cursor named `cursor`.
 fn mode_lines(engine: SourceType, mode: ExportMode, cursor: Option<&str>) -> Vec<String> {
     let col = |c: &str| spell(engine, c);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match mode {
         ExportMode::Full | ExportMode::Cdc => vec![],
         ExportMode::Incremental => vec![format!(
@@ -1503,6 +1507,7 @@ fn cell_rig(
     out: &Path,
     slot: &str,
 ) -> Rig {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let missing = match engine {
         SourceType::Oracle => "PM_CHECK_EQUALS_RUN_MISSING",
         _ => "pm_check_equals_run_missing",
@@ -1513,6 +1518,7 @@ fn cell_rig(
         (None, _) => missing.to_string(),
     };
     let mongo = fx.and_then(|f| f.mongo_url.as_deref());
+    #[expect(clippy::wildcard_enum_match_arm)]
     let mut rig = match mode {
         ExportMode::Cdc => cdc_rig(engine, &table, slot),
         _ => base_rig(engine, &table, mongo).mode(mode.as_str()),
@@ -1599,6 +1605,7 @@ fn run_rig_cell(
     t: Option<ExportTarget>,
 ) {
     let key = cell_key(e, m, s, t);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let fx = match m {
         ExportMode::Cdc => None,
         _ => match fixture(e, m) {
@@ -1624,6 +1631,7 @@ fn run_rig_cell(
     let rig = cell_rig(e, m, s, t, fx.as_ref(), out.path(), &slot)
         .source_url_env(URL_ENV)
         .no_oracle(NO_ORACLE);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let h = match m {
         ExportMode::Cdc => cdc_harness(&rig),
         _ => rig_harness(&rig, &[], false),
@@ -2232,6 +2240,7 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
         if !recipes.contains(recipe_key(r)) {
             continue;
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         match r {
             Recipe::CheckpointLost => run_cdc_scenario_cell(rows, codes, e, true),
             _ => run_prior_batch_cell(rows, codes, e, r),

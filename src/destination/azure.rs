@@ -210,7 +210,10 @@ mod tests {
             msg.contains("bucket") || msg.contains("container"),
             "missing bucket should be reported: {msg}"
         );
-        unsafe { std::env::remove_var("AZURE_TEST_KEY_X") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("AZURE_TEST_KEY_X")
+        };
     }
 
     #[test]
@@ -221,13 +224,19 @@ mod tests {
             account_key_env: Some("AZURE_TEST_KEY_Y".into()),
             ..Default::default()
         };
-        unsafe { std::env::set_var("AZURE_TEST_KEY_Y", "fake") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var("AZURE_TEST_KEY_Y", "fake")
+        };
         let msg = expect_err(&cfg);
         assert!(
             msg.contains("account_name"),
             "missing account_name should be reported: {msg}"
         );
-        unsafe { std::env::remove_var("AZURE_TEST_KEY_Y") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("AZURE_TEST_KEY_Y")
+        };
     }
 
     #[test]
@@ -247,7 +256,10 @@ mod tests {
 
     /// The error text of a real failed request against a closed port with `sas` as the SAS token, redacted as the log sink redacts it.
     fn failed_request_text(sas: &str, var: &str) -> String {
-        unsafe { std::env::set_var(var, sas) };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var(var, sas)
+        };
         let cfg = DestinationConfig {
             destination_type: DestinationType::Azure,
             bucket: Some("data".into()),
@@ -284,7 +296,10 @@ mod tests {
             account_key_env: Some("RIVET_TEST_AZURE_KEY_UNSET_Z".into()),
             ..Default::default()
         };
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_KEY_UNSET_Z") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_KEY_UNSET_Z")
+        };
         let msg = expect_err(&cfg);
         assert!(
             msg.contains("RIVET_TEST_AZURE_KEY_UNSET_Z"),
@@ -333,7 +348,10 @@ mod tests {
                 "auto-derive must populate endpoint from account_name; got: {msg}"
             );
         }
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_ENDPOINT_FAKE") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_ENDPOINT_FAKE")
+        };
     }
 
     #[test]
@@ -346,7 +364,10 @@ mod tests {
             account_key_env: Some("RIVET_TEST_AZURE_EXPLICIT_EP_FAKE".into()),
             ..Default::default()
         };
-        unsafe { std::env::set_var("RIVET_TEST_AZURE_EXPLICIT_EP_FAKE", "fake") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var("RIVET_TEST_AZURE_EXPLICIT_EP_FAKE", "fake")
+        };
         let result = AzureDestination::new(&cfg);
         if let Err(e) = result {
             let msg = format!("{e:#}").to_lowercase();
@@ -355,7 +376,10 @@ mod tests {
                 "explicit endpoint must reach builder; got: {msg}"
             );
         }
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_EXPLICIT_EP_FAKE") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_EXPLICIT_EP_FAKE")
+        };
     }
 
     #[test]
@@ -392,7 +416,10 @@ account_key_env: AZURE_STORAGE_KEY
                 "SAS-token auth must bypass account_key_env requirement; got: {msg}"
             );
         }
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_SAS_OK") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_SAS_OK")
+        };
     }
 
     #[test]
@@ -405,8 +432,14 @@ account_key_env: AZURE_STORAGE_KEY
             sas_token_env: Some("RIVET_TEST_AZURE_BOTH_SAS".into()),
             ..Default::default()
         };
-        unsafe { std::env::set_var("RIVET_TEST_AZURE_BOTH_KEY", "fake") };
-        unsafe { std::env::set_var("RIVET_TEST_AZURE_BOTH_SAS", "fake") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var("RIVET_TEST_AZURE_BOTH_KEY", "fake")
+        };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var("RIVET_TEST_AZURE_BOTH_SAS", "fake")
+        };
         let msg = expect_err(&cfg);
         assert!(
             msg.contains("account_key_env") && msg.contains("sas_token_env"),
@@ -416,8 +449,14 @@ account_key_env: AZURE_STORAGE_KEY
             msg.contains("mutually exclusive"),
             "error must say mutually exclusive: {msg}"
         );
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_BOTH_KEY") };
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_BOTH_SAS") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_BOTH_KEY")
+        };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_BOTH_SAS")
+        };
     }
 
     #[test]
@@ -444,7 +483,10 @@ account_key_env: AZURE_STORAGE_KEY
             sas_token_env: Some("RIVET_TEST_AZURE_SAS_UNSET".into()),
             ..Default::default()
         };
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_SAS_UNSET") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_SAS_UNSET")
+        };
         let msg = expect_err(&cfg);
         assert!(
             msg.contains("RIVET_TEST_AZURE_SAS_UNSET"),
@@ -485,6 +527,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
     fn sas_expiry_parses_far_future_as_healthy() {
         let token = "sv=2021-08-06&se=2099-01-01T00:00:00Z&sig=fake";
         let now = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        #[expect(clippy::wildcard_enum_match_arm)]
         match parse_sas_expiry_status(token, now) {
             SasExpiryStatus::Healthy { expires_at } => {
                 assert_eq!(expires_at, ts("2099-01-01T00:00:00Z"));
@@ -497,6 +540,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
     fn sas_expiry_parses_within_threshold_as_near_expiry() {
         let token = "sv=2021-08-06&se=2026-05-23T12:30:00Z&sig=fake";
         let now = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        #[expect(clippy::wildcard_enum_match_arm)]
         match parse_sas_expiry_status(token, now) {
             SasExpiryStatus::NearExpiry {
                 expires_at,
@@ -535,6 +579,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
     fn sas_expiry_parses_past_as_expired() {
         let token = "sv=2021-08-06&se=2024-01-01T00:00:00Z&sig=fake";
         let now = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        #[expect(clippy::wildcard_enum_match_arm)]
         match parse_sas_expiry_status(token, now) {
             SasExpiryStatus::Expired { expires_at } => {
                 assert_eq!(expires_at, ts("2024-01-01T00:00:00Z"));
@@ -547,6 +592,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
     fn sas_expiry_treats_now_equals_se_as_expired() {
         let token = "sv=2021-08-06&se=2026-05-23T12:00:00Z&sig=fake";
         let now = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        #[expect(clippy::wildcard_enum_match_arm)]
         match parse_sas_expiry_status(token, now) {
             SasExpiryStatus::Expired { .. } => {}
             other => panic!("expected Expired, got {other:?}"),
@@ -587,6 +633,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
     fn sas_expiry_returns_unparseable_for_bad_format() {
         let token = "sv=2021-08-06&se=NOT_A_DATE&sig=fake";
         let now = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        #[expect(clippy::wildcard_enum_match_arm)]
         match parse_sas_expiry_status(token, now) {
             SasExpiryStatus::Unparseable { raw } => assert_eq!(raw, "NOT_A_DATE"),
             other => panic!("expected Unparseable, got {other:?}"),
@@ -637,6 +684,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
             sas_token_env: Some("RIVET_TEST_AZURE_SAS_EXPIRED".into()),
             ..Default::default()
         };
+        #[expect(clippy::undocumented_unsafe_blocks)]
         unsafe {
             std::env::set_var(
                 "RIVET_TEST_AZURE_SAS_EXPIRED",
@@ -648,7 +696,10 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
             msg.contains("expired") || msg.contains("Expired"),
             "expired SAS must surface as expiry error: {msg}"
         );
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_SAS_EXPIRED") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_SAS_EXPIRED")
+        };
     }
 
     #[test]
@@ -660,6 +711,7 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
             sas_token_env: Some("RIVET_TEST_AZURE_SAS_HEALTHY".into()),
             ..Default::default()
         };
+        #[expect(clippy::undocumented_unsafe_blocks)]
         unsafe {
             std::env::set_var(
                 "RIVET_TEST_AZURE_SAS_HEALTHY",
@@ -673,6 +725,9 @@ sas_token_env: AZURE_STORAGE_SAS_TOKEN
                 "healthy SAS must pass expiry preflight; got: {msg}"
             );
         }
-        unsafe { std::env::remove_var("RIVET_TEST_AZURE_SAS_HEALTHY") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var("RIVET_TEST_AZURE_SAS_HEALTHY")
+        };
     }
 }

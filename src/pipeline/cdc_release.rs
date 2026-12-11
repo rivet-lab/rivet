@@ -63,6 +63,7 @@ impl FirstRun {
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match CdcEngine::from(config.source.source_type) {
             CdcEngine::Postgres => {
                 let held = HeldConnection(std::cell::RefCell::new(meta?));
@@ -146,6 +147,7 @@ impl FirstRun {
             }),
             _ => None,
         };
+        #[expect(clippy::as_conversions)]
         self.release(
             state,
             outcome,

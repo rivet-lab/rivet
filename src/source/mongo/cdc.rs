@@ -151,6 +151,7 @@ fn dropped_capture_message(op: &OperationType, db: &str, coll: Option<&str>) -> 
 }
 
 fn classify_op(op: &OperationType) -> OpClass {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match op {
         OperationType::Insert
         | OperationType::Update
@@ -668,6 +669,7 @@ fn to_change_event(
     db_name: &str,
     stamp: (u64, u64),
 ) -> Result<ChangeEvent> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let op = match cse.operation_type {
         OperationType::Insert => ChangeOp::Insert,
         OperationType::Update | OperationType::Replace => ChangeOp::Update,

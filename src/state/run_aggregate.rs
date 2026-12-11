@@ -69,6 +69,7 @@ impl StateStore {
                 total_exports, success_count, failed_count, skipped_count,
                 total_rows, total_files, total_bytes, details_json
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+        #[expect(clippy::as_conversions)]
         self.execute(
             sql,
             &[
@@ -101,6 +102,7 @@ impl StateStore {
              FROM run_aggregate
              ORDER BY finished_at DESC
              LIMIT ?1";
+        #[expect(clippy::as_conversions)]
         self.query(sql, &[(limit as i64).into()], |r| {
             let per_export: Vec<RunAggregateEntry> =
                 serde_json::from_str(&r.text(13)).unwrap_or_default();

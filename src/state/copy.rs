@@ -400,6 +400,7 @@ fn insert(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    #[expect(clippy::as_conversions)]
     let params: Vec<&(dyn postgres::types::ToSql + Sync)> = values
         .iter()
         .map(|v| v as &(dyn postgres::types::ToSql + Sync))

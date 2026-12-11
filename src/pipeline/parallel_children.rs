@@ -194,6 +194,7 @@ pub(super) fn run_exports_as_child_processes(
                 }
                 if let Some(stderr) = child.stderr.take() {
                     let export_name = export.name.clone();
+                    #[expect(clippy::expect_used)]
                     let buf = std::sync::Arc::clone(
                         stderr_bufs.get(&export_name).expect("buf pre-allocated"),
                     );
@@ -461,6 +462,7 @@ mod child_reaper {
         if seeded!("children-orphaned-on-sigterm", true, false) {
             return;
         }
+        #[expect(clippy::as_conversions)]
         let pid = pid as i32;
         for slot in &SLOTS {
             if slot
@@ -475,6 +477,7 @@ mod child_reaper {
 
     /// Clear a PID once the parent has `wait`ed it — so a future PID reuse can never be signalled by a late crash.
     pub(super) fn deregister(pid: u32) {
+        #[expect(clippy::as_conversions)]
         let pid = pid as i32;
         for slot in &SLOTS {
             let _ = slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
@@ -489,6 +492,7 @@ mod child_reaper {
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
         }
+        #[expect(clippy::undocumented_unsafe_blocks)]
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
@@ -501,6 +505,7 @@ mod child_reaper {
             return;
         }
         // SAFETY: `handle` is async-signal-safe (see its body). No SA_RESTART, so
+        #[expect(clippy::as_conversions)]
         unsafe {
             let mut act: libc::sigaction = std::mem::zeroed();
             // `clippy::fn_to_numeric_cast` under `-D warnings`.
@@ -867,6 +872,7 @@ mod tests {
         let dangerous = |s: &str| -> Vec<char> {
             s.chars()
                 .filter(|&c| {
+                    #[expect(clippy::as_conversions)]
                     let cp = c as u32;
                     (cp <= 0x1f && c != '\t' && c != '\n')
                         || cp == 0x7f
@@ -944,7 +950,9 @@ mod representative_tests {
     fn representative_collapses_random_alphanumeric_suffixes() {
         let failed: Vec<(String, String)> = (0..40)
             .map(|i| {
+                #[expect(clippy::as_conversions)]
                 let a = (b'a' + (i % 20) as u8) as char;
+                #[expect(clippy::as_conversions)]
                 let b = (b'A' + ((i * 3) % 20) as u8) as char;
                 let suffix = format!("{a}{i}x{b}{}k", i * 7 + 3);
                 (

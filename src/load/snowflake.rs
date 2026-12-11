@@ -339,6 +339,7 @@ impl TargetLoader for SnowflakeLoader {
         ];
         let mut found = [false; 2];
         for (i, (name, what)) in kinds.iter().enumerate() {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match super::before_write(self.object_kind(name))? {
                 super::ObjectKind::Absent => {}
                 super::ObjectKind::Table => found[i] = true,
@@ -1263,6 +1264,7 @@ mod tests {
         let data: Vec<Vec<serde_json::Value>> = rows
             .iter()
             .map(|r| {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 names
                     .iter()
                     .map(|n| match &r[n] {

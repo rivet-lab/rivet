@@ -338,6 +338,7 @@ impl ProgressClaim<'_> {
 
     /// The stored cursor, refused when it was written for another progress column.
     pub fn cursor(&self) -> Result<CursorState> {
+        #[expect(clippy::expect_used)]
         let column = self
             .key
             .column

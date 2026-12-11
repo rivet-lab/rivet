@@ -174,12 +174,14 @@ mod tests {
     }
 
     fn date_part(days: i32) -> ParquetMetaData {
+        #[expect(clippy::as_conversions)]
         let col = Arc::new(Date32Array::from(vec![days])) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("d", col)]).unwrap();
         footer(batch, WriterProperties::builder().build())
     }
 
     fn timestamp_part(micros: i64, stats: bool) -> ParquetMetaData {
+        #[expect(clippy::as_conversions)]
         let col = Arc::new(TimestampMicrosecondArray::from(vec![micros]).with_timezone("UTC"))
             as ArrayRef;
         let batch = RecordBatch::try_from_iter([("ts", col)]).unwrap();
@@ -270,7 +272,9 @@ mod tests {
     /// A column without statistics that BigQuery lets through does not hide a later column outside the range.
     #[test]
     fn a_blind_column_does_not_hide_a_later_one_outside_bigquery_range() {
+        #[expect(clippy::as_conversions)]
         let d = Arc::new(Date32Array::from(vec![BQ_MAX_DAY + 1])) as ArrayRef;
+        #[expect(clippy::as_conversions)]
         let ts =
             Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC")) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("ts", ts), ("d", d)]).unwrap();
@@ -356,6 +360,7 @@ mod tests {
                 None => b.append(false),
             }
         }
+        #[expect(clippy::as_conversions)]
         let mut cols = vec![("tags", Arc::new(b.finish()) as ArrayRef)];
         if let Some(ops) = ops {
             cols.push(("__op", Arc::new(StringArray::from(ops.to_vec()))));

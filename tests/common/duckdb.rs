@@ -154,6 +154,7 @@ fn python_repr(s: &str) -> String {
             '\n' => "\\n".chars().collect(),
             '\r' => "\\r".chars().collect(),
             '\t' => "\\t".chars().collect(),
+            #[expect(clippy::as_conversions)]
             c if (c as u32) < 0x20 => format!("\\x{:02x}", c as u32).chars().collect(),
             c => vec![c],
         })
@@ -551,6 +552,7 @@ impl OracleEngine {
 
     /// Scanner settings run before the ATTACH so the scanner does not narrow what it reads.
     pub fn scanner_settings(self) -> &'static str {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Postgres | Self::PostgresCdc => "SET pg_use_text_protocol = true;",
             Self::MysqlCdc | Self::MysqlMain => {
@@ -562,6 +564,7 @@ impl OracleEngine {
 
     /// The server's own text of `{c}` (its type output function), where the engine has one.
     pub fn server_text(self) -> Option<&'static str> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Postgres | Self::PostgresCdc => {
                 Some("CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END")
@@ -572,6 +575,7 @@ impl OracleEngine {
 
     /// The server's own cast of `{c}` to text, for a column the scanner would read as a number.
     pub fn cast_text(self) -> &'static str {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Postgres | Self::PostgresCdc => "{c}::text",
             Self::MysqlCdc | Self::MysqlMain => "CAST({c} AS CHAR)",

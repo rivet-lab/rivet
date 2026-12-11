@@ -43,8 +43,10 @@ pub struct Warehouse {
 
 /// An integer BigQuery, ClickHouse and Snowflake each render their own way (a number, or a number in a string).
 fn to_i64(v: &serde_json::Value) -> i64 {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         serde_json::Value::Number(n) => n.as_i64().unwrap_or_else(|| panic!("not an integer: {n}")),
+        #[expect(clippy::as_conversions)]
         serde_json::Value::String(s) => s
             .trim()
             .parse::<f64>()
@@ -171,6 +173,7 @@ impl Warehouse {
 
     /// The environment `rivet load` needs for this warehouse's `load:` line.
     pub fn load_envs(&self) -> Vec<(&'static str, &'static str)> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self.kind {
             WarehouseKind::ClickHouse => vec![(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
             _ => Vec::new(),
@@ -312,6 +315,7 @@ impl Warehouse {
 
     /// `(key, text)` of every row of `table` through the second client, sorted by key; a NULL reads as `None`. Not for the local destination.
     pub fn texts(&self, table: &str, key: &str, value: &str) -> Vec<(i64, Option<String>)> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let text = |v: &serde_json::Value| match v {
             serde_json::Value::Null => None,
             serde_json::Value::String(s) => Some(s.clone()),
@@ -352,6 +356,7 @@ impl Warehouse {
     }
 
     /// `(rows, distinct keys)` of the change log `<table>__changes`, or of `table` itself where no log exists (a whole-table layout); `whole` as in [`Warehouse::pairs`].
+    #[expect(clippy::as_conversions)]
     pub fn log_rows(&self, rig: &Rig, table: &str, key: &str, whole: bool) -> (i64, i64) {
         let changes = format!("{table}__changes");
         let log = match self.kind {
@@ -359,6 +364,7 @@ impl Warehouse {
                 let pairs = super::verify::declared_pairs(&rig.out_dir(), key, key, whole);
                 let distinct: std::collections::BTreeSet<i64> =
                     pairs.iter().map(|(k, _)| *k).collect();
+                #[expect(clippy::as_conversions)]
                 return (pairs.len() as i64, distinct.len() as i64);
             }
             WarehouseKind::ClickHouse => {

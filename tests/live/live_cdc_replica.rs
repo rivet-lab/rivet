@@ -140,6 +140,7 @@ fn cdc_reads_changes_from_a_replica() {
 
     // Wait for the replica to apply them (so its binlog has the full sequence).
     let count = format!("SELECT COUNT(*) FROM {table}");
+    #[expect(clippy::as_conversions)]
     wait_replica("changes replicated", |r| {
         r.query_first::<i64, _>(&count).unwrap().unwrap_or(-1) == expected.len() as i64
     });
@@ -164,9 +165,11 @@ fn cdc_reads_changes_from_a_replica() {
     for (op, id, v) in read_cdc_rows(&out) {
         match op.as_str() {
             "insert" | "update" => {
+                #[expect(clippy::as_conversions)]
                 replayed.insert(id as u32, v.unwrap());
             }
             "delete" => {
+                #[expect(clippy::as_conversions)]
                 replayed.remove(&(id as u32));
             }
             _ => {}

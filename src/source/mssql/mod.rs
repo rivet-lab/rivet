@@ -477,9 +477,11 @@ fn catalog_decimal_to_params(precision: u8, scale: u8) -> Option<(u8, i8)> {
     if precision == 0 || precision > 38 {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     if scale > precision || scale > i8::MAX as u8 {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     Some((precision, scale as i8))
 }
 
@@ -868,6 +870,7 @@ impl Source for MssqlSource {
                    WHERE counter_name LIKE 'Log Flush Waits%' AND instance_name = '_Total'";
         rt.block_on(async {
             let row = client.query(sql, &[]).await.ok()?.into_row().await.ok()??;
+            #[expect(clippy::as_conversions)]
             row.get::<i64, _>(0).map(|v| v.max(0) as u64)
         })
     }
@@ -1201,6 +1204,7 @@ fn scalar_to_string(row: &tiberius::Row) -> Option<String> {
 /// A scalar cell as text SQL Server casts back to its own type: the shared ISO renderer for every type with no arm of its own.
 fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
     use tiberius::{ColumnData, FromSql};
+    #[expect(clippy::wildcard_enum_match_arm)]
     match cell {
         ColumnData::U8(v) => v.map(|x| x.to_string()),
         ColumnData::I16(v) => v.map(|x| x.to_string()),
@@ -1210,6 +1214,7 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
         ColumnData::F64(v) => v.map(|x| x.to_string()),
         ColumnData::Bit(v) => v.map(|x| x.to_string()),
         ColumnData::String(v) => v.as_ref().map(|s| s.to_string()),
+        #[expect(clippy::as_conversions)]
         ColumnData::Numeric(v) => v.map(|n| numeric_to_display(n.value(), n.scale() as usize)),
         ColumnData::Guid(v) => v.map(|g| g.to_string()),
         ColumnData::Date(_) => chrono::NaiveDate::from_sql(cell)

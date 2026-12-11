@@ -337,6 +337,7 @@ fn apply_document(
 }
 
 /// The document entry of a replay answered by `run_id`.
+#[expect(clippy::as_conversions)]
 fn already_applied_entry(
     artifact: &PlanArtifact,
     run_id: &str,

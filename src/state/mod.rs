@@ -66,6 +66,7 @@ pub(super) fn pg_sql(sql: &str) -> String {
         if bytes[i] == b'?' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
             out.push('$');
         } else {
+            #[expect(clippy::as_conversions)]
             out.push(bytes[i] as char);
         }
         i += 1;

@@ -42,6 +42,7 @@ impl Knob {
     };
 
     /// The largest value a count knob takes: a window or a page past it is not countable in a signed 64-bit key.
+    #[expect(clippy::as_conversions)]
     pub const MAX: u64 = i64::MAX as u64;
 
     fn check(&self, scope: &str, name: &str, field: &str, value: usize) -> Result<()> {
@@ -54,6 +55,7 @@ impl Knob {
                 .replace("{default}", &DEFAULT_COUNT.to_string());
             return Err(coded(self.zero, text));
         }
+        #[expect(clippy::as_conversions)]
         if seeded!("config-knob-range-unchecked", false, true) && value as u128 > Self::MAX as u128
         {
             return Err(coded(
@@ -110,6 +112,7 @@ impl Knob {
     }
 
     /// The number of keys `min..=max` holds, 1 for an empty range, in a width no `i64` span can overflow.
+    #[expect(clippy::as_conversions)]
     pub fn key_span(min: i64, max: i64) -> u128 {
         seeded!(
             "key-span-read-in-i64",
@@ -119,6 +122,7 @@ impl Knob {
     }
 
     /// The keys in `first..=last` as the `i64` an estimate is kept in: 0 for an empty range, `i64::MAX` at most.
+    #[expect(clippy::as_conversions)]
     pub fn inclusive_count(first: i64, last: i64) -> i64 {
         if last < first {
             return 0;
@@ -129,17 +133,21 @@ impl Knob {
     /// The keys one window holds: `chunk_count` windows over `span` keys, else `chunk_size` keys.
     pub fn window_size(chunk_size: usize, chunk_count: Option<usize>, span: u128) -> u128 {
         match chunk_count {
+            #[expect(clippy::as_conversions)]
             Some(count) => span.div_ceil(count.max(1) as u128),
+            #[expect(clippy::as_conversions)]
             None => chunk_size as u128,
         }
     }
 
     /// The distance `min` to `max`, from 1 up to `i64::MAX`, for a sparsity estimate.
+    #[expect(clippy::as_conversions)]
     pub fn range_span(min: i64, max: i64) -> i64 {
         (i128::from(max) - i128::from(min)).clamp(1, i128::from(i64::MAX)) as i64
     }
 
     /// How many windows of `chunk_size` keys cover `range_span`, 0 for a zero size.
+    #[expect(clippy::as_conversions)]
     pub fn logical_windows(range_span: i64, chunk_size: usize) -> i64 {
         if chunk_size == 0 {
             return 0;
@@ -150,6 +158,7 @@ impl Knob {
     }
 
     /// A count as the `i64` a figure or an estimate is kept in, saturating at `i64::MAX`.
+    #[expect(clippy::as_conversions)]
     pub fn saturating_i64(value: usize) -> i64 {
         value.min(Self::MAX as usize) as i64
     }
@@ -166,6 +175,7 @@ mod tests {
 
     #[test]
     fn zero_and_past_i64_are_refused_by_the_knobs_own_code() {
+        #[expect(clippy::as_conversions)]
         let past = i64::MAX as usize + 1;
         for (knob, zero) in [
             (Knob::CHUNK_SIZE, "RIVET_CONFIG_MODE_SETTING_INVALID"),
@@ -180,6 +190,7 @@ mod tests {
                     "RIVET_CONFIG_VALUE_OUT_OF_RANGE"
                 );
             }
+            #[expect(clippy::as_conversions)]
             for ok in [1, 3, DEFAULT_COUNT, i64::MAX as usize] {
                 assert!(knob.validate_export("e", ok).is_ok(), "{ok}");
             }

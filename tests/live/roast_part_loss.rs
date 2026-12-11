@@ -56,6 +56,7 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
 #[ignore = "live: requires docker compose postgres"]
+#[expect(clippy::as_conversions)]
 fn roast_chunked_split_parts_all_rows_reach_destination() {
     require_alive(LiveService::Postgres);
 
@@ -119,6 +120,7 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
+#[expect(clippy::as_conversions)]
 fn roast_keyset_split_parts_all_rows_reach_destination() {
     require_alive(LiveService::Mysql);
 

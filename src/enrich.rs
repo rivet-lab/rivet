@@ -250,6 +250,7 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    #[expect(clippy::as_conversions)]
     hash_column(batch, batch.num_rows(), &idx).map(|a| Arc::new(a) as ArrayRef)
 }
 
@@ -311,6 +312,7 @@ fn write_leaf(
     buf.extend_from_slice(&0u32.to_le_bytes());
     // Infallible: `buf` is a `Vec`, whose `io::Write` never errors.
     let _ = write!(buf, "{}", fmt.value(row));
+    #[expect(clippy::as_conversions)]
     let len = (buf.len() - len_at - 4) as u32;
     buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
 }
@@ -420,6 +422,7 @@ fn write_canon(
         return Ok(());
     }
     buf.push(TAG_PRESENT);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
         DataType::List(_) => {
             let a = downcast::<ListArray>(array, who)?;
@@ -478,6 +481,7 @@ fn write_elements(
     who: Who<'_>,
     options: &arrow::util::display::FormatOptions,
 ) -> Result<()> {
+    #[expect(clippy::as_conversions)]
     buf.extend_from_slice(&(elements.len() as u32).to_le_bytes());
     if is_container(elements.data_type()) {
         for i in 0..elements.len() {
@@ -564,6 +568,7 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
             canon.write(&mut buf, row)?;
         }
         let h = xxh3_128(&buf);
+        #[expect(clippy::as_conversions)]
         hashes.push(h as i64);
     }
     Ok(Int64Array::from(hashes))
@@ -1164,6 +1169,7 @@ mod tests {
             Field::new("a", DataType::Utf8, true),
             Field::new("b", DataType::Utf8, true),
         ]));
+        #[expect(clippy::as_conversions)]
         let batch = RecordBatch::try_new(
             schema.clone(),
             vec![
@@ -1297,6 +1303,7 @@ mod tests {
         b.values().append_value("b");
         b.append(true);
         b.append(false); // 5: NULL cell (absent, not empty)
+        #[expect(clippy::as_conversions)]
         let arr = Arc::new(b.finish()) as ArrayRef;
 
         let schema = Arc::new(Schema::new(vec![Field::new(
@@ -1332,6 +1339,7 @@ mod tests {
     #[test]
     fn a_struct_column_distinguishes_its_fields_and_their_nulls() {
         use arrow::array::StructArray;
+        #[expect(clippy::as_conversions)]
         let f = |name: &str, v: Vec<Option<&str>>| {
             (
                 Arc::new(Field::new(name, DataType::Utf8, true)),
@@ -1339,6 +1347,7 @@ mod tests {
             )
         };
         // rows: 0 = {a:"x", b:""}, 1 = {a:"x", b:NULL}, 2 = {a:"", b:"x"}
+        #[expect(clippy::as_conversions)]
         let arr = Arc::new(StructArray::from(vec![
             f("a", vec![Some("x"), Some("x"), Some("")]),
             f("b", vec![Some(""), None, Some("x")]),

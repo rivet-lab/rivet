@@ -108,6 +108,7 @@ pub fn should_retry(a: Attempt<'_>) -> bool {
 /// leaves the decision to the text.
 fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
     use std::io::ErrorKind::*;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         ConnectionReset | ConnectionAborted | ConnectionRefused | NotConnected | BrokenPipe
         | TimedOut | UnexpectedEof | Interrupted | WouldBlock => Some(TRANSIENT_RECONNECT),
@@ -370,6 +371,7 @@ fn mssql_number_class(code: u32) -> Option<RetryClass> {
 
 /// The class of a SQL Server driver error by the server's own number.
 fn classify_mssql_error(err: &tiberius::error::Error) -> Option<RetryClass> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match err {
         tiberius::error::Error::Server(token) => mssql_number_class(token.code()),
         _ => None,
@@ -561,6 +563,7 @@ fn is_oracle_lost_session(msg: &str) -> bool {
 /// Classify a MySQL error by numeric code.
 /// Reference: <https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>
 fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match err {
         mysql::Error::MySqlError(me) => match me.code {
             // ER_LOCK_DEADLOCK
@@ -624,6 +627,7 @@ fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
         13435, // NotPrimaryNoSecondaryOk
         13436, // NotPrimaryOrSecondary
     ];
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &*err.kind {
         // A dropped/reset socket or a DNS blip — the connection is gone.
         ErrorKind::Io(_) | ErrorKind::DnsResolve { .. } => Some(TRANSIENT_RECONNECT),

@@ -97,6 +97,7 @@ pub fn ledger_rows(ledger: &Value) -> BTreeMap<String, BTreeSet<String>> {
 /// The `(row id, guarantee id)` of every `{ guarantee: <Id> }` cell in a matrix document.
 pub fn cites_in(doc: &Value) -> Vec<(String, String)> {
     fn walk(v: &Value, row: &str, out: &mut Vec<(String, String)>) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             Value::Mapping(m) => {
                 let row = m.get("id").and_then(Value::as_str).unwrap_or(row);

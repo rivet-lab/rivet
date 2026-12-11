@@ -688,6 +688,7 @@ fn mongo_cdc_per_field_presence_matches_the_source() {
         rig.run_ok();
     }
 
+    #[expect(clippy::as_conversions)]
     let captured = read_mongo_cdc_changes(&rig.out_dir()).len() as i64;
     assert!(
         captured >= DOCS,
@@ -706,6 +707,7 @@ fn mongo_cdc_per_field_presence_matches_the_source() {
     );
 
     for (field, expected) in [("always", DOCS), ("opt", DOCS / 2), ("nested", DOCS)] {
+        #[expect(clippy::as_conversions)]
         let src = m.count_field_present("f", field) as i64;
         assert_eq!(
             src, expected,

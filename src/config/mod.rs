@@ -147,6 +147,7 @@ impl Config {
                 tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
             }
             if let Some(load) = &mut self.load {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 match &mut load.target {
                     load::LoadTarget::Snowflake {
                         private_key_path, ..
@@ -1149,6 +1150,7 @@ impl Config {
         }
 
         if let Some(level) = export.compression_level {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match export.compression {
                 CompressionType::Zstd => {
                     if !(1..=22).contains(&level) {
