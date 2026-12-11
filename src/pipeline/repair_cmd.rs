@@ -316,7 +316,6 @@ fn manifest_update_failure(e: anyhow::Error, chunks: usize) -> anyhow::Error {
 }
 
 /// Read the destination `manifest.json`, mark each repaired chunk's original parts `Superseded`, append the repair-written parts as committed, and rewrite it.
-#[expect(clippy::as_conversions)]
 fn record_repair_parts_in_manifest(
     destination: &crate::config::DestinationConfig,
     repaired: &[(i64, Vec<ManifestPart>)],
@@ -366,7 +365,9 @@ fn record_repair_parts_in_manifest(
     }
 
     manifest.row_count = manifest.committed_rows();
-    manifest.part_count = manifest.committed_part_count() as u32;
+    #[expect(clippy::as_conversions)]
+    let part_count = manifest.committed_part_count() as u32;
+    manifest.part_count = part_count;
     manifest.finished_at = chrono::Utc::now().to_rfc3339();
     fold_repair_checksums(
         &mut manifest,

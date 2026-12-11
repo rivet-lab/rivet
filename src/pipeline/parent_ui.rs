@@ -485,7 +485,6 @@ impl CardState {
     }
 }
 
-#[expect(clippy::as_conversions)]
 fn render_final_line(
     total_rows: i64,
     files_produced: u64,
@@ -503,10 +502,12 @@ fn render_final_line(
     } else {
         String::new()
     };
+    #[expect(clippy::as_conversions)]
+    let files = files_produced as i64;
     format!(
         "{:>11} rows  {:>3} files  {:>9}  {:>8}{}",
         fmt_thousands(total_rows),
-        fmt_thousands(files_produced as i64),
+        fmt_thousands(files),
         format_bytes(bytes_written),
         fmt_duration_ms(duration_ms),
         rss

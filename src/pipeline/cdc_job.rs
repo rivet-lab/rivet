@@ -1061,12 +1061,12 @@ fn cdc_summary(
 }
 
 /// Write the `export_metrics` row.
-#[expect(clippy::as_conversions)]
 fn cdc_metric_row(
     summary: &RunSummary,
     source_type: Option<String>,
     destination_type: Option<String>,
 ) -> crate::state::MetricRow {
+    #[expect(clippy::as_conversions)]
     crate::state::MetricRow {
         export_name: summary.export_name.clone(),
         run_id: summary.run_id.clone(),

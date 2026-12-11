@@ -67,7 +67,6 @@ pub(crate) fn refuse_recorded_microseconds(
 }
 
 /// Whether a probed unit now delivers the recorded column at nanoseconds, as the same kind of value.
-#[expect(clippy::wildcard_enum_match_arm)]
 fn delivered_at_nanoseconds(
     recorded: &Recorded,
     table: Option<&str>,
@@ -76,17 +75,23 @@ fn delivered_at_nanoseconds(
     table == recorded.table.as_deref()
         && mappings.iter().any(|m| {
             m.column_name == recorded.column
-                && match m.rivet_type {
-                    RivetType::Time {
-                        unit: TimeUnit::Nanosecond,
-                    } => recorded.declare == "time",
-                    RivetType::Timestamp {
-                        unit: TimeUnit::Nanosecond,
-                        ..
-                    } => recorded.declare != "time",
-                    _ => false,
-                }
+                && nanosecond_kind_matches(&m.rivet_type, recorded.declare)
         })
+}
+
+/// Whether a mapped type is a nanosecond type of the same kind (time or timestamp) as the recorded declaration.
+fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match rivet_type {
+        RivetType::Time {
+            unit: TimeUnit::Nanosecond,
+        } => declare == "time",
+        RivetType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            ..
+        } => declare != "time",
+        _ => false,
+    }
 }
 
 /// Whether the export is a SQL Server one loading into a warehouse table that keeps the column type an earlier load created.
