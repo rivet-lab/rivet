@@ -366,11 +366,15 @@ fn write_run_manifest(
                 summary.export_name,
                 manifest.part_count,
                 manifest.row_count,
-                match &delivery {
+                if matches!(
+                    &delivery,
                     Delivery::Delivered {
-                        marker: Marker::Written,
-                    } => " + _SUCCESS",
-                    _ => "",
+                        marker: Marker::Written
+                    }
+                ) {
+                    " + _SUCCESS"
+                } else {
+                    ""
                 },
             );
             if let Some(why) = delivery.marker_missing() {

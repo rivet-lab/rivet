@@ -327,7 +327,10 @@ impl Delivery {
             Self::Delivered {
                 marker: Marker::Missing(why),
             } => Some(why),
-            _ => None,
+            Self::Delivered {
+                marker: Marker::Written | Marker::NotOwed | Marker::Held(_),
+            }
+            | Self::NotDelivered { .. } => None,
         }
     }
 
@@ -345,7 +348,10 @@ impl Delivery {
             Self::Delivered {
                 marker: Marker::Held(body),
             } => Some(body),
-            _ => None,
+            Self::Delivered {
+                marker: Marker::Written | Marker::NotOwed | Marker::Missing(_),
+            }
+            | Self::NotDelivered { .. } => None,
         }
     }
 
@@ -481,7 +487,8 @@ fn write_manifest_staged(
             }
         }
         (Commit::HoldMarker, true) => Marker::Held(body),
-        _ => Marker::NotOwed,
+        (Commit::Plain | Commit::HoldMarker, false)
+        | (Commit::RunCopyOnly | Commit::SplitUnit, _) => Marker::NotOwed,
     };
     Ok(Delivery::Delivered { marker })
 }
