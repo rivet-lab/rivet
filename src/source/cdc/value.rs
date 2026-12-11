@@ -1372,7 +1372,7 @@ pub(crate) fn prints_stamp_text(
         && match engine {
             SourceType::Oracle => n == "DATE" || n.starts_with("TIMESTAMP"),
             SourceType::Postgres => n == "UUID",
-            _ => false,
+            SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => false,
         }
 }
 

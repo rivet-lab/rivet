@@ -78,7 +78,9 @@ impl FirstRun {
                     Self::proven(config, export, state, config_path, Some(&held))
                 )
             }
-            _ => Self::proven(config, export, state, config_path, None),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Self::proven(config, export, state, config_path, None)
+            }
         }
     }
 
@@ -146,7 +148,18 @@ impl FirstRun {
                     tls: config.source.tls.as_ref(),
                 })
             }
-            _ => None,
+            (
+                None,
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle
+                | SourceType::Mongo,
+            )
+            | (
+                Some(_),
+                SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo,
+            ) => None,
         };
         self.release(
             state,

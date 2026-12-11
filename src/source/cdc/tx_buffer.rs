@@ -46,7 +46,7 @@ fn terms(engine: SourceType) -> Terms {
              slot peek does not consume, so an un-acked transaction is re-read (and \
              re-spilled) on the next pass."
         }
-        _ => "",
+        SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => "",
     };
     Terms {
         tag,

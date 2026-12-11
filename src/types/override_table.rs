@@ -205,7 +205,8 @@ fn decimal_fits(engine: SourceType, tgt: &RivetType) -> bool {
         (SourceType::Mssql | SourceType::Oracle, RivetType::Decimal { precision, .. }) => {
             *precision <= 38
         }
-        _ => true,
+        (SourceType::Postgres | SourceType::Mysql | SourceType::Mongo, _)
+        | (SourceType::Mssql | SourceType::Oracle, _) => true,
     }
 }
 
@@ -300,7 +301,7 @@ fn is_xml_document(engine: SourceType, native: &str) -> bool {
     match engine {
         SourceType::Postgres => is_xml_native(native),
         SourceType::Oracle => is_xml_native(native) || native.eq_ignore_ascii_case("object"),
-        _ => false,
+        SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => false,
     }
 }
 
@@ -525,7 +526,7 @@ pub(crate) fn refuse_cdc_text_declaration(
     let declared = match engine {
         SourceType::Postgres => server_text_declared(engine, detected, overrides),
         SourceType::Mssql => mssql_datetime_text_declared(detected, overrides),
-        _ => None,
+        SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => None,
     };
     if let Some(m) = declared {
         return Err(crate::error::coded(
@@ -544,7 +545,13 @@ pub(crate) fn refuse_cdc_text_declaration(
                 &RivetType::Text,
             ),
         )),
-        _ => Ok(()),
+        (SourceType::Mssql, CdcLeg::Stream, None)
+        | (SourceType::Mssql, CdcLeg::Baseline(_), _)
+        | (
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo,
+            _,
+            _,
+        ) => Ok(()),
     }
 }
 
@@ -557,7 +564,9 @@ fn two_spellings_message(
     let column = &m.column_name;
     let native = match engine {
         SourceType::Mssql => mssql_native_label(&m.source_native_type),
-        _ => m.source_native_type.as_str(),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+            m.source_native_type.as_str()
+        }
     };
     let who = match leg {
         CdcLeg::Baseline(parent) => format!(
@@ -577,7 +586,10 @@ fn two_spellings_message(
                 "timestamp"
             }
         ),
-        _ => String::new(),
+        (SourceType::Mssql, _)
+        | (SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo, _) => {
+            String::new()
+        }
     };
     format!(
         "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and the baseline and the stream both deliver the `{native}` column's own type{range}."

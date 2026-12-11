@@ -317,7 +317,9 @@ fn readable_by_table(
             let mut client = crate::source::postgres::connect_client(url, tls)?;
             crate::source::postgres::column_grants::readable_columns_of(&mut client, tables)
         }
-        _ => Ok(std::collections::HashMap::new()),
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => Ok(std::collections::HashMap::new()),
+        SourceType::Mongo => Ok(std::collections::HashMap::new()),
     }
 }
 

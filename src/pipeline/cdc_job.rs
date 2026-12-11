@@ -373,7 +373,9 @@ fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
             "blocks on the change stream awaiting events and stays up until stopped \
              (it ends only if the stream is invalidated or closed)"
         }
-        _ => concat!(
+        crate::config::SourceType::Postgres
+        | crate::config::SourceType::Mssql
+        | crate::config::SourceType::Oracle => concat!(
             "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
             "this engine it is one unbounded pass, not a daemon; run it under ",
             "a supervisor that restarts it, or use the scheduler model instead",
@@ -485,13 +487,18 @@ fn snapshot_targets(
             }
             Some(format!("{schema}.{table}"))
         }
-        _ => None,
+        (SourceType::Mssql, None)
+        | (SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo, _) => {
+            None
+        }
     };
     let mysql_reads = match engine {
         SourceType::Mysql => {
             crate::source::mysql::cdc::MysqlChangeStream::baseline_reads(url.expose(), tls, tables)?
         }
-        _ => Default::default(),
+        SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+            Default::default()
+        }
     };
     Ok(tables
         .iter()
