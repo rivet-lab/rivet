@@ -103,31 +103,14 @@ impl BatchRunner {
         }
     }
 
-    /// Every runner the dispatch can take, in declaration order; a variant added without a slot here fails to compile.
-    pub const ALL: &'static [BatchRunner] = &{
-        const fn slot(r: BatchRunner) -> usize {
-            match r {
-                BatchRunner::Single => 0,
-                BatchRunner::ChunkedSequential => 1,
-                BatchRunner::ChunkedParallel => 2,
-                BatchRunner::ChunkedSequentialCheckpoint => 3,
-                BatchRunner::ChunkedParallelCheckpoint => 4,
-            }
-        }
-        let all = [
-            BatchRunner::Single,
-            BatchRunner::ChunkedSequential,
-            BatchRunner::ChunkedParallel,
-            BatchRunner::ChunkedSequentialCheckpoint,
-            BatchRunner::ChunkedParallelCheckpoint,
-        ];
-        let mut i = 0;
-        while i < all.len() {
-            assert!(slot(all[i]) == i);
-            i += 1;
-        }
-        all
-    };
+    /// Every runner the dispatch can take, in declaration order.
+    pub const ALL: &'static [BatchRunner] = &[
+        BatchRunner::Single,
+        BatchRunner::ChunkedSequential,
+        BatchRunner::ChunkedParallel,
+        BatchRunner::ChunkedSequentialCheckpoint,
+        BatchRunner::ChunkedParallelCheckpoint,
+    ];
 
     /// The `mode:` an export runs in to reach this runner.
     pub const fn mode(self) -> ExportMode {
@@ -868,6 +851,22 @@ mod tests {
             BatchRunner::of(&chunked(2, true)),
             Some(BatchRunner::ChunkedParallelCheckpoint)
         );
+    }
+
+    #[test]
+    fn the_list_holds_exactly_the_runners_the_dispatch_reaches() {
+        let reached: Vec<Option<BatchRunner>> = [
+            ExtractionStrategy::Snapshot,
+            chunked(1, false),
+            chunked(2, false),
+            chunked(1, true),
+            chunked(2, true),
+        ]
+        .iter()
+        .map(BatchRunner::of)
+        .collect();
+        let listed: Vec<Option<BatchRunner>> = BatchRunner::ALL.iter().copied().map(Some).collect();
+        assert_eq!(reached, listed);
     }
 
     #[test]
