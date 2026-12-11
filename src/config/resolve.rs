@@ -164,12 +164,13 @@ pub fn parse_file_size(s: &str) -> crate::error::Result<u64> {
 
 pub(crate) fn format_bytes(b: u64) -> String {
     #[expect(clippy::as_conversions)]
+    let bytes = b as f64;
     if b >= 1_073_741_824 {
-        format!("{:.1} GB", b as f64 / 1_073_741_824.0)
+        format!("{:.1} GB", bytes / 1_073_741_824.0)
     } else if b >= 1_048_576 {
-        format!("{:.1} MB", b as f64 / 1_048_576.0)
+        format!("{:.1} MB", bytes / 1_048_576.0)
     } else if b >= 1024 {
-        format!("{:.1} KB", b as f64 / 1024.0)
+        format!("{:.1} KB", bytes / 1024.0)
     } else {
         format!("{} B", b)
     }

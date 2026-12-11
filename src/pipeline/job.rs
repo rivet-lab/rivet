@@ -311,7 +311,6 @@ pub(super) fn build_metric_row(
         ),
         _ => (None, None),
     };
-    #[expect(clippy::as_conversions)]
     crate::state::MetricRow {
         export_name: summary.export_name.clone(),
         run_id: summary.run_id.clone(),
@@ -323,18 +322,25 @@ pub(super) fn build_metric_row(
         tuning_profile: Some(tuning_class.to_string()),
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
+        #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
+        #[expect(clippy::as_conversions)]
         bytes_written: summary.bytes_written as i64,
+        #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
+        #[expect(clippy::as_conversions)]
         retries: summary.retries as i64,
         validated: summary.validated,
         schema_changed: summary.schema_changed,
+        #[expect(clippy::as_conversions)]
         files_committed: summary.files_committed as i64,
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
+        #[expect(clippy::as_conversions)]
         batch_size: summary.batch_size as i64,
+        #[expect(clippy::as_conversions)]
         batch_size_memory_mb: summary.batch_size_memory_mb.map(|m| m as i64),
         skip_reason: summary.skip_reason.clone(),
         schema_fingerprint: summary.schema_fingerprint.clone(),
@@ -1248,7 +1254,7 @@ fn ok_outcome(
 }
 
 /// The largest of the sampled, final and starting resident sizes, as the `i64` a run summary keeps.
-fn peak_rss_mb(sampled: usize, after: usize, before: usize) -> i64 {
+pub(super) fn peak_rss_mb(sampled: usize, after: usize, before: usize) -> i64 {
     i64::try_from(sampled.max(after).max(before)).unwrap_or(i64::MAX)
 }
 
@@ -2245,6 +2251,16 @@ mod snapshot_leg_tests {
 #[cfg(test)]
 mod tests {
     use crate::plan::test_support::test_plan;
+
+    /// The summary keeps the largest of the three sizes, and a size past `i64::MAX` saturates instead of wrapping negative.
+    #[test]
+    fn peak_rss_is_the_largest_size_and_saturates() {
+        assert_eq!(super::peak_rss_mb(10, 20, 5), 20);
+        assert_eq!(super::peak_rss_mb(30, 20, 5), 30);
+        assert_eq!(super::peak_rss_mb(10, 20, 50), 50);
+        assert_eq!(super::peak_rss_mb(0, 0, 0), 0);
+        assert_eq!(super::peak_rss_mb(usize::MAX, 1, 1), i64::MAX);
+    }
 
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
     #[test]

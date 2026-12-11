@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
 pub(crate) fn cdc_table(prefix: &str, columns: &str) -> OracleTable {
@@ -324,7 +325,7 @@ fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
         })
         .collect();
     assert_eq!(
-        deduped_current_sum(keyed, CdcEngine::Oracle),
+        deduped_current_sum(keyed, SourceType::Oracle),
         source,
         "deduped by (__pos, __seq), the capture holds exactly the source's rows"
     );
@@ -363,7 +364,7 @@ fn oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row() {
         })
         .collect();
     assert_eq!(
-        deduped_current_sum(keyed, CdcEngine::Oracle),
+        deduped_current_sum(keyed, SourceType::Oracle),
         source,
         "deduped by (__pos, __seq), the capture holds keys 2..=5, one row each"
     );
@@ -419,7 +420,7 @@ fn oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused
             })
             .collect();
         assert_eq!(
-            deduped_current_sum(keyed, CdcEngine::Oracle),
+            deduped_current_sum(keyed, SourceType::Oracle),
             source,
             "{prefix}: the deduped capture is the source"
         );
@@ -454,7 +455,7 @@ fn oracle_cdc_sum_reconciles_across_intra_txn_updates() {
         "the workload must touch one key several times per transaction"
     );
     assert_eq!(
-        deduped_current_sum(changes, CdcEngine::Oracle),
+        deduped_current_sum(changes, SourceType::Oracle),
         source_sum,
         "deduped by (__pos, __seq), the capture sums to the source"
     );
