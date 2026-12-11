@@ -1052,5 +1052,5 @@ exclude_re = [
     "replace > with .* in ExportSink::on_batch_inner$",
     "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:633 (assertion failed: slot(all[i]) == i)
-    "^src/config/source\\.rs:632:17: replace < with (==|>)$",
+    "^src/config/source\\.rs:633:17: replace < with (==|>)$",
 ]
