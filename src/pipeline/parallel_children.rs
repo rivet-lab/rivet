@@ -194,10 +194,7 @@ pub(super) fn run_exports_as_child_processes(
                 }
                 if let Some(stderr) = child.stderr.take() {
                     let export_name = export.name.clone();
-                    let buf = stderr_bufs
-                        .get(&export_name)
-                        .map(std::sync::Arc::clone)
-                        .unwrap_or_default();
+                    let buf = stderr_bufs.get(&export_name).cloned().unwrap_or_default();
                     let h = std::thread::Builder::new()
                         .name(format!("rivet-ipc-err-{}", export.name))
                         .spawn(move || {

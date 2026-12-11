@@ -58,7 +58,7 @@ const LONG_FUNCTION_LINES: usize = 150;
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/cli/dispatch.rs::dispatch#1", 195),
     ("src/error/retry.rs::classify_error#1", 187),
-    ("src/init/yaml_scaffold.rs::export_block_lines#1", 243),
+    ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     ("src/load/orchestrate.rs::load_incremental_job#1", 163),
     ("src/load/orchestrate.rs::load_one_cdc_base#1", 155),
     ("src/load/orchestrate.rs::run_loads#1", 159),
@@ -67,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/cdc/sink.rs::run_to_files#1", 210),
     (
         "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
-        159,
+        158,
     ),
     ("src/pipeline/chunked/exec.rs::run_chunked_parallel#1", 188),
     (
@@ -90,7 +90,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
     (
         "src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
-        310,
+        308,
     ),
     ("src/pipeline/report.rs::render_markdown#1", 172),
     ("src/pipeline/run.rs::run#1", 224),
@@ -107,8 +107,8 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 238),
     ("src/preflight/mod.rs::check#1", 203),
-    ("src/source/mssql/arrow_convert.rs::build_array#1", 220),
-    ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
+    ("src/source/mssql/arrow_convert.rs::build_array#1", 217),
+    ("src/source/mysql/arrow_convert.rs::build_array#1", 284),
     ("src/source/mysql/cdc.rs::fill#1", 235),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
 ];

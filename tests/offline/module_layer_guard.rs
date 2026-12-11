@@ -20,6 +20,7 @@ const LAYERS: &[(&str, &str)] = &[
         "test_stub",
         "loopback stub listeners that end with the test thread that bound them",
     ),
+    ("sync", "mutex locking that recovers a poisoned guard"),
     ("scalar", "source scalar text parsed into typed bounds"),
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),

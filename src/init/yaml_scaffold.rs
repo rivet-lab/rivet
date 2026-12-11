@@ -284,6 +284,16 @@ fn skip_line(d: &mut ScaffoldDecisions, kind: &str, table: &str, reason: &str) -
     format!("  # SKIPPED {kind}{name}: {reason}")
 }
 
+/// The `# SKIPPED` comment for a table that chunked mode cannot split.
+fn skip_unchunkable(d: &mut ScaffoldDecisions, table: &str) -> String {
+    skip_line(
+        d,
+        "",
+        table,
+        "chunked needs an integer column or a keysettable primary key",
+    )
+}
+
 /// The `# SKIPPED` comment for a table whose name cannot be a `table:` shortcut, naming the gate and the way out.
 fn skip_ungated_name(d: &mut ScaffoldDecisions, info: &TableInfo, source_type: &str) -> String {
     if source_type == "mongo" {
@@ -1104,12 +1114,7 @@ fn export_block_lines(
                     );
                 }
             } else {
-                return vec![skip_line(
-                    d,
-                    "",
-                    &info.table,
-                    "chunked needs an integer column or a keysettable primary key",
-                )];
+                return vec![skip_unchunkable(d, &info.table)];
             }
         }
         "incremental" => match info.chosen_cursor_column() {
