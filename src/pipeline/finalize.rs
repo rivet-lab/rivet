@@ -1393,6 +1393,28 @@ pub(crate) mod tests {
         assert_ne!(skipped.delivery, Delivery::nothing_owed());
     }
 
+    /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.
+    #[test]
+    fn a_manifest_write_that_fails_carries_its_text_to_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("manifest.json")).unwrap();
+        let plan = fin_plan(dir.path());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+
+        let done = finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+
+        let err = done.delivery.stop().unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("the manifest write FAILED, so the prefix has 1 durable part(s)"),
+            "{err}"
+        );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id)
+        );
+    }
+
     #[test]
     fn a_run_that_failed_before_its_first_write_leaves_the_complete_export_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
