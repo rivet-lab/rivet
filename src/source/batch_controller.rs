@@ -1,18 +1,12 @@
 //! Shared adaptive-batch state machine for the per-engine export loops.
 
-use crate::sql::dialect::SqlEngine;
+use crate::sql::dialect::{SqlEngine, cap_floors};
 use crate::tuning::{ADAPTIVE_SAMPLE_INTERVAL, SourceTuning, next_adaptive_batch_size};
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub(crate) const PROBE_BATCH_SIZE: usize = 500;
 
 pub(crate) use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
-
-/// Lower bound on the measured Arrow row width for the engines that read rows into a buffer first.
-const MIN_ARROW_ROW_BYTES: usize = 64;
-
-/// Fewest rows one Postgres FETCH asks for once the memory cap has run.
-const PG_FETCH_FLOOR: usize = 100;
 
 const BYTES_PER_MB: usize = 1024 * 1024;
 
@@ -62,24 +56,22 @@ struct Fit {
 }
 
 impl CapRule {
-    /// The one place an engine's floor and width floor are named: Oracle 1, MySQL and MSSQL the probe size, Postgres 100.
+    /// The rule of `engine`: its floors from the dialect module, the operator's budget (the default one where the engine has no server ceiling to hold it) and the server limit it reports.
     pub(crate) fn for_engine(
         engine: SqlEngine,
         budget_mb: Option<usize>,
         server: Option<ServerLimit>,
     ) -> Self {
-        let defaulted = Some(budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB));
-        let (floor_rows, min_arrow_row_bytes, budget_mb) = match engine {
-            SqlEngine::Postgres => (PG_FETCH_FLOOR, 1, budget_mb),
-            SqlEngine::Mysql => (PROBE_BATCH_SIZE, MIN_ARROW_ROW_BYTES, defaulted),
-            SqlEngine::Mssql => (PROBE_BATCH_SIZE, MIN_ARROW_ROW_BYTES, defaulted),
-            SqlEngine::Oracle => (1, MIN_ARROW_ROW_BYTES, defaulted),
-        };
+        let floors = cap_floors(engine);
         Self {
             engine,
-            floor_rows,
-            min_arrow_row_bytes,
-            budget_mb,
+            floor_rows: floors.rows,
+            min_arrow_row_bytes: floors.arrow_row_bytes,
+            budget_mb: if floors.default_budget {
+                Some(budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB))
+            } else {
+                budget_mb
+            },
             server,
         }
     }
@@ -318,7 +310,7 @@ mod tests {
         CapRule {
             engine: SqlEngine::Mysql,
             floor_rows,
-            min_arrow_row_bytes: MIN_ARROW_ROW_BYTES,
+            min_arrow_row_bytes: 64,
             budget_mb: Some(budget_mb.unwrap_or(DEFAULT_BATCH_TARGET_MB)),
             server: None,
         }
@@ -350,20 +342,18 @@ mod tests {
     }
 
     fn engine_floor(engine: SqlEngine) -> usize {
-        match engine {
-            SqlEngine::Postgres => 100,
-            SqlEngine::Mysql => 500,
-            SqlEngine::Mssql => 500,
-            SqlEngine::Oracle => 1,
-        }
+        cap_floors(engine).rows
     }
 
     #[test]
-    fn each_engine_names_its_own_floor() {
+    fn each_engine_rule_carries_its_own_floors() {
         for engine in SqlEngine::all() {
             let rule = CapRule::for_engine(engine, Some(1), None);
             assert_eq!(rule.floor_rows, engine_floor(engine), "{engine:?}");
         }
+        let oracle = CapRule::for_engine(SqlEngine::Oracle, None, None);
+        let mysql = CapRule::for_engine(SqlEngine::Mysql, None, None);
+        assert_eq!((oracle.floor_rows, mysql.floor_rows), (1, 500));
     }
 
     #[test]

@@ -658,16 +658,11 @@ impl Source for MssqlSource {
                             )?;
                             let n = buf.len();
                             buf.clear();
-                            if let Some(first) = first
-                                && let Some(new) = ctl.cap_from_first_batch(
-                                    first,
-                                    &CapRule::for_engine(
-                                        SqlEngine::Mssql,
-                                        request.tuning.batch_size_memory_mb,
-                                        None,
-                                    ),
-                                )
-                            {
+                            if let Some(new) = cap_first_batch(
+                                &mut ctl,
+                                first,
+                                request.tuning.batch_size_memory_mb,
+                            ) {
                                 buf.reserve(new.saturating_sub(buf.capacity()));
                             }
                             ctl.after_batch(|| None);
@@ -1138,6 +1133,18 @@ pub(crate) fn sample_view_server_state(url: &str, tls: Option<&TlsConfig>) -> Op
     src.has_view_server_state()
 }
 
+/// The memory cap of the first batch SQL Server emitted; `None` when it emitted no rows or the cap kept the size.
+fn cap_first_batch(
+    ctl: &mut AdaptiveBatchController,
+    first: Option<FirstBatch>,
+    budget_mb: Option<usize>,
+) -> Option<usize> {
+    ctl.cap_from_first_batch(
+        first?,
+        &CapRule::for_engine(SqlEngine::Mssql, budget_mb, None),
+    )
+}
+
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.
 fn emit_mssql_batch(
     columns: &[tiberius::Column],
@@ -1487,6 +1494,24 @@ mod tls_posture_tests {
 
 #[cfg(test)]
 mod tests {
+    /// No emitted rows leaves the cap open; the first batch caps once, at the SQL Server floor.
+    #[test]
+    fn the_first_batch_caps_once_and_an_empty_one_leaves_the_cap_open() {
+        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let mut ctl = AdaptiveBatchController::new(&tuning, 100_000);
+        assert_eq!(cap_first_batch(&mut ctl, None, Some(1)), None);
+        let wide = FirstBatch::measured(10 << 20, 500);
+        assert_eq!(cap_first_batch(&mut ctl, Some(wide), Some(1)), None);
+        assert_eq!(ctl.target(), 500, "floor of 500 holds on a row of 20 KiB");
+        let narrow = FirstBatch::measured(500 * 64, 500);
+        assert_eq!(
+            cap_first_batch(&mut ctl, Some(narrow), Some(1)),
+            None,
+            "one shot"
+        );
+    }
+
     /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
     #[test]
     fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {

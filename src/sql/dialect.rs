@@ -1,6 +1,7 @@
-//! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings and the cursor bind marker.
+//! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings and the cursor bind marker, and the floors of the memory cap.
 
 use crate::config::SourceType;
+use crate::source::batch_controller::PROBE_BATCH_SIZE;
 
 /// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,9 +130,43 @@ pub(crate) fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
     }
 }
 
+/// What the memory cap holds for one engine: the fewest rows a batch is cut to, the narrowest row width it divides by, and whether an unset budget means the default one.
+pub(crate) struct CapFloors {
+    pub(crate) rows: usize,
+    pub(crate) arrow_row_bytes: usize,
+    pub(crate) default_budget: bool,
+}
+
+/// The floors of `engine`'s memory cap: Oracle 1 row, MySQL and MSSQL the probe size, Postgres 100 rows with no width floor and no default budget (`work_mem` holds it).
+pub(crate) fn cap_floors(engine: SqlEngine) -> CapFloors {
+    let (rows, arrow_row_bytes, default_budget) = match engine {
+        SqlEngine::Postgres => (100, 1, false),
+        SqlEngine::Mysql => (PROBE_BATCH_SIZE, 64, true),
+        SqlEngine::Mssql => (PROBE_BATCH_SIZE, 64, true),
+        SqlEngine::Oracle => (1, 64, true),
+    };
+    CapFloors {
+        rows,
+        arrow_row_bytes,
+        default_budget,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_engine_names_its_own_cap_floors() {
+        let floors = |e| {
+            let f = cap_floors(e);
+            (f.rows, f.arrow_row_bytes, f.default_budget)
+        };
+        assert_eq!(floors(SqlEngine::Postgres), (100, 1, false));
+        assert_eq!(floors(SqlEngine::Mysql), (500, 64, true));
+        assert_eq!(floors(SqlEngine::Mssql), (500, 64, true));
+        assert_eq!(floors(SqlEngine::Oracle), (1, 64, true));
+    }
 
     /// Every engine, its identifier and the quoted form it must produce.
     const QUOTED: [(SqlEngine, &str, &str); 8] = [
