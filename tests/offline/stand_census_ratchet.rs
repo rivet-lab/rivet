@@ -1,0 +1,714 @@
+//! Shrink-only census of the stand knowledge written by hand outside tests/offline (ADR-0043 H0).
+
+use super::compose_stand::{ComposeService, is_compose_name, read_services};
+use regex::Regex;
+use serde_yaml_ng::Value;
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+/// The registry the compose files feed; read by the census, never counted by it.
+const REGISTRY: &str = "dev/stand/registry.yaml";
+
+/// Path prefixes of the harness tree the census reads.
+const HARNESS_DIRS: [&str; 6] = [
+    "tests/",
+    "dev/",
+    ".github/",
+    ".githooks/",
+    "scripts/",
+    "seeds/",
+];
+
+/// Extensions of the harness files the census reads.
+const HARNESS_EXT: [&str; 12] = [
+    ".rs", ".py", ".yml", ".yaml", ".sh", ".toml", ".json", ".sql", "Makefile", ".js", ".cnf",
+    ".xml",
+];
+
+/// Harness paths that are fixtures or research notes, not stand knowledge.
+const NOT_STAND: [&str; 4] = [
+    "tests/offline/",
+    "tests/fixtures/",
+    "dev/research/",
+    "dev/spikes/",
+];
+
+/// The hand nextest names live in this file.
+const NEXTEST: &str = ".config/nextest.toml";
+
+// 0 -> 812 (2026-12-11): the census at da28da9c (ADR-0043 H0), comments counted, whole-word cues; each migration to the stand registry lowers it.
+const PORT_LITERAL_PIN: usize = 812; // ratchet-pin: stand-port-literals (review 2027-02-01)
+
+// 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
+const CONTAINER_LITERAL_PIN: usize = 229; // ratchet-pin: stand-container-literals (review 2027-02-01)
+
+// 0 -> 450 (2026-12-11): the census at da28da9c (ADR-0043 H0), any scheme, seeds/ included; each DSN a cell takes from its need lowers it.
+const DSN_LITERAL_PIN: usize = 450; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+
+// 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
+const REQUIRE_ALIVE_PIN: usize = 1225; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
+
+// 0 -> 3696 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 derives the reason from the need.
+const IGNORE_REASON_PIN: usize = 3696; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+
+// 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
+const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
+
+/// What the stand's compose files declare: service names, container names and published host ports.
+struct Compose {
+    services: BTreeSet<String>,
+    containers: BTreeSet<String>,
+    ports: BTreeSet<u16>,
+}
+
+/// The six measured counts.
+#[derive(Debug, PartialEq)]
+struct Counts {
+    ports: usize,
+    containers: usize,
+    dsns: usize,
+    require_alive: usize,
+    ignore_reasons: usize,
+    nextest_names: usize,
+}
+
+/// The repo root the census reads from.
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Every tracked path of the repo.
+fn tracked() -> Vec<String> {
+    let out = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root())
+        .output()
+        .expect("git is a prerequisite of this repo's offline guards");
+    assert!(out.status.success(), "git ls-files failed");
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the census reads this tracked path.
+fn in_scope(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let harness = HARNESS_DIRS.iter().any(|d| path.starts_with(d)) || path == "Makefile";
+    harness
+        && HARNESS_EXT.iter().any(|e| path.ends_with(e))
+        && path != REGISTRY
+        && !is_compose_name(name)
+        && !NOT_STAND.iter().any(|d| path.starts_with(d))
+}
+
+/// The compose project of a file the registry names, or none: the union of the `gate_profiles` project for that file and the `sources` container prefix when the file's services hold every source container; the union must be one project.
+fn stand_project(file: &str, services: &BTreeSet<String>, registry: &Value) -> Option<String> {
+    let named = registry
+        .get("gate_profiles")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|e| e.get("file").and_then(Value::as_str) == Some(file))
+        .filter_map(|e| e.get("project").and_then(Value::as_str))
+        .map(str::to_string);
+    let containers: Vec<&str> = registry
+        .get("sources")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(|e| e.get("container").and_then(Value::as_str))
+        .collect();
+    let carried: Option<Vec<String>> = containers
+        .iter()
+        .map(|c| {
+            services
+                .iter()
+                .find_map(|s| c.strip_suffix(&format!("-{s}-1")))
+                .map(str::to_string)
+        })
+        .collect();
+    let all: BTreeSet<String> = named
+        .chain(
+            carried
+                .filter(|_| !containers.is_empty())
+                .unwrap_or_default(),
+        )
+        .collect();
+    assert!(
+        all.len() <= 1,
+        "{file}: the registry names more than one compose project: {all:?}"
+    );
+    all.into_iter().next()
+}
+
+/// Add the services of one stand file, under its compose project, to the stand description.
+fn add_services(services: &[ComposeService], project: &str, into: &mut Compose) {
+    for svc in services {
+        into.services.insert(svc.name.clone());
+        into.containers.insert(
+            svc.container_name
+                .clone()
+                .unwrap_or_else(|| format!("{project}-{}-1", svc.name)),
+        );
+        into.ports.extend(
+            svc.publishes
+                .iter()
+                .filter_map(|p| p.host_port)
+                .filter(|p| *p >= 1000),
+        );
+    }
+}
+
+/// The stand's compose files, read once: the tracked compose files the registry names, and what they declare.
+fn read_compose(tracked: &[String]) -> (Vec<String>, Compose) {
+    let registry: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(REGISTRY))
+        .expect("the registry parses");
+    let mut stand = Vec::new();
+    let mut into = Compose {
+        services: BTreeSet::new(),
+        containers: BTreeSet::new(),
+        ports: BTreeSet::new(),
+    };
+    for file in tracked
+        .iter()
+        .filter(|f| is_compose_name(f.rsplit('/').next().unwrap_or(f)))
+    {
+        let services = read_services(&super::nonvacuity::subject_text(file), file);
+        let names = services.iter().map(|s| s.name.clone()).collect();
+        let Some(project) = stand_project(file, &names, &registry) else {
+            continue;
+        };
+        add_services(&services, &project, &mut into);
+        stand.push(file.clone());
+    }
+    (stand, into)
+}
+
+/// An alternation regex over `names`, longest first, between the `lead` and `trail` edges.
+fn names_regex(names: &BTreeSet<String>, lead: &str, trail: &str) -> Regex {
+    let mut sorted: Vec<&String> = names.iter().collect();
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let alt: Vec<String> = sorted.iter().map(|n| regex::escape(n)).collect();
+    Regex::new(&format!("{lead}(?:{}){trail}", alt.join("|"))).expect("names regex compiles")
+}
+
+/// Whether the digit run `run` of `line` is a whole port token: no letter, digit, `_`, `-`, `#` or decimal point around it.
+fn whole_token(line: &str, run: &regex::Match<'_>) -> bool {
+    let bytes = line.as_bytes();
+    let before = run.start().checked_sub(1).map(|i| bytes[i]);
+    let after = bytes.get(run.end()).copied();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let decimal_after =
+        after == Some(b'.') && bytes.get(run.end() + 1).is_some_and(u8::is_ascii_digit);
+    !before.is_some_and(|b| word(b) || b == b'.' || b == b'#')
+        && !after.is_some_and(word)
+        && !decimal_after
+}
+
+/// The regexes that decide whether a published port on a line is a stand literal.
+struct PortRules {
+    digit_run: Regex,
+    cue: Regex,
+    bare: Regex,
+    assign: Regex,
+    host_before: Regex,
+}
+
+/// The port rules for a stand: cues are whole words, round numbers need a host before them.
+fn port_rules(compose: &Compose) -> PortRules {
+    let names: BTreeSet<String> = compose
+        .services
+        .iter()
+        .chain(&compose.containers)
+        .cloned()
+        .collect();
+    let service_colon = names_regex(&names, "", r":\d{4}").to_string();
+    let cue = format!(
+        r"(?i)\bports?\b|_port\b|\bport_|\burl\b|_url\b|\burl_|addr|127\.0\.0\.1|localhost|0\.0\.0\.0|host\.docker\.internal|://|\bhost|_host\b|\b[ui](?:16|32)\b|\bon\s+\d|\d:\d{{4}}|\}}:\d{{4}}|(?:^|[^a-z0-9_-]){service_colon}"
+    );
+    let host = names_regex(
+        &names,
+        r"(?:(?:^|[^A-Za-z0-9_-])",
+        r"|127\.0\.0\.1|localhost|0\.0\.0\.0|host\.docker\.internal)[\x22']?(?::|\s*,\s*)$",
+    );
+    PortRules {
+        digit_run: Regex::new(r"\d{4,5}").expect("digit regex compiles"),
+        cue: Regex::new(&cue).expect("port cue regex compiles"),
+        bare: Regex::new(r"^\s*[(\[{]?\s*\d{4,5}\s*[,)\]}]*;?\s*(?://.*|#.*)?$")
+            .expect("bare port line regex compiles"),
+        assign: Regex::new(
+            r"^\s*(?:pub\s+)?(?:(?:const|static)\s+)?[A-Za-z_]\w*\s*(?::\s*[A-Za-z0-9_<>\[\]&', ]+)?=\s*\d{4,5}\s*[,;]?\s*(?:#.*|//.*)?$",
+        )
+        .expect("port assignment regex compiles"),
+        host_before: host,
+    }
+}
+
+/// The stand-port literals of `line`; `prev` is the last non-blank line before it.
+fn port_hits(line: &str, prev: &str, rules: &PortRules, ports: &BTreeSet<u16>) -> usize {
+    let line_cued = rules.cue.is_match(line);
+    let alone = rules.bare.is_match(line);
+    let assigned = rules.assign.is_match(line);
+    rules
+        .digit_run
+        .find_iter(line)
+        .filter(|run| whole_token(line, run))
+        .filter_map(|run| Some((run, run.as_str().parse::<u16>().ok()?)))
+        .filter(|(_, port)| ports.contains(port))
+        .filter(|(run, port)| {
+            if port % 1000 == 0 {
+                rules.host_before.is_match(&line[..run.start()])
+                    || (alone && rules.host_before.is_match(prev.trim_end()))
+            } else {
+                line_cued || alone || assigned
+            }
+        })
+        .count()
+}
+
+/// The census over the files it is given as `(path, text)` pairs plus the nextest config text.
+fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Counts {
+    let rules = port_rules(compose);
+    let dsn_re = Regex::new(
+        r#"\b[a-z][a-z0-9+.-]*://[^\s"'`]*?(?:@|127\.0\.0\.1|localhost|0\.0\.0\.0|host\.docker\.internal)"#,
+    )
+    .expect("dsn regex compiles");
+    let container_re = names_regex(&compose.containers, r"\b", r"\b");
+    let service_re = names_regex(
+        &compose.services,
+        r"(?:^|[^A-Za-z0-9_-])",
+        r"(?:$|[^A-Za-z0-9_-])",
+    );
+    let ignore_re =
+        Regex::new(r##"#\[ignore\s*=\s*r?#*"([^"]*)""##).expect("ignore regex compiles");
+    let alive_re = Regex::new(r"(?:^|[^A-Za-z0-9_])require_alive(?:\(|\s+as\b)")
+        .expect("alive regex compiles");
+    let nextest_re = Regex::new(r"test\(=[^)]+\)").expect("nextest regex compiles");
+
+    let mut c = Counts {
+        ports: 0,
+        containers: 0,
+        dsns: 0,
+        require_alive: 0,
+        ignore_reasons: 0,
+        nextest_names: nextest_re.find_iter(nextest).count(),
+    };
+    for (path, text) in files {
+        let mut code = String::new();
+        let mut prev = "";
+        for line in text.lines() {
+            c.containers += container_re.find_iter(line).count();
+            c.dsns += dsn_re.find_iter(line).count();
+            c.ports += port_hits(line, prev, &rules, &compose.ports);
+            if !line.trim().is_empty() {
+                prev = line;
+            }
+            if !line.trim_start().starts_with("//") {
+                code.push_str(line);
+                code.push('\n');
+            }
+        }
+        if path.ends_with(".rs") {
+            c.require_alive += alive_re
+                .find_iter(&code)
+                .filter(|m| {
+                    !code[..m.end()]
+                        .trim_end_matches("require_alive(")
+                        .ends_with("fn ")
+                })
+                .count();
+            c.ignore_reasons += ignore_re
+                .captures_iter(&code)
+                .filter(|m| service_re.is_match(&m[1]))
+                .count();
+        }
+    }
+    c
+}
+
+/// The in-scope files of the tree with their text.
+fn read_scope() -> Vec<(String, String)> {
+    tracked()
+        .into_iter()
+        .filter(|p| in_scope(p))
+        .filter_map(|p| {
+            let bytes = std::fs::read(root().join(&p)).ok()?;
+            Some((p, String::from_utf8_lossy(&bytes).into_owned()))
+        })
+        .collect()
+}
+
+/// The six counts equal their pins; growth fails and a shrink lowers its pin.
+#[test]
+fn the_stand_census_never_grows() {
+    let files = read_scope();
+    super::nonvacuity::require_enumerated(
+        files.len(),
+        500,
+        "harness files read by the stand census",
+        "the scope predicate lost the harness tree",
+    );
+    let (_, compose) = read_compose(&tracked());
+    super::nonvacuity::require_enumerated(
+        compose.services.len(),
+        60,
+        "compose services",
+        "read both files",
+    );
+    super::nonvacuity::require_enumerated(
+        compose.ports.len(),
+        60,
+        "published host ports",
+        "read both files",
+    );
+    let nextest = super::nonvacuity::subject_text(NEXTEST);
+    let got = measure(&files, &nextest, &compose);
+    let rows = [
+        ("port literals", got.ports, PORT_LITERAL_PIN),
+        (
+            "container-name literals",
+            got.containers,
+            CONTAINER_LITERAL_PIN,
+        ),
+        ("DSN literals", got.dsns, DSN_LITERAL_PIN),
+        ("require_alive calls", got.require_alive, REQUIRE_ALIVE_PIN),
+        (
+            "ignore reasons naming a compose service",
+            got.ignore_reasons,
+            IGNORE_REASON_PIN,
+        ),
+        (
+            "hand nextest test names",
+            got.nextest_names,
+            NEXTEST_NAME_PIN,
+        ),
+    ];
+    let failures: Vec<String> = rows
+        .iter()
+        .filter(|(_, n, pin)| n != pin)
+        .map(|(what, n, pin)| {
+            let verb = if n > pin {
+                "grew"
+            } else {
+                "shrank: lower the pin in this diff"
+            };
+            format!("{what}: {n} against pin {pin} ({verb})")
+        })
+        .collect();
+    let measured: Vec<usize> = rows.iter().map(|(_, n, _)| *n).collect();
+    let pinned: Vec<usize> = rows.iter().map(|(_, _, pin)| *pin).collect();
+    assert_eq!(
+        measured,
+        pinned,
+        "the stand census moved (ADR-0043 H0): a cell takes its stand through the registry and its need, not a literal.\n{}",
+        failures.join("\n")
+    );
+}
+
+/// A small compose stand: services `pg` and `duck`, ports 5440, 8123 and 3307.
+fn fixture_compose() -> Compose {
+    let mut compose = Compose {
+        services: BTreeSet::new(),
+        containers: BTreeSet::new(),
+        ports: BTreeSet::new(),
+    };
+    let text = "services:\n  pg:\n    ports: [\"127.0.0.1:${PG_PORT:-5440}:5432\", \"3307:3306\"]\n  blob:\n    ports: [\"10000:10000\", \"3000:80\"]\n  duck:\n    container_name: rivet-duck\n    ports:\n      - target: 80\n        published: 8123\n";
+    add_services(&read_services(text, "fixture"), "rivet", &mut compose);
+    compose
+}
+
+/// A small compose text and a harness file the census must read exactly.
+#[test]
+fn the_census_counts_what_the_compose_files_declare() {
+    let compose = fixture_compose();
+    assert_eq!(
+        compose.containers.iter().cloned().collect::<Vec<_>>(),
+        ["rivet-blob-1", "rivet-duck", "rivet-pg-1"]
+    );
+    assert_eq!(
+        compose.ports.iter().cloned().collect::<Vec<_>>(),
+        [3000, 3307, 5440, 8123, 10000]
+    );
+    let file = |p: &str, t: &str| (p.to_string(), t.to_string());
+    let files = [
+        file(
+            "tests/live/a.rs",
+            "let u = \"postgresql://u:p@127.0.0.1:5440/db\"; // rivet-pg-1\nrequire_alive(LiveService::Pg);\nfn require_alive(s: S) {}\n#[ignore = \"needs the compose pg\"]\n#[ignore = \"needs pgx\"]\n",
+        ),
+        file(
+            "dev/x.py",
+            "url = 'http://localhost:6000'\nname = 'rivet-duck'\n",
+        ),
+    ];
+    let got = measure(&files, "filter = 'test(=a::b) or test(/c/)'", &compose);
+    assert_eq!(
+        got,
+        Counts {
+            ports: 1,
+            containers: 2,
+            dsns: 2,
+            require_alive: 1,
+            ignore_reasons: 1,
+            nextest_names: 1
+        }
+    );
+}
+
+/// A file's compose project comes from the registry, and a file the registry does not name is not a stand file.
+#[test]
+fn the_compose_project_of_a_file_comes_from_the_registry() {
+    let registry: Value = serde_yaml_ng::from_str(
+        "sources:\n  pg: {container: rivet-pg-1}\n  my: {container: rivet-my-1}\ngate_profiles:\n  x: {file: dev/stand/docker-compose.yaml, project: stand}\n",
+    )
+    .expect("registry fixture parses");
+    let services = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    let project = |file: &str, names: &[&str]| stand_project(file, &services(names), &registry);
+    assert_eq!(
+        project("docker-compose.yaml", &["pg", "my"]),
+        Some("rivet".to_string())
+    );
+    assert_eq!(
+        project("dev/stand/docker-compose.yaml", &["other"]),
+        Some("stand".to_string())
+    );
+    assert_eq!(project("docs/recipes/a/docker-compose.yaml", &["pg"]), None);
+}
+
+/// The stand files found in the tree are the root file and the stand file, never the airflow recipe.
+#[test]
+fn the_stand_compose_files_are_found_in_the_tracked_tree() {
+    let (stand, compose) = read_compose(&tracked());
+    assert_eq!(
+        stand,
+        ["dev/stand/docker-compose.yaml", "docker-compose.yaml"]
+    );
+    assert_eq!(
+        compose.ports.get(&27018),
+        Some(&27018),
+        "the default of ${{MONGO_RS_HOST_PORT:-27018}} is a published port"
+    );
+}
+
+/// One fixture file per literal shape; each is counted exactly as the table says.
+#[test]
+fn the_census_counts_every_shape_a_stand_literal_takes() {
+    let compose = fixture_compose();
+    let shapes: [(&str, &str, &str, [usize; 4]); 30] = [
+        (
+            "multi-line tuple",
+            "tests/common/env.rs",
+            "fn addr() -> (&'static str, u16) {\n    (\n        \"127.0.0.1\",\n        3307,\n    )\n}\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "typed const",
+            "tests/common/env.rs",
+            "pub const P: u16 = 3307;\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "port at end of line",
+            "tests/live/a.rs",
+            "let addr = (\"127.0.0.1\", 3307",
+            [1, 0, 0, 0],
+        ),
+        ("python PORT", "dev/x.py", "PORT = 3307\n", [1, 0, 0, 0]),
+        (
+            "yaml port key",
+            "dev/x.yaml",
+            "source:\n  port: 3307\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "port in a comment",
+            "tests/live/a.rs",
+            "// the stand listens on 3307\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "longer number",
+            "tests/live/a.rs",
+            "let port = 13307;\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "decimal",
+            "tests/live/a.rs",
+            "let port = 1.3307;\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "port inside a longer word",
+            "tests/live/a.rs",
+            "// the report of 5440 rows\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "issue number on an export line",
+            "tests/live/a.rs",
+            "// export fix, see #3307\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "issue number beside a port word",
+            "tests/live/a.rs",
+            "// the port moved in #3307\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "issue number in a doc comment",
+            "tests/live/a.rs",
+            "/// Reports #5440\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "chunk size on an export line",
+            "tests/live/a.rs",
+            ".export_line(\"chunk_size: 10000\")\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "row array of round numbers",
+            "tests/live/a.rs",
+            "let rows = [\n    1000,\n    3000,\n];\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "timeout on a url line",
+            "dev/x.py",
+            "url = url + \"?serverSelectionTimeoutMS=3000\"\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "row count beside a port word",
+            "tests/live/a.rs",
+            "MongoTest::connect(PORT, &db).seed_int_id(\"bench\", 3000);\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "round port in a url",
+            "dev/x.yaml",
+            "endpoint: http://127.0.0.1:10000/blob\n",
+            [1, 1, 0, 0],
+        ),
+        (
+            "round port in a multi-line tuple",
+            "tests/common/env.rs",
+            "(\n    \"127.0.0.1\",\n    10000,\n)\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "i32 const",
+            "tests/live/a.rs",
+            "const PG: i32 = 5440;\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "python name assignment",
+            "dev/x.py",
+            "pg = 5440\n",
+            [1, 0, 0, 0],
+        ),
+        (
+            "size const",
+            "tests/live/a.rs",
+            "const N: usize = 3000;\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "http dsn",
+            "dev/x.py",
+            "url = 'http://localhost:8123/ping'\n",
+            [1, 1, 0, 0],
+        ),
+        (
+            "any scheme dsn",
+            "dev/x.py",
+            "url = 'sqlite+x://u:p@host/db'\n",
+            [0, 1, 0, 0],
+        ),
+        (
+            "raw ignore reason",
+            "tests/live/a.rs",
+            "#[ignore = r\"needs the compose pg\"]\n",
+            [0, 0, 1, 0],
+        ),
+        (
+            "hashed raw ignore reason",
+            "tests/live/a.rs",
+            "#[ignore = r#\"needs the compose pg\"#]\n",
+            [0, 0, 1, 0],
+        ),
+        (
+            "ignore reason over two lines",
+            "tests/live/a.rs",
+            "#[ignore =\n    \"needs the compose pg\"]\n",
+            [0, 0, 1, 0],
+        ),
+        (
+            "commented ignore reason",
+            "tests/live/a.rs",
+            "// #[ignore = \"needs the compose pg\"]\n",
+            [0, 0, 0, 0],
+        ),
+        (
+            "aliased require_alive",
+            "tests/live/a.rs",
+            "use common::env::require_alive as alive;\n",
+            [0, 0, 0, 1],
+        ),
+        (
+            "require_alive call",
+            "tests/live/a.rs",
+            "    require_alive(LiveService::Pg);\n",
+            [0, 0, 0, 1],
+        ),
+        (
+            "function definition",
+            "tests/common/env.rs",
+            "pub fn require_alive(s: S) {}\n",
+            [0, 0, 0, 0],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, path, text, want) in shapes {
+        let files = [(path.to_string(), text.to_string())];
+        let got = measure(&files, "", &compose);
+        let got = [got.ports, got.dsns, got.ignore_reasons, got.require_alive];
+        if got != want {
+            wrong.push(format!("{shape}: counted {got:?}, wanted {want:?}"));
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "[ports, DSNs, ignore reasons, require_alive calls] per shape"
+    );
+}
+
+/// The census reads the harness tree and nothing under the offline fixtures.
+#[test]
+fn the_census_reads_only_the_harness_outside_the_offline_fixtures() {
+    assert!(
+        in_scope("tests/live/a.rs")
+            && in_scope("Makefile")
+            && in_scope(".github/actions/x/action.yml")
+            && in_scope("seeds/mongo_seed.py")
+            && in_scope("dev/proxysql/proxysql.cnf")
+            && in_scope("dev/clickhouse/https.xml")
+    );
+    assert!(
+        !in_scope("tests/offline/a.rs")
+            && !in_scope(REGISTRY)
+            && !in_scope("docker-compose.yaml")
+            && !in_scope("docs/recipes/airflow/docker-compose.2.10.yaml")
+    );
+    assert!(
+        !in_scope("tests/fixtures/x.json")
+            && !in_scope("docs/adr/0043.md")
+            && !in_scope("src/main.rs")
+    );
+}
