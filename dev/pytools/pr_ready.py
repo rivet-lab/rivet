@@ -1079,11 +1079,15 @@ def self_test() -> int:
         "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
         "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
         "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
+        "lint level as a name-value head": "macro_rules! q { ($x:literal) => { #[allow = $x] fn f() {} }; }\n",
+        "expect as a name-value head": "macro_rules! q { ($x:literal) => { #[expect = $x] fn f() {} }; }\n",
+        "cfg_attr as a name-value head": "macro_rules! q { ($x:literal) => { #[cfg_attr = $x] fn f() {} }; }\n",
     }.items():
         assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
     for name, text in {
         "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
+        "ignore reason": "macro_rules! q { ($t:ident, $why:literal) => { #[test]\n#[ignore = $why]\nfn $t() {} }; }\n",
         "no variable": "macro_rules! q { () => { #[inline] fn f() {} }; }\n",
     }.items():
         assert not graded("src/a.rs", text) and not graded("tests/t.rs", text), f"must pass: {name}"
