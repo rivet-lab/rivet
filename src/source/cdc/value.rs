@@ -1595,20 +1595,34 @@ mod tests {
     /// The text `native`'s ENUM label `idx` (1-based) is written as, or the refusal.
     fn enum_text(native: &str, idx: i64) -> Result<String, FixRefusal> {
         let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::Int(idx))? {
             RivetValue::Bytes(b) => Ok(String::from_utf8(b).unwrap()),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
     /// The text `native`'s SET members in `mask` are written as.
     fn set_text(native: &str, mask: u64) -> String {
         let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::UInt(mask)).unwrap() {
             RivetValue::Bytes(b) => String::from_utf8(b).unwrap(),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1618,10 +1632,9 @@ mod tests {
         let want = [
             "C:\\temp", "a\nb", "c\rd", "n\0z", "it's", "lit\\n", "e\\", "\\\\", "\\'x",
         ];
-        #[expect(clippy::as_conversions)]
         for (i, w) in want.iter().enumerate() {
             assert_eq!(
-                enum_text(native, i as i64 + 1).unwrap(),
+                enum_text(native, i64::try_from(i).unwrap() + 1).unwrap(),
                 *w,
                 "label {}",
                 i + 1
@@ -1650,10 +1663,9 @@ mod tests {
             "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}",
             "it's",
         ];
-        #[expect(clippy::as_conversions)]
         for (i, w) in want.iter().enumerate() {
             assert_eq!(
-                enum_text(native, i as i64 + 1).unwrap(),
+                enum_text(native, i64::try_from(i).unwrap() + 1).unwrap(),
                 *w,
                 "label {}",
                 i + 1
@@ -1671,10 +1683,17 @@ mod tests {
     fn a_set_of_more_than_eight_members_reads_its_second_byte() {
         let native = "set('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10')";
         let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::Bytes(vec![0x01, 0x02])).unwrap() {
             RivetValue::Bytes(b) => assert_eq!(String::from_utf8(b).unwrap(), "m1,m10"),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1683,10 +1702,17 @@ mod tests {
         let native = "set('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10')";
         let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
         let nine = vec![0x01, 0, 0, 0, 0, 0, 0, 0, 0xff];
-        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::Bytes(nine.clone())).unwrap() {
             RivetValue::Bytes(b) => assert_eq!(b, nine),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1761,10 +1787,17 @@ mod tests {
     }
 
     fn text(v: RivetValue) -> String {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             RivetValue::Bytes(b) => String::from_utf8(b).unwrap(),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1898,9 +1931,12 @@ mod tests {
     #[test]
     fn labels_that_start_or_end_with_x_are_not_hex_literals() {
         let native = "enum('x','x''','xx','ax')";
-        #[expect(clippy::as_conversions)]
         for (i, want) in ["x", "x'", "xx", "ax"].iter().enumerate() {
-            assert_eq!(enum_text(native, i as i64 + 1).unwrap(), *want, "{i}");
+            assert_eq!(
+                enum_text(native, i64::try_from(i).unwrap() + 1).unwrap(),
+                *want,
+                "{i}"
+            );
         }
     }
 

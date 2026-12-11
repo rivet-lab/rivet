@@ -385,8 +385,9 @@ mod tests {
     fn a_record_larger_than_the_write_buffer_round_trips() {
         let d = dir();
         let mut s = SpillFile::create(d.path(), "big").expect("create");
-        #[expect(clippy::as_conversions)]
-        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let big: Vec<u8> = (0..200_000u32)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         s.push(b"before").expect("push");
         s.push(&big).expect("push");
         s.push(b"after").expect("push");
@@ -541,7 +542,6 @@ mod tests {
     /// An UNLOCKED spill is collected; a LOCKED one is spared; a foreign file is untouched.
     #[cfg(unix)]
     #[test]
-    #[expect(clippy::undocumented_unsafe_blocks)]
     fn a_sweep_collects_unlocked_spills_and_spares_locked_ones() {
         use std::os::fd::AsRawFd as _;
         let d = dir();
@@ -559,6 +559,7 @@ mod tests {
             .open(&live)
             .expect("open the live file");
         assert_eq!(
+            // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
             unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             0,
             "the fixture must actually HOLD the lock, or the spare arm is vacuous"
@@ -1580,10 +1581,9 @@ mod frame_tests {
         let d = tempfile::tempdir().expect("dir");
         const N: usize = 3;
         let mut f = SpillFile::create(d.path(), "tail").expect("create");
-        #[expect(clippy::as_conversions)]
         for i in 0..N {
             let mut e = ev();
-            e.after = Some(vec![RivetValue::Int(i as i64)]);
+            e.after = Some(vec![RivetValue::Int(i64::try_from(i).unwrap())]);
             e.committed = true;
             f.push(&encode_event(&e)).expect("push");
         }
@@ -1627,11 +1627,10 @@ mod frame_tests {
         let d = tempfile::tempdir().expect("dir");
         let lsns = ["0/A", "0/A", "0/B", "0/C", "0/C"];
         let mut f = SpillFile::create(d.path(), "groups").expect("create");
-        #[expect(clippy::as_conversions)]
         for (i, l) in lsns.iter().enumerate() {
             let mut e = ev();
             e.position = Position::new(json!({ "lsn": l }));
-            e.after = Some(vec![RivetValue::Int(i as i64)]);
+            e.after = Some(vec![RivetValue::Int(i64::try_from(i).unwrap())]);
             e.committed = true;
             f.push(&encode_event(&e)).expect("push");
         }
@@ -1712,7 +1711,6 @@ mod spill_cost {
     }
 
     /// A row shaped like a real captured one: a key, some text, a timestamp, a decimal carried as bytes, a flag, and a wide column.
-    #[expect(clippy::as_conversions)]
     fn realistic(i: u64) -> ChangeEvent {
         ChangeEvent {
             op: ChangeOp::Update,
@@ -1720,10 +1718,10 @@ mod spill_cost {
             table: "orders".into(),
             before: None,
             after: Some(vec![
-                RivetValue::Int(i as i64),
+                RivetValue::Int(i64::try_from(i).unwrap()),
                 RivetValue::Bytes(format!("customer-{i}-acme-industries").into_bytes()),
                 RivetValue::DateTime(
-                    chrono::DateTime::from_timestamp(1_700_000_000 + i as i64, 0)
+                    chrono::DateTime::from_timestamp(1_700_000_000 + i64::try_from(i).unwrap(), 0)
                         .expect("ts")
                         .naive_utc(),
                 ),
@@ -1750,7 +1748,6 @@ mod spill_cost {
     /// Bytes ON DISK per row, against the in-memory footprint the cap counts.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
-    #[expect(clippy::as_conversions)]
     fn how_much_disk_does_a_spilled_row_take() {
         if !measuring() {
             return;
@@ -1769,17 +1766,16 @@ mod spill_cost {
             "spill cost: {N} rows | on disk {} B total, {:.1} B/row | in memory {} B \
              total, {:.1} B/row | ratio {:.2}x",
             on_disk,
-            on_disk as f64 / N as f64,
+            crate::test_num::f64_of(on_disk) / crate::test_num::f64_of(N),
             in_memory,
-            in_memory as f64 / N as f64,
-            on_disk as f64 / in_memory as f64,
+            crate::test_num::f64_of(in_memory) / crate::test_num::f64_of(N),
+            crate::test_num::f64_of(on_disk) / crate::test_num::f64_of(in_memory),
         );
     }
 
     /// How fast the log is written and read back.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
-    #[expect(clippy::as_conversions)]
     fn how_fast_is_a_spilled_transaction_written_and_parsed() {
         if !measuring() {
             return;
@@ -1807,23 +1803,22 @@ mod spill_cost {
         }
         let read = t1.elapsed();
         assert_eq!(n, N);
-        assert_eq!(cells, N as usize * 6);
+        assert_eq!(cells, usize::try_from(N).unwrap() * 6);
         println!(
             "spill speed: {N} rows, {} B | write {:?} ({:.0} rows/s) | \
              read+decode {:?} ({:.0} rows/s, {:.0} MB/s)",
             bytes,
             wrote,
-            N as f64 / wrote.as_secs_f64(),
+            crate::test_num::f64_of(N) / wrote.as_secs_f64(),
             read,
-            N as f64 / read.as_secs_f64(),
-            bytes as f64 / read.as_secs_f64() / 1e6,
+            crate::test_num::f64_of(N) / read.as_secs_f64(),
+            crate::test_num::f64_of(bytes) / read.as_secs_f64() / 1e6,
         );
     }
 
     /// The same two numbers for PostgreSQL's RAW-ROW encoding, which is a different shape.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
-    #[expect(clippy::as_conversions)]
     fn how_much_does_a_raw_wire_row_cost() {
         if !measuring() {
             return;
@@ -1844,8 +1839,7 @@ mod spill_cost {
         for i in 0..N {
             let (lsn, data) = ("0/16B2E00", line(i));
             let mut rec = Vec::with_capacity(4 + lsn.len() + data.len());
-            #[expect(clippy::as_conversions)]
-            rec.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
+            rec.extend_from_slice(&u32::try_from(lsn.len()).unwrap().to_be_bytes());
             rec.extend_from_slice(lsn.as_bytes());
             rec.extend_from_slice(data.as_bytes());
             f.push(&rec).expect("push");
@@ -1865,10 +1859,10 @@ mod spill_cost {
             "raw-row cost: {N} rows | on disk {} B, {:.1} B/row | write {:?} | \
              read {:?} ({:.0} rows/s)",
             bytes,
-            bytes as f64 / N as f64,
+            crate::test_num::f64_of(bytes) / crate::test_num::f64_of(N),
             wrote,
             read,
-            N as f64 / read.as_secs_f64(),
+            crate::test_num::f64_of(N) / read.as_secs_f64(),
         );
     }
 }
@@ -1892,29 +1886,26 @@ mod event_cost {
     }
 
     #[cfg(target_os = "macos")]
-    #[expect(clippy::as_conversions)]
     fn rss_bytes() -> u64 {
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: zeroed is a valid value of this plain C struct.
         let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: ru is a writable rusage the call fills.
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
             return 0;
         }
-        ru.ru_maxrss.max(0) as u64
+        u64::try_from(ru.ru_maxrss.max(0)).unwrap()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
-    #[expect(clippy::as_conversions)]
     fn rss_bytes() -> u64 {
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: zeroed is a valid value of this plain C struct.
         let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: ru is a writable rusage the call fills.
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
             return 0;
         }
         (ru.ru_maxrss.max(0) as u64) * 1024
     }
 
-    #[expect(clippy::as_conversions)]
     fn narrow(i: u64, names: &std::sync::Arc<[String]>, pos: &Position) -> ChangeEvent {
         ChangeEvent {
             op: ChangeOp::Insert,
@@ -1922,8 +1913,8 @@ mod event_cost {
             table: "orders".into(),
             before: None,
             after: Some(vec![
-                RivetValue::Int(i as i64),
-                RivetValue::Int(i as i64),
+                RivetValue::Int(i64::try_from(i).unwrap()),
+                RivetValue::Int(i64::try_from(i).unwrap()),
                 RivetValue::Bytes(b"x".to_vec()),
             ]),
             position: pos.clone(),
@@ -1941,7 +1932,6 @@ mod event_cost {
     /// Where a buffered transaction's memory actually goes.
     #[test]
     #[ignore = "measurement: run with --release --nocapture"]
-    #[expect(clippy::as_conversions)]
     fn what_does_one_buffered_change_actually_cost() {
         if !measuring() {
             return;
@@ -1958,21 +1948,19 @@ mod event_cost {
         );
 
         let before = rss_bytes();
-        #[expect(clippy::as_conversions)]
-        let mut v: Vec<ChangeEvent> = Vec::with_capacity(N as usize);
+        let mut v: Vec<ChangeEvent> = Vec::with_capacity(usize::try_from(N).unwrap());
         for i in 0..N {
             v.push(narrow(i, &names, &pos));
         }
         let after = rss_bytes();
-        #[expect(clippy::as_conversions)]
-        let per = (after - before) as f64 / N as f64;
+        let per = crate::test_num::f64_of(after - before) / crate::test_num::f64_of(N);
         let estimated: usize = v.iter().map(ChangeEvent::estimated_bytes).sum();
         println!(
             "{N} narrow events: RSS +{:.0} MB -> {per:.0} B/event | \
              estimated_bytes says {:.0} B/event | the cap under-counts {:.1}x",
-            (after - before) as f64 / 1e6,
-            estimated as f64 / N as f64,
-            per / (estimated as f64 / N as f64),
+            crate::test_num::f64_of(after - before) / 1e6,
+            crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N),
+            per / (crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)),
         );
 
         let mid = rss_bytes();
@@ -1980,17 +1968,16 @@ mod event_cost {
         let end = rss_bytes();
         println!(
             "{N} cloned positions alone: RSS +{:.0} MB -> {:.0} B/clone",
-            (end - mid) as f64 / 1e6,
-            (end - mid) as f64 / N as f64,
+            crate::test_num::f64_of(end - mid) / 1e6,
+            crate::test_num::f64_of(end - mid) / crate::test_num::f64_of(N),
         );
-        assert_eq!(v.len(), N as usize);
-        assert_eq!(shared.len(), N as usize);
+        assert_eq!(v.len(), usize::try_from(N).unwrap());
+        assert_eq!(shared.len(), usize::try_from(N).unwrap());
 
-        #[expect(clippy::as_conversions)]
-        let ratio = (estimated as f64 / N as f64) / per;
+        let ratio = (crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)) / per;
         println!(
             "budget check: charged {:.0} B/event vs real {per:.0} B/event — {ratio:.2}x",
-            estimated as f64 / N as f64
+            crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)
         );
         assert!(
             (0.75..=1.25).contains(&ratio),

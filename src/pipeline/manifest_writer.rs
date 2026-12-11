@@ -743,8 +743,9 @@ mod tests {
     fn fingerprint_streams_files_larger_than_buffer() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("big.bin");
-        #[expect(clippy::as_conversions)]
-        let payload: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..(128 * 1024))
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         {
             let mut f = std::fs::File::create(&p).unwrap();
             f.write_all(&payload).unwrap();

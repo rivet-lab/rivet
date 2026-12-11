@@ -456,13 +456,12 @@ mod tests {
     fn hex_bytes_matches_a_digit_table_for_every_byte_and_the_mssql_lsn_shape() {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let all: Vec<u8> = (0..=255u8).collect();
-        #[expect(clippy::as_conversions)]
         let expected: String = all
             .iter()
             .flat_map(|b| {
                 [
-                    DIGITS[(b >> 4) as usize] as char,
-                    DIGITS[(b & 15) as usize] as char,
+                    char::from(DIGITS[usize::from(b >> 4)]),
+                    char::from(DIGITS[usize::from(b & 15)]),
                 ]
             })
             .collect();

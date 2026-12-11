@@ -168,14 +168,13 @@ fn remove_declaration(rig: &mut Rig) {
     rig.replace_export_line("  v:", "");
 }
 
-#[expect(clippy::as_conversions)]
 fn delivers_every_source_row(scn: &CdcScenario, label: &str) {
     let source: i64 = oracle()
         .query_one(&format!("SELECT count(*) FROM {}", scn.table), &[])
         .unwrap()
         .get(0);
     assert_eq!(
-        parquet_column_values(&scn.rig, "id").len() as i64,
+        i64::try_from(parquet_column_values(&scn.rig, "id").len()).unwrap(),
         source,
         "{label}: the remedy delivers every source row"
     );
@@ -332,7 +331,6 @@ fn both_legs_deliver_one_spelling() {
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres()
  {
-    #[expect(clippy::as_conversions)]
     every_case(
         SERVER_TEXT,
         |c| c.0.to_string(),
@@ -360,7 +358,7 @@ fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is
                 .unwrap()
                 .get(0);
             assert_eq!(
-                parquet_column_values(&scn.rig, "id").len() as i64,
+                i64::try_from(parquet_column_values(&scn.rig, "id").len()).unwrap(),
                 source,
                 "{label}: the remedy delivers every source row"
             );

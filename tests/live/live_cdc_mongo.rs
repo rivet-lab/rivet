@@ -688,8 +688,7 @@ fn mongo_cdc_per_field_presence_matches_the_source() {
         rig.run_ok();
     }
 
-    #[expect(clippy::as_conversions)]
-    let captured = read_mongo_cdc_changes(&rig.out_dir()).len() as i64;
+    let captured = i64::try_from(read_mongo_cdc_changes(&rig.out_dir()).len()).unwrap();
     assert!(
         captured >= DOCS,
         "fixture inert: only {captured} change(s) captured for {DOCS} inserted documents"
@@ -707,8 +706,7 @@ fn mongo_cdc_per_field_presence_matches_the_source() {
     );
 
     for (field, expected) in [("always", DOCS), ("opt", DOCS / 2), ("nested", DOCS)] {
-        #[expect(clippy::as_conversions)]
-        let src = m.count_field_present("f", field) as i64;
+        let src = i64::try_from(m.count_field_present("f", field)).unwrap();
         assert_eq!(
             src, expected,
             "fixture drifted: MongoDB reports {src} document(s) with '{field}', the fixture \

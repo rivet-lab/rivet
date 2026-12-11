@@ -915,7 +915,6 @@ mod tests {
     }
 
     fn declared_variant_names(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             serde_json::Value::Object(m) => {
                 for (k, x) in m {
@@ -931,7 +930,10 @@ mod tests {
                 }
             }
             serde_json::Value::Array(a) => a.iter().for_each(|x| declared_variant_names(x, out)),
-            _ => {}
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => {}
         }
     }
 
@@ -1362,13 +1364,9 @@ mod tests {
         let wrong = "postgresql://carol@pg.example.com:5432/db";
         let mut env_src = make_source(SourceType::Mysql);
         env_src.url_env = Some("RIVET_TEST_I4_SCHEME_ENV".into());
-        // SAFETY: a name unique to this test, set before the read and removed after.
-        unsafe { std::env::set_var("RIVET_TEST_I4_SCHEME_ENV", wrong) };
+        crate::test_env::set("RIVET_TEST_I4_SCHEME_ENV", wrong);
         let env_err = env_src.check_url_scheme_offline();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var("RIVET_TEST_I4_SCHEME_ENV")
-        };
+        crate::test_env::remove("RIVET_TEST_I4_SCHEME_ENV");
         assert_eq!(
             crate::error::error_code(&env_err.expect_err("url_env scheme")),
             Some("RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH")

@@ -74,7 +74,6 @@ fn seed_wide_content(rows: i64) -> (String, PgTable) {
 // Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
 #[ignore = "live: postgres"]
-#[expect(clippy::as_conversions)]
 fn audit_maxfilesize_parquet_warns_when_inert() {
     require_alive(LiveService::Postgres);
 
@@ -144,7 +143,7 @@ fn audit_maxfilesize_parquet_warns_when_inert() {
          for this parquet config.\nstderr:\n{}",
         parts.len(),
         max_part_bytes,
-        max_part_bytes as f64 / (64.0 * 1024.0),
+        f64_of(max_part_bytes) / (64.0 * 1024.0),
         stderr,
     );
 }

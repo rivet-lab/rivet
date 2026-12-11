@@ -494,12 +494,16 @@ pub struct Hook {
 impl Hook {
     /// The value that arms this hook for a fault or a park.
     pub fn armed(&self, ms: &str) -> String {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self.kind {
             Kind::PauseAt => format!("{}:{ms}", self.name),
             Kind::BlockAt => self.name.clone(),
             _ if self.indexed => format!("{}:0", self.name),
-            _ => self.name.clone(),
+            Kind::PanicAt
+            | Kind::PanicAtChunk
+            | Kind::ExitAtIndex
+            | Kind::FailAt
+            | Kind::ErrorAtIndex
+            | Kind::TransientOnce => self.name.clone(),
         }
     }
 }
@@ -879,7 +883,6 @@ impl Axis {
     pub fn why_not(self, value: &str, cell: &Cell) -> Option<String> {
         let parked = cell.stop == Stop::Kill;
         let sql = cell.engine != "mongo";
-        #[expect(clippy::wildcard_enum_match_arm)]
         let why = match self {
             Axis::Warehouse => return None,
             Axis::Mutation => match value {
@@ -940,7 +943,12 @@ impl Axis {
             },
             Axis::Parallel => match cell.shape {
                 Shape::Range | Shape::Keyset => None,
-                _ => Some("parallel fans out range and keyset chunks only"),
+                Shape::Full
+                | Shape::Incremental
+                | Shape::TimeWindow
+                | Shape::Cdc
+                | Shape::Load
+                | Shape::MongoFull => Some("parallel fans out range and keyset chunks only"),
             },
             Axis::Destination => match value {
                 "stdout" => Some("a stdout destination keeps nothing to grade"),
@@ -1140,11 +1148,10 @@ pub fn term_worse_than_kill(term: &Left, kill: &Left) -> Option<String> {
     let more = |what: &str, t: i64, k: i64| {
         (t > k).then(|| format!("SIGTERM left {t} {what}, SIGKILL left {k}"))
     };
-    #[expect(clippy::as_conversions)]
     more(
         "staged .tmp file(s)",
-        term.staged as i64,
-        kill.staged as i64,
+        i64::try_from(term.staged).unwrap(),
+        i64::try_from(kill.staged).unwrap(),
     )
     .or_else(|| more("running run_status row(s)", term.running, kill.running))
     .or_else(|| more("run lease row(s)", term.leases, kill.leases))

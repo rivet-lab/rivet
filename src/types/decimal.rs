@@ -741,10 +741,9 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn scale_int_to_i256_scales_beyond_i128() {
         // u64::MAX (~1.8e19) scaled by 10^30 ≈ 1.8e49 — fits i256.
-        assert!(scale_int_to_i256(u64::MAX as i128, 30).is_some());
+        assert!(scale_int_to_i256(i128::from(u64::MAX), 30).is_some());
         assert_eq!(scale_int_to_i256(5, 2), Some(i256::from_i128(500)));
         assert_eq!(scale_int_to_i256(123, -1), None, "negative scale rejected");
     }
@@ -755,8 +754,8 @@ mod tests {
         // power, span the i128 boundary, reach the Decimal256 ceiling (10^76),
         // and overflow to None beyond it.
         for n in [0u32, 1, 5, 18, 38, 39, 76] {
-            #[expect(clippy::as_conversions)]
-            let expected = i256::from_string(&format!("1{}", "0".repeat(n as usize)));
+            let expected =
+                i256::from_string(&format!("1{}", "0".repeat(usize::try_from(n).unwrap())));
             assert_eq!(pow10_i256(n), expected, "10^{n} mismatch");
         }
         assert!(pow10_i256(76).is_some(), "10^76 fits i256");
@@ -775,7 +774,6 @@ mod fuzz {
 
         // Total on arbitrary text; EXACT on well-formed digit strings — the
         // one decimal canon must scale int_part·10^s + frac verbatim.
-        #[expect(clippy::as_conversions)]
         #[test]
         fn decimal_parsers_total_and_exact(
             junk in ".{0,60}",
@@ -813,7 +811,7 @@ mod fuzz {
                     .chain(std::iter::repeat('0'))
                     .take(4)
                     .collect();
-                let mag = int_part as i128 * 10_000 + aligned.parse::<i128>().unwrap();
+                let mag = i128::from(int_part) * 10_000 + aligned.parse::<i128>().unwrap();
                 let expect = if neg { -mag } else { mag };
                 proptest::prop_assert_eq!(decimal_str_to_scaled_i128(&s, 4), Some(expect));
                 proptest::prop_assert_eq!(
@@ -826,11 +824,10 @@ mod fuzz {
         // scale_int_to_i256 is LIVE in the mysql batch Decimal256 path for
         // integer wire cells — pin exact scaling + the negative-scale refusal
         // (its guard's mutants survived: nothing exercised the function).
-        #[expect(clippy::as_conversions)]
         #[test]
         fn scale_int_to_i256_scales_exactly(v in -1_000_000i128..1_000_000, scale in 0i8..10) {
             let got = scale_int_to_i256(v, scale).expect("in range");
-            let expect = arrow::datatypes::i256::from_i128(v * 10i128.pow(scale as u32));
+            let expect = arrow::datatypes::i256::from_i128(v * 10i128.pow(u32::try_from(scale).unwrap()));
             proptest::prop_assert_eq!(got, expect);
             proptest::prop_assert_eq!(scale_int_to_i256(v, -1), None);
         }

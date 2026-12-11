@@ -785,13 +785,15 @@ impl Case {
                     let out = self.local_out(e).ok()?;
                     let [seen, _] = before.as_ref().ok()?;
                     let [now, _] = self.manifests_of(e, &out);
-                    #[expect(clippy::as_conversions)]
                     Some(
-                        now.difference(seen)
-                            .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
-                            .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                            .filter_map(|d| d["row_count"].as_u64())
-                            .sum::<u64>() as usize,
+                        usize::try_from(
+                            now.difference(seen)
+                                .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
+                                .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                                .filter_map(|d| d["row_count"].as_u64())
+                                .sum::<u64>(),
+                        )
+                        .unwrap(),
                     )
                 })
                 .sum()
@@ -1787,8 +1789,7 @@ fn run_rig_oracle_once(
     let stdout = drain(Box::new(child.stdout.take().expect("oracle stdout")));
     let stderr = drain(Box::new(child.stderr.take().expect("oracle stderr")));
     let started = std::time::Instant::now();
-    #[expect(clippy::as_conversions)]
-    let group = child.id() as i32;
+    let group = i32::try_from(child.id()).unwrap();
     let mut timed_out = false;
     let status = loop {
         if let Some(st) = child.try_wait().expect("poll the rig oracle") {
@@ -1797,15 +1798,11 @@ fn run_rig_oracle_once(
         if !timed_out && started.elapsed().as_secs() >= TIMEOUT_SECS {
             // SIGABRT first: Python's faulthandler prints every thread's stack, then the group dies.
             timed_out = true;
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                libc::kill(-group, libc::SIGABRT)
-            };
+            // SAFETY: group is the process group of the oracle child spawned above.
+            unsafe { libc::kill(-group, libc::SIGABRT) };
             std::thread::sleep(std::time::Duration::from_secs(2));
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                libc::kill(-group, libc::SIGKILL)
-            };
+            // SAFETY: group is the process group of the oracle child spawned above.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };

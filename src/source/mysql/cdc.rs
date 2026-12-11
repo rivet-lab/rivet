@@ -3702,18 +3702,19 @@ mod tests {
         fde: &'a mysql_common::binlog::events::FormatDescriptionEvent<'a>,
         event_type: mysql_common::binlog::consts::EventType,
     ) -> T {
-        #[expect(clippy::as_conversions)]
-        let ctx = mysql_common::binlog::BinlogCtx::new(raw.len(), fde, event_type as u8);
+        let ctx = mysql_common::binlog::BinlogCtx::new(
+            raw.len(),
+            fde,
+            crate::source::mysql::fake_server::event_type_byte(event_type),
+        );
         T::deserialize(ctx, &mut mysql_common::io::ParseBuf(raw)).expect("an event")
     }
 
     fn table_map_event(id: u64, db: &str, table: &str) -> TableMapEvent<'static> {
         let mut raw = id.to_le_bytes()[..6].to_vec();
-        #[expect(clippy::as_conversions)]
-        raw.extend([0, 0, db.len() as u8]);
+        raw.extend([0, 0, u8::try_from(db.len()).unwrap()]);
         raw.extend(db.as_bytes());
-        #[expect(clippy::as_conversions)]
-        raw.extend([0, table.len() as u8]);
+        raw.extend([0, u8::try_from(table.len()).unwrap()]);
         raw.extend(table.as_bytes());
         raw.extend([0, 1, 3, 0, 0]);
         let fde = fde();
@@ -4541,13 +4542,14 @@ mod tests {
             RowImage::Whole
         ));
         for bad in ["MINIMAL", "noblob"] {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match MysqlChangeStream::row_image_verdict(Some(bad)) {
                 RowImage::Partial { why } => assert!(
                     why.contains(bad) && why.contains("Set `binlog_row_image = FULL`"),
                     "{why}"
                 ),
-                other => panic!("{bad} must refuse, got {other:?}"),
+                other @ (RowImage::Whole | RowImage::KeyOnlyDeletes { .. }) => {
+                    panic!("{bad} must refuse, got {other:?}")
+                }
             }
         }
     }

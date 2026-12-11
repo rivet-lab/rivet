@@ -159,13 +159,12 @@ pub fn duckdb_row_diff_vs_source(
 /// crate, so a symmetric write/read fault is invisible by construction — the
 /// class that let a whole column render as empty for four months. DuckDB shares
 /// no code with the writer.
-#[expect(clippy::as_conversions)]
 pub fn duckdb_total_parquet_rows(dir: &Path) -> usize {
     if files_with_extension(dir, "parquet").is_empty() {
         return 0; // an empty destination is a legitimate expected value
     }
     let c = stage_for_duckdb(dir);
-    super::duckdb_parquet_rows(&c) as usize
+    usize::try_from(super::duckdb_parquet_rows(&c)).unwrap()
 }
 
 /// One scalar aggregate over every parquet under `dir`, read by DuckDB.
@@ -373,33 +372,32 @@ pub fn parquet_ids(path: &Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("id column present");
         let col = batch.column(at);
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match col.data_type() {
-            arrow::datatypes::DataType::Int64 => {
+        {
+            let other = col.data_type();
+            if let arrow::datatypes::DataType::Int64 = other {
                 let a = col.as_primitive::<arrow::datatypes::Int64Type>();
                 for i in 0..a.len() {
                     if !a.is_null(i) {
                         out.push(a.value(i));
                     }
                 }
-            }
-            arrow::datatypes::DataType::Int32 => {
+            } else if let arrow::datatypes::DataType::Int32 = other {
                 let a = col.as_primitive::<arrow::datatypes::Int32Type>();
                 for i in 0..a.len() {
                     if !a.is_null(i) {
                         out.push(i64::from(a.value(i)));
                     }
                 }
-            }
-            arrow::datatypes::DataType::Decimal128(_, 0) => {
+            } else if let arrow::datatypes::DataType::Decimal128(_, 0) = other {
                 let a = col.as_primitive::<arrow::datatypes::Decimal128Type>();
                 for i in 0..a.len() {
                     if !a.is_null(i) {
                         out.push(i64::try_from(a.value(i)).expect("id fits i64"));
                     }
                 }
+            } else {
+                panic!("id column: expected Int32/Int64/Decimal128(_, 0), got {other:?}")
             }
-            other => panic!("id column: expected Int32/Int64/Decimal128(_, 0), got {other:?}"),
         }
     }
     out
@@ -698,18 +696,18 @@ pub fn dir_parquet_floats(dir: &Path, col: &str) -> Vec<Option<f64>> {
         for batch in reader(&path) {
             let batch = batch.unwrap();
             let c = column_ci(&batch, col).unwrap_or_else(|| panic!("column {col} present"));
-            #[expect(clippy::wildcard_enum_match_arm)]
-            match c.data_type() {
-                DataType::Float32 => {
+            {
+                let other = c.data_type();
+                if let DataType::Float32 = other {
                     let a = c.as_primitive::<Float32Type>();
                     (0..a.len())
                         .for_each(|i| out.push(a.is_valid(i).then(|| f64::from(a.value(i)))));
-                }
-                DataType::Float64 => {
+                } else if let DataType::Float64 = other {
                     let a = c.as_primitive::<Float64Type>();
                     (0..a.len()).for_each(|i| out.push(a.is_valid(i).then(|| a.value(i))));
+                } else {
+                    panic!("{col} decodes as {other:?}, not a float")
                 }
-                other => panic!("{col} decodes as {other:?}, not a float"),
             }
         }
     }
@@ -741,7 +739,6 @@ pub fn dir_parquet_display(dir: &Path, col: &str) -> Vec<Option<String>> {
 /// change carries the committed value (`counter = n`). An `ORDER BY (__pos,
 /// __seq)` dedup therefore returns the last write, not an arbitrary row. Shared
 /// so every engine's CDC test asserts the fix identically.
-#[expect(clippy::as_conversions)]
 pub fn assert_intra_transaction_seq(out: &Path, n: i64) {
     assert!(
         dir_parquet_has_column(out, "__seq"),
@@ -749,7 +746,11 @@ pub fn assert_intra_transaction_seq(out: &Path, n: i64) {
     );
     let seqs = dir_parquet_i64(out, "__seq");
     let counters = dir_parquet_i64(out, "counter");
-    assert_eq!(seqs.len() as i64, n, "all {n} updates must be captured");
+    assert_eq!(
+        i64::try_from(seqs.len()).unwrap(),
+        n,
+        "all {n} updates must be captured"
+    );
     assert_eq!(
         dir_parquet_distinct_strings(out, "__pos").len(),
         1,
@@ -758,7 +759,11 @@ pub fn assert_intra_transaction_seq(out: &Path, n: i64) {
     let mut sorted = seqs.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len() as i64, n, "__seq must be distinct per change");
+    assert_eq!(
+        i64::try_from(sorted.len()).unwrap(),
+        n,
+        "__seq must be distinct per change"
+    );
     assert_eq!(
         (*sorted.first().unwrap(), *sorted.last().unwrap()),
         (0, n - 1)
@@ -918,19 +923,21 @@ pub fn read_cdc_changes(dir: &Path) -> Vec<CdcChange> {
             // the CDC parquet; the original Int64-only downcast panicked on it.
             let col_i64 = |name: &str| -> Vec<i64> {
                 let col = column_ci(&b, name).unwrap_or_else(|| panic!("{name} column present"));
-                #[expect(clippy::wildcard_enum_match_arm)]
-                match col.data_type() {
-                    arrow::datatypes::DataType::Int64 => col
-                        .as_primitive::<arrow::datatypes::Int64Type>()
-                        .values()
-                        .to_vec(),
-                    arrow::datatypes::DataType::Int32 => col
-                        .as_primitive::<arrow::datatypes::Int32Type>()
-                        .values()
-                        .iter()
-                        .map(|v| i64::from(*v))
-                        .collect(),
-                    other => panic!("{name}: expected Int32/Int64, got {other:?}"),
+                {
+                    let other = col.data_type();
+                    if let arrow::datatypes::DataType::Int64 = other {
+                        col.as_primitive::<arrow::datatypes::Int64Type>()
+                            .values()
+                            .to_vec()
+                    } else if let arrow::datatypes::DataType::Int32 = other {
+                        col.as_primitive::<arrow::datatypes::Int32Type>()
+                            .values()
+                            .iter()
+                            .map(|v| i64::from(*v))
+                            .collect()
+                    } else {
+                        panic!("{name}: expected Int32/Int64, got {other:?}")
+                    }
                 }
             };
             let col_str = |name: &str| {
@@ -982,8 +989,7 @@ fn pos_u128(engine: CdcEngine, pos: &str) -> u128 {
                 .next()
                 .and_then(|s| s.parse().ok())
                 .expect("binlog file number");
-            #[expect(clippy::as_conversions)]
-            let p = j["pos"].as_u64().expect("__pos.pos") as u128;
+            let p = u128::from(j["pos"].as_u64().expect("__pos.pos"));
             (file_num << 64) | p
         }
         CdcEngine::Postgres => {
@@ -1069,25 +1075,21 @@ pub fn cdc_sum_workload(tbl: &str) -> Vec<Vec<String>> {
     let mut extra_key = K;
     for t in 0..M {
         let mut stmts = Vec::new();
-        #[expect(clippy::as_conversions)]
-        let key = (next() % K as u64) as i64 + 1;
+        let key = i64::try_from(next() % u64::try_from(K).unwrap()).unwrap() + 1;
         let r = 2 + next() % 3; // 2..=4 updates to the SAME key in this txn
         for _ in 0..r {
-            #[expect(clippy::as_conversions)]
-            let delta = (next() % 100) as i64 + 1;
+            let delta = i64::try_from(next() % 100).unwrap() + 1;
             stmts.push(format!("UPDATE {tbl} SET v = v + {delta} WHERE id = {key}"));
         }
         if t % 4 == 0 {
             extra_key += 1;
-            #[expect(clippy::as_conversions)]
-            let val = (next() % 500) as i64;
+            let val = i64::try_from(next() % 500).unwrap();
             stmts.push(format!(
                 "INSERT INTO {tbl} (id, v) VALUES ({extra_key}, {val})"
             ));
         }
         if t % 5 == 0 {
-            #[expect(clippy::as_conversions)]
-            let dk = (next() % K as u64) as i64 + 1;
+            let dk = i64::try_from(next() % u64::try_from(K).unwrap()).unwrap() + 1;
             stmts.push(format!("DELETE FROM {tbl} WHERE id = {dk}"));
         }
         txns.push(stmts);
@@ -1173,10 +1175,13 @@ pub fn mongo_deduped_field(
         let doc: serde_json::Value =
             serde_json::from_str(&c.document).unwrap_or(serde_json::Value::Null);
         if let Some(v) = doc.get(field) {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let vs = match v {
                 serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
+                other @ (serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_)) => other.to_string(),
             };
             state.insert(id, vs);
         }
@@ -1399,14 +1404,16 @@ pub fn run_cells(
                     if col.is_null(r) {
                         return "NULL".to_string();
                     }
-                    #[expect(clippy::wildcard_enum_match_arm)]
-                    match col.data_type() {
-                        DataType::Utf8 => col.as_string::<i32>().value(r).to_string(),
-                        DataType::Timestamp(u, _) => {
+                    {
+                        let t = col.data_type();
+                        if let DataType::Utf8 = t {
+                            col.as_string::<i32>().value(r).to_string()
+                        } else if let DataType::Timestamp(u, _) = t {
                             let v = arrow::compute::cast(col, &DataType::Int64).unwrap();
                             format!("{u:?}:{}", v.as_primitive::<Int64Type>().value(r))
+                        } else {
+                            format!("{t:?}")
                         }
-                        t => format!("{t:?}"),
                     }
                 })
                 .collect();

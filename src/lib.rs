@@ -113,8 +113,14 @@ pub(crate) mod url_text;
 // Activated by the `RIVET_TEST_PANIC_AT` env var; no-op otherwise.  See
 // module docs for details.
 #[cfg(test)]
+pub(crate) mod test_arrow;
+#[cfg(test)]
 pub(crate) mod test_budget;
+#[cfg(test)]
+pub(crate) mod test_env;
 pub(crate) mod test_hook;
+#[cfg(test)]
+pub(crate) mod test_num;
 #[cfg(test)]
 pub(crate) mod test_stub;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked

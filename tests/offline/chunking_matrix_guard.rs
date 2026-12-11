@@ -1212,7 +1212,6 @@ fn matrix_oracle_strength_ratchet() {
         let matrix = load_matrix(path);
         let mut weak = 0usize;
         for sc in &matrix.scenarios {
-            #[expect(clippy::as_conversions)]
             for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
                 // Typo-guard any declared strength.
                 if let Some(o) = cell.oracle.as_deref() {
@@ -1230,7 +1229,7 @@ fn matrix_oracle_strength_ratchet() {
                         eng
                     );
                 }
-                weak += cell.is_weak_oracle() as usize;
+                weak += usize::from(cell.is_weak_oracle());
             }
         }
         assert_eq!(
@@ -1468,7 +1467,6 @@ fn scan_top_level_callers(text: &str, rel: &str, needle: &str, out: &mut BTreeMa
     // `Some(d)` while inside a `#[cfg(test)]` item whose body opened at depth d.
     let mut skip_below: Option<i64> = None;
     let mut pending_cfg_test = false;
-    #[expect(clippy::as_conversions)]
     for (i, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
         let before = depth;
@@ -1485,7 +1483,8 @@ fn scan_top_level_callers(text: &str, rel: &str, needle: &str, out: &mut BTreeMa
                     .or_insert_with(|| format!("{rel}:{}", i + 1));
             }
         }
-        depth += code.matches('{').count() as i64 - code.matches('}').count() as i64;
+        depth += i64::try_from(code.matches('{').count()).unwrap()
+            - i64::try_from(code.matches('}').count()).unwrap();
         depth = depth.max(0);
         if pending_cfg_test {
             if depth > before {

@@ -221,7 +221,6 @@ fn cdc_picks_up_a_column_added_between_runs() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-#[expect(clippy::as_conversions)]
 fn cdc_throughput_drains_a_large_backlog() {
     const N: i64 = 5_000;
     let d = tempfile::tempdir().unwrap();
@@ -259,7 +258,7 @@ fn cdc_throughput_drains_a_large_backlog() {
 
     eprintln!(
         "CDC throughput: {N} changes drained in {secs:.2}s = {:.0} rows/s",
-        N as f64 / secs
+        f64_of(N) / secs
     );
     assert!(
         secs < 60.0,
@@ -3423,7 +3422,6 @@ fn crash_with_a_spilled_tail(rig: &Rig) -> String {
 }
 
 /// The union of both runs' parts (`ids`, read by DuckDB) must hold the transaction exactly once.
-#[expect(clippy::as_conversions)]
 fn assert_spilled_transaction_whole_once(ids: &[i64]) {
     let got: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
     let want: std::collections::BTreeSet<i64> = (0..SPILL_CRASH_ROWS).collect();
@@ -3435,7 +3433,7 @@ fn assert_spilled_transaction_whole_once(ids: &[i64]) {
     );
     assert_eq!(
         ids.len(),
-        SPILL_CRASH_ROWS as usize,
+        usize::try_from(SPILL_CRASH_ROWS).unwrap(),
         "no row may arrive twice across the crash + resume"
     );
 }
@@ -3962,7 +3960,6 @@ fn roast_mysql_until_current_open_bound_two_runs_lose_nothing() {
 /// A throwaway PostgreSQL database on the CDC server.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-#[expect(clippy::as_conversions)]
 fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
     let cdc_db = CdcDb::new("cdc_part");
     let slot = unique_name("rivet_part_slot");
@@ -4043,7 +4040,8 @@ fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
         .map(|b| b.num_rows())
         .sum();
     assert_eq!(
-        captured, source_rows as usize,
+        captured,
+        usize::try_from(source_rows).unwrap(),
         "the corrected run must recover all {source_rows} changes from the \
          un-acked slot — that is what makes the refusal a delay, not a loss"
     );
@@ -4053,7 +4051,8 @@ fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
         .mode("full");
     let snapshot_rows: usize = snapshot.run_and_read().iter().map(|b| b.num_rows()).sum();
     assert_eq!(
-        snapshot_rows, source_rows as usize,
+        snapshot_rows,
+        usize::try_from(source_rows).unwrap(),
         "`mode: full` on the partitioned parent must read every row — it is the \
          second remediation the refusal names, and a message may only promise \
          what a test has run"
@@ -8461,7 +8460,6 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
 /// A transaction past the memory cap SPILLS to disk and delivers exactly the rows a transaction under the cap delivers.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-#[expect(clippy::as_conversions)]
 fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     use postgres::NoTls;
     const ROWS: usize = 400;
@@ -8521,7 +8519,7 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     let census = spill_rig.row_census();
     assert_eq!(
         census.source,
-        (ROWS + TAIL_TX) as i64,
+        i64::try_from(ROWS + TAIL_TX).unwrap(),
         "the fixture itself must hold what the test thinks it does, or every \
          comparison below is against the wrong number: {census:?}"
     );
@@ -8557,7 +8555,7 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     );
     assert_eq!(
         spilled.last().map(|(id, _)| *id),
-        Some((ROWS + TAIL_TX) as i64),
+        Some(i64::try_from(ROWS + TAIL_TX).unwrap()),
         "the transaction AFTER the spilled one must still arrive, and arrive last \
          — ending the read window to drain a tail defers it, and a run that treats \
          that early end as `drained` silently leaves it for the next cycle"
@@ -8593,7 +8591,6 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 /// A MySQL transaction past the memory cap spills through the GENERAL frame and delivers all of it.
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
-#[expect(clippy::as_conversions)]
 fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     const ROWS: usize = 400;
     const CAP: usize = 50;
@@ -8628,7 +8625,7 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     let census = rig.row_census();
     assert_eq!(
         census.source,
-        (ROWS + TAIL_TX) as i64,
+        i64::try_from(ROWS + TAIL_TX).unwrap(),
         "the fixture itself must hold what the test thinks it does, or every \
          comparison below is against the wrong number: {census:?}"
     );
@@ -8650,7 +8647,7 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     );
     assert_eq!(
         changes.last().map(|(id, _)| *id),
-        Some((ROWS + TAIL_TX) as i64),
+        Some(i64::try_from(ROWS + TAIL_TX).unwrap()),
         "the transaction AFTER the spilled one must still arrive, and arrive last"
     );
 }
@@ -8714,10 +8711,8 @@ fn roast_mysql_cdc_a_rolled_back_myisam_statement_is_framed_as_its_own_transacti
     let changes = read_cdc_changes(&rig.out_dir());
     let mut ids: Vec<i64> = changes.iter().map(|c| c.id).collect();
     ids.sort_unstable();
-    #[expect(clippy::as_conversions)]
-    let mut expected: Vec<i64> = (1..=KEPT_BY_MYISAM as i64).collect();
-    #[expect(clippy::as_conversions)]
-    expected.extend(100..=99 + COMMITTED as i64);
+    let mut expected: Vec<i64> = (1..=i64::try_from(KEPT_BY_MYISAM).unwrap()).collect();
+    expected.extend(100..=99 + i64::try_from(COMMITTED).unwrap());
     assert_eq!(
         ids, expected,
         "a MyISAM rollback KEEPS its rows — they are in the binlog and in the \

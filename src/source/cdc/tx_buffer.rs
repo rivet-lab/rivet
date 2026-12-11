@@ -568,11 +568,10 @@ mod tests {
     #[test]
     fn each_run_commits_only_on_its_last_row() {
         let close = |tail: Option<&str>| {
-            #[expect(clippy::as_conversions)]
             let mut evs: Vec<ChangeEvent> = ["a", "a", "b", "c", "c"]
                 .iter()
                 .enumerate()
-                .map(|(i, l)| row(i as i64, l))
+                .map(|(i, l)| row(i64::try_from(i).unwrap(), l))
                 .collect();
             let tail = tail.map(|l| Position::new(json!({ "lsn": l })));
             close_runs(&mut evs, tail.as_ref());

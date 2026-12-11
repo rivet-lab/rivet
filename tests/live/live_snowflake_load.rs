@@ -203,7 +203,6 @@ fn an_incremental_load_starts_a_table_then_a_change_log(e: SqlEngine) {
 }
 
 /// Every column of `columns` loads with the source's value: `rows` are the VALUES tuples, the last one all NULL but the key.
-#[expect(clippy::as_conversions)]
 fn every_type_loads_with_its_value(e: SqlEngine, columns: &str, rows: &[&str]) {
     let Some(sf) = SfLive::from_env("sf_types") else {
         return;
@@ -222,7 +221,10 @@ fn every_type_loads_with_its_value(e: SqlEngine, columns: &str, rows: &[&str]) {
     load_ok(&rig);
     assert_eq!(
         sf.counts(&table, "id"),
-        (rows.len() as i64, rows.len() as i64)
+        (
+            i64::try_from(rows.len()).unwrap(),
+            i64::try_from(rows.len()).unwrap()
+        )
     );
 }
 

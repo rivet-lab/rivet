@@ -1640,14 +1640,15 @@ mod tests {
             RowImage::Whole
         ));
         for bad in ["t:3/2", "t:1/2"] {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match row_image_verdict(&[bad.into()], &[], true) {
                 RowImage::Partial { why } => assert!(
                     why.contains("do not carry exactly the columns this account may SELECT")
                         && why.contains("@captured_column_list"),
                     "{why}"
                 ),
-                other => panic!("{bad} must refuse, got {other:?}"),
+                other @ (RowImage::Whole | RowImage::KeyOnlyDeletes { .. }) => {
+                    panic!("{bad} must refuse, got {other:?}")
+                }
             }
         }
         assert!(
@@ -1671,12 +1672,12 @@ mod tests {
             row_image_verdict(&[], &[], false),
             RowImage::Whole
         ));
-        #[expect(clippy::wildcard_enum_match_arm)]
         match row_image_verdict(&["t:2/2".into()], &["dbo.t.v".into()], false) {
             RowImage::Partial { why } => assert!(why.contains("dbo.t.v") && why.contains('?')),
-            other => panic!("a column in another codepage must refuse, got {other:?}"),
+            other @ (RowImage::Whole | RowImage::KeyOnlyDeletes { .. }) => {
+                panic!("a column in another codepage must refuse, got {other:?}")
+            }
         }
-        #[expect(clippy::wildcard_enum_match_arm)]
         match row_image_verdict(&["orders_ci:3/5".into(), "items_ci:4/4".into()], &[], false) {
             RowImage::Partial { why } => {
                 assert!(why.contains("orders_ci (3 of 5 columns)"), "{why}");
@@ -1689,7 +1690,9 @@ mod tests {
                     "complete instance must not be named: {why}"
                 );
             }
-            other => panic!("partial capture must refuse, got {other:?}"),
+            other @ (RowImage::Whole | RowImage::KeyOnlyDeletes { .. }) => {
+                panic!("partial capture must refuse, got {other:?}")
+            }
         }
     }
 

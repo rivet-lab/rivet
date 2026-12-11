@@ -551,10 +551,13 @@ impl Verification {
                 // Values compares through BigQuery's own reader (value_diff.py).
                 .filter(|o| cell.warehouse == Warehouse::BigQuery || **o != WarehouseOracle::Values)
                 .map(|o| {
-                    #[expect(clippy::wildcard_enum_match_arm)]
                     let outcome = match o {
                         WarehouseOracle::StagingWiped => cell.staging_wiped(&gcs_prefix)?,
-                        _ => cell.evaluate(&table, *o)?,
+                        WarehouseOracle::RowCount
+                        | WarehouseOracle::NullProfile
+                        | WarehouseOracle::DistinctId
+                        | WarehouseOracle::TypeFidelity
+                        | WarehouseOracle::Values => cell.evaluate(&table, *o)?,
                     };
                     Ok((format!("{o:?}"), outcome))
                 })
@@ -615,8 +618,7 @@ impl Verification {
         }
         churned.sort_unstable();
         churned.dedup();
-        #[expect(clippy::as_conversions)]
-        let churned_distinct = churned.len() as i64;
+        let churned_distinct = i64::try_from(churned.len()).unwrap();
 
         // Warehouse oracles (TypeFidelity, null-profile, …) apply to the CDC-loaded
         // table exactly as in batch; soak oracles are process metrics over the run.
@@ -777,8 +779,7 @@ impl Verification {
                 let t = cell.wh_table(&table);
                 let rows = cell.wh_scalar(&format!("SELECT COUNT(*) FROM {t}"))?;
                 let distinct = cell.wh_scalar(&format!("SELECT COUNT(DISTINCT _id) FROM {t}"))?;
-                #[expect(clippy::as_conversions)]
-                let n = n as i64;
+                let n = i64::try_from(n).unwrap();
                 let mut out: Vec<(String, OracleOutcome)> = vec![
                     // The full scan lands every seeded doc, exactly once.
                     ("RowCount".into(), compare("row-count", rows, n)),
@@ -831,8 +832,7 @@ impl Verification {
         let env = HarnessEnv::load()?;
         let work = TempWork::new("rivet-cdc-backfill")?;
         let t = self.fixture.table.clone();
-        #[expect(clippy::as_conversions)]
-        let n = self.fixture.rows as i64;
+        let n = i64::try_from(self.fixture.rows).unwrap();
 
         // The preexisting data that predates CDC being turned on.
         self.seed_backfill(&t, n)?;
@@ -866,10 +866,9 @@ impl Verification {
             // Mongo serialises `_id` to a STRING in the warehouse (SQL sources keep a
             // numeric `id`), so the mid-row literal must be quoted for Mongo or the
             // `_id = <int>` comparison is a type error.
-            #[expect(clippy::wildcard_enum_match_arm)]
             let mid_lit = match cell.engine {
                 Engine::Mongo => format!("'{mid}'"),
-                _ => mid.to_string(),
+                Engine::Postgres | Engine::Mysql | Engine::Mssql => mid.to_string(),
             };
             let mid_live = cell.wh_scalar(&format!(
                 "SELECT COUNT(*) FROM {vt} WHERE {pk} = {mid_lit} AND NOT __is_deleted"
@@ -923,8 +922,7 @@ impl Verification {
         let env = HarnessEnv::load()?;
         let work = TempWork::new("rivet-incremental")?;
         let t = self.fixture.table.clone();
-        #[expect(clippy::as_conversions)]
-        let n = self.fixture.rows as i64;
+        let n = i64::try_from(self.fixture.rows).unwrap();
 
         // Seed N rows at ver=1 (the preexisting data; `ver` is the cursor).
         self.source_raw(&format!(
@@ -1063,7 +1061,6 @@ impl Verification {
     /// Drop + recreate the cell's table and seed `n` rows (`id` 1..=n) on a SQL
     /// source — the preexisting data `cdc.initial: snapshot` backfills.
     fn seed_backfill_table(&self, table: &str, n: i64) -> Result<()> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let sql = match self.engine {
             Engine::Mysql => format!(
                 "DROP TABLE IF EXISTS {table}; \
@@ -1080,7 +1077,7 @@ impl Verification {
                  INSERT INTO {table} (id, v) \
                  SELECT g, 'orig-' || g FROM generate_series(1, {n}) g;"
             ),
-            _ => bail!("seed_backfill_table: unsupported engine"),
+            Engine::Mssql | Engine::Mongo => bail!("seed_backfill_table: unsupported engine"),
         };
         self.source_raw(&sql)?;
         Ok(())
@@ -1107,7 +1104,6 @@ impl Verification {
     /// images — the memory stressor) + DELETEs, returning the touched ids. Fresh
     /// heavy INSERTs are the documented next step (need per-column row generation).
     fn churn(&self, cfg: &SoakConfig) -> Result<Vec<i64>> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self.engine {
             Engine::Postgres => {
                 let t = &self.fixture.table;
@@ -1161,7 +1157,9 @@ impl Verification {
                 }
                 Ok(upd.into_iter().chain(del).collect())
             }
-            other => bail!("churn not wired for {other:?} — encode as a `gap`"),
+            other @ (Engine::Mssql | Engine::Mongo) => {
+                bail!("churn not wired for {other:?} — encode as a `gap`")
+            }
         }
     }
 
@@ -1720,10 +1718,9 @@ impl Verification {
         // CDC/incremental loads carry the dedup view's PK in the `load:` block —
         // the CLI no longer takes `--pk`. SQL sources key on `id`, Mongo on `_id`.
         let load_block = if self.mode == Mode::Cdc {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let pk = match self.engine {
                 Engine::Mongo => "_id",
-                _ => "id",
+                Engine::Postgres | Engine::Mysql | Engine::Mssql => "id",
             };
             // A Snowflake stream names a baseline (`initial: snapshot`) to keep a base; one without
             // grades the change log and its current-state view.
@@ -1934,7 +1931,6 @@ fn bq_rows(sql: &str) -> Result<Vec<(String, String)>> {
 /// to the raw string so a mismatch surfaces rather than hiding.
 fn family_src(engine: Engine, data_type: &str) -> String {
     let t = data_type.to_ascii_lowercase();
-    #[expect(clippy::wildcard_enum_match_arm)]
     let fam = match engine {
         Engine::Postgres => match t.as_str() {
             "jsonb" | "json" => "json",
@@ -1962,7 +1958,7 @@ fn family_src(engine: Engine, data_type: &str) -> String {
             "binary" | "varbinary" | "blob" | "tinyblob" | "mediumblob" | "longblob" => "bytes",
             _ => return t,
         },
-        _ => return t,
+        Engine::Mssql | Engine::Mongo => return t,
     };
     fam.to_string()
 }
@@ -2029,12 +2025,14 @@ fn sf_ints(conn: &str, sql: &str, n: usize) -> Result<Vec<i64>> {
         "snowflake: {} values, expected {n}",
         row.len()
     );
-    #[expect(clippy::wildcard_enum_match_arm)]
     row.iter()
         .map(|val| match val {
             serde_json::Value::Number(x) => x.as_i64().context("snowflake: value not an i64"),
             serde_json::Value::String(x) => x.trim().parse().context("snowflake: parse string"),
-            other => bail!("snowflake: unexpected value {other}"),
+            other @ (serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => bail!("snowflake: unexpected value {other}"),
         })
         .collect()
 }
@@ -2052,10 +2050,13 @@ fn sf_rows(conn: &str, sql: &str) -> Result<Vec<(String, String)>> {
 }
 
 fn json_str(v: &serde_json::Value) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => other.to_string(),
     }
 }
 
@@ -2182,7 +2183,6 @@ mod null_profile {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn a_wide_table_is_read_in_chunks_and_keeps_column_order() {
         let cols = names(2 * NULL_PROFILE_COLUMNS_PER_QUERY + 50);
         let mut sizes = Vec::new();
@@ -2195,8 +2195,7 @@ mod null_profile {
                 .unwrap()
                 .parse()
                 .unwrap();
-            #[expect(clippy::as_conversions)]
-            Ok((first..first + n as i64).collect())
+            Ok((first..first + i64::try_from(n).unwrap()).collect())
         })
         .unwrap();
         let want = [
@@ -2205,7 +2204,10 @@ mod null_profile {
             50,
         ];
         assert_eq!(sizes, want);
-        assert_eq!(got, (0..cols.len() as i64).collect::<Vec<_>>());
+        assert_eq!(
+            got,
+            (0..i64::try_from(cols.len()).unwrap()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -2221,7 +2223,6 @@ mod null_profile {
         for i in 0..cols.len() {
             let mut dest = src.clone();
             dest[i] = 7;
-            #[expect(clippy::wildcard_enum_match_arm)]
             match null_profile_verdict(&cols, &dest, &src) {
                 OracleOutcome::Fail { detail } => {
                     assert_eq!(
@@ -2229,7 +2230,9 @@ mod null_profile {
                         format!("null-profile[c{i}]: warehouse 7 nulls != source 0")
                     );
                 }
-                other => panic!("expected a Fail naming c{i}, got {other:?}"),
+                other @ (OracleOutcome::Pass | OracleOutcome::Skipped { .. }) => {
+                    panic!("expected a Fail naming c{i}, got {other:?}")
+                }
             }
         }
         assert!(matches!(

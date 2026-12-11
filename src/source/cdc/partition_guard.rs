@@ -835,10 +835,17 @@ mod tests {
             let RivetValue::Int(id) = img[0] else {
                 panic!()
             };
-            #[expect(clippy::wildcard_enum_match_arm)]
             let v = e.after.as_ref().map(|a| match a[1] {
                 RivetValue::Int(v) => v,
-                _ => panic!(),
+                RivetValue::Null
+                | RivetValue::Bool(_)
+                | RivetValue::UInt(_)
+                | RivetValue::Float(_)
+                | RivetValue::DateTime(_)
+                | RivetValue::TimeMicros(_)
+                | RivetValue::TimeNanos(_)
+                | RivetValue::Bytes(_)
+                | RivetValue::Array(_) => panic!(),
             });
             if last.get(&id).is_none_or(|(s, _)| *s < e.seq) {
                 last.insert(id, (e.seq, v));

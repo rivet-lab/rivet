@@ -358,7 +358,6 @@ mod tests {
 
     /// Columns past one statement's share are asked in a second one, and each count lands on its own column.
     #[test]
-    #[expect(clippy::as_conversions)]
     fn many_columns_are_counted_in_groups_and_keep_their_own_count() {
         let columns: Vec<String> = (0..COUNTS_PER_STATEMENT)
             .map(|i| format!("c{i:03}"))
@@ -367,8 +366,7 @@ mod tests {
         let mut next = 0u64;
         let got = source_counts(
             &mut |sql| {
-                #[expect(clippy::as_conversions)]
-                let n = sql.matches("COUNT(").count() as u64;
+                let n = u64::try_from(sql.matches("COUNT(").count()).unwrap();
                 asked.push(n);
                 let answer: Vec<String> = (next..next + n).map(|v| v.to_string()).collect();
                 next += n;
@@ -379,7 +377,7 @@ mod tests {
             &columns,
         )
         .unwrap();
-        assert_eq!(asked, [COUNTS_PER_STATEMENT as u64, 1]);
+        assert_eq!(asked, [u64::try_from(COUNTS_PER_STATEMENT).unwrap(), 1]);
         assert_eq!(got.rows, 0);
         assert_eq!(got.non_null.len(), columns.len());
         assert_eq!(got.non_null["c000"], 1);

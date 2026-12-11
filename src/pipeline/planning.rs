@@ -722,8 +722,7 @@ mod tests {
         move |_| {
             let column = crate::types::SourceColumn::simple("d", native, true);
             let mapping = crate::types::TypeMapping::from_source(&column, rivet_type);
-            #[expect(clippy::as_conversions)]
-            Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
+            Ok(Box::new(ScriptedSource(vec![mapping])))
         }
     }
 
@@ -839,8 +838,7 @@ mod tests {
         let pg = one_export_config("postgres", "");
         let leg = named_leg(&pg, "warn_describe");
         let admitted = run(&pg, &leg, &declared_text_plan("d"), |_| {
-            #[expect(clippy::as_conversions)]
-            Ok(Box::new(DescribeFails) as Box<dyn Source>)
+            Ok(Box::new(DescribeFails))
         });
         assert!(admitted.is_ok());
         let said = warnings_of("warn_describe");
@@ -1023,8 +1021,7 @@ mod tests {
         ];
         for (name, config, export, plan) in cases {
             let connect: ConnectFn = if name == "silent_clean_read" {
-                #[expect(clippy::as_conversions)]
-                Box::new(|_| Ok(Box::new(ScriptedSource(Vec::new())) as Box<dyn Source>))
+                Box::new(|_| Ok(Box::new(ScriptedSource(Vec::new()))))
             } else if name == "silent_text_over_text" {
                 Box::new(|_| {
                     let column = crate::types::SourceColumn::simple("d", "text", true);
@@ -1032,8 +1029,7 @@ mod tests {
                         &column,
                         crate::types::RivetType::String,
                     );
-                    #[expect(clippy::as_conversions)]
-                    Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
+                    Ok(Box::new(ScriptedSource(vec![mapping])))
                 })
             } else {
                 Box::new(move |_| anyhow::bail!("connect refused for {name}"))
@@ -1378,13 +1374,12 @@ mod tests {
         );
         assert!(warnings_of("mssql_nanos_only").is_empty());
         plan.column_overrides = declare(RivetType::Text);
-        #[expect(clippy::as_conversions)]
         let err = refuse_mssql_datetime_text_in_a_cdc_baseline(
             None,
             &mssql,
             &named_leg(&mssql, "mssql_reconnects"),
             &plan,
-            |_| Ok(Box::new(ScriptedSource(vec![dated("datetime2")])) as Box<dyn Source>),
+            |_| Ok(Box::new(ScriptedSource(vec![dated("datetime2")]))),
         )
         .expect_err("a datetime2 declared text, read on a connection of the guard's own");
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);

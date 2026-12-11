@@ -1046,8 +1046,7 @@ mod tests {
 
     #[test]
     fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
-        #[expect(clippy::as_conversions)]
-        let ceiling = i32::MAX as usize;
+        let ceiling = usize::try_from(i32::MAX).unwrap();
         for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
             let cap = super::mongo_batch_byte_cap(Some(mb));
             assert!(
@@ -1185,11 +1184,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn roast_default_batch_byte_cap_is_bounded_not_unlimited() {
         let cap = mongo_batch_byte_cap(None);
         assert!(
-            cap > 0 && cap < (i32::MAX as usize),
+            cap > 0 && cap < usize::try_from(i32::MAX).unwrap(),
             "cap must be finite + sub-2GiB"
         );
         assert_eq!(mongo_batch_byte_cap(Some(64)), 64 * 1024 * 1024);

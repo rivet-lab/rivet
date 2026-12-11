@@ -666,11 +666,9 @@ impl LiveService {
 /// the old doc's "collision-free" was aspirational (r5 bughunt). The PID term
 /// makes a cross-test collision require BOTH a name and a PID clash — never in
 /// practice. Same process-keyed shape as the `stage_p{pid}` staging fix.
-#[expect(clippy::as_conversions)]
 pub fn server_id_for(tbl: &str) -> u32 {
     let h = tbl.bytes().fold(2_166_136_261u32, |a, b| {
-        #[expect(clippy::as_conversions)]
-        (a ^ b as u32).wrapping_mul(16_777_619)
+        (a ^ u32::from(b)).wrapping_mul(16_777_619)
     });
     // PID xor THREAD-id: nextest gives each test its own PROCESS (distinct pid),
     // but `cargo test --test-threads N` runs them as THREADS in one process
@@ -678,16 +676,13 @@ pub fn server_id_for(tbl: &str) -> u32 {
     // stable for the life of one test (a resume reopens on the same thread), so
     // the checkpoint's replica id stays put; across tests either the pid or the
     // tid differs, so two concurrent mysql_cdc tests never share an id.
-    #[expect(clippy::as_conversions)]
-    let pid = std::process::id() as u64;
+    let pid = u64::from(std::process::id());
     let tid = {
         let s = format!("{:?}", std::thread::current().id());
         s.bytes().filter(u8::is_ascii_digit).fold(0u64, |a, b| {
-            #[expect(clippy::as_conversions)]
-            a.wrapping_mul(10).wrapping_add((b - b'0') as u64)
+            a.wrapping_mul(10).wrapping_add(u64::from(b - b'0'))
         })
     };
-    #[expect(clippy::as_conversions)]
-    let mix = (h as u64) ^ pid.wrapping_mul(2_654_435_761) ^ tid.wrapping_mul(40_503);
-    10_000 + (mix % 50_000) as u32
+    let mix = u64::from(h) ^ pid.wrapping_mul(2_654_435_761) ^ tid.wrapping_mul(40_503);
+    10_000 + u32::try_from(mix % 50_000).unwrap()
 }

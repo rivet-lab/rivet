@@ -96,8 +96,7 @@ fn assert_parallel_parity(rig: Rig, n: usize) {
         count, n,
         "row count must round-trip exactly across all workers (no boundary drop/dupe)"
     );
-    #[expect(clippy::as_conversions)]
-    let expected: BTreeSet<i64> = (1..=n as i64).collect();
+    let expected: BTreeSet<i64> = (1..=i64::try_from(n).unwrap()).collect();
     assert_eq!(
         keys, expected,
         "the union of all workers' keys must equal 1..=n"
@@ -195,7 +194,6 @@ fn parallel_keyset_parity_mssql() {
 /// run 1's and idempotent_overwrite silently replaced them. This is the N-worker ×
 /// 2-run collision the runner-coverage matrix warned keyset_PARALLEL could lack —
 /// it goes RED if the run_tag is dropped from the part base.
-#[expect(clippy::as_conversions)]
 fn assert_two_full_runs_no_clobber(rig: Rig, n: usize) {
     rig.run_ok();
     assert_eq!(
@@ -213,7 +211,7 @@ fn assert_two_full_runs_no_clobber(rig: Rig, n: usize) {
     );
     assert_eq!(
         keys,
-        (1..=n as i64).collect::<BTreeSet<i64>>(),
+        (1..=i64::try_from(n).unwrap()).collect::<BTreeSet<i64>>(),
         "the distinct key set is still 1..=n (each id present once per run)"
     );
 }
@@ -244,7 +242,6 @@ fn parallel_keyset_two_full_runs_into_same_prefix_no_clobber_postgres() {
 /// range's parts are REHYDRATED, not orphaned. Manifest-driven (not a parquet
 /// re-read): the committed parquet survives regardless, so a manifest-orphaned
 /// part is invisible to a data re-read. `parallel: 4` + `chunk_checkpoint: true`.
-#[expect(clippy::as_conversions)]
 fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
     // Run 1: HARD-EXIT after range 0's atomic commit (a worker panic would defer to
     // the scope join, by which point every worker has finished).
@@ -260,7 +257,7 @@ fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
             .expect("destination manifest.json");
     assert_eq!(
         manifest["row_count"].as_i64(),
-        Some(n as i64),
+        Some(i64::try_from(n).unwrap()),
         "resumed manifest must declare every row (done range not orphaned); got {}",
         manifest["row_count"]
     );
@@ -269,7 +266,10 @@ fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
         count, n,
         "the parquet union must hold every row once (no dup)"
     );
-    assert_eq!(keys, (1..=n as i64).collect::<BTreeSet<i64>>());
+    assert_eq!(
+        keys,
+        (1..=i64::try_from(n).unwrap()).collect::<BTreeSet<i64>>()
+    );
 }
 
 fn crash_rig(rig: Rig) -> Rig {
@@ -780,7 +780,6 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 /// distinct, id 501 duplicated.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("pk_wcnt");
@@ -813,7 +812,7 @@ fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a failed parallel-keyset run must count the parts it left durable \
          ({on_disk} on disk) — the retry guard reads this and nothing else"
     );
@@ -842,7 +841,6 @@ fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
 /// `parallel: 4` = 1000-row ranges over `chunk_size: 500` = 2 pages each.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("pk_midr");
@@ -888,7 +886,7 @@ fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a mid-range failure must count the pages the failing range already made \
          durable ({on_disk} on disk, per-worker {per_worker:?})"
     );
@@ -1249,7 +1247,6 @@ fn pg_shape_table(prefix: &str, n: usize) -> String {
 }
 
 /// Every row once in the manifest and in the parts it declares (orphans of the failed run excluded).
-#[expect(clippy::as_conversions)]
 fn assert_every_row_once(rig: &Rig, n: usize) {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(rig.out_dir().join("manifest.json")).unwrap())
@@ -1263,7 +1260,13 @@ fn assert_every_row_once(rig: &Rig, n: usize) {
             declared("min(id)"),
             declared("max(id)"),
         ),
-        (Some(n as i64), n as i64, n as i64, 1, n as i64),
+        (
+            Some(i64::try_from(n).unwrap()),
+            i64::try_from(n).unwrap(),
+            i64::try_from(n).unwrap(),
+            1,
+            i64::try_from(n).unwrap()
+        ),
         "manifest rows, declared rows, distinct ids, id range"
     );
 }
@@ -1353,7 +1356,6 @@ fn pg_tuples_read(c: &mut postgres::Client, table: &str) -> i64 {
 /// Parallel keyset over a composite uuid + text key reads each row about once: the range sampler seeks, it never counts or skips through the table.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres() {
     require_alive(LiveService::Postgres);
     const ROWS: i64 = 100_000;
@@ -1386,7 +1388,11 @@ fn parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres() {
             keys.len(),
             worker_fanout(&out) >= 4,
         ),
-        (ROWS as usize, ROWS as usize, true),
+        (
+            usize::try_from(ROWS).unwrap(),
+            usize::try_from(ROWS).unwrap(),
+            true
+        ),
         "declared rows, distinct keys, workers"
     );
     assert!(
@@ -1673,12 +1679,11 @@ fn timeout_rig_by(rig: Rig, seconds: u64, key: &str) -> Rig {
 }
 
 /// Every generated id once, over at least four workers, from the delivered parts.
-#[expect(clippy::as_conversions)]
 fn assert_timeout_fixture_delivered(rig: &Rig, what: &str) {
     let (count, ids, workers) = id_set_and_fanout(&rig.out_dir());
     assert_eq!(
         (count, ids == (1..=TIMEOUT_ROWS).collect::<BTreeSet<i64>>()),
-        (TIMEOUT_ROWS as usize, true),
+        (usize::try_from(TIMEOUT_ROWS).unwrap(), true),
         "{what}: rows, and ids equal the generated 1..=N"
     );
     assert!(workers >= 4, "{what}: {workers} workers");
@@ -1896,8 +1901,7 @@ const SKEW_DENSE: i64 = 180_000;
 /// Sparse keys of a skew fixture, spread over the whole key axis above the dense block.
 const SKEW_SPARSE: i64 = 20_000;
 /// Rows of a skew fixture.
-#[expect(clippy::as_conversions)]
-const SKEW_ROWS: usize = (SKEW_DENSE + SKEW_SPARSE) as usize;
+const SKEW_ROWS: usize = 200_000;
 
 /// The integer keys of the skew fixture.
 fn skew_int_keys() -> BTreeSet<i64> {
@@ -1908,9 +1912,8 @@ fn skew_int_keys() -> BTreeSet<i64> {
 
 /// The uuid keys of the skew fixture as canonical lowercase text.
 fn skew_uuid_keys() -> BTreeSet<String> {
-    #[expect(clippy::as_conversions)]
-    (0..SKEW_DENSE as u128)
-        .chain((1..=SKEW_SPARSE as u128).map(|g| g << 96))
+    (0..u128::try_from(SKEW_DENSE).unwrap())
+        .chain((1..=u128::try_from(SKEW_SPARSE).unwrap()).map(|g| g << 96))
         .map(|v| uuid::Uuid::from_u128(v).hyphenated().to_string())
         .collect()
 }
@@ -2056,7 +2059,6 @@ fn mysql_skew_uuid(c: &mut mysql::PooledConn, table: &str, options: &str) {
 /// A skewed integer key (a dense block and a sparse tail) on PostgreSQL is recut by density: every row once, balanced, and no COUNT(*) read.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("pk_skew_int");
@@ -2082,7 +2084,7 @@ fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     assert_skew_int_delivered(&rig.out_dir());
     assert_within_twice_the_mean(&spread);
     assert!(
-        read <= SKEW_ROWS as i64 * 6 / 5,
+        read <= i64::try_from(SKEW_ROWS).unwrap() * 6 / 5,
         "the run read {read} tuples for {SKEW_ROWS} rows: the seek path counts or scans the table"
     );
     let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
@@ -2174,7 +2176,6 @@ fn v7_keys() -> BTreeSet<String> {
 }
 
 /// Every burst row lands once.
-#[expect(clippy::as_conversions)]
 fn assert_v7_delivered(dir: &std::path::Path) {
     let ids: Vec<String> = dir_parquet_display(dir, "id")
         .into_iter()
@@ -2184,7 +2185,7 @@ fn assert_v7_delivered(dir: &std::path::Path) {
     let distinct: BTreeSet<String> = ids.iter().cloned().collect();
     assert_eq!(
         (ids.len(), distinct),
-        ((V7_BURST * V7_BURSTS) as usize, v7_keys()),
+        (usize::try_from(V7_BURST * V7_BURSTS).unwrap(), v7_keys()),
         "every source uuid once"
     );
 }
@@ -2258,7 +2259,6 @@ const HOT_FIRST: i64 = 18_000;
 const HOT_TAIL: i64 = 2_000;
 
 /// Every key pair of the hot-first-value fixture lands once, in more than one worker when `fanned_out`.
-#[expect(clippy::as_conversions)]
 fn assert_hot_first_delivered(dir: &std::path::Path, fanned_out: bool) {
     let want: BTreeSet<(String, String)> = (1..=HOT_FIRST)
         .map(|g| (1, g))
@@ -2279,7 +2279,7 @@ fn assert_hot_first_delivered(dir: &std::path::Path, fanned_out: bool) {
     let distinct: BTreeSet<(String, String)> = got.iter().cloned().collect();
     assert_eq!(
         (got.len(), distinct, worker_fanout(dir) >= 2 || !fanned_out),
-        ((HOT_FIRST + HOT_TAIL) as usize, want, true),
+        (usize::try_from(HOT_FIRST + HOT_TAIL).unwrap(), want, true),
         "rows, distinct key pairs, more than one worker"
     );
 }
@@ -2395,7 +2395,6 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_oracle() {
 /// UUIDv7 bursts on SQL Server (uniqueidentifier) stay on the percentile path: every row once, balanced.
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
-#[expect(clippy::as_conversions)]
 fn uuid_v7_bursts_keep_row_percentiles_mssql() {
     require_alive(LiveService::Mssql);
     let table = unique_name("pk_v7_ms");
@@ -2424,8 +2423,8 @@ fn uuid_v7_bursts_keep_row_percentiles_mssql() {
     assert_eq!(
         (ids.len(), distinct.len()),
         (
-            (V7_BURST * V7_BURSTS) as usize,
-            (V7_BURST * V7_BURSTS) as usize
+            usize::try_from(V7_BURST * V7_BURSTS).unwrap(),
+            usize::try_from(V7_BURST * V7_BURSTS).unwrap()
         ),
         "every source uuid once"
     );

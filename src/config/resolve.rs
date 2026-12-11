@@ -200,17 +200,11 @@ mod tests {
 
     #[test]
     fn param_takes_precedence_over_env() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_TEST_OVERRIDE_VAR", "from_env")
-        };
+        crate::test_env::set("RIVET_TEST_OVERRIDE_VAR", "from_env");
         let mut p = HashMap::new();
         p.insert("RIVET_TEST_OVERRIDE_VAR".into(), "from_param".into());
         let result = resolve_vars("${RIVET_TEST_OVERRIDE_VAR}", Some(&p)).unwrap();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var("RIVET_TEST_OVERRIDE_VAR")
-        };
+        crate::test_env::remove("RIVET_TEST_OVERRIDE_VAR");
         assert_eq!(result, "from_param");
     }
 
@@ -261,24 +255,15 @@ mod tests {
 
     #[test]
     fn env_var_substituted_when_set() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_TEST_RESOLVE_VAR", "secret123")
-        };
+        crate::test_env::set("RIVET_TEST_RESOLVE_VAR", "secret123");
         let result = resolve_vars("pass=${RIVET_TEST_RESOLVE_VAR}", None).unwrap();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var("RIVET_TEST_RESOLVE_VAR")
-        };
+        crate::test_env::remove("RIVET_TEST_RESOLVE_VAR");
         assert_eq!(result, "pass=secret123");
     }
 
     #[test]
     fn missing_env_var_returns_error() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var("RIVET_DEFINITELY_NOT_SET_VAR_XYZ")
-        };
+        crate::test_env::remove("RIVET_DEFINITELY_NOT_SET_VAR_XYZ");
         let err = resolve_vars("${RIVET_DEFINITELY_NOT_SET_VAR_XYZ}", None).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -366,15 +351,9 @@ mod tests {
 
     #[test]
     fn resolve_env_vars_reads_env() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_TEST_ENV_WRAPPER", "wrapped")
-        };
+        crate::test_env::set("RIVET_TEST_ENV_WRAPPER", "wrapped");
         let result = resolve_env_vars("v=${RIVET_TEST_ENV_WRAPPER}").unwrap();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var("RIVET_TEST_ENV_WRAPPER")
-        };
+        crate::test_env::remove("RIVET_TEST_ENV_WRAPPER");
         assert_eq!(result, "v=wrapped");
     }
 

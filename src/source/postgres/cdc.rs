@@ -4158,7 +4158,6 @@ mod tests {
             let _ = map_pg_value(&typ, &val, quoted);
         }
 
-        #[expect(clippy::as_conversions)]
         #[test]
         fn pg_timestamp_parse_total_and_offset_correct(
             h in 0u32..24, mi in 0u32..60, sec in 0u32..60,
@@ -4171,7 +4170,7 @@ mod tests {
                     .unwrap()
                     .and_hms_opt(h, mi, sec)
                     .unwrap();
-                let expect = wall - chrono::Duration::hours(off_h as i64);
+                let expect = wall - chrono::Duration::hours(i64::from(off_h));
                 proptest::prop_assert_eq!(dt, expect);
             } else {
                 proptest::prop_assert!(false, "well-formed rendering must parse: {}", rendered);
@@ -6852,10 +6851,11 @@ mod slot_creation_warning_tests {
                 "pg cdc: slot 's' is missing but the checkpoint file holds a position from a prior run and this export's snapshot is on record",
             ),
         ] {
-            #[expect(clippy::wildcard_enum_match_arm)]
             match slot_action("s", false, prior(c, n)) {
                 SlotAction::Refuse(why) => assert!(why.starts_with(lead), "({c}, {n}): {why}"),
-                other => panic!("({c}, {n}) must refuse, got {other:?}"),
+                other @ (SlotAction::Reuse | SlotAction::Create) => {
+                    panic!("({c}, {n}) must refuse, got {other:?}")
+                }
             }
         }
     }
@@ -6938,7 +6938,6 @@ mod slot_creation_warning_tests {
         let mut images = whole_or_none.to_vec();
         images.push(("public.orders".into(), OldImage::PrimaryKey));
         images.push(("public.items".into(), OldImage::IndexColumns));
-        #[expect(clippy::wildcard_enum_match_arm)]
         match row_image_verdict(&images) {
             RowImage::KeyOnlyDeletes { why } => assert_eq!(
                 why,
@@ -6948,7 +6947,9 @@ mod slot_creation_warning_tests {
                  outside that index stays one update). `ALTER TABLE <t> REPLICA IDENTITY FULL` \
                  if the before-image matters"
             ),
-            other => panic!("a key-only identity must warn, got {other:?}"),
+            other @ (RowImage::Whole | RowImage::Partial { .. }) => {
+                panic!("a key-only identity must warn, got {other:?}")
+            }
         }
     }
 }

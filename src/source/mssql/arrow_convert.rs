@@ -2248,7 +2248,6 @@ mod renderer_twins {
 
     #[test]
     fn numeric_text_matches_decimal_plain() {
-        #[expect(clippy::as_conversions)]
         for (u, s) in [
             (12345, 2),
             (-12345, 2),
@@ -2265,7 +2264,7 @@ mod renderer_twins {
         ] {
             assert_eq!(
                 numeric_to_decimal_string(u, s),
-                decimal_plain(u, s as i8),
+                decimal_plain(u, i8::try_from(s).unwrap()),
                 "({u}, {s})"
             );
         }
@@ -2646,7 +2645,6 @@ mod money_tests {
     /// A `float64` override over MONEY stores the same f64 the driver used to deliver, NULL kept.
     #[test]
     fn a_float64_override_over_money_keeps_the_old_f64() {
-        #[expect(clippy::as_conversions)]
         for (scaled, want) in [(123_456_i64, 12.3456_f64), (-5, -0.0005), (0, 0.0)] {
             let rows = rows_of(
                 ColumnType::Money,
@@ -2655,7 +2653,7 @@ mod money_tests {
             let b = batch(DataType::Float64, &rows, &ColumnOverrides::new()).unwrap();
             let a = b.column(0).as_any().downcast_ref::<Float64Array>().unwrap();
             assert_eq!(a.value(0), want);
-            assert_eq!(a.value(0), scaled as f64 / 10000.0);
+            assert_eq!(a.value(0), crate::test_num::f64_of(scaled) / 10000.0);
             assert!(a.is_null(1));
         }
     }

@@ -35,17 +35,20 @@ fn thread_cpu() -> Duration {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: at is a writable timespec and the clock id is a platform constant.
     let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
     assert_eq!(rc, 0, "no thread CPU clock");
-    #[expect(clippy::as_conversions)]
-    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+    Duration::new(
+        u64::try_from(at.tv_sec).unwrap(),
+        u32::try_from(at.tv_nsec).unwrap(),
+    )
 }
 
 /// The most CPU time a large run may use for a small run's cost: `SCALE` times, with `LINEAR_SLACK`, never under the floor.
 fn linear_allowance(small: Duration) -> Duration {
-    #[expect(clippy::as_conversions)]
-    small.max(COST_FLOOR).mul_f64(SCALE as f64 * LINEAR_SLACK)
+    small
+        .max(COST_FLOOR)
+        .mul_f64(crate::test_num::f64_of(SCALE) * LINEAR_SLACK)
 }
 
 /// What `run` returned on `input` and the thread CPU time it took.
@@ -119,8 +122,7 @@ mod tests {
     #[test]
     fn the_allowance_passes_a_linear_cost_and_refuses_a_quadratic_one() {
         let small = Duration::from_millis(10);
-        #[expect(clippy::as_conversions)]
-        let scale = SCALE as u32;
+        let scale = u32::try_from(SCALE).unwrap();
         assert!(small * scale * 2 <= linear_allowance(small));
         assert!(small * scale * scale > linear_allowance(small));
         assert!(linear_allowance(Duration::ZERO) >= COST_FLOOR * scale);
@@ -129,8 +131,11 @@ mod tests {
     /// The measured costs of a quadratic reading overrun the allowance and those of a linear one do not.
     #[test]
     fn the_cost_of_a_quadratic_reading_overruns_the_allowance_and_a_linear_one_does_not() {
-        #[expect(clippy::as_conversions)]
-        let spin = |n: usize| (0..n).fold(0u64, |a, i| std::hint::black_box(a + i as u64));
+        let spin = |n: usize| {
+            (0..n).fold(0u64, |a, i| {
+                std::hint::black_box(a + u64::try_from(i).unwrap())
+            })
+        };
         let quadratic = move |n: &usize| spin(*n * *n / 64);
         let linear = move |n: &usize| spin(*n * 64);
         let (n, m) = (1usize << 13, (1usize << 13) * SCALE);

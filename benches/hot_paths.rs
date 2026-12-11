@@ -36,10 +36,10 @@ fn make_batch() -> RecordBatch {
         Field::new("tag", DataType::Utf8, true),
     ]));
 
-    #[expect(clippy::as_conversions)]
-    let ids: Vec<i64> = (0..n as i64).collect();
-    #[expect(clippy::as_conversions)]
-    let scores: Vec<f64> = (0..n).map(|i| i as f64 * 1.23).collect();
+    let ids: Vec<i64> = (0..i64::try_from(n).unwrap()).collect();
+    let scores: Vec<f64> = (0..n)
+        .map(|i| f64::from(u32::try_from(i).unwrap()) * 1.23)
+        .collect();
     let labels: Vec<Option<&str>> = (0..n)
         .map(|i| if i % 15 == 0 { None } else { Some("hello") })
         .collect();
@@ -54,12 +54,12 @@ fn make_batch() -> RecordBatch {
             }
         })
         .collect();
-    #[expect(clippy::as_conversions)]
-    let ids2: Vec<Option<i64>> = (0..n as i64)
+    let ids2: Vec<Option<i64>> = (0..i64::try_from(n).unwrap())
         .map(|i| if i % 20 == 0 { None } else { Some(i * 2) })
         .collect();
-    #[expect(clippy::as_conversions)]
-    let scores2: Vec<f64> = (0..n).map(|i| -(i as f64)).collect();
+    let scores2: Vec<f64> = (0..n)
+        .map(|i| -f64::from(u32::try_from(i).unwrap()))
+        .collect();
     let labels2: Vec<Option<&str>> = (0..n)
         .map(|i| if i % 11 == 0 { None } else { Some("world") })
         .collect();
@@ -107,25 +107,23 @@ fn csv_write_value_before(writer: &mut dyn IoWrite, array: &dyn Array, idx: usiz
     if array.is_null(idx) {
         return;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match array.data_type() {
-        DataType::Int64 => {
+    {
+        let matched = array.data_type();
+        if let DataType::Int64 = matched {
             let v = array
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .unwrap()
                 .value(idx);
             write!(writer, "{}", v).unwrap();
-        }
-        DataType::Float64 => {
+        } else if let DataType::Float64 = matched {
             let v = array
                 .as_any()
                 .downcast_ref::<Float64Array>()
                 .unwrap()
                 .value(idx);
             write!(writer, "{}", v).unwrap();
-        }
-        DataType::Utf8 => {
+        } else if let DataType::Utf8 = matched {
             let v = array
                 .as_any()
                 .downcast_ref::<StringArray>()
@@ -138,7 +136,6 @@ fn csv_write_value_before(writer: &mut dyn IoWrite, array: &dyn Array, idx: usiz
                 write!(writer, "{}", v).unwrap();
             }
         }
-        _ => {}
     }
 }
 
@@ -161,25 +158,23 @@ fn csv_write_value_after(writer: &mut Vec<u8>, array: &dyn Array, idx: usize) {
     if array.is_null(idx) {
         return;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match array.data_type() {
-        DataType::Int64 => {
+    {
+        let matched = array.data_type();
+        if let DataType::Int64 = matched {
             let v = array
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .unwrap()
                 .value(idx);
             write!(writer, "{}", v).unwrap();
-        }
-        DataType::Float64 => {
+        } else if let DataType::Float64 = matched {
             let v = array
                 .as_any()
                 .downcast_ref::<Float64Array>()
                 .unwrap()
                 .value(idx);
             write!(writer, "{}", v).unwrap();
-        }
-        DataType::Utf8 => {
+        } else if let DataType::Utf8 = matched {
             let v = array
                 .as_any()
                 .downcast_ref::<StringArray>()
@@ -200,15 +195,13 @@ fn csv_write_value_after(writer: &mut Vec<u8>, array: &dyn Array, idx: usize) {
                 writer.extend_from_slice(v.as_bytes());
             }
         }
-        _ => {}
     }
 }
 
 fn bench_csv(c: &mut Criterion) {
     let batch = make_batch();
     let mut group = c.benchmark_group("csv_write_batch");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(N_ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
     group.bench_function("before", |b| b.iter(|| csv_before(&batch)));
     group.bench_function("after", |b| b.iter(|| csv_after(&batch)));
     group.finish();
@@ -233,8 +226,7 @@ fn hash_before(batch: &RecordBatch) -> Vec<i64> {
             }
             buf.push(b'\x1f');
         }
-        #[expect(clippy::as_conversions)]
-        hashes.push(xxh3_128(&buf) as i64);
+        hashes.push(i64::try_from(xxh3_128(&buf)).unwrap());
     }
     hashes
 }
@@ -263,8 +255,7 @@ fn hash_after(batch: &RecordBatch) -> Vec<i64> {
             }
             buf.push(b'\x1f');
         }
-        #[expect(clippy::as_conversions)]
-        hashes.push(xxh3_128(&buf) as i64);
+        hashes.push(i64::try_from(xxh3_128(&buf)).unwrap());
     }
     hashes
 }
@@ -272,8 +263,7 @@ fn hash_after(batch: &RecordBatch) -> Vec<i64> {
 fn bench_hash(c: &mut Criterion) {
     let batch = make_batch();
     let mut group = c.benchmark_group("hash_column");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(N_ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
     group.bench_function("before", |b| b.iter(|| hash_before(&batch)));
     group.bench_function("after", |b| b.iter(|| hash_after(&batch)));
     group.finish();
@@ -288,8 +278,7 @@ fn bench_parquet(c: &mut Criterion) {
 
     let batch = make_batch();
     let mut group = c.benchmark_group("parquet_write_batch");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(N_ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
 
     group.bench_function("with_flush_per_batch", |b| {
         b.iter(|| {
@@ -330,10 +319,10 @@ fn bench_column_dispatch(c: &mut Criterion) {
     use arrow::datatypes::DataType;
 
     const ROWS: usize = 10_000;
-    #[expect(clippy::as_conversions)]
-    let int_col = Arc::new(Int64Array::from_iter_values(0..ROWS as i64)) as Arc<dyn Array>;
-    #[expect(clippy::as_conversions)]
-    let str_col = Arc::new(StringArray::from(
+    let int_col: Arc<dyn Array> = Arc::new(Int64Array::from_iter_values(
+        0..i64::try_from(ROWS).unwrap(),
+    ));
+    let str_col: Arc<dyn Array> = Arc::new(StringArray::from(
         (0..ROWS)
             .map(|i| {
                 if i % 20 == 0 {
@@ -343,15 +332,19 @@ fn bench_column_dispatch(c: &mut Criterion) {
                 }
             })
             .collect::<Vec<_>>(),
-    )) as Arc<dyn Array>;
+    ));
 
     // Inline shape-tracking scan (mirrors ExportSink::track_shape)
     fn string_max_len(col: &Arc<dyn Array>) -> u64 {
         if col.data_type() == &DataType::Utf8 {
-            #[expect(clippy::as_conversions)]
             col.as_any()
                 .downcast_ref::<StringArray>()
-                .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max())
+                .and_then(|a| {
+                    a.iter()
+                        .flatten()
+                        .map(|s| u64::try_from(s.len()).unwrap())
+                        .max()
+                })
                 .unwrap_or(0)
         } else {
             0
@@ -359,18 +352,16 @@ fn bench_column_dispatch(c: &mut Criterion) {
     }
 
     // Inline null-ratio scan (mirrors quality check)
-    #[expect(clippy::as_conversions)]
     fn null_ratio(col: &Arc<dyn Array>) -> f64 {
         let n = col.len();
         if n == 0 {
             return 0.0;
         }
-        col.null_count() as f64 / n as f64
+        f64::from(u32::try_from(col.null_count()).unwrap()) / f64::from(u32::try_from(n).unwrap())
     }
 
     let mut group = c.benchmark_group("column_scan");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ROWS).unwrap()));
 
     group.bench_function("string_max_len", |b| {
         b.iter(|| std::hint::black_box(string_max_len(&str_col)))
@@ -410,17 +401,19 @@ fn bench_shape_tracking(c: &mut Criterion) {
         })
         .collect();
 
-    #[expect(clippy::as_conversions)]
-    let narrow_arr = Arc::new(StringArray::from(narrow)) as Arc<dyn Array>;
-    #[expect(clippy::as_conversions)]
-    let wide_arr = Arc::new(StringArray::from(wide)) as Arc<dyn Array>;
+    let narrow_arr: Arc<dyn Array> = Arc::new(StringArray::from(narrow));
+    let wide_arr: Arc<dyn Array> = Arc::new(StringArray::from(wide));
 
     fn scan_max(col: &Arc<dyn Array>) -> u64 {
         if col.data_type() == &DataType::Utf8 {
-            #[expect(clippy::as_conversions)]
             col.as_any()
                 .downcast_ref::<StringArray>()
-                .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max())
+                .and_then(|a| {
+                    a.iter()
+                        .flatten()
+                        .map(|s| u64::try_from(s.len()).unwrap())
+                        .max()
+                })
                 .unwrap_or(0)
         } else {
             0
@@ -428,8 +421,7 @@ fn bench_shape_tracking(c: &mut Criterion) {
     }
 
     let mut group = c.benchmark_group("shape_tracking");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ROWS).unwrap()));
 
     group.bench_function("narrow_strings_6b", |b| {
         b.iter(|| std::hint::black_box(scan_max(&narrow_arr)))
@@ -457,8 +449,7 @@ fn parse_time_before(s: &str) -> Option<i64> {
         let us_str = &rest[pos + 1..];
         let us_digits = us_str.len().min(6);
         let us = us_str[..us_digits].parse::<i64>().ok()?;
-        #[expect(clippy::as_conversions)]
-        let scale = 10i64.pow((6 - us_digits) as u32);
+        let scale = 10i64.pow(u32::try_from(6 - us_digits).unwrap());
         (&rest[..pos], us * scale)
     } else {
         (rest, 0i64)
@@ -481,8 +472,7 @@ fn parse_time_after(s: &str) -> Option<i64> {
         let us_str = &rest[pos + 1..];
         let us_digits = us_str.len().min(6);
         let us = atoi::atoi::<i64>(&us_str.as_bytes()[..us_digits])?;
-        #[expect(clippy::as_conversions)]
-        let scale = 10i64.pow((6 - us_digits) as u32);
+        let scale = 10i64.pow(u32::try_from(6 - us_digits).unwrap());
         (&rest[..pos], us * scale)
     } else {
         (rest, 0i64)
@@ -511,8 +501,7 @@ fn bench_mysql_parse_time(c: &mut Criterion) {
     let inputs: Vec<&str> = cases.iter().cycle().take(N_ROWS).copied().collect();
 
     let mut group = c.benchmark_group("mysql_parse_time");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(N_ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
 
     group.bench_function("str_parse", |b| {
         b.iter(|| {
@@ -566,25 +555,22 @@ fn bench_mysql_int_bytes(c: &mut Criterion) {
     let inputs: Vec<&[u8]> = cases.iter().cycle().take(N_ROWS).copied().collect();
 
     let mut group = c.benchmark_group("mysql_int_bytes");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(N_ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
 
     group.bench_function("str_parse", |b| {
         b.iter(|| {
-            #[expect(clippy::as_conversions)]
             inputs
                 .iter()
-                .map(|bv| int_bytes_before(bv).map(|v| v as i64))
+                .map(|bv| int_bytes_before(bv).map(i64::from))
                 .sum::<Option<i64>>()
         })
     });
 
     group.bench_function("atoi", |b| {
         b.iter(|| {
-            #[expect(clippy::as_conversions)]
             inputs
                 .iter()
-                .map(|bv| int_bytes_after(bv).map(|v| v as i64))
+                .map(|bv| int_bytes_after(bv).map(i64::from))
                 .sum::<Option<i64>>()
         })
     });
@@ -678,8 +664,7 @@ fn bench_uniqueness(c: &mut Criterion) {
         Field::new("uuid", DataType::Utf8, true),
     ]));
 
-    #[expect(clippy::as_conversions)]
-    let ids: Vec<Option<i64>> = (0..ROWS as i64)
+    let ids: Vec<Option<i64>> = (0..i64::try_from(ROWS).unwrap())
         .map(|i| if i % 100 == 0 { None } else { Some(i) })
         .collect();
 
@@ -704,8 +689,7 @@ fn bench_uniqueness(c: &mut Criterion) {
     .unwrap();
 
     let mut group = c.benchmark_group("quality_uniqueness");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ROWS).unwrap()));
 
     group.bench_function("int64_string_formatter", |b| {
         b.iter(|| std::hint::black_box(uniqueness_int64_before(&batch, 0)))
@@ -764,8 +748,9 @@ fn bench_utf8_text_append(c: &mut Criterion) {
     }
 
     let mut group = c.benchmark_group("mysql_utf8_text_append");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Bytes((ROWS * payload.len()) as u64));
+    group.throughput(Throughput::Bytes(
+        u64::try_from(ROWS * payload.len()).unwrap(),
+    ));
     group.bench_function("before_std_lossy", |b| {
         b.iter(|| std::hint::black_box(build_before(&vals)))
     });
@@ -790,10 +775,9 @@ fn hex_after(writer: &mut dyn IoWrite, bytes: &[u8]) {
     let mut chunk = [0u8; 1024];
     for slab in bytes.chunks(chunk.len() / 2) {
         let mut n = 0;
-        #[expect(clippy::as_conversions)]
         for &b in slab {
-            chunk[n] = HEX[(b >> 4) as usize];
-            chunk[n + 1] = HEX[(b & 0x0f) as usize];
+            chunk[n] = HEX[usize::from(b >> 4)];
+            chunk[n + 1] = HEX[usize::from(b & 0x0f)];
             n += 2;
         }
         writer.write_all(&chunk[..n]).unwrap();
@@ -804,11 +788,11 @@ fn bench_csv_binary_hex(c: &mut Criterion) {
     // 10 k rows × a 64-byte blob (e.g. a sha-256 pair / small bytea) — the
     // per-byte cost compounds with column width.
     const ROWS: usize = 10_000;
-    #[expect(clippy::as_conversions)]
-    let blob: Vec<u8> = (0..64u32).map(|i| (i * 7 % 256) as u8).collect();
+    let blob: Vec<u8> = (0..64u32)
+        .map(|i| u8::try_from(i * 7 % 256).unwrap())
+        .collect();
     let mut group = c.benchmark_group("csv_binary_hex");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ROWS).unwrap()));
     group.bench_function("before_per_byte_fmt", |b| {
         b.iter(|| {
             let mut buf = Vec::with_capacity(ROWS * blob.len() * 2);
@@ -837,8 +821,7 @@ fn bench_csv_binary_hex(c: &mut Criterion) {
 // output for years 0..=9999 (the realistic range).
 fn ts_before(writer: &mut dyn IoWrite, micros: i64) {
     let secs = micros / 1_000_000;
-    #[expect(clippy::as_conversions)]
-    let nsecs = ((micros % 1_000_000) * 1_000) as u32;
+    let nsecs = u32::try_from((micros % 1_000_000) * 1_000).unwrap();
     if let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) {
         write!(writer, "{}", dt.format("%Y-%m-%dT%H:%M:%S%.6f")).unwrap();
     }
@@ -847,8 +830,7 @@ fn ts_before(writer: &mut dyn IoWrite, micros: i64) {
 fn ts_after(writer: &mut dyn IoWrite, micros: i64) {
     use chrono::{Datelike as _, Timelike as _};
     let secs = micros / 1_000_000;
-    #[expect(clippy::as_conversions)]
-    let nsecs = ((micros % 1_000_000) * 1_000) as u32;
+    let nsecs = u32::try_from((micros % 1_000_000) * 1_000).unwrap();
     if let Some(dt) = chrono::DateTime::from_timestamp(secs, nsecs) {
         let y = dt.year();
         if (0..=9999).contains(&y) {
@@ -873,11 +855,11 @@ fn ts_after(writer: &mut dyn IoWrite, micros: i64) {
 fn bench_csv_timestamp(c: &mut Criterion) {
     const ROWS: usize = 10_000;
     let base = 1_700_000_000_000_000i64;
-    #[expect(clippy::as_conversions)]
-    let inputs: Vec<i64> = (0..ROWS as i64).map(|i| base + i * 1_234_567).collect();
+    let inputs: Vec<i64> = (0..i64::try_from(ROWS).unwrap())
+        .map(|i| base + i * 1_234_567)
+        .collect();
     let mut group = c.benchmark_group("csv_timestamp");
-    #[expect(clippy::as_conversions)]
-    group.throughput(Throughput::Elements(ROWS as u64));
+    group.throughput(Throughput::Elements(u64::try_from(ROWS).unwrap()));
     group.bench_function("before_strftime_reparse", |b| {
         b.iter(|| {
             let mut buf = Vec::with_capacity(ROWS * 27);

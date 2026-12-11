@@ -950,10 +950,12 @@ mod tests {
     fn ensure_chunk_checkpoint_fresh_run_creates_state() {
         let state = StateStore::open_in_memory().unwrap();
         let plan = make_plan("orders");
-        #[expect(clippy::wildcard_enum_match_arm)]
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan, "run-fresh");
         let chunks = vec![(1, 100), (101, 200), (201, 300)];
@@ -980,10 +982,12 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = make_plan("orders");
         plan.resume = true;
-        #[expect(clippy::wildcard_enum_match_arm)]
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan, "run-x");
 
@@ -1019,10 +1023,12 @@ mod tests {
 
         let mut plan_resume = plan.clone();
         plan_resume.resume = true;
-        #[expect(clippy::wildcard_enum_match_arm)]
         let cp = match &plan_resume.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan_resume, "run-new");
 
@@ -1046,10 +1052,12 @@ mod tests {
     fn ensure_chunk_checkpoint_resume_matching_hash_adopts_old_run_id() {
         let state = StateStore::open_in_memory().unwrap();
         let plan = make_plan("orders");
-        #[expect(clippy::wildcard_enum_match_arm)]
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let expected_hash = chunk_plan_fingerprint(
             &plan.base_query,
@@ -1287,10 +1295,12 @@ mod tests {
             .unwrap();
 
         let plan = make_plan("orders");
-        #[expect(clippy::wildcard_enum_match_arm)]
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan, "run-new");
 

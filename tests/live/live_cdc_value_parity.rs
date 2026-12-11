@@ -80,7 +80,6 @@ fn source_text(url: &str, table: &str, cols: &[Col]) -> Vec<Vec<Option<String>>>
     pg.simple_query("SET datestyle = 'ISO, MDY'; SET TimeZone = 'UTC'; SET extra_float_digits = 3")
         .expect("the oracle session settings");
     let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
-    #[expect(clippy::wildcard_enum_match_arm)]
     pg.simple_query(&format!(
         "SELECT id, {} FROM {table} ORDER BY id",
         names.join(", ")
@@ -91,7 +90,9 @@ fn source_text(url: &str, table: &str, cols: &[Col]) -> Vec<Vec<Option<String>>>
         postgres::SimpleQueryMessage::Row(r) => {
             Some((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect())
         }
-        _ => None,
+        postgres::SimpleQueryMessage::CommandComplete(_)
+        | postgres::SimpleQueryMessage::RowDescription(_)
+        | _ => None,
     })
     .collect()
 }
@@ -104,10 +105,9 @@ fn source_form(kind: Kind, v: &str) -> String {
             "f64:{:016x}",
             norm64(v.parse::<f64>().expect("a float text"))
         ),
-        #[expect(clippy::as_conversions)]
         Kind::F32 => format!(
             "f64:{:016x}",
-            norm64(v.parse::<f32>().expect("a float text") as f64)
+            norm64(f64::from(v.parse::<f32>().expect("a float text")))
         ),
     }
 }
@@ -148,35 +148,35 @@ fn delivered(
                     continue;
                 }
             }
-            let row =
-                cols.iter()
-                    .map(|c| {
-                        let a = b.column(at(&c.name));
-                        if a.is_null(r) {
-                            return None;
-                        }
-                        Some(match c.kind {
-                            Kind::Text => match a.as_any().downcast_ref::<StringArray>() {
-                                Some(s) => s.value(r).to_string(),
-                                None => format!(
-                                    "<{} {}>",
-                                    a.data_type(),
-                                    arrow::util::display::array_value_to_string(a, r).unwrap()
-                                ),
-                            },
-                            Kind::F64 => format!(
-                                "f64:{:016x}",
-                                norm64(a.as_any().downcast_ref::<Float64Array>().unwrap().value(r))
+            let row = cols
+                .iter()
+                .map(|c| {
+                    let a = b.column(at(&c.name));
+                    if a.is_null(r) {
+                        return None;
+                    }
+                    Some(match c.kind {
+                        Kind::Text => match a.as_any().downcast_ref::<StringArray>() {
+                            Some(s) => s.value(r).to_string(),
+                            None => format!(
+                                "<{} {}>",
+                                a.data_type(),
+                                arrow::util::display::array_value_to_string(a, r).unwrap()
                             ),
-                            #[expect(clippy::as_conversions)]
-                            Kind::F32 => format!(
-                                "f64:{:016x}",
-                                norm64(a.as_any().downcast_ref::<Float32Array>().unwrap().value(r)
-                                    as f64)
-                            ),
-                        })
+                        },
+                        Kind::F64 => format!(
+                            "f64:{:016x}",
+                            norm64(a.as_any().downcast_ref::<Float64Array>().unwrap().value(r))
+                        ),
+                        Kind::F32 => format!(
+                            "f64:{:016x}",
+                            norm64(f64::from(
+                                a.as_any().downcast_ref::<Float32Array>().unwrap().value(r)
+                            ))
+                        ),
                     })
-                    .collect();
+                })
+                .collect();
             out.insert(ids.value(r), row);
         }
     }
@@ -418,8 +418,7 @@ fn modes_against_source(
     } else {
         bad.push(format!("batch refused: {}", refusal_line(&out.stderr)));
     }
-    #[expect(clippy::as_conversions)]
-    settle(want.len() as i64);
+    settle(i64::try_from(want.len()).unwrap());
     let out = if snapshot.status.success() {
         cdc.run()
     } else {

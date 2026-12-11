@@ -2077,7 +2077,6 @@ fn cause_job<'a>(
 
 /// The cell of a cause that no offline run injects.
 fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (String, Verdict) {
-    #[expect(clippy::wildcard_enum_match_arm)]
     let ev = match inj {
         Inj::Stand => {
             let row = format!("refusal_{}", id.trim_start_matches("RIVET_").to_lowercase());
@@ -2090,7 +2089,7 @@ fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (Str
                 )
             }
         }
-        _ => format!(
+        Inj::Offline(_) | Inj::OfflineSql(_) | Inj::Internal => format!(
             "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
             doc.kind
         ),
@@ -2141,13 +2140,12 @@ fn cells() -> Vec<(String, Verdict)> {
         for e in ENGINES {
             jobs.push(cells_job(move |c| {
                 let p = f(e);
-                #[expect(clippy::wildcard_enum_match_arm)]
                 let v = match verdict(grade(id, doc, &p, &execute(&p))) {
                     Verdict::Red(ev) if ev.contains("nothing is listening") => Verdict::NotGraded(
                         "connect runs before this check; the offline stand refuses first, graded live"
                             .to_string(),
                     ),
-                    v => v,
+                    v @ (Verdict::Pass(_) | Verdict::Red(_) | Verdict::NotGraded(_)) => v,
                 };
                 c.push((format!("field/{id}/{label}/{}", engine_name(e)), v));
             }));
