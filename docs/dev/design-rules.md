@@ -38,7 +38,8 @@ A violation that predates the rules, in `src/` or in test code, carries `#[expec
 
 - an `allow`, `warn` or `expect` of any clippy lint group (`clippy::restriction`, `clippy::all`, `clippy::pedantic`, ...) or of bare `clippy`;
 - an `allow` or `expect` of `renamed_and_removed_lints`, anywhere (a renamed lint name, such as `clippy::option_unwrap_used`, would otherwise switch a denied lint off under a name no list here holds);
-- in `src/`, an added `allow`, `warn` or `expect` of any clippy lint, and any attribute that holds a macro variable (a `$x:meta` or `#[$x]` can forward `allow` or `expect`; `#[doc = $doc]` is fine);
+- any attribute that holds a macro variable, in every graded file (a `$x:meta` or `#[$x]` can forward `allow` or `expect`; `#[doc = $doc]` is fine);
+- in `src/`, an added `allow`, `warn` or `expect` of any clippy lint;
 - outside `src/`, a denied lint under `allow` or `warn`, under an inner `#![expect]`, under an outer `expect` on a whole `impl`, `mod`, `trait` or `extern` block, or under any `cfg_attr` other than an outer `expect`; the only inner attribute left is the test-root `#![allow(clippy::unwrap_used, clippy::expect_used)]`.
 
 A diff is read with `core.quotePath=false`, a quoted path is unquoted, and a `+++` header that cannot be read is a refusal.
@@ -55,5 +56,5 @@ Accepted gaps (2026-12-11):
 - Width: of the 781 product `#[expect]` attributes in `src/` (outside test modules), 74 sit on a target over 15 lines and 30 on a whole function of at most 14 lines. In `#[cfg(test)]` modules of `src/`, 24 sit on a function over 15 lines. The `tests/`, `benches/` and `examples/` expectations (504) are not measured by width.
 - Manifests without `[lints.clippy]` at the base stay without it: `tests/scenarios`, `fuzz` and `dev/spikes/oracle-driver` (a workspace member or a separate crate), so the denied lints do not cover them; a lint the base manifest did not deny is not required of it.
 - CI Clippy runs on ubuntu only: code under `cfg(target_os = "macos")` (`src/resource.rs`, `src/source/cdc/spill.rs`) and other platform-gated or feature-gated code outside the two feature sets above is not linted.
-- Lint config the declaration cannot read: a flag assembled at run time (a Python wrapper that builds `RUSTFLAGS` from parts, a variable expanded in a workflow step), a config file passed to `--config` that lives outside the named directories, and a lint config written in a file outside the Makefile, `*.mk`, `.github/`, `.githooks/`, `.cargo/`, `dev/` and `clippy.toml`. A forwarded macro variable in `tests/`, `benches/` and `examples/` is not refused (only in `src/`); a `tests/` macro that takes `$x:meta` can forward an `expect` of a denied lint to any item it generates.
+- Lint config the declaration cannot read: a flag assembled at run time (a Python wrapper that builds `RUSTFLAGS` from parts, a variable expanded in a workflow step), a clippy run in a workflow that goes through a wrapper script whose lines name none of the words above, and a lint config written in a file outside the Makefile, `*.mk`, `.github/`, `.githooks/`, `.cargo/`, `dev/` and `clippy.toml`.
 - An `#[expect]` placed on a whole `mod`, `impl` or `trait` outside `src/` is refused when added, but one that predates the PR is not listed.

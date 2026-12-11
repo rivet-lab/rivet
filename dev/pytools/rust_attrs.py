@@ -268,7 +268,7 @@ def violations(path: str, text: str, added: set[int], denied: frozenset[str]) ->
     for attr in attributes(tokens):
         if not added.intersection(range(attr.start, attr.end + 1)):
             continue
-        if path.startswith("src/") and forwards_meta(attr):
+        if forwards_meta(attr):
             out.append(f"{path}:{attr.start}: an attribute that holds a macro variable (a macro can forward allow/expect through it; write the attribute out)")
         kind = item_kind(tokens, attr.after) if not attr.inner else ""
         for edit in edits(attr.body):

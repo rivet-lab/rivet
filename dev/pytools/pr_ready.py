@@ -948,7 +948,7 @@ def self_test() -> int:
         "string": "const S: &str = \"#[allow(clippy::x)]\";\nconst R: &str = r#\"#![allow(clippy::y)]\"#;\n",
         "deny": "#![deny(clippy::restriction)]\n#![forbid(clippy::unwrap_used)]\n",
     }.items():
-        assert not graded("src/a.rs", text), f"src/ must pass: {name}"
+        assert not graded("src/a.rs", text) and not graded("tests/t.rs", text), f"must pass: {name}"
     for name, text in {
         "marker": "#[allow(clippy::as_conversions)] // allow-clippy-attr\nfn f() {}\n",
         "marker on a later line": "#[allow(\n    clippy::x, // allow-clippy-attr\n)]\nfn f() {}\n",
@@ -998,12 +998,12 @@ def self_test() -> int:
         "matcher": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
     }.items():
-        assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse a macro variable in an attribute: {name}"
+        assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
     for name, text in {
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
         "no variable": "macro_rules! q { () => { #[inline] fn f() {} }; }\n",
     }.items():
-        assert not graded("src/a.rs", text), f"src/ must pass: {name}"
+        assert not graded("src/a.rs", text) and not graded("tests/t.rs", text), f"must pass: {name}"
 
     for name, text in {
         "impl": "#[expect(clippy::as_conversions)]\nimpl S {\n    fn a() {}\n}\n",
