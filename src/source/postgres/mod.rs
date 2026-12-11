@@ -24,8 +24,9 @@ use crate::config::TlsConfig;
 pub(crate) use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
 use crate::error::Result;
-use crate::source::batch_controller::AdaptiveBatchController;
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::query::build_export_query;
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -498,7 +499,6 @@ fn pg_run_export(
     let mut schema: Option<SchemaRef> = None;
     let mut columns_cache: Option<Vec<(String, Type)>> = None;
     let mut total_rows: usize = 0;
-    let mut cap_applied = false;
     let max_value_bytes = tuning.max_value_bytes();
 
     let mut first_fetch_done = false;
@@ -538,9 +538,7 @@ fn pg_run_export(
             )?);
             sink.on_schema(s.clone())?;
             if work_mem_bytes.is_none() {
-                let effective = tuning.effective_batch_size(Some(&s));
-                ctl.apply_memory_cap(effective.max(requested));
-                cap_applied = true;
+                ctl.cap_to_estimate(tuning.effective_batch_size(Some(&s)));
             }
             schema = Some(s);
             columns_cache = Some(stmt_cols);
@@ -556,26 +554,15 @@ fn pg_run_export(
         let batch = rows_to_record_batch_typed(s, cols, &rows, max_value_bytes)?;
         drop(rows);
 
-        if wants_fetch_cap(cap_applied, row_count)
-            && let Some(wm) = work_mem_bytes
-        {
-            let (target, arrow_per_row, pg_per_row) = work_mem_fetch_cap(
-                crate::tuning::SourceTuning::batch_memory_bytes(&batch),
-                row_count,
-                wm,
-                tuning.batch_size_memory_mb,
+        if let Some(wm) = work_mem_bytes {
+            ctl.cap_from_first_batch(
+                FirstBatch::of(&batch),
+                &CapRule::for_engine(
+                    SqlEngine::Postgres,
+                    tuning.batch_size_memory_mb,
+                    Some(pg_server_limit(wm)),
+                ),
             );
-            if let Some(new) = ctl.apply_memory_cap(target) {
-                log::info!(
-                    "PG work_mem={} B, observed row={} B (arrow), pg≈{} B → FETCH N → {} (configured={})",
-                    wm,
-                    arrow_per_row,
-                    pg_per_row,
-                    new,
-                    configured_batch_size,
-                );
-            }
-            cap_applied = true;
         }
 
         sink.on_batch(&batch)?;
@@ -885,26 +872,13 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     Some((precision_u, scale_i))
 }
 
-/// Cap the FETCH size once, on the first batch that has rows to measure.
-fn wants_fetch_cap(cap_applied: bool, row_count: usize) -> bool {
-    !cap_applied && row_count > 0
-}
-
-/// FETCH size that keeps the cursor under `work_mem × 0.7`, from the first batch's observed width (pg row ≈ arrow row × 1.2, floored at 64 B), clamped to the arrow memory budget when set.
-fn work_mem_fetch_cap(
-    arrow_bytes: usize,
-    row_count: usize,
-    work_mem: i64,
-    batch_size_memory_mb: Option<usize>,
-) -> (usize, usize, usize) {
-    let arrow_per_row = (arrow_bytes / row_count).max(1);
-    let pg_per_row = ((arrow_per_row * 12) / 10).max(64);
-    let safe = (((work_mem as f64) * 0.7) as usize / pg_per_row).max(100);
-    let target = match batch_size_memory_mb {
-        Some(mb) => safe.min(((mb * 1024 * 1024) / arrow_per_row).max(100)),
-        None => safe,
-    };
-    (target, arrow_per_row, pg_per_row)
+/// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+fn pg_server_limit(work_mem: i64) -> ServerLimit {
+    ServerLimit {
+        bytes: ((work_mem as f64) * 0.7) as usize,
+        width_percent: 120,
+        min_row_bytes: 64,
+    }
 }
 
 /// A FETCH that returned fewer rows than asked for drained the cursor.
@@ -1057,28 +1031,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_fetch_cap_applies_once_to_a_measurable_batch() {
-        use super::wants_fetch_cap;
-        assert!(wants_fetch_cap(false, 10));
-        assert!(!wants_fetch_cap(true, 10), "already applied");
-        assert!(!wants_fetch_cap(false, 0), "nothing to measure");
+    fn pg_cap(
+        arrow_bytes: usize,
+        rows: usize,
+        work_mem: i64,
+        budget_mb: Option<usize>,
+    ) -> Option<usize> {
+        use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+        use crate::sql::dialect::SqlEngine;
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let mut ctl = AdaptiveBatchController::new(&tuning, usize::MAX);
+        ctl.cap_from_first_batch(
+            FirstBatch::measured(arrow_bytes, rows),
+            &CapRule::for_engine(
+                SqlEngine::Postgres,
+                budget_mb,
+                Some(super::pg_server_limit(work_mem)),
+            ),
+        )
     }
 
     #[test]
     fn the_fetch_cap_keeps_the_cursor_under_work_mem() {
-        use super::work_mem_fetch_cap;
-        assert_eq!(
-            work_mem_fetch_cap(1_000_000, 1_000, 4 << 20, None),
-            (2446, 1000, 1200)
-        );
-        assert_eq!(
-            work_mem_fetch_cap(1_000_000, 1_000, 4 << 20, Some(2)).0,
-            2097
-        );
-        assert_eq!(work_mem_fetch_cap(10, 10, 4 << 20, None).1, 1);
-        assert_eq!(work_mem_fetch_cap(10, 10, 4 << 20, None).2, 64);
-        assert_eq!(work_mem_fetch_cap(1_000_000, 1_000, 1024, None).0, 100);
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(2446));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(2)), Some(2097));
+        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(45_875));
+        assert_eq!(pg_cap(1_000_000, 1_000, 1024, None), Some(100));
+        assert_eq!(pg_cap(1_000_000_000, 10, 4 << 20, Some(1)), Some(100));
     }
 
     #[test]

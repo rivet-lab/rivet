@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import live_needs, live_owners, module_minutes
-from .core import DEVBOX, HOSTED, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause
+from .core import DEVBOX, HOSTED, PLAN_PIN_BASE_ENV, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
 from .halves import NEED_HALF, STAGE_HALF, devbox_only, needs_problems, slice_modules
 from .scenarios import _run_live_modules, cfg
 
@@ -179,6 +179,47 @@ def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]
     return sorted(m for m, text in sources.items() if IGNORE_ANY.search(text) and m not in planned)
 
 
+def listed_live_tests() -> set[str]:
+    """Every `module::test` nextest lists as ignored in live_suite, built the way the gate's legs build it."""
+    p = run(["cargo", "nextest", "list", "--manifest-path", str(ROOT / "Cargo.toml"), "--test", "live_suite", "--run-ignored", "ignored-only", "--message-format", "oneline"],
+            env=release_bin_env(), timeout=None)
+    if p.returncode:
+        raise RuntimeError(f"cargo nextest list over live_suite exited {p.returncode}: {p.stderr.strip()[-400:]}")
+    return {rest.strip() for head, _, rest in (line.partition(" ") for line in p.stdout.splitlines()) if head.endswith("::live_suite")}
+
+
+INNER_MOD = re.compile(r"^\s*(?:pub )?mod (\w+) \{", re.M)
+
+
+def inner_modules(sources: dict[str, str]) -> dict[str, set[str]]:
+    """The `mod` blocks each module's text declares: the only paths nextest may put between a module and a planned test name."""
+    return {m: set(INNER_MOD.findall(text)) for m, text in sources.items()}
+
+
+def listing_problems(table: list[tuple[str, str, bool]], listed: Collection[str], inner: dict[str, set[str]]) -> list[str]:
+    """One line per side where the planned table and nextest's ignored listing differ: a listed test no planned (module, name) reads, or a planned one nextest does not list; a planned name is read at `name` or under a `mod` its module declares."""
+    accepted: dict[str, dict[str, set[str]]] = {}
+    for m, n, _ in table:
+        accepted.setdefault(m, {})[n] = {n, *(f"{i}::{n}" for i in inner.get(m, ()))}
+    rests: dict[str, set[str]] = {}
+    for full in listed:
+        m, _, rest = full.partition("::")
+        rests.setdefault(m, set()).add(rest)
+    unread = sorted(f"{m}::{r}" for m, rs in rests.items() for r in rs if not any(r in paths for paths in accepted.get(m, {}).values()))
+    ghost = sorted(f"{m}::{n}" for m, ns in accepted.items() for n, paths in ns.items() if not paths & rests.get(m, set()))
+    out = []
+    if unread:
+        out.append(f"{len(unread)} ignored live test(s) nextest lists and the planner reads none of, so no part runs them: {unread[:8]}")
+    if ghost:
+        out.append(f"{len(ghost)} planned live test(s) nextest does not list as ignored: {ghost[:8]}")
+    return out
+
+
+def live_listing_problems(table: list[tuple[str, str, bool]]) -> list[str]:
+    """`listing_problems` of `table` against nextest's listing of the tree, with the tree's own `mod` blocks."""
+    return listing_problems(table, listed_live_tests(), inner_modules(live_sources()))
+
+
 def plan_count_drops(base: dict[str, int], head: dict[str, int], head_modules: Collection[str]) -> list[str]:
     """The modules still in the head's suite that the base plans tests for and the head plans none for."""
     return [f"{m}: {n} planned test(s) at base, 0 at head" for m, n in sorted(base.items()) if n and m in head_modules and not head.get(m)]
@@ -284,6 +325,19 @@ def verify_registry_covered(led: Ledger) -> None:
                    "static dedicated set incomplete")
         return
     led.passed("-", "-", "live_registry", "-", f"live registry: {len(RAN_LIVE_TESTS)} test(s) and {len(RAN_LIVE_MODULES)} module(s) registered, all held by the static dedicated set")
+
+
+def grade_listing(led: Ledger, table: list[tuple[str, str, bool]]) -> None:
+    """The planned table equals nextest's ignored listing of live_suite: a test the planner does not read is run by no part, which no other check sees."""
+    try:
+        bad = live_listing_problems(table)
+    except RuntimeError as e:
+        led.failed("-", "-", "live_listing", "-", f"live listing: {e}", "nextest list failed")
+        return
+    if bad:
+        led.failed("-", "-", "live_listing", "-", f"live listing: {' | '.join(bad)}", "plan differs from nextest listing")
+        return
+    led.passed("-", "-", "live_listing", "-", f"live listing: {len(table)} planned live test(s) equal nextest's ignored listing")
 
 
 def derived_filter(modules: list[str], ran_modules: set[str], ran_tests: set[str],
@@ -397,6 +451,7 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     sel = select_modules(engines, modules, live_owners.module_owners(), cfg("engines").split())
     owners = frozenset(sel.engines)
     table = live_test_table()
+    grade_listing(led, table)
     dedicated_modules, dedicated_tests = dedicated_live()
     gone = set(RAN_LIVE_TESTS) | dedicated_tests
     ran_modules = dedicated_modules | set(RAN_LIVE_MODULES) if part == HOSTED else set()
@@ -469,12 +524,26 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
     assert unplanned_modules({"g": gen}, []) == ["g"] and unplanned_modules({"g": gen}, [("g", "a::postgres", False)]) == [], "a module with no planned test is not named"
     assert plan_count_drops({"m": 3, "n": 2}, {"m": 3}, {"m", "n"}) == ["n: 2 planned test(s) at base, 0 at head"], "a module dropping to none is not named"
     assert not plan_count_drops({"m": 3}, {"m": 1}, {"m"}) and not plan_count_drops({"n": 2}, {}, {"m"}), "a shrunk or a removed module is named"
+    shapes = {"m": '#[test]\nfn visible() {}\n#[cfg_attr(all(), ignore = "live: x")]\nfn hidden() {}\n#[ignore = "live: y"]\nfn plain() {}\n'}
+    shape_table = [(m, n, False) for m, _, n in scan_tests(shapes, [])]
+    bare: dict[str, set[str]] = {}
+    assert [n for _, n, _ in shape_table] == ["plain"], shape_table
+    assert len(listing_problems(shape_table, {"m::plain", "m::hidden"}, bare)) == 1, "an attribute shape the reader misses is not named by the nextest listing"
+    assert len(listing_problems(shape_table, {"m::plain", "m::g::a"}, bare)) == 1 and len(listing_problems(shape_table, {"m::plain", "m::g::a", "m::hidden"}, bare)) == 1, "a third generator's cells are not named by the nextest listing"
+    assert listing_problems(shape_table, {"m::plain"}, bare) == [] and len(listing_problems(shape_table, set(), bare)) == 1, "the listing pin is not exact"
+    nested = inner_modules({"m": "mod g {\n    #[ignore = \"live: z\"]\n    fn plain() {}\n}\n"})
+    assert nested == {"m": {"g"}} and listing_problems(shape_table, {"m::g::plain"}, nested) == [], "a test under a mod its module declares is not read"
+    assert len(listing_problems(shape_table, {"m::g::plain"}, bare)) == 2, "a planned name satisfied by a test under an undeclared inner module"
+    assert len(listing_problems(shape_table, {"m::plain", "m::g::plain"}, bare)) == 1, "an unplanned same-name test under an undeclared module is not named"
     base = git_live_sources(BASE_REF)
     if base is None:
+        assert not os.environ.get(PLAN_PIN_BASE_ENV), f"{BASE_REF} does not resolve under {PLAN_PIN_BASE_ENV}: the checkout is too shallow to compare the base-versus-head plan counts, which then guard nothing"
         print(f"live plan pin: {BASE_REF} does not resolve here, the base-versus-head plan counts were NOT compared", file=sys.stderr)
         return
-    drops = plan_count_drops(plan_counts(*base), plan_counts(sources, hooks, state_backends()), sources)
+    base_counts = plan_counts(*base, state_backends())
+    drops = plan_count_drops(base_counts, plan_counts(sources, hooks, state_backends()), sources)
     assert not drops, f"module(s) planned at {BASE_REF} the gate no longer plans: {drops}"
+    print(f"live plan pin: compared {len(base_counts)} module(s) planned at {BASE_REF} with the head's plan, none dropped", file=sys.stderr)
 
 
 def self_test() -> None:
@@ -517,11 +586,17 @@ def self_test() -> None:
             st.enter_context(mock.patch(f"{__name__}.cfg", lambda *q: " ".join(known)))
             st.enter_context(mock.patch(f"{__name__}.exclusive_tests", lambda modules=None: []))
             st.enter_context(mock.patch(f"{__name__}.live_test_table", lambda: table))
+            st.enter_context(mock.patch(f"{__name__}.grade_listing", lambda led, table: None))
             st.enter_context(mock.patch(f"{__name__}.dedicated_live", lambda: (set(), set())))
             st.enter_context(mock.patch(f"{__name__}._run_live_modules", lambda led, s, label, phase, left, **k: seen.append(list(left))))
             verify_live_modules(led, engines, part, shard)
         return (seen[0] if seen else []), "\n".join(led._buf), led.cells
 
+    for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "pg_a::stray"}, True)):
+        led = Ledger(colour=False)
+        with mock.patch(f"{__name__}.listed_live_tests", lambda: listed):
+            grade_listing(led, table)
+        assert led.red is red and len(led.cells) == 1, f"the nextest listing pin graded {len(listed)} listed tests {'green' if led.red is False else 'red'} wrongly"
     ran, said, cells = stage(["mysql"])
     assert ran == list(one.run), ran
     for e in ("postgres", "mssql", "mongo", "oracle"):
@@ -601,5 +676,9 @@ def self_test() -> None:
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "plan":
         print(plan_matrix(int(sys.argv[2])))
+    elif len(sys.argv) == 2 and sys.argv[1] == "listing":
+        problems = live_listing_problems(live_test_table())
+        print("\n".join(problems) or "live listing: the planned table equals nextest's ignored listing")
+        raise SystemExit(1 if problems else 0)
     else:
-        raise SystemExit("usage: python3 -m dev.release_oracle.live_modules plan N")
+        raise SystemExit("usage: python3 -m dev.release_oracle.live_modules plan N | listing")
