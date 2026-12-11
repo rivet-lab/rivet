@@ -409,7 +409,7 @@ fn on_state(rig: Rig, tag: Option<&str>) -> (Rig, Option<ScratchStateDb>) {
     match tag {
         Some(tag) => {
             let db = ScratchStateDb::new(tag);
-            (rig.on_postgres_state(db.url()), Some(db))
+            (rig.on_state(db.url()), Some(db))
         }
         None => (rig, None),
     }

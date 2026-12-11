@@ -102,7 +102,8 @@ pub fn rivet_command_as(
 fn note_ignored_shell_state_url() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let shell = std::env::var("RIVET_STATE_URL").is_ok_and(|u| u.starts_with("postgres"));
+        let shell = std::env::var("RIVET_STATE_URL")
+            .is_ok_and(|u| super::StateBackend::of_url(&u) == super::StateBackend::Postgres);
         if shell && super::state::state_url_under_test().is_none() {
             eprintln!(
                 "NOTE: RIVET_STATE_URL is set in the shell but stripped from every rivet the \

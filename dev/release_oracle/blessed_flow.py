@@ -1517,7 +1517,7 @@ FLAG_EXCUSED = {
     "--resume": "the chain applies a SEALED plan, where apply ignores `--resume` with a warning "
                 "(asserted on the resume cells); `rivet run --resume` after a crash is carried "
                 "INSIDE the gate by scenarios.verify_batch_resume (live_chunked_recovery + "
-                "live_resume, one row per case).",
+                "live_resume, one row per case and state backend).",
     "--pool": "pool mode schedules a whole CONFIG's exports (multi-export, duration-ordered); "
               "the blessed cell chain applies a sealed SINGLE-export plan artifact, where --pool "
               "is a refusal by design. Carried INSIDE the gate by its own stage instead: "

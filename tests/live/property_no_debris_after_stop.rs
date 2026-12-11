@@ -597,7 +597,7 @@ fn grade(
         }
         Some(Axis::State) if value == "postgres" => {
             let db = ScratchStateDb::new("pm_nodebris_state");
-            rig = rig.on_postgres_state(db.url());
+            rig = rig.on_state(db.url());
             keep.push(Box::new(db));
         }
         Some(Axis::Entry) if value == "apply" => {
