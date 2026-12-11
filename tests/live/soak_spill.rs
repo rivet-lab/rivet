@@ -227,6 +227,10 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
     // of asserting a number that grades the wrong test.
     if std::env::var_os("NEXTEST").is_some() {
         assert!(
+            peak > 0,
+            "{engine}: the sampler saw no rivet child, so the ceiling below would pass on nothing"
+        );
+        assert!(
             peak <= rss_ceiling(),
             "{engine}: a rivet child peaked at {:.1} MB, past the {:.1} MB ceiling. The \
              spill exists to BOUND memory — growth here with RIVET_SOAK_ROWS is a spill \

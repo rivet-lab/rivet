@@ -3,6 +3,7 @@
 //! `RunJournal` is the canonical in-memory record of a pipeline run introduced in Epic 10.
 //! These tests verify that its query methods correctly filter the event log and that
 //! the ordering guarantees hold.  Each test names the property it protects.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet::journal::{PlanSnapshot, RunEvent, RunJournal};

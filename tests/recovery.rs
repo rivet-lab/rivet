@@ -30,6 +30,7 @@
 //! The parallel checkpoint path (`run_chunked_parallel_checkpoint`) uses the same
 //! `StateStore` methods but with concurrent workers; its recovery behaviour under
 //! mid-run process failure is not yet covered by automated tests.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet::state::{FilePart, StateStore};

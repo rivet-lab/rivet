@@ -1789,7 +1789,6 @@ fn run_rig_oracle_once(
     let stdout = drain(Box::new(child.stdout.take().expect("oracle stdout")));
     let stderr = drain(Box::new(child.stderr.take().expect("oracle stderr")));
     let started = std::time::Instant::now();
-    let group = i32::try_from(child.id()).unwrap();
     let mut timed_out = false;
     let status = loop {
         if let Some(st) = child.try_wait().expect("poll the rig oracle") {
@@ -1798,11 +1797,9 @@ fn run_rig_oracle_once(
         if !timed_out && started.elapsed().as_secs() >= TIMEOUT_SECS {
             // SIGABRT first: Python's faulthandler prints every thread's stack, then the group dies.
             timed_out = true;
-            // SAFETY: group is the process group of the oracle child spawned above.
-            unsafe { libc::kill(-group, libc::SIGABRT) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::ABORT);
             std::thread::sleep(std::time::Duration::from_secs(2));
-            // SAFETY: group is the process group of the oracle child spawned above.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::KILL);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };

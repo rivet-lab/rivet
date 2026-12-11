@@ -1196,7 +1196,7 @@ mod tests {
 
     #[test]
     fn resolve_query_inline_missing_var_returns_error() {
-        crate::test_env::remove("UNSET_RIVET_TEST_VAR");
+        crate::host_env::remove("UNSET_RIVET_TEST_VAR");
         let exp = make_export_direct(Some("SELECT ${UNSET_RIVET_TEST_VAR}"), None);
         let p = params(&[]);
         let result = exp.resolve_query(Path::new("/tmp"), Some(&p));

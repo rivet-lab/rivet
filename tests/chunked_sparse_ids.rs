@@ -2,6 +2,7 @@
 //!
 //! See `fixtures/migrations/001_sparse_chunk_column_example.sql` for a PostgreSQL
 //! migration-shaped example (table + view with a dense chunk column).
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet::pipeline::for_tests::generate_chunks;

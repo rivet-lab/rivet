@@ -7,17 +7,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod bigquery;
 mod canon;
 mod cells;
+pub mod child_rss;
 mod clickhouse;
 mod destination;
 mod duckdb;
 mod env;
 mod forward;
+mod held_lock;
 mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
 #[path = "../../src/test_num.rs"]
 mod num;
+pub mod open_file_cap;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -27,6 +30,7 @@ mod registry;
 mod rig;
 mod runner;
 mod sf_reader;
+pub mod signal;
 mod snowflake;
 mod sql_engine;
 mod state;
@@ -471,43 +475,20 @@ pub fn i64_trunc(f: f64) -> i64 {
 
 /// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
 pub fn host_unique_name(prefix: &str) -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: buf is a writable 256-byte buffer and its length is passed.
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    assert_eq!(rc, 0, "gethostname failed");
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    unique_name(&format!("{prefix}_h{}", host_tag_of(&buf[..len])))
-}
-
-/// RAII cross-process lock for the suite's QUIET WINDOW.
-pub struct QuietWindowGuard {
-    _file: std::fs::File,
+    let nodename = rustix::system::uname();
+    unique_name(&format!(
+        "{prefix}_h{}",
+        host_tag_of(nodename.nodename().to_bytes())
+    ))
 }
 
 /// Cross-PROCESS serialization keyed by `name`.
-pub fn cross_process_serial(name: &str) -> QuietWindowGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join(format!("rivet_qa_serial_{name}.lock"));
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open serial lock {}: {e}", path.display()));
-    // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    QuietWindowGuard { _file: file }
+pub fn cross_process_serial(name: &str) -> held_lock::HeldLock {
+    held_lock::HeldLock::take(&format!("rivet_qa_serial_{name}.lock"))
 }
 
 /// The stand's pgBouncer (one server connection) for one cell alone.
-pub fn pgbouncer_alone() -> QuietWindowGuard {
+pub fn pgbouncer_alone() -> held_lock::HeldLock {
     require_alive(LiveService::PgBouncer);
     cross_process_serial("pgbouncer")
 }
@@ -601,48 +582,11 @@ impl Drop for BgWriter {
     }
 }
 
-pub fn quiet_window_guard() -> QuietWindowGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join("rivet_qa_quiet_window.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open quiet-window lock {}: {e}", path.display()));
-    // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    QuietWindowGuard { _file: file }
+pub fn quiet_window_guard() -> held_lock::HeldLock {
+    held_lock::HeldLock::take("rivet_qa_quiet_window.lock")
 }
 
-/// Peak resident memory of any child process this test binary has reaped, in bytes.
-#[cfg(unix)]
-pub fn peak_child_rss_bytes() -> u64 {
-    // SAFETY: zeroed is a valid value of this plain C struct.
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: ru is a writable rusage the call fills.
-    if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) } != 0 {
-        return 0;
-    }
-    let raw = u64::try_from(ru.ru_maxrss.max(0)).unwrap();
-    if cfg!(target_os = "macos") {
-        raw
-    } else {
-        raw * 1024
-    }
-}
-
-#[cfg(not(unix))]
-pub fn peak_child_rss_bytes() -> u64 {
-    0
-}
+pub use child_rss::peak_child_rss_bytes;
 
 #[cfg(test)]
 mod unique_name_tests {

@@ -12,6 +12,7 @@
 //! include fails loudly here instead of quietly dropping tests. It is a
 //! top-level (auto-discovered) test on purpose — so the guard itself can never
 //! be the thing that gets silently dropped.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;

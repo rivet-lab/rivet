@@ -13,6 +13,7 @@
 //!   binary, Utf8 UUID + JSON/`attrs`.
 //!
 //! Live tests require `docker compose up -d` (Postgres + MySQL as applicable). Each test is `#[ignore]`.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;

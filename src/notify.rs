@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn missing_webhook_url_env_skips_silently() {
-        crate::test_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
+        crate::host_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
         let cfg = NotificationsConfig {
             slack: Some(SlackConfig {
                 webhook_url: None,

@@ -4,6 +4,9 @@ use rivet::state::StateStore;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "../common/open_file_cap.rs"]
+pub(crate) mod open_file_cap;
+
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 
 /// A config declaring the partitioned export `ev` and its state beside it.
@@ -57,21 +60,10 @@ fn held(db: &rusqlite::Connection, table: &str) -> i64 {
 
 /// `rivet <args>` over `cfg`, capped at `open_files` open files when given.
 fn rivet(cfg: &Path, args: &[&str], open_files: Option<u64>) -> Output {
-    use std::os::unix::process::CommandExt as _;
     let mut cmd = Command::new(RIVET_BIN);
     cmd.args(args).arg("-c").arg(cfg);
     if let Some(most) = open_files {
-        let limit = libc::rlimit {
-            rlim_cur: most,
-            rlim_max: most,
-        };
-        // SAFETY: `setrlimit` is async-signal-safe and touches only the child between fork and exec.
-        unsafe {
-            cmd.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            });
-        }
+        cmd = open_file_cap::with_open_file_cap(&cmd, most);
     }
     cmd.output().expect("spawn rivet")
 }

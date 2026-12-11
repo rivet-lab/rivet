@@ -105,6 +105,7 @@ pub(crate) mod plan;
 // integration test `tests/redaction_invariant.rs` can drive it directly
 // — same "internal, may change at any patch" disclaimer as the rest of
 // the public-by-necessity surface.
+pub(crate) mod host_env;
 pub mod redact;
 pub mod secret;
 pub(crate) mod unreachable;
@@ -116,8 +117,6 @@ pub(crate) mod url_text;
 pub(crate) mod test_arrow;
 #[cfg(test)]
 pub(crate) mod test_budget;
-#[cfg(test)]
-pub(crate) mod test_env;
 pub(crate) mod test_hook;
 #[cfg(test)]
 pub(crate) mod test_num;

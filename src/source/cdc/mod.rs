@@ -1047,7 +1047,7 @@ pub(crate) fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let raw = std::env::var("RIVET_CDC_SPILL_DIR").ok()?;
+    let raw = crate::host_env::var("RIVET_CDC_SPILL_DIR").ok()?;
     let named = raw.trim();
     if named.is_empty() {
         return None;
@@ -3532,20 +3532,20 @@ mod tests {
 
     impl EnvGuard {
         fn unset(key: &'static str) -> Self {
-            let prior = std::env::var(key).ok();
-            crate::test_env::remove(key);
+            let prior = crate::host_env::var(key).ok();
+            crate::host_env::remove(key);
             Self { key, prior }
         }
         fn set(&self, v: &str) {
-            crate::test_env::set(self.key, v);
+            crate::host_env::set(self.key, v);
         }
     }
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prior {
-                Some(v) => crate::test_env::set(self.key, v),
-                None => crate::test_env::remove(self.key),
+                Some(v) => crate::host_env::set(self.key, v),
+                None => crate::host_env::remove(self.key),
             }
         }
     }

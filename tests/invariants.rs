@@ -2,6 +2,7 @@
 //!
 //! Each test below encodes one invariant from docs/adr/0001-state-update-invariants.md.
 //! The invariant ID (I1–I7) is noted in each test name.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet::state::{FilePart, StateStore};

@@ -32,25 +32,14 @@ impl Rig {
     /// The single `Command` builder behind every runner wrapper.
     fn invoke_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
         let envs = &self.with_state(envs);
-        let mut cmd = match &self.bin {
+        let cmd = match &self.bin {
             Some(bin) => crate::common::runner::rivet_command_as(bin, argv, envs),
             None => crate::common::runner::rivet_command(argv, envs),
         };
-        if let Some(most) = self.open_files {
-            use std::os::unix::process::CommandExt as _;
-            let limit = libc::rlimit {
-                rlim_cur: most,
-                rlim_max: most,
-            };
-            // SAFETY: `setrlimit` is async-signal-safe and touches only the child between fork and exec.
-            unsafe {
-                cmd.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
-                    0 => Ok(()),
-                    _ => Err(std::io::Error::last_os_error()),
-                });
-            }
+        match self.open_files {
+            Some(most) => crate::common::open_file_cap::with_open_file_cap(&cmd, most),
+            None => cmd,
         }
-        cmd
     }
 
     /// A second handle on this rig's export whose invocations run the previous release (`RIVET_PREV_RELEASE_BIN`); `None`, with the skip recorded, when it is unset.

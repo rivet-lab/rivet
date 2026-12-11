@@ -9,6 +9,7 @@
 //! name and fails compilation-adjacent (plain `cargo test`) when a new engine
 //! or a new case lands without its row. Adding a case: add it to CASES with
 //! the three expectations; adding an engine: every case must decide.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;

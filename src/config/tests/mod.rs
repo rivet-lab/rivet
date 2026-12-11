@@ -766,7 +766,7 @@ exports:
 
 #[test]
 fn resolve_url_from_env() {
-    crate::test_env::set("RIVET_TEST_DB_URL", "postgresql://test:test@localhost/db");
+    crate::host_env::set("RIVET_TEST_DB_URL", "postgresql://test:test@localhost/db");
     let cfg = Config::from_yaml(
         r#"
 source:
@@ -785,39 +785,39 @@ exports:
     let url = cfg.source.resolve_url().unwrap();
     let url = url.expose();
     assert_eq!(url, "postgresql://test:test@localhost/db");
-    crate::test_env::remove("RIVET_TEST_DB_URL");
+    crate::host_env::remove("RIVET_TEST_DB_URL");
 }
 
 #[test]
 fn env_var_substitution_in_url() {
-    crate::test_env::set("RIVET_TEST_PASS", "s3cret");
+    crate::host_env::set("RIVET_TEST_PASS", "s3cret");
     let resolved = resolve_env_vars("postgresql://user:${RIVET_TEST_PASS}@localhost/db").unwrap();
     assert_eq!(resolved, "postgresql://user:s3cret@localhost/db");
-    crate::test_env::remove("RIVET_TEST_PASS");
+    crate::host_env::remove("RIVET_TEST_PASS");
 }
 
 #[test]
 fn param_substitution_overrides_env() {
-    crate::test_env::set("RIVET_TEST_PARAM", "from_env");
+    crate::host_env::set("RIVET_TEST_PARAM", "from_env");
     let mut params = std::collections::HashMap::new();
     params.insert("RIVET_TEST_PARAM".into(), "from_param".into());
     let resolved = resolve_vars("val=${RIVET_TEST_PARAM}", Some(&params)).unwrap();
     assert_eq!(resolved, "val=from_param");
-    crate::test_env::remove("RIVET_TEST_PARAM");
+    crate::host_env::remove("RIVET_TEST_PARAM");
 }
 
 #[test]
 fn param_substitution_falls_back_to_env() {
-    crate::test_env::set("RIVET_TEST_FALLBACK", "env_val");
+    crate::host_env::set("RIVET_TEST_FALLBACK", "env_val");
     let params = std::collections::HashMap::new();
     let resolved = resolve_vars("v=${RIVET_TEST_FALLBACK}", Some(&params)).unwrap();
     assert_eq!(resolved, "v=env_val");
-    crate::test_env::remove("RIVET_TEST_FALLBACK");
+    crate::host_env::remove("RIVET_TEST_FALLBACK");
 }
 
 #[test]
 fn env_var_substitution_missing_var_is_hard_error() {
-    crate::test_env::remove("RIVET_NONEXISTENT_VAR");
+    crate::host_env::remove("RIVET_NONEXISTENT_VAR");
     let err = resolve_env_vars("prefix_${RIVET_NONEXISTENT_VAR}_suffix").unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -828,10 +828,10 @@ fn env_var_substitution_missing_var_is_hard_error() {
 
 #[test]
 fn env_var_substitution_empty_value_is_accepted() {
-    crate::test_env::set("RIVET_TEST_EMPTY", "");
+    crate::host_env::set("RIVET_TEST_EMPTY", "");
     let resolved = resolve_env_vars("prefix_${RIVET_TEST_EMPTY}_suffix").unwrap();
     assert_eq!(resolved, "prefix__suffix");
-    crate::test_env::remove("RIVET_TEST_EMPTY");
+    crate::host_env::remove("RIVET_TEST_EMPTY");
 }
 
 #[test]
@@ -1006,7 +1006,7 @@ exports:
 
 #[test]
 fn structured_with_password_env() {
-    crate::test_env::set("RIVET_TEST_DBPASS", "topSecret");
+    crate::host_env::set("RIVET_TEST_DBPASS", "topSecret");
     let cfg = Config::from_yaml(
         r#"
 source:
@@ -1028,7 +1028,7 @@ exports:
     let url = cfg.source.resolve_url().unwrap();
     let url = url.expose();
     assert_eq!(url, "postgresql://rivet:topSecret@localhost:5432/rivet");
-    crate::test_env::remove("RIVET_TEST_DBPASS");
+    crate::host_env::remove("RIVET_TEST_DBPASS");
 }
 
 #[test]

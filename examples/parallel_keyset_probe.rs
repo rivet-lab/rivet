@@ -11,6 +11,7 @@
 //! Usage:
 //!   cargo run --release --example parallel_keyset_probe -- \
 //!     "mysql://rivet:rivet@127.0.0.1:3310/bench" big id 4 10000
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use mysql::Pool;
