@@ -58,17 +58,6 @@ exclude_re = [
     "replace > with (==|<|>=) in rehydrate_manifest_parts_probed$",
     "replace print_pool_estimate with \\(\\)",
     "replace \\+ with [-*] in print_pool_estimate$",
-    # Equivalent: an empty chunk's sink never opened a writer, so
-    # `commit::write_sink_parts` declares no part whatever this guard says
-    # (`>= 0` over an unsigned count is `true`; `parallel_chunked_empty_chunks_
-    # write_no_parts` pins that no empty part lands, and kills `<` and `==`).
-    "replace > with >= in run_chunked_parallel$",
-    # Equivalent, the plain SEQUENTIAL runner's own guard: a zero-row sink seals no
-    # part (`ExportSink::seal_parts` pushes only when `part_rows > 0`), so
-    # `write_sink_parts` returns none and `commit_unit` journals the same empty
-    # chunk. `sequential_writes_only_the_chunk_that_has_rows` feeds a schema-only
-    # chunk through it, and kills `<` and `==`.
-    "replace > with >= in run_chunked_sequential$",
     # The trait default is unreachable: its only caller, `retire_running_marker`,
     # returns before it for Local and Stdout, the two backends that do not
     # override it. The cloud override is live-guarded by
@@ -1053,6 +1042,6 @@ exclude_re = [
     "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:633 (assertion failed: slot(all[i]) == i)
-    "^src/config/source\\.rs:632:17: replace < with (==|>)$",
+    # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:669 (assertion failed: slot(all[i]) == i)
+    "^src/config/source\\.rs:668:17: replace < with (==|>)$",
 ]
