@@ -1251,6 +1251,29 @@ mod tests {
         );
     }
 
+    /// A split unit commits `manifest.json` alone; a failed unit retires the prior `_SUCCESS`, a successful one leaves it for the seal.
+    #[test]
+    fn a_split_unit_retires_the_prior_marker_only_when_it_failed() {
+        let marker_after = |status: ManifestStatus| {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = local_dest(dir.path());
+            std::fs::write(dir.path().join(SUCCESS_FILENAME), b"prior").unwrap();
+            let delivery =
+                write_manifest_as(&dest, &build_manifest(status), Commit::SplitUnit).unwrap();
+            assert_eq!(
+                delivery,
+                Delivery::Delivered {
+                    marker: Marker::NotOwed
+                }
+            );
+            assert!(dir.path().join(MANIFEST_FILENAME).exists());
+            dir.path().join(SUCCESS_FILENAME).exists()
+        };
+
+        assert!(marker_after(ManifestStatus::Success));
+        assert!(!marker_after(ManifestStatus::Failed));
+    }
+
     #[test]
     fn interrupted_status_writes_manifest_but_not_success_marker() {
         let dir = tempfile::tempdir().unwrap();

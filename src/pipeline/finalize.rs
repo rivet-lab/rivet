@@ -372,7 +372,10 @@ fn write_run_manifest(
 
     match write_manifest_as_planned(plan, &*dest, &manifest) {
         Ok(delivery) => {
-            log_manifest_landed(kind, summary, &manifest, &delivery);
+            log::info!(
+                "{}",
+                manifest_landed_line(kind, &summary.export_name, &manifest, &delivery)
+            );
             delivery
         }
         Err(e) => {
@@ -387,25 +390,18 @@ fn write_run_manifest(
     }
 }
 
-/// Say what the manifest write left at the prefix: written (with its `_SUCCESS`) or skipped for a streaming destination.
-fn log_manifest_landed(
+/// The line saying what the manifest write left at the prefix: written (with its `_SUCCESS`) or skipped for a streaming destination.
+fn manifest_landed_line(
     kind: &str,
-    summary: &RunSummary,
+    export_name: &str,
     manifest: &crate::manifest::RunManifest,
     delivery: &Delivery,
-) {
+) -> String {
     if delivery.skipped_streaming() {
-        log::info!(
-            "{} '{}': manifest skipped (streaming destination)",
-            kind,
-            summary.export_name,
-        );
-        return;
+        return format!("{kind} '{export_name}': manifest skipped (streaming destination)");
     }
-    log::info!(
-        "{} '{}': manifest.json written ({} parts, {} rows){}",
-        kind,
-        summary.export_name,
+    format!(
+        "{kind} '{export_name}': manifest.json written ({} parts, {} rows){}",
         manifest.part_count,
         manifest.row_count,
         if delivery.marker_written() {
@@ -413,7 +409,7 @@ fn log_manifest_landed(
         } else {
             ""
         },
-    );
+    )
 }
 
 /// Write the run's manifest the way the plan says; a successful `--validate` run's `_SUCCESS` stays held in the delivery.
@@ -1394,6 +1390,37 @@ pub(crate) mod tests {
     }
 
     /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.
+    /// The manifest log line names what the prefix holds: with its marker, without one, or nothing for a streaming destination.
+    #[test]
+    fn the_manifest_log_line_says_what_the_prefix_holds() {
+        use crate::pipeline::manifest_writer::Marker;
+        let dir = tempfile::tempdir().unwrap();
+        let plan = fin_plan(dir.path());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let written =
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+        let manifest = read_manifest(dir.path());
+        let line =
+            |delivery: &Delivery| manifest_landed_line("export", "orders", &manifest, delivery);
+
+        assert_eq!(
+            line(&written.delivery),
+            "export 'orders': manifest.json written (1 parts, 5 rows) + _SUCCESS"
+        );
+        assert_eq!(
+            line(&Delivery::Delivered {
+                marker: Marker::NotOwed
+            }),
+            "export 'orders': manifest.json written (1 parts, 5 rows)"
+        );
+        assert_eq!(
+            line(&Delivery::Delivered {
+                marker: Marker::Streaming
+            }),
+            "export 'orders': manifest skipped (streaming destination)"
+        );
+    }
+
     #[test]
     fn a_manifest_write_that_fails_carries_its_text_to_the_stop() {
         let dir = tempfile::tempdir().unwrap();
