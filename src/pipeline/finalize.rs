@@ -1389,7 +1389,6 @@ pub(crate) mod tests {
         assert_ne!(skipped.delivery, Delivery::nothing_owed());
     }
 
-    /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.
     /// The manifest log line names what the prefix holds: with its marker, without one, or nothing for a streaming destination.
     #[test]
     fn the_manifest_log_line_says_what_the_prefix_holds() {
@@ -1421,6 +1420,7 @@ pub(crate) mod tests {
         );
     }
 
+    /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.
     #[test]
     fn a_manifest_write_that_fails_carries_its_text_to_the_stop() {
         let dir = tempfile::tempdir().unwrap();
