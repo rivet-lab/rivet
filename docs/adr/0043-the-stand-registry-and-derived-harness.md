@@ -107,6 +107,10 @@ No step changes product code. A step is done when a measured number shrinks and 
 - Re-measure: `cargo test --test offline_suite stand_census_ratchet`.
 - Sync points removed: 0. Guards added: 1 (the census), which cannot be a derived list: it is the ratchet that H1-H5 shrink to zero.
 
+## Relation to ADR-0042
+
+ADR-0042 owns the product seams and, of its D8, only the rule that a refactor step lands with the axis that grades it. This ADR owns the test-side items: the amendment of 2026-12-10 (axis enums with a compiler-checked `ALL`, one runner vocabulary, no test-side capability tables), delivered by H8-H11, and the owner's harness items 2-4 (the queued list of that amendment's item 5). There is no separate ADR-0042 amendment.
+
 ## Bug classes each step closes
 
 | Step | Vacuous green or misread verdict | Hand-sync drift | Environment leak |
