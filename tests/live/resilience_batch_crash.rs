@@ -745,9 +745,16 @@ fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
         .filter(|k| is_built(**k))
         .flat_map(|k| runners_of(*k).iter().copied())
         .collect();
-    assert!(
-        axis.len() >= 5,
-        "the runner axis holds the five engines' runners: {axis:?}"
+    let mut expected = vec!["postgres", "mysql", "mssql", "mongo", "mongo_single"];
+    if cfg!(feature = "oracle") {
+        expected.push("oracle");
+    }
+    let mut sorted = axis.clone();
+    sorted.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(
+        sorted, expected,
+        "the runner axis is exactly these runners; a runner dropped from or added to runner_cells! is a decision"
     );
     assert_eq!(
         cells.len(),
@@ -763,17 +770,4 @@ fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
             );
         }
     }
-    let silent = cells
-        .iter()
-        .filter(|(p, r)| ledger_na(r, *p).is_some())
-        .count();
-    let graded = cells
-        .iter()
-        .filter(|(p, r)| ledger_na(r, *p).is_none())
-        .count();
-    assert_eq!(
-        graded,
-        UnitPhase::ALL.len() * axis.len() - silent,
-        "graded cells are the product minus the ledger's na"
-    );
 }

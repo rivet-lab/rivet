@@ -654,6 +654,12 @@ fn generated_cell_bodies(text: &str) -> Vec<String> {
         .write_all(text.as_bytes())
         .expect("the scan reads its stdin");
     let out = scan.wait_with_output().expect("the scan ends");
+    assert!(
+        out.status.success(),
+        "python3 dev/pytools/test_checks.py --cell-bodies exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::to_string)
