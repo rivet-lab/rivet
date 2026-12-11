@@ -57,9 +57,13 @@ pub fn compute_batch_size_from_memory(memory_mb: usize, schema: &SchemaRef) -> u
 pub(crate) const DEFAULT_MEM_BUDGET_MB: u64 = 2048;
 
 /// Default per-batch Arrow memory budget (MB) when the export sets no
-/// `batch_size_memory_mb`. Used by the row-accumulating engines (MySQL, MSSQL)
-/// to size the post-probe cap; PostgreSQL derives its own from `work_mem`.
+/// `batch_size_memory_mb`. Used by every SQL engine except Postgres to size the
+/// post-probe cap (`CapRule::for_engine`); Postgres leaves an unset budget unset and
+/// is held by `work_mem` alone.
 pub(crate) const DEFAULT_BATCH_TARGET_MB: usize = 64;
+
+/// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
+pub(crate) const PROBE_BATCH_SIZE: usize = 500;
 
 /// Per-worker peak RSS (MB) under the default *adaptive* batching, fitted to the
 /// sweep in `docs/bench/reports/REPORT_full_vs_parallel.md`. Anchored on measured

@@ -108,7 +108,7 @@ Example summary card after a successful run:
 ── orders ──
   run_id:      orders_20260519T120000.123
   status:      success
-  tuning:      profile=balanced (default), batch_size=10,000 (batch_size_memory_mb=32MiB → effective FETCH in logs)
+  tuning:      profile=balanced (default), batch_size=10,000 (batch_size_memory_mb=32MiB → batch size capped, see `memory cap:` in the log)
   rows:        5,432
   files:       1
   output:      file://./output
