@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 // 65 -> 66 (2026-12-04, PR #1372): resume_after_a_run_that_wrote_and_failed declares what its quality-gate failure leaves (the failure is the cell's fixture: a later run that wrote parts and a failed manifest); closes when the quality gate refuses before the write.
 // 66 -> 67 (2026-12-10, #1456): one declaration beyond the 65 -> 66 above, in the release's resume cells of live_operator_contract.rs; shipped in v0.34.1, refusing the raise does not remove released code; shrink tracked in #1456.
 // 67 -> 68 (2026-12-10, #1437): the CDC final-`_SUCCESS` cell declares the flush, checkpoint and file_log rows its failed stream committed; closes when the stream's status follows its delivery.
+// 68 -> 69 (2026-12-11, #1437): the CDC first-snapshot cell declares the delivered baseline's parts, manifest, resume point, anchor and chunk checkpoint that its marker-less run leaves; closes when the oracle grades a failed CDC baseline leg itself.
 // ratchet-pin: failed-run-leftover-declarations (review 2027-02-01) count tests/live/ \.a_failed_run_may_leave\(|FAILED_RUN_LEAVES_ENV
 
 /// Entries of `KNOWN_PRODUCT_DEFECTS` (tests/common/refusal.rs).
