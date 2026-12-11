@@ -84,14 +84,19 @@ impl<'a> Reader<'a> {
     fn new(b: &'a [u8]) -> Self {
         Self { b, i: 0 }
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.i + n > self.b.len() {
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+    fn truncated(&self, n: usize) -> anyhow::Error {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!(
                 "pgoutput: message truncated — wanted {n} byte(s) at offset {}, have {}",
                 self.i,
                 self.b.len()
-            );
+            ),
+        )
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if self.i + n > self.b.len() {
+            return Err(self.truncated(n));
         }
         let s = &self.b[self.i..self.i + n];
         self.i += n;
@@ -102,12 +107,7 @@ impl<'a> Reader<'a> {
     }
     fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
         let Some(out) = self.b.get(self.i..).and_then(<[u8]>::first_chunk::<N>) else {
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                "pgoutput: message truncated — wanted {N} byte(s) at offset {}, have {}",
-                self.i,
-                self.b.len()
-            );
+            return Err(self.truncated(N));
         };
         self.i += N;
         Ok(*out)
