@@ -399,9 +399,14 @@ pub(crate) fn a_first_snapshot_whose_success_marker_cannot_be_written_keeps_ever
 ) {
     exec(Churn::Insert(1));
     exec(Churn::Insert(3));
-    let rig = delivered_run_may_stay(rig.cdc_line("initial: snapshot")).a_failed_run_may_leave(
-        &[Leftover::CdcCheckpoint, Leftover::ChunkCheckpoint],
-        "a first run keeps the anchor it created and the stream's own state row",
+    let rig = rig.cdc_line("initial: snapshot").a_failed_run_may_leave(
+        &[
+            Leftover::DeliveredRun,
+            Leftover::ResumePoint,
+            Leftover::CdcCheckpoint,
+            Leftover::ChunkCheckpoint,
+        ],
+        "the baseline delivered its parts and manifest and is recorded done, and a first run keeps the anchor it created",
     );
     let snap = rig.out_dir().join("snapshot");
     let blocker = snap.join("_SUCCESS");
