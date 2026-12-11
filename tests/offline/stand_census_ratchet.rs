@@ -299,8 +299,11 @@ fn the_stand_census_never_grows() {
             format!("{what}: {n} against pin {pin} ({verb})")
         })
         .collect();
-    assert!(
-        failures.is_empty(),
+    let measured: Vec<usize> = rows.iter().map(|(_, n, _)| *n).collect();
+    let pinned: Vec<usize> = rows.iter().map(|(_, _, pin)| *pin).collect();
+    assert_eq!(
+        measured,
+        pinned,
         "the stand census moved (ADR-0043 H0): a cell takes its stand through the registry and its need, not a literal.\n{}",
         failures.join("\n")
     );
