@@ -521,8 +521,8 @@ exclude_re = [
     # ceiling so a decision cannot quietly move back in.
     "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace CdcEngine::ensure_anchor -> Result<\\(\\)>",
-    "delete match arm .* in CdcEngine::ensure_anchor",
+    "replace SourceType::ensure_anchor -> Result<\\(\\)>",
+    "delete match arm .* in SourceType::ensure_anchor",
     "replace PgChangeStream::fill -> Result",
     "replace MysqlChangeStream::fill -> Result",
     # The two slot-advancing bodies of the same live-only reader: each runs
@@ -1042,6 +1042,15 @@ exclude_re = [
     "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    # 2026-12-10: const-evaluated ALL order/duplicate assertion; witness: a duplicate entry in ALL fails the build with E0080 at source.rs:669 (assertion failed: slot(all[i]) == i)
     "^src/config/source\\.rs:668:17: replace < with (==|>)$",
+    # 2026-12-10: the `while i < all.len()` loop in SourceType::ALL only runs a compile-time assertion; `<` to `==` or `>` skips it and ALL keeps the same value, so no runtime test can differ; the assertion itself is RED at build time (a duplicated entry fails with E0080); closes never.
+    "^src/engine\\.rs:69:17: replace < with (==|>)$",
+    # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes
+    "^src/source/mssql/cdc\\.rs:\\d+:\\d+: replace MssqlChangeStream::readable_count -> Option<usize> with (None|Some\\(0\\)|Some\\(1\\))$",
+    # 2026-12-11: MssqlChangeStream::resolved_identity reads the live capture instance, unkillable under --lib --bins; None is RED by hand on live_cdc_mssql::mssql_cdc_schema_probe_follows_the_capture_instance_not_the_default_schema and the four Some stubs on mssql_cdc_resume_captures_only_new_changes
+    "^src/source/mssql/cdc\\.rs:\\d+:\\d+: replace <impl ChangeStream for MssqlChangeStream>::resolved_identity -> Option<\\(String, String\\)> with (None|Some\\(.*\\))$",
+    # 2026-12-11: type_mappings_on describes a statement on a live MySQL connection, unkillable under --lib --bins; the Ok(vec![]) stub is RED by hand on live_cursor_admission::nullable_cursor_is_refused_mysql and live_keyset_key_type::keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_mysql
+    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace type_mappings_on -> Result<Vec<crate::types::TypeMapping>> with Ok\\(vec!\\[\\]\\)$",
+    # 2026-12-11: OracleChangeStream::fill reads LogMiner on a live connection, unkillable under --lib --bins; Ok(false) is RED by hand on live_cdc_oracledb::oracle_cdc_resume_captures_only_new_changes and Ok(true) spins the run at 100% CPU on the same cell until killed
+    "^src/source/oracle/cdc\\.rs:\\d+:\\d+: replace OracleChangeStream::fill -> Result<bool> with Ok\\((true|false)\\)$",
 ]

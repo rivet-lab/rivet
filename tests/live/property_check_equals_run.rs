@@ -273,7 +273,7 @@ fn snake(camel: &str) -> String {
 
 /// Every engine, read from `SourceType` and deserialised through its own serde.
 fn engines() -> Vec<SourceType> {
-    enum_idents("src/config/source.rs", "SourceType")
+    enum_idents("src/engine.rs", "SourceType")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<SourceType>(&v.to_lowercase())
@@ -1461,7 +1461,10 @@ fn mode_lines(engine: SourceType, mode: ExportMode, cursor: Option<&str>) -> Vec
             "cursor_column: {}",
             cursor.map(str::to_string).unwrap_or_else(|| match engine {
                 SourceType::Mongo => "_id".into(),
-                _ => col("server_time"),
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle => col("server_time"),
             })
         )],
         ExportMode::Chunked => vec![
@@ -1505,7 +1508,9 @@ fn cell_rig(
 ) -> Rig {
     let missing = match engine {
         SourceType::Oracle => "PM_CHECK_EQUALS_RUN_MISSING",
-        _ => "pm_check_equals_run_missing",
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+            "pm_check_equals_run_missing"
+        }
     };
     let table = match (&fx, shape) {
         (_, Shape::UnknownTable) => missing.to_string(),

@@ -631,7 +631,39 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
             }
             armed = false;
         }
+        out.extend(generated_cell_bodies(&text));
     }
+}
+
+/// The plain fns a `state_cells!(fn <body>)` invocation expands into `#[test]` cells, as `dev/pytools/test_checks.py` reads them.
+fn generated_cell_bodies(text: &str) -> Vec<String> {
+    use std::io::Write as _;
+    if !text.contains("state_cells!(") {
+        return Vec::new();
+    }
+    let mut scan = std::process::Command::new("python3")
+        .args(["dev/pytools/test_checks.py", "--cell-bodies"])
+        .current_dir(repo_root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    scan.stdin
+        .take()
+        .expect("a piped stdin")
+        .write_all(text.as_bytes())
+        .expect("the scan reads its stdin");
+    let out = scan.wait_with_output().expect("the scan ends");
+    assert!(
+        out.status.success(),
+        "python3 dev/pytools/test_checks.py --cell-bodies exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 fn collect_fn_names(dir: &Path, out: &mut HashSet<String>) {
@@ -954,7 +986,7 @@ pub(crate) fn enum_variants_in(text: &str, enum_name: &str) -> Option<HashSet<St
 /// (r5 bughunt: perf/release-gate hand-typed `const ENGINES` was ungoverned by
 /// the generative column check, which only iterates the non-EXEMPT MATRICES).
 pub(crate) fn source_engine_variants() -> HashSet<String> {
-    enum_variants_lowercased("src/config/source.rs", "SourceType")
+    enum_variants_lowercased("src/engine.rs", "SourceType")
 }
 
 fn enum_variants_lowercased(rel: &str, enum_name: &str) -> HashSet<String> {
@@ -977,7 +1009,7 @@ fn enum_variants_lowercased(rel: &str, enum_name: &str) -> HashSet<String> {
 /// papered over as a growable gap.
 #[test]
 fn matrix_columns_cover_every_source_and_target_enum_variant() {
-    let sources = enum_variants_lowercased("src/config/source.rs", "SourceType");
+    let sources = enum_variants_lowercased("src/engine.rs", "SourceType");
     let targets = enum_variants_lowercased("src/types/target.rs", "ExportTarget");
     // The THIRD axis. This guard derived two of the six enums a ledger can be
     // keyed on, so `docs/destination-matrix.yaml` — `engines: [local, gcs, s3,

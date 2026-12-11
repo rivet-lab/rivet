@@ -125,7 +125,7 @@ fn ddl_removes_a_capture(
             configured.is_empty()
                 || configured.iter().any(|t| {
                     crate::source::cdc::sink::table_matches(
-                        crate::source::cdc::CdcEngine::Mongo,
+                        crate::config::SourceType::Mongo,
                         t,
                         db,
                         c,
@@ -445,7 +445,7 @@ impl MongoChangeStream {
                     .filter(|c| {
                         !present.iter().any(|p| {
                             crate::source::cdc::sink::table_matches(
-                                crate::source::cdc::CdcEngine::Mongo,
+                                crate::config::SourceType::Mongo,
                                 c,
                                 &db_name,
                                 p,
@@ -836,8 +836,8 @@ fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Resu
 }
 
 impl ChangeStream for MongoChangeStream {
-    fn engine(&self) -> crate::source::cdc::CdcEngine {
-        crate::source::cdc::CdcEngine::Mongo
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Mongo
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {

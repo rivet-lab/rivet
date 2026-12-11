@@ -82,7 +82,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         168,
     ),
     ("src/pipeline/cli.rs::show_journal#1", 156),
-    ("src/pipeline/finalize.rs::write_run_manifest#1", 174),
+    ("src/pipeline/finalize.rs::write_run_manifest#1", 162),
     ("src/pipeline/job.rs::execute_resolved_plan#1", 207),
     ("src/pipeline/job.rs::run_export_job_inner#1", 204),
     ("src/pipeline/keyset.rs::run_keyset#1", 200),
@@ -108,7 +108,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/preflight/mod.rs::check#1", 203),
     ("src/source/mssql/arrow_convert.rs::build_array#1", 220),
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
-    ("src/source/mysql/cdc.rs::fill#1", 235),
+    ("src/source/mysql/cdc.rs::fill#1", 228),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
 ];
 

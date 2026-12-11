@@ -577,18 +577,11 @@ fn image_exists(base: &Path) -> bool {
 }
 
 impl Case {
-    /// Where this invocation keeps its state: the run's `RIVET_STATE_URL` or the backend under test when Postgres, else SQLite beside the config; `rivet cdc` keeps none (src/cli/dispatch.rs).
-    fn state_at(&self, envs: &[(&str, &str)]) -> Option<refusal::StateAt> {
-        if self.cli.is_some() {
-            return None;
-        }
-        if let Some(file) = super::state::sqlite_state_for(envs, &self.config_dir) {
-            return Some(refusal::StateAt::Sqlite(file));
-        }
-        Some(super::state::state_url_for(envs).map_or_else(
-            || refusal::StateAt::Sqlite(self.config_dir.join(".rivet_state.db")),
-            refusal::StateAt::Postgres,
-        ))
+    /// Where this invocation keeps its state; `rivet cdc` keeps none (src/cli/dispatch.rs).
+    fn state_at(&self, envs: &[(&str, &str)]) -> Option<super::state_db::StateAt> {
+        self.cli
+            .is_none()
+            .then(|| super::state_db::StateAt::resolve(envs, &self.config_dir))
     }
 
     /// What the refusal grade fingerprints: each export's destination tree (a cloud prefix only around a `run` the oracle can pull), the checkpoint files, the state.
@@ -975,8 +968,10 @@ impl Case {
         let url = source_url(&raw);
         let db = self.config_dir.join(".rivet_state.db");
         let state = match self.state_at(envs) {
-            Some(refusal::StateAt::Postgres(url)) => Some(url),
-            Some(refusal::StateAt::Sqlite(db)) if db.is_file() => Some(db.display().to_string()),
+            Some(super::state_db::StateAt::Postgres(url)) => Some(url),
+            Some(super::state_db::StateAt::Sqlite(db)) if db.is_file() => {
+                Some(db.display().to_string())
+            }
             _ => None,
         };
         // A run with no findable state is graded PARTIAL, never a silent PASS of a ledger leg that was not compared.

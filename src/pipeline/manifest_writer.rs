@@ -286,88 +286,268 @@ pub fn record_committed_part_with_fingerprint(
     }
 }
 
-/// Outcome of a manifest-write attempt.
-#[derive(Debug)]
-pub enum WriteOutcome {
-    /// `manifest.json` written.
-    Written { success_marker: bool },
-    /// Destination kind does not support a manifest (e.g.
-    SkippedStreaming,
+/// Whether the prefix-level `_SUCCESS` stands beside a delivered manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Marker {
+    /// `_SUCCESS` is at the prefix.
+    Written,
+    /// The run owes the prefix no `_SUCCESS`: not a plain success, a split unit, or a run copy alone.
+    NotOwed,
+    /// The destination is streaming: neither `manifest.json` nor `_SUCCESS` was written.
+    Streaming,
+    /// A `--validate` verdict withheld the `_SUCCESS` the run held: the manifest is at the prefix, the marker is not.
+    Withheld,
+    /// The body a `--validate` run publishes once its verdict passes.
+    Held(String),
+}
+
+/// The one verdict on what a run's manifest write left at the prefix; every reader of "was it delivered" asks this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// The writes the run owed landed, so the data is consumable as the run leaves it.
+    Delivered { marker: Marker },
+    /// The manifest or its `_SUCCESS` did not land: the prefix holds parts no manifest names, or no `_SUCCESS` marks it complete.
+    NotDelivered { why: String },
+}
+
+impl Delivery {
+    /// The delivery of a run that wrote no manifest and left the prefix as it was.
+    pub fn nothing_owed() -> Self {
+        Self::Delivered {
+            marker: Marker::NotOwed,
+        }
+    }
+
+    /// Whether the data is consumable: the cursor may advance and a kept anchor is released.
+    pub fn delivered(&self) -> bool {
+        match self {
+            Self::Delivered { .. } => true,
+            Self::NotDelivered { .. } => false,
+        }
+    }
+
+    /// Whether the destination streams and no manifest was written.
+    pub fn skipped_streaming(&self) -> bool {
+        match self {
+            Self::Delivered {
+                marker: Marker::Streaming,
+            } => true,
+            Self::Delivered {
+                marker: Marker::Written | Marker::NotOwed | Marker::Withheld | Marker::Held(_),
+            }
+            | Self::NotDelivered { .. } => false,
+        }
+    }
+
+    /// Whether `_SUCCESS` was written.
+    pub fn marker_written(&self) -> bool {
+        match self {
+            Self::Delivered {
+                marker: Marker::Written,
+            } => true,
+            Self::Delivered {
+                marker: Marker::NotOwed | Marker::Streaming | Marker::Withheld | Marker::Held(_),
+            }
+            | Self::NotDelivered { .. } => false,
+        }
+    }
+
+    /// The text of a run whose manifest did not land.
+    pub fn not_delivered(&self) -> Option<&str> {
+        match self {
+            Self::NotDelivered { why } => Some(why),
+            Self::Delivered { .. } => None,
+        }
+    }
+
+    /// The coded stop of a run whose manifest did not land, else Ok.
+    pub fn stop(&self) -> Result<()> {
+        match self {
+            Self::NotDelivered { why } => Err(crate::error::coded(
+                crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
+                why.clone(),
+            )),
+            Self::Delivered { .. } => Ok(()),
+        }
+    }
+
+    /// A held `_SUCCESS` published (`pass`) or withheld by the verdict, with whether the bytes read back are the body; the one place a held marker is written.
+    pub fn release_marker(
+        self,
+        pass: bool,
+        open: impl FnOnce() -> Result<Box<dyn Destination>>,
+    ) -> (Self, Option<bool>) {
+        let Self::Delivered {
+            marker: Marker::Held(body),
+        } = self
+        else {
+            return (self, None);
+        };
+        if !pass {
+            return (
+                Self::Delivered {
+                    marker: Marker::Withheld,
+                },
+                None,
+            );
+        }
+        let published = open().and_then(|dest| {
+            publish_marker(&*dest, &body, &tempfile::NamedTempFile::new)?;
+            Ok(dest.read(SUCCESS_FILENAME)? == body.as_bytes())
+        });
+        match published {
+            Ok(read_back) => (
+                Self::Delivered {
+                    marker: Marker::Written,
+                },
+                Some(read_back),
+            ),
+            Err(e) => (
+                Self::NotDelivered {
+                    why: format!(
+                        "--validate passed but _SUCCESS could not be written, so the prefix is not marked \
+                         complete; run the export again: {e:#}"
+                    ),
+                },
+                None,
+            ),
+        }
+    }
+}
+
+/// How a manifest write treats the prefix-level `_SUCCESS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Commit {
+    /// `manifest.json`, the run copy, then `_SUCCESS` for a success (a non-success manifest retires it).
+    Plain,
+    /// The run copy alone: a record of a run still in progress, or the close of one.
+    RunCopyOnly,
+    /// `manifest.json` and the run copy, never `_SUCCESS`: a split unit, whose marker is written once all units finish.
+    SplitUnit,
+    /// `manifest.json` and the run copy with `_SUCCESS` retired and held for the verdict that publishes it.
+    HoldMarker,
 }
 
 /// Write `manifest.json`, then (for `Success` runs only) `_SUCCESS`.
-pub fn write_manifest(dest: &dyn Destination, manifest: &RunManifest) -> Result<WriteOutcome> {
-    let emit_success_marker = matches!(manifest.status, ManifestStatus::Success);
-    write_manifest_inner(dest, manifest, emit_success_marker, true, false)
+pub fn write_manifest(dest: &dyn Destination, manifest: &RunManifest) -> Result<Delivery> {
+    write_manifest_as(dest, manifest, Commit::Plain)
 }
 
-/// Like [`write_manifest`] but never writes the prefix-level `_SUCCESS` marker, even for a `Success` manifest.
-pub fn write_manifest_without_success_marker(
+/// The manifest write `how` says; `Err` when `manifest.json`, the run copy or the `_SUCCESS` it owes did not land.
+pub fn write_manifest_as(
     dest: &dyn Destination,
     manifest: &RunManifest,
-) -> Result<WriteOutcome> {
-    write_manifest_inner(dest, manifest, false, false, false)
+    how: Commit,
+) -> Result<Delivery> {
+    write_manifest_staged(dest, manifest, how, &tempfile::NamedTempFile::new)
 }
 
-/// Like [`write_manifest`] but WITHOUT the prefix-level `_SUCCESS`.
-pub fn write_manifest_keep_canonical_no_success(
-    dest: &dyn Destination,
-    manifest: &RunManifest,
-) -> Result<WriteOutcome> {
-    write_manifest_inner(dest, manifest, false, true, false)
+/// Opens the temp file a body is staged in before it is written.
+type NewStagingFile<'a> = &'a dyn Fn() -> std::io::Result<tempfile::NamedTempFile>;
+
+/// Stage `bytes` in a temp file from `new_file`.
+fn stage(new_file: NewStagingFile, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    let tmp = new_file()?;
+    std::fs::write(tmp.path(), bytes)?;
+    Ok(tmp)
 }
 
-/// [`write_manifest`] with any `_SUCCESS` removed and none written, returning the body to publish once the run is verified.
-pub fn write_manifest_marker_held(
+/// The manifest write staged through `staging`.
+fn write_manifest_staged(
     dest: &dyn Destination,
     manifest: &RunManifest,
-) -> Result<(WriteOutcome, String)> {
-    let outcome = write_manifest_inner(dest, manifest, false, true, true)?;
-    let body = success_marker_body(&serde_json::to_vec_pretty(manifest)?);
-    Ok((outcome, body))
-}
-
-fn write_manifest_inner(
-    dest: &dyn Destination,
-    manifest: &RunManifest,
-    emit_success_marker: bool,
-    write_canonical: bool,
-    retire_marker: bool,
-) -> Result<WriteOutcome> {
+    how: Commit,
+    staging: NewStagingFile,
+) -> Result<Delivery> {
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         log::info!(
             "destination is streaming; manifest.json / _SUCCESS not written (ADR-0012 §Artifacts)"
         );
-        return Ok(WriteOutcome::SkippedStreaming);
+        return Ok(Delivery::Delivered {
+            marker: Marker::Streaming,
+        });
     }
 
     crate::manifest::guard_manifest_mode(dest, &manifest.mode)?;
 
     let bytes = serde_json::to_vec_pretty(manifest)?;
+    let success = matches!(manifest.status, ManifestStatus::Success);
 
-    let manifest_tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(manifest_tmp.path(), &bytes)?;
-    if write_canonical && (retire_marker || !matches!(manifest.status, ManifestStatus::Success)) {
-        dest.remove(SUCCESS_FILENAME)?;
-    }
-    if write_canonical {
+    let manifest_tmp = stage(staging, &bytes)?;
+    let run_copy = run_unique_manifest_name(&manifest.run_id);
+    let put_run_copy = || -> Result<()> {
+        dest.write(manifest_tmp.path(), &run_copy)?;
+        Ok(())
+    };
+    let put_canonical = |retire_marker: bool| -> Result<()> {
+        if retire_marker {
+            dest.remove(SUCCESS_FILENAME)?;
+        }
         dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
-    }
-    dest.write(
-        manifest_tmp.path(),
-        &run_unique_manifest_name(&manifest.run_id),
-    )?;
+        put_run_copy()
+    };
 
-    if emit_success_marker {
-        let marker_body = success_marker_body(&bytes);
-        let success_tmp = tempfile::NamedTempFile::new()?;
-        std::fs::write(success_tmp.path(), marker_body.as_bytes())?;
-        dest.write(success_tmp.path(), SUCCESS_FILENAME)?;
-    }
+    let body = success_marker_body(&bytes);
+    let marker = match how {
+        Commit::Plain => {
+            put_canonical(!success)?;
+            if success {
+                publish_marker(dest, &body, staging)?;
+                Marker::Written
+            } else {
+                Marker::NotOwed
+            }
+        }
+        Commit::RunCopyOnly => {
+            put_run_copy()?;
+            Marker::NotOwed
+        }
+        Commit::SplitUnit => {
+            put_canonical(!success)?;
+            Marker::NotOwed
+        }
+        Commit::HoldMarker => {
+            put_canonical(true)?;
+            if success {
+                Marker::Held(body)
+            } else {
+                Marker::NotOwed
+            }
+        }
+    };
+    Ok(Delivery::Delivered { marker })
+}
 
-    Ok(WriteOutcome::Written {
-        success_marker: emit_success_marker,
-    })
+/// Write `body` as the prefix-level `_SUCCESS` through `staging`: the one place the marker is written.
+fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -> Result<()> {
+    let tmp = stage(staging, body.as_bytes())?;
+    dest.write(tmp.path(), SUCCESS_FILENAME)?;
+    Ok(())
+}
+
+/// Seal the prefix at `dest` with the `_SUCCESS` that the `manifest.json` bytes name.
+pub(crate) fn seal_manifest_bytes(dest: &dyn Destination, manifest_bytes: &[u8]) -> Result<()> {
+    publish_marker(
+        dest,
+        &success_marker_body(manifest_bytes),
+        &tempfile::NamedTempFile::new,
+    )
+}
+
+#[cfg(test)]
+impl Delivery {
+    /// The `_SUCCESS` body a `--validate` run still holds.
+    pub fn held_marker(&self) -> Option<&str> {
+        match self {
+            Self::Delivered {
+                marker: Marker::Held(body),
+            } => Some(body),
+            Self::Delivered {
+                marker: Marker::Written | Marker::NotOwed | Marker::Streaming | Marker::Withheld,
+            }
+            | Self::NotDelivered { .. } => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -607,6 +787,111 @@ mod tests {
         b.finalize(status)
     }
 
+    /// A `_SUCCESS` that cannot be staged after `manifest.json` and the run copy landed is an `Err`, as a failed manifest write is.
+    #[test]
+    fn a_success_marker_that_cannot_be_staged_is_an_error_after_the_manifest_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        let opened = std::cell::Cell::new(0);
+        let staging = || {
+            opened.set(opened.get() + 1);
+            match opened.get() {
+                1 => tempfile::NamedTempFile::new(),
+                _ => Err(std::io::Error::other("no space left on the temp dir")),
+            }
+        };
+        let err = write_manifest_staged(&dest, &m, Commit::Plain, &staging).unwrap_err();
+        assert!(format!("{err:#}").ends_with("no space left on the temp dir"));
+        assert!(dir.path().join(MANIFEST_FILENAME).exists());
+        assert!(
+            dir.path()
+                .join(run_unique_manifest_name(&m.run_id))
+                .exists()
+        );
+        assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A manifest body that cannot be staged fails before any object is written.
+    #[test]
+    fn a_manifest_that_cannot_be_staged_fails_before_any_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        let staging = || Err(std::io::Error::other("no space left on the temp dir"));
+        write_manifest_staged(&dest, &m, Commit::Plain, &staging).unwrap_err();
+        assert!(!dir.path().join(MANIFEST_FILENAME).exists());
+    }
+
+    /// The body a held `_SUCCESS` is published with is the one the written `manifest.json` earns.
+    #[test]
+    fn a_held_success_marker_body_is_the_one_manifest_json_earns() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = local_dest(dir.path());
+        let m = build_manifest(ManifestStatus::Success);
+        let delivery = write_manifest_as(&dest, &m, Commit::HoldMarker).unwrap();
+        let body = delivery.held_marker().unwrap().to_string();
+        assert!(delivery.delivered());
+        let written = std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(body, success_marker_body(&written));
+        assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A held `_SUCCESS` is written when the verdict passes and owed nothing when it does not.
+    #[test]
+    fn a_held_marker_is_released_by_the_verdict_alone() {
+        for pass in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let local = local_dest(dir.path());
+            let m = build_manifest(ManifestStatus::Success);
+            let held = write_manifest_as(&local, &m, Commit::HoldMarker).unwrap();
+            let dest: Result<Box<dyn Destination>> = Ok(Box::new(local));
+            let (released, read_back) = held.release_marker(pass, || dest);
+            assert!(released.delivered());
+            assert_eq!(dir.path().join(SUCCESS_FILENAME).exists(), pass);
+            assert_eq!(released.held_marker(), None);
+            assert_eq!(released.marker_written(), pass);
+            assert_eq!(read_back, pass.then_some(true));
+            let marker = if pass {
+                Marker::Written
+            } else {
+                Marker::Withheld
+            };
+            assert_eq!(released, Delivery::Delivered { marker });
+        }
+    }
+
+    /// A held `_SUCCESS` whose destination cannot be opened leaves the run not delivered, worded as the `--validate` stop.
+    #[test]
+    fn a_held_marker_that_cannot_be_published_is_not_delivered() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = build_manifest(ManifestStatus::Success);
+        let held = write_manifest_as(&local_dest(dir.path()), &m, Commit::HoldMarker).unwrap();
+        let (released, read_back) = held.release_marker(true, || Err(anyhow::anyhow!("no route")));
+        let why = released.not_delivered().unwrap_or_default();
+        assert!(
+            why.starts_with("--validate passed but _SUCCESS could not be written")
+                && why.ends_with("run the export again: no route"),
+            "{why}"
+        );
+        assert_eq!(read_back, None);
+        assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A manifest that did not land stops the run under its code, with the text of `why` as the message.
+    #[test]
+    fn a_manifest_that_did_not_land_stops_with_its_why_under_its_code() {
+        let why = "the manifest write FAILED, so the prefix has 3 durable part(s): disk full";
+        let err = Delivery::NotDelivered { why: why.into() }
+            .stop()
+            .unwrap_err();
+        assert_eq!(err.to_string(), why);
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id)
+        );
+    }
+
     /// Nulled cells reach the manifest only when there are some, and a manifest written without them still parses.
     #[test]
     fn nulled_cells_are_recorded_only_when_present_and_the_field_is_additive() {
@@ -806,11 +1091,19 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap())
                 .unwrap();
         assert_eq!(canonical.status, ManifestStatus::Failed);
-        write_manifest_without_success_marker(&dest, &build_manifest(ManifestStatus::Running))
-            .unwrap();
+        write_manifest_as(
+            &dest,
+            &build_manifest(ManifestStatus::Running),
+            Commit::RunCopyOnly,
+        )
+        .unwrap();
         write_manifest(&dest, &build_manifest(ManifestStatus::Success)).unwrap();
-        write_manifest_without_success_marker(&dest, &build_manifest(ManifestStatus::Running))
-            .unwrap();
+        write_manifest_as(
+            &dest,
+            &build_manifest(ManifestStatus::Running),
+            Commit::RunCopyOnly,
+        )
+        .unwrap();
         assert!(
             dir.path().join(SUCCESS_FILENAME).exists(),
             "a run-unique marker write never touches the canonical pair"
@@ -846,7 +1139,7 @@ mod tests {
         let success_after_a = std::fs::read(dir.path().join(SUCCESS_FILENAME)).unwrap();
 
         let b = build_manifest_with_run(ManifestStatus::Success, "run_B");
-        write_manifest_without_success_marker(&dest, &b).unwrap();
+        write_manifest_as(&dest, &b, Commit::RunCopyOnly).unwrap();
 
         assert_eq!(
             std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap(),
@@ -910,12 +1203,7 @@ mod tests {
         let dest = local_dest(dir.path());
         let m = build_manifest(ManifestStatus::Success);
         let outcome = write_manifest(&dest, &m).unwrap();
-        assert!(matches!(
-            outcome,
-            WriteOutcome::Written {
-                success_marker: true
-            }
-        ));
+        assert!(outcome.marker_written());
         assert!(dir.path().join(MANIFEST_FILENAME).exists());
         assert!(dir.path().join(SUCCESS_FILENAME).exists());
     }
@@ -952,8 +1240,8 @@ mod tests {
         let outcome = write_manifest(&dest, &m).unwrap();
         assert!(matches!(
             outcome,
-            WriteOutcome::Written {
-                success_marker: false
+            Delivery::Delivered {
+                marker: Marker::NotOwed
             }
         ));
         assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -961,6 +1249,29 @@ mod tests {
             !dir.path().join(SUCCESS_FILENAME).exists(),
             "_SUCCESS must be absent for Failed status"
         );
+    }
+
+    /// A split unit commits `manifest.json` alone; a failed unit retires the prior `_SUCCESS`, a successful one leaves it for the seal.
+    #[test]
+    fn a_split_unit_retires_the_prior_marker_only_when_it_failed() {
+        let marker_after = |status: ManifestStatus| {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = local_dest(dir.path());
+            std::fs::write(dir.path().join(SUCCESS_FILENAME), b"prior").unwrap();
+            let delivery =
+                write_manifest_as(&dest, &build_manifest(status), Commit::SplitUnit).unwrap();
+            assert_eq!(
+                delivery,
+                Delivery::Delivered {
+                    marker: Marker::NotOwed
+                }
+            );
+            assert!(dir.path().join(MANIFEST_FILENAME).exists());
+            dir.path().join(SUCCESS_FILENAME).exists()
+        };
+
+        assert!(marker_after(ManifestStatus::Success));
+        assert!(!marker_after(ManifestStatus::Failed));
     }
 
     #[test]
@@ -971,8 +1282,8 @@ mod tests {
         let outcome = write_manifest(&dest, &m).unwrap();
         assert!(matches!(
             outcome,
-            WriteOutcome::Written {
-                success_marker: false
+            Delivery::Delivered {
+                marker: Marker::NotOwed
             }
         ));
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
@@ -984,7 +1295,14 @@ mod tests {
         let dest = StdoutDestination::new().unwrap();
         let m = build_manifest(ManifestStatus::Success);
         let outcome = write_manifest(&dest, &m).unwrap();
-        assert!(matches!(outcome, WriteOutcome::SkippedStreaming));
+        assert_eq!(
+            outcome,
+            Delivery::Delivered {
+                marker: Marker::Streaming
+            }
+        );
+        assert_ne!(outcome, Delivery::nothing_owed());
+        assert!(outcome.skipped_streaming());
     }
 
     fn dummy_summary() -> crate::pipeline::summary::RunSummary {

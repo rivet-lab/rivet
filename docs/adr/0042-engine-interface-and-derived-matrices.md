@@ -15,8 +15,8 @@
   - **Real behaviour drifts that come from this shape:**
     - The memory-cap batch floor differs per engine: Oracle `.max(1)`, MSSQL and MySQL `.max(PROBE_BATCH_SIZE)`, which is 500, and Postgres `.max(100)` in `work_mem_fetch_cap` (each in the engine's own export loop on main 687c3d56, before step 5). Each floor was written in the engine's own cap formula, not in the shared pacer; step 5 moves the formula into the pacer and leaves each floor as the engine's input to it.
     - Mongo with `columns_from: grants`: check answers empty (`src/preflight/type_report.rs:320`, `_ => Ok(HashMap::new())`), while run resolves the grants through `resolve_column_grants` (`src/source/mod.rs:487-508`).
-    - MySQL row count: the row-estimate SQL returns `None` for MySQL (`src/sql.rs:344`), while the keyset sampler reads `information_schema.TABLES.TABLE_ROWS` directly (`src/pipeline/keyset.rs:396-412`).
-    - The first two drifts are tracked. The MySQL row-count drift is not.
+    - MySQL row count: the row-estimate SQL returns `None` for MySQL (`row_estimate_sql`, `src/sql.rs:265`), while the keyset sampler reads `information_schema.TABLES.TABLE_ROWS` directly (`src/pipeline/keyset.rs:379`).
+    - The first two drifts are tracked. The MySQL row-count drift is decided on 2026-12-11 (step 3): MySQL keeps the estimate in the keyset sampler, a chunking heuristic only, so it is a documented difference, not a drift to close.
   - **Found while writing this ADR:**
     - Mongo `columns_from: grants` makes `check --strict` exit 1, because the type report probes the base collection through the `_` arm at `src/preflight/type_report.rs:320`, while `run --strict` exits 0. Verified live on devbox by the coordinator; not re-run for this ADR (offline scope).
     - The memory budget is exceeded on wide rows by the first 500-row probe batch on MySQL, MSSQL and Postgres. Verified live by the coordinator on devbox: about 1 GB peak against a 32 MB budget. Oracle stays at about 125 MB because its LOB probe is 16 rows. The owner decided on 2026-12-08 to keep the probe and the floors; the bound this leaves is documented and graded (D6).
@@ -61,6 +61,8 @@ The catalog step is one read: check and run both take the answer from it, so an 
 `SourceType` is the one engine identity. `CdcEngine`, `types::override_table::Engine` and `load::cdc::SourceEngine` become exhaustive views derived from it, with no reverse conversion. The view of an engine that does not exist for a leg (Oracle in `load::cdc`) is a coded refusal produced where the view is derived, not a `_` arm.
 
 The persisted key bytes are pinned before any move off `Debug`. A golden test holds the current key for every engine and URL shape, and the key is produced by an explicit function (`SourceType::key_name`), so renaming a variant cannot change a key. This is step 2 and is owner-reviewed (the persisted state key, in the blast-radius order below).
+
+Amendment 2026-12-10 (step 2 follow-up): `CdcEngine` and `types::override_table::Engine` are exact one-to-one copies of `SourceType`, so they are deleted rather than derived: CDC code and the override table take `SourceType` itself, and the CDC-only methods are an `impl SourceType` block inside `src/source/cdc/mod.rs`. `SourceType` and its pure methods live in `src/engine.rs`, a leaf module below `types` in the layer guard, so the `types` layer can name it. `load::cdc::SourceEngine` stays: it is a real subset (no Oracle), its `TryFrom<SourceType>` is exhaustive, and the Oracle refusal is the coded error raised in that one conversion.
 
 ### D4 - Capabilities are an exhaustive answer
 
@@ -107,6 +109,8 @@ Generation catches a forgotten engine, a forgotten boundary or a forgotten type 
 
 ### Amendment 2026-12-10 - Axis enums, one runner vocabulary, no test-side capability tables
 
+Owned by ADR-0043 (the harness ADR) from 2026-12-11: the items below are test-side work and are delivered by its steps H8-H11. ADR-0042 keeps the product seams and, of D8, the rule that a refactor step lands with the axis that grades it.
+
 Facts at `origin/main` 944b680c. Line numbers are that commit's unless marked.
 
 1. **Every matrix axis enum carries a compiler-checked `ALL`.** The `ALL` is an exhaustive match, as `SourceType::ALL` is in PR #1455: a missing variant is E0004, a duplicate is E0080. The enums are `SourceType` (PR #1455), `ExportTarget` (`src/types/target.rs:39`), `DestinationType` (`src/config/destination.rs:70`), `ExportMode` (`src/config/export.rs:856`), `RivetType` (`src/types/rivet_type.rs:73`), `LoadTargetKind` (`src/config/load.rs:143`), `UnitPhase` (`src/pipeline/unit_driver.rs:13`) and `BatchRunner` (PR #1459).
@@ -143,10 +147,10 @@ Each step is one PR. A step is behaviour-preserving and proven by a byte-identic
 | 0 | ledgers from PR #1438: `engine-branches.txt` (422 lines) and `source-trait-defaults.txt` (17 lines), shrink-only through `hold` | the ledgers hold the current sites | rivet-verifier |
 | 1 | dialect (D5). The `load/plan.rs` quote escape goes in its own PR; it is not reachable today | byte-identical oracle per SQL engine | rivet-verifier |
 | 2 | identity (D3), with the golden key pinned first | golden key test; byte-identical state | owner review |
-| 3 | catalog step (D2): the test fakes move onto one scriptable fake; the five universally overridden defaults become required; one catalog read for check and run | check-equals-run per engine | rivet-verifier. **The MySQL row-estimate decision is the owner's** |
+| 3 | catalog step (D2): the test fakes move onto one scriptable fake; the five universally overridden defaults become required; one catalog read for check and run | check-equals-run per engine | rivet-verifier. MySQL row-estimate decided 2026-12-11 (owner): MySQL keeps the estimate in the keyset sampler |
 | 4 | read-unit template (D1), one PR per runner | manifest byte-identical oracle per runner | owner review |
 | 5 | pacer, probe and floors kept, bound graded (D6). Done: the cap rule moved into `AdaptiveBatchController`, and each engine's floors are named once, in `cap_floors` of the dialect module | byte-identical manifest; the probe and the floors unchanged; the `memory_within_budget` cell holds its documented bound and its `batch_size` leg on MySQL, MSSQL and PG | rivet-verifier |
-| 6 | Mongo parallel onto `run_keyset_parallel`. Mongo resume becomes accepted | this is a **behaviour change** and is not byte-identical; it is proven by the Mongo cells RED before and GREEN after | owner review. **Mongo resume acceptance is the owner's** |
+| 6 | Mongo parallel onto `run_keyset_parallel`. Mongo resume is accepted (2026-12-11) | this is a **behaviour change** and is not byte-identical; it is proven by the Mongo cells RED before and GREEN after | owner review. Mongo resume accepted 2026-12-11 (owner); lands as its own PR after #1459 |
 | 7 | capability answers (D4) | engine × capability matrix generated from the answers | rivet-verifier |
 
 Blast-radius order, as the owner ranked the steps (highest first): Mongo parallel resume (step 6) > persisted state key (step 2) > check/run catalog (step 3) > read-unit template (step 4) > SQL dialect (step 1) > pacer (step 5).
@@ -162,8 +166,10 @@ Blast-radius order, as the owner ranked the steps (highest first): Mongo paralle
 
 ## Left to the owner
 
-- **The MySQL row-count decision** (step 3). `src/sql.rs:344` refuses the estimate on MySQL; `src/pipeline/keyset.rs:396-412` reads `TABLE_ROWS`. The owner decides whether MySQL keeps the estimate in the keyset sampler or loses it everywhere.
-- **Mongo resume acceptance** (step 6). Mongo parallel moves onto `run_keyset_parallel`, and resume becomes accepted for it. That is a behaviour change and needs the owner's approval before the PR.
+Both items were decided on 2026-12-11 (owner).
+
+- **The MySQL row-count decision** (step 3): decided. MySQL keeps the estimate in the keyset sampler (`src/pipeline/keyset.rs:379` reads `TABLE_ROWS`). It is a chunking heuristic only. The `row_estimate_sql` refusal for MySQL (`src/sql.rs:265`) stays for every other use.
+- **Mongo resume acceptance** (step 6): accepted. Mongo parallel moves onto `run_keyset_parallel`. It lands as its own PR after #1459, with owner review, proven by the Mongo cells RED before and GREEN after.
 
 ## Consequences
 

@@ -173,7 +173,6 @@
 "src/config/destination.rs" = 1
 "src/config/load.rs" = 1
 "src/config/mod.rs" = 2
-"src/config/source.rs" = 1
 "src/destination/gcs.rs" = 1
 "src/destination/mod.rs" = 1
 "src/enrich.rs" = 1
@@ -194,8 +193,6 @@
 "src/load/snowflake.rs" = 1
 "src/pipeline/aggregate.rs" = 1
 "src/pipeline/cdc/sink.rs" = 2
-"src/pipeline/cdc_job.rs" = 2
-"src/pipeline/cdc_release.rs" = 1
 "src/pipeline/chunked/detect.rs" = 1
 "src/pipeline/chunked/mod.rs" = 1
 "src/pipeline/chunked/part_keys.rs" = 1
@@ -224,8 +221,7 @@
 "src/preflight/key_admission.rs" = 1
 "src/preflight/type_report.rs" = 2
 "src/source/cdc/partition_guard.rs" = 1
-"src/source/cdc/tx_buffer.rs" = 1
-"src/source/cdc/value.rs" = 24
+"src/source/cdc/value.rs" = 23
 "src/source/json_text.rs" = 1
 "src/source/mod.rs" = 3
 "src/source/mongo/cdc.rs" = 2
@@ -245,7 +241,7 @@
 "src/tuning/memory.rs" = 1
 "src/types/mapping.rs" = 3
 "src/types/narrowing.rs" = 1
-"src/types/override_table.rs" = 11
+"src/types/override_table.rs" = 8
 "src/types/policy.rs" = 2
 "src/types/rivet_type.rs" = 1
 "src/types/target.rs" = 1

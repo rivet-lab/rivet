@@ -137,7 +137,7 @@ pub(crate) fn refuse_override_wire_mismatch_on(
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
             source::cdc::stream_override_refusal(
-                config.source.source_type.into(),
+                config.source.source_type,
                 src,
                 &query,
                 &overrides,
@@ -317,7 +317,9 @@ fn readable_by_table(
             let mut client = crate::source::postgres::connect_client(url, tls)?;
             crate::source::postgres::column_grants::readable_columns_of(&mut client, tables)
         }
-        _ => Ok(std::collections::HashMap::new()),
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => Ok(std::collections::HashMap::new()),
+        SourceType::Mongo => Ok(std::collections::HashMap::new()),
     }
 }
 

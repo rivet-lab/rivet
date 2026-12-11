@@ -9,6 +9,7 @@ use crate::state::{ProgressClaim, StateStore};
 use super::RunOptions;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
+use super::manifest_writer::Delivery;
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
@@ -641,35 +642,29 @@ pub(super) fn run_diagnosis(
 fn resolve_final_result(
     failed: bool,
     run_result: crate::error::Result<()>,
-    manifest_gap: Option<String>,
+    delivery: &Delivery,
     gates: [crate::error::Result<()>; 3],
 ) -> crate::error::Result<()> {
     if failed {
         return run_result;
     }
-    if let Some(why) = manifest_gap {
-        return Err(crate::error::coded(
-            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
-            why,
-        ));
-    }
+    delivery.stop()?;
     gates.into_iter().collect()
 }
 
-/// Run `--validate`, then publish the `_SUCCESS` held for a passing verdict; `Some(why)` when it could not be written.
+/// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
 fn validate_then_publish_marker(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    held: Option<String>,
+    delivery: Delivery,
     kind: &str,
-) -> Option<String> {
+) -> Delivery {
     if !plan.validate {
-        return None;
+        return delivery;
     }
     finalize_validate_manifest(plan, summary, kind);
-    let body = held?;
-    validate_run_gate(summary).ok()?;
-    super::finalize::publish_success_marker(plan, summary, &body, kind)
+    let pass = validate_run_gate(summary).is_ok();
+    super::finalize::release_held_marker(plan, summary, delivery, pass, kind)
 }
 
 /// Exit gate for `run --validate`.
@@ -894,8 +889,8 @@ pub(super) struct RunOutcome<'a> {
     pub failed: bool,
     /// The runner returned `Ok`: every row was read before any post-data gate ran.
     pub data_complete: bool,
-    /// `Some(why)` when `finalize_manifest` could not write the manifest.
-    pub manifest_gap: &'a Option<String>,
+    /// What the manifest write left at the prefix.
+    pub delivery: &'a Delivery,
 }
 
 /// Did a post-data gate (schema drift, quality) refuse a run whose runner had read every row?
@@ -912,7 +907,7 @@ pub(super) fn keyset_anchor_survives(o: &RunOutcome<'_>, cursor_ran_ahead: bool)
             cursor_ran_ahead
         );
     }
-    o.failed || o.manifest_gap.is_some()
+    o.failed || !o.delivery.delivered()
 }
 
 /// Whether the stored cursor sits on one of `run_id`'s own pages.
@@ -938,13 +933,13 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
 }
 
 /// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
-fn cursor_may_advance(summary: &RunSummary, manifest_gap: &Option<String>) -> bool {
+fn cursor_may_advance(summary: &RunSummary, delivery: &Delivery) -> bool {
     let validated = seeded!(
         "failed-validation-advances-cursor",
         true,
         validate_run_gate(summary).is_ok()
     );
-    summary.status == "success" && manifest_gap.is_none() && validated
+    summary.status == "success" && delivery.delivered() && validated
 }
 
 /// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
@@ -952,10 +947,10 @@ fn settle_incremental_cursor(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &RunSummary,
-    manifest_gap: &Option<String>,
+    delivery: &Delivery,
     kind: &str,
 ) -> crate::error::Result<()> {
-    if !cursor_may_advance(summary, manifest_gap) {
+    if !cursor_may_advance(summary, delivery) {
         if summary.cursor_high.is_some() {
             log::error!(
                 "{kind} '{}': incremental cursor NOT advanced — the run failed, has no manifest or \
@@ -1510,10 +1505,8 @@ fn execute_resolved_plan(
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         super::finalize::retire_running_marker(plan, &ledger_run_id);
     }
-    let marker_gap =
-        validate_then_publish_marker(plan, &mut summary, finalized.held_marker, tail.kind);
-    let manifest_gap = finalized.gap.or(marker_gap);
-    let early_gap: &Option<String> = seeded!("journal-manifest-gap", &None, &manifest_gap);
+    let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
+    let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
     if let Some(why) = early_gap {
         fail_for_manifest_gap(&mut summary, why);
     }
@@ -1535,15 +1528,15 @@ fn execute_resolved_plan(
 
     summary.print();
     ledger_finish_owned_runs(state, &plan.export_name, &ledger_run_id, &summary);
-    let late_gap: &Option<String> = seeded!("journal-manifest-gap", &manifest_gap, &None);
+    let late_gap: Option<&str> = seeded!("journal-manifest-gap", delivery.not_delivered(), None);
     if let Some(why) = late_gap {
         fail_for_manifest_gap(&mut summary, why);
     }
-    let cursor_gate = settle_incremental_cursor(state, plan, &summary, &manifest_gap, tail.kind);
+    let cursor_gate = settle_incremental_cursor(state, plan, &summary, &delivery, tail.kind);
     let outcome = RunOutcome {
         failed,
         data_complete,
-        manifest_gap: &manifest_gap,
+        delivery: &delivery,
     };
     if let Some(warning) = finalize_keyset_anchor(state, &progress, plan, &summary.run_id, &outcome)
     {
@@ -1572,7 +1565,7 @@ fn execute_resolved_plan(
         reconcile_gate,
         cursor_gate,
     ];
-    let final_result = resolve_final_result(failed, result, manifest_gap, gates);
+    let final_result = resolve_final_result(failed, result, &delivery, gates);
     commit_baselines_of_a_clean_run(state, &mut summary, &final_result);
     (final_result, summary)
 }
@@ -2265,9 +2258,14 @@ mod tests {
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let gap =
-            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
-        assert_eq!(gap, None);
+        let after =
+            super::validate_then_publish_marker(&plan, &mut summary, done.delivery, "export");
+        assert_eq!(
+            after,
+            Delivery::Delivered {
+                marker: crate::pipeline::manifest_writer::Marker::Written
+            }
+        );
         assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
         assert!(
             summary
@@ -2428,43 +2426,52 @@ mod tests {
     /// The keyset resume anchor must outlive a run that did not finish.
     #[test]
     fn a_failed_run_holds_the_incremental_cursor_even_when_its_manifest_landed() {
-        let gap = Some("the manifest write FAILED".to_string());
+        let gap = not_delivered();
+        let landed = Delivery::nothing_owed();
         let run = |status: &str, validated: Option<bool>| {
             let mut summary = RunSummary::stub_for_testing("run-1", "orders");
             summary.status = status.into();
             summary.validated = validated;
             summary
         };
-        assert!(cursor_may_advance(&run("success", None), &None));
-        assert!(cursor_may_advance(&run("success", Some(true)), &None));
+        assert!(cursor_may_advance(&run("success", None), &landed));
+        assert!(cursor_may_advance(&run("success", Some(true)), &landed));
         assert!(
-            !cursor_may_advance(&run("success", Some(false)), &None),
+            !cursor_may_advance(&run("success", Some(false)), &landed),
             "a run that failed `--validate` exits non-zero: the next run must read its rows again"
         );
-        assert!(!cursor_may_advance(&run("failed", None), &None));
+        assert!(!cursor_may_advance(&run("failed", None), &landed));
         assert!(!cursor_may_advance(&run("success", None), &gap));
         assert!(!cursor_may_advance(&run("failed", None), &gap));
     }
 
+    /// A manifest write that did not land.
+    fn not_delivered() -> Delivery {
+        Delivery::NotDelivered {
+            why: "the manifest write FAILED".into(),
+        }
+    }
+
     /// A run that broke off mid-data.
-    fn outcome(failed: bool, manifest_gap: &Option<String>) -> RunOutcome<'_> {
+    fn outcome(failed: bool, delivery: &Delivery) -> RunOutcome<'_> {
         RunOutcome {
             failed,
             data_complete: !failed,
-            manifest_gap,
+            delivery,
         }
     }
 
     #[test]
     fn a_run_whose_manifest_did_not_land_keeps_its_keyset_resume_anchor() {
-        let gap = Some("the manifest write FAILED".to_string());
+        let gap = not_delivered();
+        let landed = Delivery::nothing_owed();
 
         assert!(
             keyset_anchor_survives(&outcome(false, &gap), false),
             "parts are durable and nothing names them — the anchor is the only way back to them"
         );
         assert!(
-            keyset_anchor_survives(&outcome(true, &None), false),
+            keyset_anchor_survives(&outcome(true, &landed), false),
             "an export failure keeps its anchor, as it always did"
         );
         assert!(
@@ -2472,46 +2479,46 @@ mod tests {
             "both at once is still a run that did not finish"
         );
         assert!(
-            !keyset_anchor_survives(&outcome(false, &None), false),
+            !keyset_anchor_survives(&outcome(false, &landed), false),
             "a genuinely complete run MUST clear it, or the next run is misread as a resume of \
              this finished one and reuses its frozen run_id"
         );
         assert!(
-            !keyset_anchor_survives(&outcome(false, &None), true),
+            !keyset_anchor_survives(&outcome(false, &landed), true),
             "a finished run's cursor sits on its own last page: that is not a refusal"
         );
     }
 
     /// The runner read every row and a gate then refused the result.
-    fn refused(manifest_gap: &Option<String>) -> RunOutcome<'_> {
+    fn refused(delivery: &Delivery) -> RunOutcome<'_> {
         RunOutcome {
             failed: true,
             data_complete: true,
-            manifest_gap,
+            delivery,
         }
     }
 
     /// A refusal must not become the evidence that lifts it.
     #[test]
     fn a_refused_run_releases_its_keyset_anchor_so_the_next_run_is_graded_again() {
-        let gap = Some("the manifest write FAILED".to_string());
-        for manifest_gap in [&None, &gap] {
+        let gap = not_delivered();
+        for delivery in [&Delivery::nothing_owed(), &gap] {
             assert!(
-                !keyset_anchor_survives(&refused(manifest_gap), false),
+                !keyset_anchor_survives(&refused(delivery), false),
                 "a refused run's pages are never adopted, with or without its Failed manifest"
             );
             assert!(
-                keyset_anchor_survives(&refused(manifest_gap), true),
+                keyset_anchor_survives(&refused(delivery), true),
                 "a cursor that ran ahead would skip the refused pages on a re-read"
             );
         }
-        assert!(refused_by_a_gate(&refused(&None)));
+        assert!(refused_by_a_gate(&refused(&Delivery::nothing_owed())));
         assert!(
-            !refused_by_a_gate(&outcome(true, &None)),
+            !refused_by_a_gate(&outcome(true, &Delivery::nothing_owed())),
             "a run that broke off mid-data is resumed, not re-read"
         );
         assert!(
-            !refused_by_a_gate(&outcome(false, &None)),
+            !refused_by_a_gate(&outcome(false, &Delivery::nothing_owed())),
             "a run that passed its gates was not refused"
         );
     }
@@ -2593,14 +2600,20 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
         assert_eq!(anchor_left(&st, &plan), kept, "broke off: resumed next run");
 
         assert_eq!(
-            finalize_keyset_anchor(&st, &claimed(&st, &plan), &plan, "r1", &refused(&None)),
+            finalize_keyset_anchor(
+                &st,
+                &claimed(&st, &plan),
+                &plan,
+                "r1",
+                &refused(&Delivery::nothing_owed())
+            ),
             None
         );
         assert_eq!(anchor_left(&st, &plan), (None, false), "refused: released");
@@ -2612,7 +2625,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(false, &None)
+                &outcome(false, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2621,7 +2634,13 @@ mod tests {
         let st = anchored_state(&plan);
         let chunked = chunked_plan_with_quality(None);
         assert_eq!(
-            finalize_keyset_anchor(&st, &claimed(&st, &plan), &chunked, "r1", &refused(&None)),
+            finalize_keyset_anchor(
+                &st,
+                &claimed(&st, &plan),
+                &chunked,
+                "r1",
+                &refused(&Delivery::nothing_owed())
+            ),
             None
         );
         assert_eq!(
@@ -2645,7 +2664,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2662,7 +2681,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r2",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2683,7 +2702,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r2",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2702,8 +2721,14 @@ mod tests {
         st.update_with_column(&plan.progress_key(), "3").unwrap();
 
         assert_eq!(
-            finalize_keyset_anchor(&st, &claimed(&st, &plan), &plan, "r1", &refused(&None))
-                .as_deref(),
+            finalize_keyset_anchor(
+                &st,
+                &claimed(&st, &plan),
+                &plan,
+                "r1",
+                &refused(&Delivery::nothing_owed())
+            )
+            .as_deref(),
             Some(
                 "export 'orders': refused run r1 cannot be read again — the stored cursor already \
                  sits past pages it committed (a run interrupted under rivet 0.31 or earlier, or \
@@ -2720,7 +2745,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None,
             "a run that broke off is resumed whatever its cursor: nothing to warn about"
@@ -2733,7 +2758,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(false, &None)
+                &outcome(false, &Delivery::nothing_owed())
             ),
             None,
             "a finished run's cursor is on its own last page by design"
@@ -2939,8 +2964,11 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-1", "orders");
             summary.status = status.into();
             summary.cursor_high = Some("2026-05-30T12:00:00Z".into());
-            let gap = gap.map(str::to_string);
-            settle_incremental_cursor(&st, &plan, &summary, &gap, "export").unwrap();
+            let delivery = match gap {
+                Some(why) => Delivery::NotDelivered { why: why.into() },
+                None => Delivery::nothing_owed(),
+            };
+            settle_incremental_cursor(&st, &plan, &summary, &delivery, "export").unwrap();
             st.get("orders", &plan.source.state_key())
                 .unwrap()
                 .last_cursor_value
@@ -2961,8 +2989,9 @@ mod tests {
         let mut summary = RunSummary::stub_for_testing("run-1", "orders");
         summary.status = "success".into();
         summary.cursor_high = Some("7".into());
-        let stop = settle_incremental_cursor(&st, &plan, &summary, &None, "export")
-            .expect_err("a cursor without an identity cannot be stored");
+        let stop =
+            settle_incremental_cursor(&st, &plan, &summary, &Delivery::nothing_owed(), "export")
+                .expect_err("a cursor without an identity cannot be stored");
         assert_eq!(
             crate::error::error_code(&stop),
             Some("RIVET_STATE_CURSOR_NOT_STORED"),
@@ -3131,7 +3160,12 @@ mod tests {
     fn resolve_final_result_surfaces_reconcile_mismatch_when_export_succeeded() {
         use crate::error::DataIntegrityError;
         let gate: crate::error::Result<()> = Err(DataIntegrityError::new("mismatch").into());
-        let out = resolve_final_result(false, Ok(()), None, [Ok(()), gate, Ok(())]);
+        let out = resolve_final_result(
+            false,
+            Ok(()),
+            &Delivery::nothing_owed(),
+            [Ok(()), gate, Ok(())],
+        );
         assert!(
             out.is_err(),
             "a reconcile mismatch on a successful export must surface as the run result"
@@ -3140,11 +3174,17 @@ mod tests {
 
         let qfail: crate::error::Result<()> = Err(DataIntegrityError::new("quality").into());
         let gate: crate::error::Result<()> = Err(anyhow::anyhow!("a gate"));
-        let out = resolve_final_result(true, qfail, None, [gate, Ok(()), Ok(())]).unwrap_err();
+        let out = resolve_final_result(
+            true,
+            qfail,
+            &Delivery::nothing_owed(),
+            [gate, Ok(()), Ok(())],
+        )
+        .unwrap_err();
         assert_eq!(out.to_string(), "quality");
 
-        assert!(resolve_final_result(false, Ok(()), None, green()).is_ok());
-        let gap = resolve_final_result(false, Ok(()), Some("no manifest".into()), green());
+        assert!(resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), green()).is_ok());
+        let gap = resolve_final_result(false, Ok(()), &not_delivered(), green());
         assert!(
             gap.is_err(),
             "an unwritten manifest must fail the run — reporting success there is a claim the \
@@ -3160,7 +3200,8 @@ mod tests {
             gates
         };
         for n in 0..3 {
-            let err = resolve_final_result(false, Ok(()), None, gate(n)).unwrap_err();
+            let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), gate(n))
+                .unwrap_err();
             assert_eq!(err.to_string(), format!("gate {n}"));
         }
         let all = [
@@ -3168,10 +3209,10 @@ mod tests {
             Err(anyhow::anyhow!("reconcile")),
             Err(anyhow::anyhow!("cursor")),
         ];
-        let err = resolve_final_result(false, Ok(()), None, all).unwrap_err();
+        let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), all).unwrap_err();
         assert_eq!(err.to_string(), "validate");
-        let gap = resolve_final_result(false, Ok(()), Some("no manifest".into()), gate(0));
-        assert_eq!(gap.unwrap_err().to_string(), "no manifest");
+        let gap = resolve_final_result(false, Ok(()), &not_delivered(), gate(0));
+        assert_eq!(gap.unwrap_err().to_string(), "the manifest write FAILED");
     }
 
     /// A verdict holding `failures`, as the manifest pass leaves it on the summary.
@@ -3827,11 +3868,11 @@ mod tests {
         let anchored = || state.get_resume_run_id(name, &key.source).unwrap();
 
         let claim = state.claim(key.clone()).unwrap();
-        let gap = None;
+        let landed = Delivery::nothing_owed();
         let ended = |failed| super::RunOutcome {
             failed,
             data_complete: !failed,
-            manifest_gap: &gap,
+            delivery: &landed,
         };
 
         super::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true));
@@ -4583,9 +4624,10 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_PLAN_REJECTED", 1);
         assert!(plan_rejection_error("orders", &[]).is_none());
 
-        let gap =
-            Some("the manifest write FAILED, so the prefix has 2 durable part(s)".to_string());
-        let err = resolve_final_result(false, Ok(()), gap, [Ok(()), Ok(()), Ok(())]).unwrap_err();
+        let gap = Delivery::NotDelivered {
+            why: "the manifest write FAILED, so the prefix has 2 durable part(s)".into(),
+        };
+        let err = resolve_final_result(false, Ok(()), &gap, [Ok(()), Ok(()), Ok(())]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
 
         let summary = RunSummary {

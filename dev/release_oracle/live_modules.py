@@ -107,12 +107,18 @@ def exclusive_tests(modules: set[str] | None = None) -> list[str]:
 #: A live test's `#[ignore = "<reason>"]` (or a bare `#[ignore]`, reason "") followed by its fn: (reason, fn name).
 IGNORED_TEST = re.compile(r'^\s*#\[ignore(?: = "([^"\n]*)")?\]\s*(?:(?:#\[|//)[^\n]*\n\s*)*(?:pub )?(?:async )?fn ([a-z0-9_]+)', re.M)
 IGNORE_ATTR = re.compile(r'^\s*#\[ignore(?: = "|\])', re.M)
-IGNORE_ANY = re.compile(r'^\s*#\[ignore\b', re.M)
+IGNORE_ANY = re.compile(r'^\s*(?:#\[ignore\b|state_cells!\()', re.M)
 #: One phase of the product's `for_each_unit_phase!` table: its hook name.
 UNIT_PHASE_HOOK = re.compile(r'^\s*[A-Z]\w* => (\w+), parks: (?:true|false);', re.M)
 #: One engine entry of a generated cell set: `Kind => "<ignore reason>" [runner: Adapter, ..];`.
 GENERATED_RUNNERS = re.compile(r'^\s*(?:#\[cfg[^\n]*\n\s*)?[A-Z]\w* => "([^"\n]*)" \[((?:\w+: \w+(?:, )?)+)\];', re.M)
 UNIT_DRIVER = Path("src") / "pipeline" / "unit_driver.rs"
+#: A `state_cells!(fn <body>);` invocation: one cell per state backend, `<body>::<label>`.
+STATE_CELLS = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
+STATE_LABEL_FN = re.compile(r"fn label\(self\)[^{]*\{\s*match self \{(.*?)\n\s*\}", re.S)
+STATE_LABEL = re.compile(r'StateBackend::\w+ => "(\w+)"')
+CELL_IGNORE = re.compile(r'#\[ignore = "([^"\n]*)"\]\s*fn \$label')
+STATE_DB, CELLS_RS = Path("tests") / "common" / "state_db.rs", Path("tests") / "common" / "cells.rs"
 BASE_REF = "origin/main"
 
 
@@ -121,11 +127,21 @@ def unit_phase_hooks(text: str) -> list[str]:
     return UNIT_PHASE_HOOK.findall(text)
 
 
-def scan_tests(sources: dict[str, str], hooks: list[str]) -> list[tuple[str, str, str]]:
-    """(module, ignore reason, test name) of every ignored live test in `sources` (module -> text): each `#[ignore = ".."] fn`, and the `<phase hook>::<runner>` cells a module unfolds from `for_each_unit_phase!` over `hooks`."""
+def state_backends(root: Path = ROOT) -> list[tuple[str, str]]:
+    """(label, ignore reason) of each state backend a `state_cells!` body is graded over, read from `StateBackend::label` and the cell macro."""
+    reason = CELL_IGNORE.search((root / CELLS_RS).read_text())
+    assert reason, f"no `#[ignore = ..] fn $label` cell in {CELLS_RS}"
+    labels = STATE_LABEL_FN.search((root / STATE_DB).read_text())
+    assert labels, f"no `fn label` match in {STATE_DB}"
+    return [(label, reason.group(1)) for label in STATE_LABEL.findall(labels.group(1))]
+
+
+def scan_tests(sources: dict[str, str], hooks: list[str], backends: list[tuple[str, str]] = ()) -> list[tuple[str, str, str]]:
+    """(module, ignore reason, test name) of every ignored live test in `sources` (module -> text): each `#[ignore = ".."] fn`, the `<phase hook>::<runner>` cells a module unfolds from `for_each_unit_phase!` over `hooks`, and the `<body>::<label>` cells of each `state_cells!` body over `backends`."""
     out = []
     for module, text in sources.items():
         out += [(module, reason, name) for reason, name in IGNORED_TEST.findall(text)]
+        out += [(module, reason, f"{body}::{label}") for body in STATE_CELLS.findall(text) for label, reason in backends]
         if "for_each_unit_phase!(" in text:
             for reason, runners in GENERATED_RUNNERS.findall(text):
                 out += [(module, reason, f"{hook}::{runner.split(':')[0]}") for hook in hooks for runner in runners.split(", ")]
@@ -154,7 +170,7 @@ def live_test_table() -> list[tuple[str, str, bool]]:
         raise ValueError("; ".join(problems))
     needs = _need_map()
     hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
-    return [(m, name, devbox_only(reason, needs.get((m, name), ()))) for m, reason, name in scan_tests(live_sources(), hooks)]
+    return [(m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends())]
 
 
 def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]]) -> list[str]:
@@ -223,10 +239,10 @@ def git_live_sources(ref: str) -> tuple[dict[str, str], list[str]] | None:
     return {m: t for m, t in texts.items() if t is not None}, unit_phase_hooks(show(str(UNIT_DRIVER)) or "")
 
 
-def plan_counts(sources: dict[str, str], hooks: list[str]) -> dict[str, int]:
+def plan_counts(sources: dict[str, str], hooks: list[str], backends: list[tuple[str, str]] = ()) -> dict[str, int]:
     """The number of tests the planner names per module of `sources`."""
     counts: dict[str, int] = {}
-    for module, _, _ in scan_tests(sources, hooks):
+    for module, _, _ in scan_tests(sources, hooks, backends):
         counts[module] = counts.get(module, 0) + 1
     return counts
 
@@ -502,6 +518,9 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
     gen = 'for_each_unit_phase!(c, {\n    Postgres => "live: stand" [postgres: Postgres];\n    #[cfg(feature = "x")]\n    Mongo => "live: mongo" [mongo: K, mongo_single: S];\n});\n#[ignore = $why]\nfn $t() {}\n'
     cells = scan_tests({"g": gen}, ["a", "b"])
     assert sorted(n for _, _, n in cells) == sorted(f"{h}::{r}" for h in "ab" for r in ("postgres", "mongo", "mongo_single")), cells
+    cells = scan_tests({"s": "state_cells!(fn a);\nstate_cells!(fn b);\n"}, [], [("x", "why"), ("y", "why")])
+    assert sorted(n for _, _, n in cells) == ["a::x", "a::y", "b::x", "b::y"], "a state_cells! body is planned once per backend"
+    assert [label for label, _ in state_backends()] and all(reason for _, reason in state_backends()), "no state backend read from StateBackend::label"
     assert unplanned_modules({"g": gen}, []) == ["g"] and unplanned_modules({"g": gen}, [("g", "a::postgres", False)]) == [], "a module with no planned test is not named"
     assert plan_count_drops({"m": 3, "n": 2}, {"m": 3}, {"m", "n"}) == ["n: 2 planned test(s) at base, 0 at head"], "a module dropping to none is not named"
     assert not plan_count_drops({"m": 3}, {"m": 1}, {"m"}) and not plan_count_drops({"n": 2}, {}, {"m"}), "a shrunk or a removed module is named"
@@ -521,8 +540,8 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
         assert not os.environ.get(PLAN_PIN_BASE_ENV), f"{BASE_REF} does not resolve under {PLAN_PIN_BASE_ENV}: the checkout is too shallow to compare the base-versus-head plan counts, which then guard nothing"
         print(f"live plan pin: {BASE_REF} does not resolve here, the base-versus-head plan counts were NOT compared", file=sys.stderr)
         return
-    base_counts = plan_counts(*base)
-    drops = plan_count_drops(base_counts, plan_counts(sources, hooks), sources)
+    base_counts = plan_counts(*base, state_backends())
+    drops = plan_count_drops(base_counts, plan_counts(sources, hooks, state_backends()), sources)
     assert not drops, f"module(s) planned at {BASE_REF} the gate no longer plans: {drops}"
     print(f"live plan pin: compared {len(base_counts)} module(s) planned at {BASE_REF} with the head's plan, none dropped", file=sys.stderr)
 

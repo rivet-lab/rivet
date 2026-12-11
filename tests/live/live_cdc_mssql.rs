@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// One CDC rig per (table, capture instance, checkpoint, destination).
 fn mssql_cdc_rig(table: &str, ci: &str, ckpt: &std::path::Path, out: &std::path::Path) -> Rig {
@@ -135,7 +136,7 @@ fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
         intra_txn_multi_change_count(&changes) > 0,
         "workload must exercise intra-transaction multi-updates or the sum passes vacuously"
     );
-    let target_sum = deduped_current_sum(changes, CdcEngine::SqlServer);
+    let target_sum = deduped_current_sum(changes, SourceType::Mssql);
     assert_eq!(
         source_sum, target_sum,
         "deduped-by-(__pos,__seq) SUM(v) must equal the source's SUM(v)"
