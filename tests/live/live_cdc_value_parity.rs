@@ -86,13 +86,12 @@ fn source_text(url: &str, table: &str, cols: &[Col]) -> Vec<Vec<Option<String>>>
     ))
     .expect("the source's rows")
     .into_iter()
-    .filter_map(|m| match m {
-        postgres::SimpleQueryMessage::Row(r) => {
+    .filter_map(|m| {
+        if let postgres::SimpleQueryMessage::Row(r) = m {
             Some((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect())
+        } else {
+            None
         }
-        postgres::SimpleQueryMessage::CommandComplete(_)
-        | postgres::SimpleQueryMessage::RowDescription(_)
-        | _ => None,
     })
     .collect()
 }

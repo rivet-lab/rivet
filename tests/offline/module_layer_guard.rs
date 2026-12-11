@@ -12,6 +12,7 @@ const LAYERS: &[(&str, &str)] = &[
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
     ),
+    ("test_num", "integer to float conversions for tests"),
     (
         "test_budget",
         "wall-clock ceilings of unit tests, widened under coverage",
@@ -20,7 +21,6 @@ const LAYERS: &[(&str, &str)] = &[
         "test_env",
         "the one place unit tests set or clear process env",
     ),
-    ("test_num", "integer to float conversions for tests"),
     (
         "test_arrow",
         "the one unsized coercion to an Arrow array ref",
