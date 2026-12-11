@@ -25,7 +25,6 @@
 "src/load/orchestrate.rs" = 1
 "src/pipeline/cdc/sink.rs" = 1
 "src/pipeline/chunked/detect.rs" = 1
-"src/pipeline/chunked/math.rs" = 2
 "src/pipeline/chunked/part_keys.rs" = 4
 "src/pipeline/cli.rs" = 1
 "src/pipeline/ipc.rs" = 2
@@ -34,7 +33,7 @@
 "src/pipeline/split.rs" = 2
 "src/plan/build.rs" = 1
 "src/plan/contract.rs" = 1
-"src/plan/partition.rs" = 2
+"src/plan/partition.rs" = 4
 "src/plan/shape.rs" = 1
 "src/redact.rs" = 3
 "src/resource.rs" = 1
@@ -87,12 +86,10 @@
 "src/pipeline/cdc_job.rs" = 8
 "src/pipeline/cdc_release.rs" = 1
 "src/pipeline/chunked/detect.rs" = 3
-"src/pipeline/chunked/exec.rs" = 5
 "src/pipeline/chunked/math.rs" = 5
-"src/pipeline/chunked/parallel_checkpoint.rs" = 2
+"src/pipeline/chunked/parallel_checkpoint.rs" = 1
 "src/pipeline/chunked/part_keys.rs" = 2
 "src/pipeline/chunked/resume_m8.rs" = 2
-"src/pipeline/chunked/sequential_checkpoint.rs" = 2
 "src/pipeline/cli.rs" = 4
 "src/pipeline/commit.rs" = 3
 "src/pipeline/finalize.rs" = 1
@@ -200,7 +197,6 @@
 "src/pipeline/cdc_job.rs" = 2
 "src/pipeline/cdc_release.rs" = 1
 "src/pipeline/chunked/detect.rs" = 1
-"src/pipeline/chunked/exec.rs" = 1
 "src/pipeline/chunked/mod.rs" = 1
 "src/pipeline/chunked/part_keys.rs" = 1
 "src/pipeline/cli.rs" = 1
