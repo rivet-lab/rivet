@@ -2487,7 +2487,7 @@ fn a_gate_after_a_comma_is_refused_naming_the_field_variant_element_or_parameter
         )
     })
     .collect();
-    assert!(flaws.is_empty(), "{flaws:#?}");
+    assert_eq!(flaws, Vec::<String>::new());
 }
 
 #[test]
