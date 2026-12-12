@@ -181,4 +181,4 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 
 ## Consequences of not doing it
 
-- The layer and isolation rules stay a review item. The cyclic module pairs pinned in `CYCLES` stay (`tests/offline/module_layer_guard.rs` is the single source of the list, the count and each pair's kind), and a new `crate::` import between them is found by that guard, not by the build.
+- The layer and isolation rules stay a review item. The cyclic module pairs pinned in `CYCLES` stay (`tests/offline/module_layer_guard.rs` is the single source of the list, the count and each pair's kind), and a new cycle between two modules is found by that guard, not by the build; a new import inside an already-pinned pair is not flagged, because the pin is per pair.
