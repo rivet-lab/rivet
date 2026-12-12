@@ -305,10 +305,8 @@ pub(crate) fn detect_and_generate_chunks(
             ))
         })?;
 
-        #[expect(clippy::expect_used)]
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-        let min_days = (min_date - epoch).num_days();
-        let max_days = (max_date - epoch).num_days();
+        let min_days = i64::from(min_date.to_epoch_days());
+        let max_days = i64::from(max_date.to_epoch_days());
         let total_days = (max_days - min_days).max(0);
         #[expect(clippy::as_conversions)]
         let chunks = generate_chunks(min_days, max_days, days_per_chunk as i64);

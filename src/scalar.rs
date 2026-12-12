@@ -8,6 +8,10 @@
 //! leaf — the inbound mirror of `crate::sql`, which builds the outbound SQL the
 //! same scalars are read back from — rather than being duplicated per caller.
 
+/// 1970-01-01, the day every day-count chunk bound is measured from.
+pub(crate) const UNIX_EPOCH_DATE: chrono::NaiveDate =
+    chrono::DateTime::UNIX_EPOCH.naive_utc().date();
+
 /// Parse a `NaiveDate` out of a DB scalar (typically `min`/`max` of a
 /// date/timestamp column returned by `query_scalar`).
 ///

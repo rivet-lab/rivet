@@ -8,6 +8,10 @@ use serde::Deserialize;
 /// BigQuery's cap on partitions per table.
 pub(crate) const MAX_TABLE_PARTITIONS: i64 = 10_000;
 
+/// The refusal for a `partition` block that names no form or several.
+const PARTITION_ONE_FORM: &str =
+    "`partition` takes exactly one of `column`, `range` or `ingestion`";
+
 /// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`].
 #[expect(clippy::as_conversions)]
 pub(crate) const HOURLY_LIFETIME_DAYS: u32 = (MAX_TABLE_PARTITIONS / 24) as u32;
@@ -736,9 +740,7 @@ impl RawPartition {
         .filter(|f| **f)
         .count();
         if forms != 1 {
-            return Err(
-                "`partition` takes exactly one of `column`, `range` or `ingestion`".to_string(),
-            );
+            return Err(PARTITION_ONE_FORM.to_string());
         }
         if self.granularity.is_some() && self.column.is_none() {
             return Err(
@@ -795,9 +797,10 @@ impl RawPartition {
                 end: r.end,
                 interval: r.interval,
             }
+        } else if let Some(ingestion) = self.ingestion {
+            PartitionForm::Ingestion(ingestion)
         } else {
-            #[expect(clippy::expect_used)]
-            PartitionForm::Ingestion(self.ingestion.expect("one form is present"))
+            return Err(PARTITION_ONE_FORM.to_string());
         };
         Ok(PartitionSpec {
             form,

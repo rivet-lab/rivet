@@ -284,6 +284,16 @@ fn skip_line(d: &mut ScaffoldDecisions, kind: &str, table: &str, reason: &str) -
     format!("  # SKIPPED {kind}{name}: {reason}")
 }
 
+/// The `# SKIPPED` comment for a table that chunked mode cannot split.
+fn skip_unchunkable(d: &mut ScaffoldDecisions, table: &str) -> String {
+    skip_line(
+        d,
+        "",
+        table,
+        "chunked needs an integer column or a keysettable primary key",
+    )
+}
+
 /// The `# SKIPPED` comment for a table whose name cannot be a `table:` shortcut, naming the gate and the way out.
 fn skip_ungated_name(d: &mut ScaffoldDecisions, info: &TableInfo, source_type: &str) -> String {
     if source_type == "mongo" {
@@ -1074,11 +1084,7 @@ fn export_block_lines(
                     "    # keyset is sequential; for a DENSE key where you want parallel workers, use `chunk_column: <key>` + `chunk_size` instead"
                         .to_string(),
                 );
-            } else {
-                #[expect(clippy::expect_used)]
-                let chunk_col = info
-                    .best_chunk_column()
-                    .expect("no_chunk_key downgrades a keyless table to full");
+            } else if let Some(chunk_col) = info.best_chunk_column() {
                 let parallel =
                     suggest_parallel(info.row_estimate, info.avg_row_bytes(), source_type);
                 lines.push(format!(
@@ -1107,6 +1113,8 @@ fn export_block_lines(
                             .to_string(),
                     );
                 }
+            } else {
+                return vec![skip_unchunkable(d, &info.table)];
             }
         }
         "incremental" => match info.chosen_cursor_column() {

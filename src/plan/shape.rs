@@ -83,38 +83,62 @@ fn digest(value: Option<&Value>) -> String {
     format!("{:016x}", xxh3_64(text.as_bytes()))
 }
 
+/// The config key of the plan field `field`.
+fn key_of(field: &str) -> &str {
+    KEYS.iter()
+        .find(|(name, _)| *name == field)
+        .map_or(field, |(_, key)| key)
+}
+
+/// The shape of a plan that did not serialize: every shaping key, each with a token no other shape holds, so a resume against any stored shape refuses and two failures never agree.
+fn unserialized_shape() -> RunShape {
+    use rand::RngExt;
+    let token = format!("unserialized-{:016x}", rand::rng().random::<u64>());
+    RunShape::new(
+        SHAPING
+            .iter()
+            .map(|field| (key_of(field).to_string(), token.clone()))
+            .collect(),
+    )
+}
+
 impl ResolvedRunPlan {
     /// What shapes the bytes this plan writes: a digest per field that is not listed as non-shaping, by the config key that sets it.
     pub(crate) fn run_shape(&self) -> RunShape {
-        #[expect(clippy::expect_used)]
-        let Value::Object(mut fields) = serde_json::to_value(self)
-            .expect("a plan serializes: sealed plans hold the same bytes")
-        else {
-            unreachable!("a plan serializes as an object");
-        };
-        fields.insert(
-            "base_query".into(),
-            Value::from(self.query_template.as_deref().unwrap_or(&self.base_query)),
-        );
-        let names: BTreeSet<&str> = fields
-            .keys()
-            .map(String::as_str)
-            .filter(|name| !NOT_SHAPING.contains(name))
-            .chain(SHAPING.iter().copied())
-            .collect();
-        RunShape::new(
-            names
-                .into_iter()
-                .map(|name| {
-                    let key = KEYS
-                        .iter()
-                        .find(|(field, _)| *field == name)
-                        .map_or(name, |(_, key)| key);
-                    (key.to_string(), digest(fields.get(name)))
-                })
-                .collect(),
-        )
+        match serde_json::to_value(self) {
+            Ok(Value::Object(fields)) => shape_of(
+                fields,
+                self.query_template.as_deref().unwrap_or(&self.base_query),
+            ),
+            Ok(other) => {
+                log::error!(
+                    "run shape: a plan serialized as {other}, not an object; a resume of it is refused"
+                );
+                unserialized_shape()
+            }
+            Err(e) => {
+                log::error!("run shape: a plan did not serialize ({e}); a resume of it is refused");
+                unserialized_shape()
+            }
+        }
     }
+}
+
+/// The shape of a plan's serialized `fields` and the `base_query` it runs.
+fn shape_of(mut fields: serde_json::Map<String, Value>, base_query: &str) -> RunShape {
+    fields.insert("base_query".into(), Value::from(base_query));
+    let names: BTreeSet<&str> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !NOT_SHAPING.contains(name))
+        .chain(SHAPING.iter().copied())
+        .collect();
+    RunShape::new(
+        names
+            .into_iter()
+            .map(|name| (key_of(name).to_string(), digest(fields.get(name))))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -136,6 +160,38 @@ mod tests {
             .filter_map(|l| l.strip_prefix("    pub "))
             .filter_map(|l| l.split_once(':').map(|(name, _)| name.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_plan_that_did_not_serialize_is_a_change_of_every_shaping_key_even_against_itself() {
+        let real = test_plan().run_shape();
+        let (first, second) = (unserialized_shape(), unserialized_shape());
+        assert_eq!(first.names(), real.names());
+        let every: Vec<String> = real.names().into_iter().collect();
+        let every: Vec<&str> = every.iter().map(String::as_str).collect();
+        assert_eq!(first.changed_from(&real), every);
+        assert_eq!(real.changed_from(&first), every);
+        assert_eq!(
+            first.changed_from(&second),
+            every,
+            "two unserialized plans must not agree, or a resume would be allowed"
+        );
+        assert!(first.changed_from(&first.clone()).is_empty());
+    }
+
+    #[test]
+    fn a_stored_unserialized_shape_refuses_the_resume_through_the_state_store() {
+        let s = crate::state::StateStore::open_in_memory().unwrap();
+        let broken = unserialized_shape();
+        assert!(s.run_shape_changes("e", "r1", &broken).unwrap().is_empty());
+        let changes = s
+            .run_shape_changes("e", "r1", &unserialized_shape())
+            .unwrap();
+        assert_eq!(changes.len(), SHAPING.len(), "{changes:?}");
+        let real = s
+            .run_shape_changes("e", "r1", &test_plan().run_shape())
+            .unwrap();
+        assert_eq!(real.len(), SHAPING.len(), "{real:?}");
     }
 
     #[test]

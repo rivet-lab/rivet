@@ -642,15 +642,13 @@ pub(crate) fn validate_table_shortcut_ident(
         );
     }
     for part in &parts {
-        if part.is_empty() {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
                 "export '{export_name}': 'table' has an empty segment in '{raw}'"
             );
-        }
-        let mut chars = part.chars();
-        #[expect(clippy::unwrap_used)]
-        let first = chars.next().unwrap();
+        };
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,

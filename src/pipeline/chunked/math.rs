@@ -101,8 +101,7 @@ pub(crate) fn build_chunk_query_sql(
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
-            #[expect(clippy::expect_used)]
-            let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+            let epoch = crate::scalar::UNIX_EPOCH_DATE;
             let start_date = epoch + chrono::Duration::days(start);
             let end_date = epoch + chrono::Duration::days(end + 1);
             return format!(
@@ -123,8 +122,7 @@ pub(crate) fn build_chunk_query_sql(
     }
 
     if chunk_by_days {
-        #[expect(clippy::expect_used)]
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+        let epoch = crate::scalar::UNIX_EPOCH_DATE;
         let start_date = epoch + chrono::Duration::days(start);
         let end_date = epoch + chrono::Duration::days(end + 1);
         return format!(
@@ -157,9 +155,10 @@ pub(crate) fn chunk_plan_fingerprint(
     use xxhash_rust::xxh3::xxh3_64;
     let kind = match chunk_by_days {
         Some(d) => format!("date_{d}d"),
-        #[expect(clippy::unwrap_used)]
-        None if chunk_count.is_some() => format!("count_{}", chunk_count.unwrap()),
-        None => format!("range_{chunk_size}"),
+        None => chunk_count.map_or_else(
+            || format!("range_{chunk_size}"),
+            |count| format!("count_{count}"),
+        ),
     };
     let mut buf: Vec<u8> =
         Vec::with_capacity(base_query.len() + chunk_column.len() + kind.len() + 24);
