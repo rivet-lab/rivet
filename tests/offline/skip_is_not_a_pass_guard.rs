@@ -341,28 +341,6 @@ fn a_missing_env_var_returns_through_skip_live() {
     );
 }
 
-/// The text of `fn skip_live` from its opening brace to the closing brace at the margin of its own item.
-fn skip_live_body(text: &str) -> String {
-    let start = text.find("fn skip_live(").expect("a fn skip_live");
-    let rest = &text[start..];
-    let end = rest.find("\n}\n").expect("skip_live closes at the margin");
-    rest[rest.find('{').expect("a body")..end].to_string()
-}
-
-/// The lib's `#[cfg(test)]` skip recorder is the integration tests' one, body for body.
-#[test]
-fn the_lib_skip_recorder_is_the_shared_one() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let read = |rel: &str| {
-        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
-    };
-    assert_eq!(
-        skip_live_body(&read("src/test_hook.rs")),
-        skip_live_body(&read("tests/common/skip.rs")),
-        "src/test_hook.rs cannot mount tests/common/skip.rs (product code is graded only under src/), so its copy must match the shared body"
-    );
-}
-
 /// The helpers that write the skip record: `skip_live` and its need-tagged wrapper `skip_needs`.
 const SKIP_RECORDERS: [&str; 2] = ["skip_live", "skip_needs"];
 

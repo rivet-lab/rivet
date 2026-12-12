@@ -114,6 +114,8 @@ pub(crate) mod url_text;
 // Activated by the `RIVET_TEST_PANIC_AT` env var; no-op otherwise.  See
 // module docs for details.
 #[cfg(test)]
+pub(crate) mod skip_log;
+#[cfg(test)]
 pub(crate) mod test_arrow;
 #[cfg(test)]
 pub(crate) mod test_budget;

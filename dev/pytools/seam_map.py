@@ -11,6 +11,7 @@ import ast
 import re
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,15 @@ TYPE_SKIPPED = frozenset({"mut", "const", "dyn"})
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 CODE_OR_HIDDEN = re.compile(r"`[^`\n]*`|<!--|<\?|<!\[CDATA\[|<![A-Za-z]")
 HIDDEN_END = {"<!--": "-->", "<?": "?>", "<![CDATA[": "]]>"}
+HTML_TAG_TEXT = re.compile(r"</?[A-Za-z][^<>]*>")
+RAW_OPEN = re.compile(r"^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)", re.I)
+RAW_CLOSE = re.compile(r"</(?:script|pre|style|textarea)>", re.I)
+BLOCK_TAGS = (
+    "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    "h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul"
+)
+BLOCK_OPEN = re.compile(rf"^ {{0,3}}</?(?:{BLOCK_TAGS})(?:[\s>]|/>|$)", re.I)
+LONE_TAG = re.compile(r"""^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$""")
 CFG_PREDICATES = frozenset({
     "test", "unix", "windows", "debug_assertions", "miri", "doc", "doctest", "proc_macro", "overflow_checks", "ub_checks", "feature", "target_os", "target_family",
     "target_arch", "target_env", "target_pointer_width", "target_endian", "target_vendor", "target_has_atomic", "target_feature", "panic", "sanitize", "fmt_debug",
@@ -107,11 +117,29 @@ def row_of(line: str) -> Row:
 
 
 def visible(text: str) -> str:
-    """The text a renderer shows, read once in order: a fenced code block and the HTML a renderer shows as nothing (a comment, `<?..?>`, `<![CDATA[..]]>`, `<!X ..>`) are dropped whole, and each hides the other's markers (a fence holding `<!--` opens no comment)."""
+    """The text a renderer shows, read once in order: a fenced code block, a raw HTML block (`<script>`, `<pre>`, `<style>`, `<textarea>` to its closing tag, dropped whole; a block-level tag or a lone tag to the next blank line, reduced to its tags) and the HTML a renderer shows as nothing (a comment, `<?..?>`, `<![CDATA[..]]>`, `<!X ..>`) are dropped whole, and each hides the other's markers (a fence holding `<!--` opens no comment)."""
     kept: list[str] = []
     mark: str | None = None
     end: str | None = None
+    raw = block = False
+    prev_blank = True
     for line in text.splitlines():
+        blank, was_blank, prev_blank = not line.strip(), prev_blank, not line.strip()
+        if raw:
+            raw = RAW_CLOSE.search(line) is None
+            continue
+        if block:
+            if not blank:
+                kept.append("".join(HTML_TAG_TEXT.findall(line)))
+                continue
+            block = False
+        if mark is None and end is None and RAW_OPEN.match(line):
+            raw = RAW_CLOSE.search(line) is None
+            continue
+        if mark is None and end is None and (BLOCK_OPEN.match(line) or (was_blank and LONE_TAG.match(line))):
+            block = True
+            kept.append("".join(HTML_TAG_TEXT.findall(line)))
+            continue
         if mark is not None:
             if re.match(rf"^ {{0,3}}{re.escape(mark[0])}{{{len(mark)},}}\s*$", line):
                 mark = None
@@ -178,10 +206,39 @@ def parse(doc: str) -> tuple[Row, ...]:
     return tuple(rows)
 
 
-def dropped(base: tuple[Row, ...], head: tuple[Row, ...]) -> tuple[Row, ...]:
-    """The base rows that shrank away: a row stays only when the head row of the same concern still names every one of its items (the path may move)."""
-    named = {r.concern: r.items() for r in head}
-    return tuple(r for r in base if not r.items() <= named.get(r.concern, frozenset()))
+def stays(row: Row, now: Row | None, defines: Callable[[str, str], bool]) -> bool:
+    """Whether the head row `now` keeps every item of `row`: at the same path, or at another one once the old path no longer defines the item (a true move)."""
+    if now is None:
+        return False
+    for path, items in row.seams:
+        for item in items:
+            at = {p for p, held in now.seams if item in held}
+            if not at or (path not in at and defines(path, item)):
+                return False
+    return True
+
+
+def dropped(base: tuple[Row, ...], head: tuple[Row, ...], defines: Callable[[str, str], bool] = lambda path, item: False) -> tuple[Row, ...]:
+    """The base rows that shrank away: a row stays only when the head row of the same concern still names every one of its items, and an item named at a new path moved only if `defines` says the old path no longer holds it."""
+    named = {r.concern: r for r in head}
+    return tuple(r for r in base if not stays(r, named.get(r.concern), defines))
+
+
+def defines_in(root: Path) -> Callable[[str, str], bool]:
+    """A `defines(path, item)` reading the tree under `root`; a file that cannot be read for items is taken to hold the item."""
+    cache: dict[str, set[str] | bool] = {}
+
+    def defines(path: str, item: str) -> bool:
+        if path not in cache:
+            full = root / path
+            try:
+                cache[path] = (definitions(full, path.startswith("src/")) or set()) if full.is_file() else set()
+            except (SyntaxError, ValueError, OSError):
+                cache[path] = True
+        found = cache[path]
+        return found is True or item.rstrip("!") in found
+
+    return defines
 
 
 class Scan:
@@ -713,6 +770,28 @@ def self_test_shrink() -> None:
     assert lost("| load | `src/error.rs`: `ExitClass`, `ExitClass::stop_rank` | x | none |", mode, keep) == ["load"], "a concern kept over another seam loses the old seam"
     assert lost("| load | `src/load/mod.rs`: `run_load` | x | none |", mode, keep) == ["load"], "a row whose concern stays but shrinks is dropped"
     assert lost(mode, keep, "| other | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |") == ["load"], "an unrelated row absorbing the pairs does not keep the concern"
+    moved = "| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none |"
+
+    def lost_when(held: set[tuple[str, str]], *rows: str) -> list[str]:
+        return [r.concern for r in dropped(base, parse(table(*rows)), lambda path, item: (path, item) in held)]
+
+    assert lost_when(set(), moved, mode, keep) == [], "an item whose old path no longer defines it moved"
+    assert lost_when({("src/load/mod.rs", "run_load")}, moved, mode, keep) == ["load"], "an item the old path still defines was not moved: the target is another definition"
+    assert lost_when({("src/other.rs", "run_load")}, moved, mode, keep) == [], "another path holding the name is not the old path"
+    assert lost_when({("src/load/mod.rs", "run_load")}, load, mode, keep) == [], "an item that stays at its path needs no move"
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        (root / "src").mkdir()
+        (root / "a.py").write_text("def Oracle():\n    pass\n")
+        (root / "src/b.rs").write_text("pub struct Delivery;\nmacro_rules! m { () => {} }\n")
+        (root / "src/bad.rs").write_text("#[cfg(maybe(test))]\nfn a() {}\n")
+        (root / "c.txt").write_text("Oracle\n")
+        defines = defines_in(root)
+        assert defines("a.py", "Oracle") and not defines("a.py", "Gone"), "a python file holds what it defines"
+        assert defines("src/b.rs", "Delivery") and defines("src/b.rs", "m!"), "a rust item and a macro with its bang"
+        assert not defines("missing.py", "Oracle"), "a path that is gone holds nothing"
+        assert not defines("c.txt", "Oracle"), "a file of a kind with no items holds nothing"
+        assert defines("src/bad.rs", "Delivery"), "a file that cannot be read for items is taken to hold the item"
     shared = parse(table("| src | `src/s.rs`: `Delivery`, `Source` | x | none |", "| manifest | `src/m.rs`: `Delivery` | x | none |"))
     head = parse(table("| manifest reworded | `src/m.rs`: `Delivery` | x | none |"))
     assert [r.concern for r in dropped(shared, head)] == ["src", "manifest"], "a bare item name shared by two rows keeps neither"
@@ -737,6 +816,16 @@ def self_test_visible() -> None:
     assert visible("<?never closed\nb") == "\n", "an unclosed processing instruction runs to the end"
     assert visible("keep `<?` and `<!X` here") == "keep `<?` and `<!X` here", "a code span holds a literal opener"
     assert visible("a <!-- <? --> b ?> c") == "a  b ?> c", "each opener closes on its own marker"
+    assert visible("a\n\n<pre>\nx\n</pre>\nb") == "a\n\nb", "a pre block runs to its closing tag"
+    assert visible("<script>\n\nx\n</script>\nb") == "b", "a script block runs past a blank line to its closing tag"
+    assert visible("a\n\n<details>\nx\n\nb") == "a\n\n<details>\n\n\nb", "a block-level tag runs to the next blank line and shows only its tags"
+    assert visible("a\n<details>\nx") == "a\n<details>\n", "a block-level tag interrupts a paragraph and is never closed"
+    assert visible("a\n<br>\nb") == "a\n<br>\nb", "a lone tag does not interrupt a paragraph"
+    assert visible("a\n\n<br>\nb\n\nc") == "a\n\n<br>\n\n\nc", "a lone tag after a blank line runs to the next blank line"
+    assert visible("<b>x</b>\n| r |") == "<b>x</b>\n| r |", "a tag with text after it opens no block"
+    assert visible("x <div>\n| r |") == "x <div>\n| r |", "a tag inside a line opens no block"
+    assert "no `## Seam map` section" in refused("<details>\n" + doc.replace("# Rules\n\n", "", 1)), "a heading inside an unclosed details block is no heading"
+    assert len(parse(f"<pre>x</pre>\n\n{doc}")) == 1, "a one-line pre block ends on its own line"
     for hidden in ("<?php\n", "<![CDATA[\n", "<!DOCTYPE x\n"):
         assert "no `## Seam map` section" in refused(f"{hidden}{doc}\n"), "a map inside a hidden HTML block is no map"
 

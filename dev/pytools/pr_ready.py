@@ -658,7 +658,7 @@ class AdrTitleError(ValueError):
 
 
 def adr_step(title: str, held: Callable[[str], bool] | None = None) -> str | None:
-    """`ADR-00NN` when the title names an ADR `held` confirms (default: a file in docs/adr): upper-case `ADR` in any spelling (dash kinds, `#`, `.`, `:`, `/`, `(`, `[`, space or underscore, plural or possessive, invisible or combining marks), or `adr-NNNN` in four digits; None otherwise; an `ADR-` token with no four-digit number above zero is an AdrTitleError."""
+    """`ADR-00NN` when the title names an ADR `held` confirms (default: a file in docs/adr): upper-case `ADR` in any spelling (dash kinds, `#`, `.`, `:`, `/`, `(`, `[`, space or underscore, plural or possessive, invisible or combining marks), or `adr-NNNN` in four digits; None otherwise; an `ADR-` token with no four-digit number above zero, or a zero-padded `ADR-0NNN` no file holds, is an AdrTitleError."""
     held = held or repo_holds
     kept = "".join(c for c in unicodedata.normalize("NFKD", title) if unicodedata.category(c) not in ("Cf", "Mn"))
     flat = "".join("-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in kept)
@@ -674,6 +674,8 @@ def adr_step(title: str, held: Callable[[str], bool] | None = None) -> str | Non
         step = f"ADR-{int(digits):04d}"
         if held(step):
             return step
+        if explicit and digits.startswith("0"):
+            raise AdrTitleError(f"`{m.group(0)}` in the title names no file of docs/adr: retitle it as the `ADR-NNNN` of an existing file, or drop the token")
     return None
 
 
@@ -742,8 +744,9 @@ def removal_declared(body: str, concern: str, held: Callable[[str], bool]) -> bo
     return False
 
 
-def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool] = repo_holds) -> tuple[str, str]:
-    """(verdict, line): the Seam map only grows; a base row whose concern no longer names every one of its items is declared with `Seam map: removed <concern> (<reason>)`."""
+def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool] = repo_holds,
+                          defines: Callable[[str, str], bool] | None = None) -> tuple[str, str]:
+    """(verdict, line): the Seam map only grows; a base row whose concern no longer names every one of its items, or whose item moved to a path while the old path still defines it, is declared with `Seam map: removed <concern> (<reason>)`."""
     base = map_rows(base_doc)
     try:
         head = seam_map.parse(head_doc)
@@ -753,7 +756,7 @@ def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: 
         return "FAIL", f"the Seam map of {SEAM_MAP_DOC} cannot be read: {why}"
     if not base and not head:
         return "N/A", "no Seam map at the base or the head"
-    gone = seam_map.dropped(base, head)
+    gone = seam_map.dropped(base, head, defines or seam_map.defines_in(ROOT))
     if not gone:
         return "PASS", f"{len(base)} base row(s) kept or rewritten, {len(head)} row(s) at the head"
     names = "; ".join(r.concern for r in gone)
@@ -1728,8 +1731,8 @@ def self_test() -> int:
     def sm(title: str, base: str, now: str, body: str | None = "") -> str:
         return seam_map_verdict(code, title, base, now, body, here)[0]
 
-    def kept(base: str, now: str, body: str | None = "") -> str:
-        return seam_map_kept_verdict(base, now, body, here)[0]
+    def kept(base: str, now: str, body: str | None = "", defines: Callable[[str, str], bool] = lambda path, item: False) -> str:
+        return seam_map_kept_verdict(base, now, body, here, defines)[0]
 
     assert sm("fix: a bug", docs, docs) == "N/A", "a title with no ADR step is not graded"
     for spelled in ("ADR-42 x", "adr-0042 x", "ADR 0042 x", "ADR_0042 x", "ADR\u20110042 x", "ADR\u20130043 x", "(ADR-0043 H1)", "ADR-0044 x", "ADR #42 x",
@@ -1739,12 +1742,12 @@ def self_test() -> int:
         assert sm(spelled, docs, docs) == "FAIL", f"{spelled!r} must be graded"
     assert adr_step("ADR-0044 x") == "ADR-0044" and adr_step("ADR #7") == "ADR-0007", "any ADR number is a step"
     for other in ("MADR-0042", "x-adr-1", "my_adr 1", "caf\u00e9adr 1", "notes adr 2026-12-12", "adrenaline 5", "ADR", "an adr is a record", "fix: a bug", "bump adr 3 deps",
-                  "bump adr-3 deps", "adr_0042 note", "ADR-2026 plan", "ADR 2026-12", "ADR 2026-12-12", "ADR-0099 x", "adr 1st", "ADR 1st", "ADR 12345", "ADR #0", "adr-00042 x"):
+                  "bump adr-3 deps", "adr_0042 note", "ADR-2026 plan", "ADR 2026-12", "ADR 2026-12-12", "adr 1st", "ADR 1st", "ADR 12345", "ADR #0", "adr-00042 x"):
         assert adr_step(other, here) is None and sm(other, docs, docs) == "N/A", f"{other!r} names no ADR step"
     for ungraded in ("ADR=42", "ADR+42", "ADR\u00b70042", "ADR*42", "ADR~42", "ADR|42", "\u0410DR-0042", "AD\u0420-0042", "\u0391DR-0042", "ADR\u200b\u00b70042"):
         assert adr_step(ungraded, here) is None, f"{ungraded!r} is an escape the title rule accepts as not graded"
     assert adr_step("adr-0042 x", here) == "ADR-0042", "a lower-case token counts in the explicit four-digit form"
-    for refused in ("ADR-0000 x", "ADR-00042 x", "ADR-00420 x", "ADR-0042x", "ADR-3rd"):
+    for refused in ("ADR-0099 x", "adr-0099 x", "ADR-0000 x", "ADR-00042 x", "ADR-00420 x", "ADR-0042x", "ADR-3rd"):
         try:
             adr_step(refused, here)
         except AdrTitleError as why:
@@ -1826,6 +1829,13 @@ def self_test() -> int:
     assert kept(keep, without, "Seam map: removed load (the load (and run) seam moved to ADR-0042)") == "PASS", "a reason may hold parentheses"
     assert kept(keep, keep.replace("| load |", "| load a warehouse target |")) == "FAIL", "a reworded concern is a removal"
     assert kept(keep, keep.replace("`src/load/mod.rs`", "`src/load/moved.rs`")) == "PASS", "a row whose items moved to another path is kept"
+    def old_holds(path: str, item: str) -> bool:
+        return (path, item) == ("src/load/mod.rs", "TargetLoader")
+
+    moved_over = keep.replace("`src/load/mod.rs`", "`src/load/moved.rs`")
+    assert kept(keep, moved_over, defines=old_holds) == "FAIL", "an item moved to a path while the old path still defines it is a removal"
+    assert kept(keep, moved_over, defines=old_holds, body="Seam map: removed load (the target is a new definition in `src/load/mod.rs`)") == "PASS", "that removal can be declared"
+    assert kept(keep, moved_over, defines=lambda path, item: False) == "PASS", "a true move: the old path no longer defines the item"
     elsewhere = keep.replace("`src/load/mod.rs`: `TargetLoader`, `run_load`", "`src/error.rs`: `ExitClass`, `ExitClass::stop_rank`")
     assert kept(keep, elsewhere) == "FAIL", "a concern kept over another seam is a removal"
     absorbed = without.replace(row, row.replace("`seams`", "`seams`; `src/load/mod.rs`: `TargetLoader`, `run_load`"))
