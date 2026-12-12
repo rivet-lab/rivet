@@ -1021,13 +1021,13 @@ fn cycles_in(refs: &[Reference]) -> BTreeMap<(String, String), (CycleKind, [Refe
         .collect();
     let mut out = BTreeMap::new();
     for (a, b) in pairs {
-        let (Some(ab), Some(ba)) = (first(a, b, false), first(b, a, false)) else {
+        let (Some(a_to_b), Some(b_to_a)) = (first(a, b, false), first(b, a, false)) else {
             continue;
         };
         let code = first(a, b, true).zip(first(b, a, true));
         let (kind, edges) = match code {
             Some((x, y)) => (CycleKind::Code, [x, y]),
-            None => (CycleKind::TestOnly, [ab, ba]),
+            None => (CycleKind::TestOnly, [a_to_b, b_to_a]),
         };
         out.insert(
             (a.to_string(), b.to_string()),
@@ -1075,9 +1075,13 @@ fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
             if r.test { " (test)" } else { "" }
         )
     };
-    for ((a, b), (kind, [ab, ba])) in &found {
+    for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
         let pinned = pins.iter().find(|p| p.a == a && p.b == b);
-        let named = format!("`{a} <-> {b}` ({kind:?}) via {}; {}", place(ab), place(ba));
+        let named = format!(
+            "`{a} <-> {b}` ({kind:?}) via {}; {}",
+            place(a_to_b),
+            place(b_to_a)
+        );
         match pinned.map(|p| p.kind) {
             None => errors.push(format!(
                 "new module cycle {named}: cut one direction, or pin the pair in CYCLES with a dated reason"
@@ -1209,11 +1213,11 @@ fn module_cycles_are_the_pinned_ones() {
     let (refs, unread) = all_references(&src_files());
     assert_eq!(unread, Vec::<String>::new());
     let found = cycles_in(&refs);
-    for ((a, b), (kind, [ab, ba])) in &found {
+    for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
         println!(
             "cycle | {a} | {b} | {kind:?} | {} | {}",
-            place(ab),
-            place(ba)
+            place(a_to_b),
+            place(b_to_a)
         );
     }
     let errors = cycle_verdict(&refs, CYCLES);
