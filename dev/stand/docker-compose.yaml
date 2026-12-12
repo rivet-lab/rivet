@@ -65,7 +65,7 @@ x-mssql-limits: &mssql-limits
   mem_limit: 3g
 
 x-pg-health: &pg-health
-  test: ["CMD-SHELL", "pg_isready -U rivet"]
+  test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
   interval: 5s
   timeout: 3s
   retries: 30

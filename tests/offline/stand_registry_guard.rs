@@ -342,6 +342,7 @@ fn port_var_names_its_service(service: &str, var: &str) -> bool {
 #[test]
 fn every_published_port_variable_is_named_after_its_own_service() {
     let mut wrong = Vec::new();
+    let mut live_legacy = Vec::new();
     for file in ["docker-compose.yaml", "dev/stand/docker-compose.yaml"] {
         let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
             .expect("compose file reads");
@@ -351,6 +352,9 @@ fn every_published_port_variable_is_named_after_its_own_service() {
                     continue;
                 };
                 let legacy = LEGACY_PORT_VARS.contains(&(service.name.as_str(), var));
+                if legacy && !port_var_names_its_service(&service.name, var) {
+                    live_legacy.push((service.name.clone(), var.to_string()));
+                }
                 if !legacy && !port_var_names_its_service(&service.name, var) {
                     wrong.push(format!("{file}: {} publishes under {var}", service.name));
                 }
@@ -361,6 +365,18 @@ fn every_published_port_variable_is_named_after_its_own_service() {
         wrong,
         Vec::<String>::new(),
         "name a published port variable RIVET_<SERVICE>_PORT after its own service"
+    );
+    let stale: Vec<String> = LEGACY_PORT_VARS
+        .iter()
+        .filter(|(service, var)| {
+            !live_legacy.contains(&((*service).to_string(), (*var).to_string()))
+        })
+        .map(|(service, var)| format!("{service} {var}"))
+        .collect();
+    assert_eq!(
+        stale,
+        Vec::<String>::new(),
+        "LEGACY_PORT_VARS rows that no longer match a published port of their service: delete them"
     );
 }
 

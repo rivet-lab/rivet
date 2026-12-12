@@ -5499,11 +5499,11 @@ fn both_legs_of_an_initial_snapshot_export_claim_one_source_identity() {
     std::fs::create_dir_all(&out).unwrap();
     let ckpt = d.path().join("cdc.ckpt");
     let rig = Rig::mysql_cdc(&tbl)
-        .source_url_env("mysql_cdc_url()")
+        .source_url_env("MYSQL_CDC_URL")
         .cdc_line("initial: snapshot")
         .checkpoint_path(ckpt.clone())
         .dest_path(out.clone());
-    let out_run = rig.run_args_env(&[], &[("mysql_cdc_url()", mysql_cdc_url())]);
+    let out_run = rig.run_args_env(&[], &[("MYSQL_CDC_URL", mysql_cdc_url())]);
     assert!(
         out_run.status.success(),
         "the snapshot+cdc run must succeed; stderr:\n{}",

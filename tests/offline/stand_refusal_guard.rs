@@ -481,3 +481,14 @@ fn the_compose_port_parser_reads_every_spelling() {
         (Some(8081), Some("P"))
     );
 }
+
+#[test]
+fn a_name_the_stand_does_not_hold_is_refused_as_not_in_stand() {
+    let stand = parse(GOOD).expect("the good fixture parses");
+    assert!(
+        matches!(stand.entry("ghost"), Err(E::NotInStand { name }) if name == "ghost"),
+        "{:?}",
+        stand.entry("ghost")
+    );
+    assert!(stand.entry("pg").is_ok());
+}

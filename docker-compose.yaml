@@ -218,7 +218,7 @@ services:
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -238,7 +238,7 @@ services:
     volumes:
       - postgres_state_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet -d rivet_state"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet} -d rivet_state"]
       interval: 5s
       # 30 s, not 3: under slow IO (devbox, a whole live run) a 3 s probe timed out and marked
       # the state server unhealthy while it was only slow (the :5433 finding, 2026-10-20).
@@ -263,7 +263,7 @@ services:
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -280,7 +280,7 @@ services:
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -297,7 +297,7 @@ services:
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -314,7 +314,7 @@ services:
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -419,7 +419,7 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_CDC_PORT:-5434}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -446,7 +446,7 @@ services:
     volumes:
       - ./dev/cdc/primary-hba.sh:/docker-entrypoint-initdb.d/00-replication-hba.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -457,7 +457,7 @@ services:
       pg-cdc-primary:
         condition: service_healthy
     environment:
-      PGPASSWORD: rivet
+      PGPASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
     ports:
       - "127.0.0.1:${RIVET_PG_CDC_STANDBY_PORT:-5436}:5432"
     user: postgres
@@ -467,7 +467,7 @@ services:
       - |
         set -e
         if [ ! -s "$$PGDATA/PG_VERSION" ]; then
-          until pg_basebackup -h pg-cdc-primary -p 5432 -U rivet -D "$$PGDATA" -Fp -Xs -R -P; do
+          until pg_basebackup -h pg-cdc-primary -p 5432 -U ${RIVET_POSTGRES_USER:-rivet} -D "$$PGDATA" -Fp -Xs -R -P; do
             echo "waiting for primary to accept replication..."; sleep 2
           done
         fi
@@ -478,7 +478,7 @@ services:
         # pg_current_wal_lsn()-in-recovery path the adapter guards.
         exec docker-entrypoint.sh postgres -c wal_level=logical
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet && psql -U rivet -tAc 'SELECT pg_is_in_recovery()' | grep -qx t"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet} && psql -U ${RIVET_POSTGRES_USER:-rivet} -tAc 'SELECT pg_is_in_recovery()' | grep -qx t"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -1166,7 +1166,7 @@ services:
     ports:
       - "127.0.0.1:${MONGO_AUTH_RS_HOST_PORT:-27021}:27017"
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet -u root -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u root -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
+      test: ["CMD-SHELL", "mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
       interval: 5s
       timeout: 10s
       retries: 30
