@@ -685,7 +685,8 @@ impl Config {
                     self.source.source_type
                 );
             }
-            if e.parallel > 1 && self.source.mongo.as_ref().is_some_and(|m| m.resume) {
+            if parallel_fans_out(e.parallel) && self.source.mongo.as_ref().is_some_and(|m| m.resume)
+            {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     "export '{}': `source.mongo.resume: true` cannot be combined with \
