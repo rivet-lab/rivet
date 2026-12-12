@@ -464,6 +464,7 @@ fn host_tag_of(host: &[u8]) -> String {
 /// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
 pub fn host_unique_name(prefix: &str) -> String {
     let mut buf = [0u8; 256];
+    #[expect(clippy::undocumented_unsafe_blocks)]
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
     assert_eq!(rc, 0, "gethostname failed");
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
@@ -485,6 +486,7 @@ pub fn cross_process_serial(name: &str) -> QuietWindowGuard {
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open serial lock {}: {e}", path.display()));
+    #[expect(clippy::undocumented_unsafe_blocks)]
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc != 0 {
         panic!(
@@ -600,6 +602,7 @@ pub fn quiet_window_guard() -> QuietWindowGuard {
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open quiet-window lock {}: {e}", path.display()));
+    #[expect(clippy::undocumented_unsafe_blocks)]
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc != 0 {
         panic!(
@@ -614,10 +617,13 @@ pub fn quiet_window_guard() -> QuietWindowGuard {
 /// Peak resident memory of any child process this test binary has reaped, in bytes.
 #[cfg(unix)]
 pub fn peak_child_rss_bytes() -> u64 {
+    #[expect(clippy::undocumented_unsafe_blocks)]
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    #[expect(clippy::undocumented_unsafe_blocks)]
     if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) } != 0 {
         return 0;
     }
+    #[expect(clippy::as_conversions)]
     let raw = ru.ru_maxrss.max(0) as u64;
     if cfg!(target_os = "macos") {
         raw

@@ -36,11 +36,11 @@ macro_rules! for_each_unit_phase {
 }
 
 macro_rules! define_unit_phase {
-    ([] $($(#[$doc:meta])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
+    ([] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
         /// A crash point of the unit order: variant `X` is the hook `after_<x>` of `RIVET_TEST_PANIC_AT`.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum UnitPhase {
-            $($(#[$doc])* $variant),+
+            $($(#[doc = $doc])* $variant),+
         }
 
         impl UnitPhase {

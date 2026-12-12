@@ -580,6 +580,7 @@ fn full_mode_resume_flag_is_rejected() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
+#[expect(clippy::as_conversions)]
 fn chunked_resume_force_overrides_success_gate() {
     // ADR-0013 / ADR-0012 M8: `--resume` against a completed run (`_SUCCESS`
     // present) refuses; `--resume --force` overrides the gate and proceeds. The

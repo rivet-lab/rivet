@@ -145,6 +145,7 @@ fn contract_timestamptz_carries_utc_not_none() {
         timezone: Some("UTC".into()),
     };
     let dt = rivet_type_to_arrow(&tz).unwrap();
+    #[expect(clippy::wildcard_enum_match_arm)]
     match dt {
         DataType::Timestamp(_, Some(z)) => assert_eq!(z.as_ref(), "UTC"),
         other => panic!("expected UTC timestamp, got {other:?}"),

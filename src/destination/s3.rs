@@ -279,6 +279,9 @@ session_token_env: AWS_SESSION_TOKEN
         unsafe { std::env::set_var(name, "fake-token-value") };
         let zeroizing = super::read_credential_env(name, "session token").unwrap();
         assert_eq!(zeroizing.expose(), "fake-token-value");
-        unsafe { std::env::remove_var(name) };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var(name)
+        };
     }
 }

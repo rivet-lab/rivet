@@ -534,6 +534,7 @@ pub struct Hook {
 impl Hook {
     /// The value that arms this hook for a fault or a park.
     pub fn armed(&self, ms: &str) -> String {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self.kind {
             Kind::PauseAt => format!("{}:{ms}", self.name),
             Kind::BlockAt => self.name.clone(),
@@ -918,6 +919,7 @@ impl Axis {
     pub fn why_not(self, value: &str, cell: &Cell) -> Option<String> {
         let parked = cell.stop == Stop::Kill;
         let sql = cell.engine != "mongo";
+        #[expect(clippy::wildcard_enum_match_arm)]
         let why = match self {
             Axis::Warehouse => return None,
             Axis::Mutation => match value {
@@ -1178,6 +1180,7 @@ pub fn term_worse_than_kill(term: &Left, kill: &Left) -> Option<String> {
     let more = |what: &str, t: i64, k: i64| {
         (t > k).then(|| format!("SIGTERM left {t} {what}, SIGKILL left {k}"))
     };
+    #[expect(clippy::as_conversions)]
     more(
         "staged .tmp file(s)",
         term.staged as i64,

@@ -231,6 +231,7 @@ fn query_one(sql: &str) -> i64 {
 /// anchor. Capture-works is not resume-works.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
+#[expect(clippy::as_conversions)]
 fn a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run() {
     let (tbl, _guard) = seeded("rivet_bf_cycle", 5);
     let rig = backfill_rig(&tbl);
@@ -329,6 +330,7 @@ fn a_crashed_chunked_baseline_finishes_on_the_next_plain_run() {
 /// chunked runner: one part per chunk, every id once, and the next run reads only the delta.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
+#[expect(clippy::as_conversions)]
 fn a_plain_chunked_baseline_reads_each_id_once_in_its_recipe_chunks() {
     let (tbl, _guard) = seeded("rivet_bf_plain", 150);
     let rig = Rig::mysql_cdc(&tbl)

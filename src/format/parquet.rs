@@ -32,6 +32,7 @@ impl ParquetFormat {
     fn build_compression(&self) -> Compression {
         match self.compression {
             CompressionType::Zstd => {
+                #[expect(clippy::as_conversions)]
                 let level = self.compression_level.unwrap_or(3) as i32;
                 Compression::ZSTD(ZstdLevel::try_new(level).unwrap_or_default())
             }
@@ -115,6 +116,7 @@ impl super::FormatWriter for ParquetFormatWriter {
             ));
     }
 
+    #[expect(clippy::as_conversions)]
     fn bytes_written(&self) -> u64 {
         seeded!(
             "parquet-writer-reports-no-bytes",

@@ -53,6 +53,7 @@ fn resolve_vars_value_containing_dollar_does_not_recurse() {
 }
 
 #[test]
+#[expect(clippy::as_conversions)]
 fn parse_file_size_fractional() {
     assert_eq!(
         parse_file_size("1.5GB").unwrap(),

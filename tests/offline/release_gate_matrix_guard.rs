@@ -82,6 +82,7 @@ fn load(path: &str) -> Value {
 }
 
 fn scalar(v: &Value) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -126,6 +127,7 @@ fn seq<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
 
 /// A cell is `test` (bare string) | `{na: ...}` | `{gap: ...}`.
 fn cell_kind(v: &Value) -> Option<&'static str> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         Value::String(s) if s == "test" => Some("test"),
         Value::Mapping(m) if m.contains_key(Value::from("na")) => Some("na"),

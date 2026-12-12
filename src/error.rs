@@ -56,6 +56,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// The process exit code for this class.
+    #[expect(clippy::as_conversions)]
     pub fn code(self) -> i32 {
         self as i32
     }
@@ -702,6 +703,7 @@ fn stop_cause(err: &anyhow::Error) -> &anyhow::Error {
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
 pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
     let coded = err.downcast_ref::<CodedError>()?;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match coded.kind() {
         ErrorKind::Environment(Retry::ByCause) => coded.cause(),
         _ => None,
@@ -2658,6 +2660,7 @@ mod tests {
     fn a_fixed_environment_code_exits_by_its_declaration_whatever_its_message_holds() {
         let mut walked = 0;
         for code in codes::ALL {
+            #[expect(clippy::wildcard_enum_match_arm)]
             let want = match code.kind {
                 ErrorKind::Environment(Retry::Never) => 1,
                 ErrorKind::Environment(Retry::Always) => 2,

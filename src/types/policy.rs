@@ -101,6 +101,7 @@ impl TypePolicy {
                 });
                 continue;
             }
+            #[expect(clippy::wildcard_enum_match_arm)]
             let (action, fidelity) = match m.fidelity {
                 TypeFidelity::Lossy => (self.on_lossy_mapping, TypeFidelity::Lossy),
                 TypeFidelity::Unsupported => (self.on_unsupported_type, TypeFidelity::Unsupported),
@@ -109,6 +110,7 @@ impl TypePolicy {
             if action == PolicyAction::Allow {
                 continue;
             }
+            #[expect(clippy::wildcard_enum_match_arm)]
             let detail = match &m.rivet_type {
                 RivetType::Unsupported { reason, .. } => format!(": {}", reason),
                 _ => String::new(),

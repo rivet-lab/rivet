@@ -69,6 +69,7 @@ pub(super) fn metrics_to_json(metrics: &[ExportMetric]) -> Result<String> {
 
 /// Convert a per-export summary into an aggregate row, the snapshot legs it ran included.
 pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
+    #[expect(clippy::as_conversions)]
     with_snapshot_legs(
         RunAggregateEntry {
             snapshot_rows: 0,
@@ -145,6 +146,7 @@ pub(super) fn snapshot_leg_entry(
     else {
         return None;
     };
+    #[expect(clippy::as_conversions)]
     legs.contains(export_name).then(|| RunAggregateEntry {
         snapshot_rows: 0,
         export_name: export_name.clone(),
@@ -279,7 +281,9 @@ pub(super) fn throughput_regressions(pairs: &[ThroughputPair], run_mode: &str) -
             );
             continue;
         }
+        #[expect(clippy::as_conversions)]
         let cur_tp = p.cur_rows as f64 * 1000.0 / p.cur_ms as f64;
+        #[expect(clippy::as_conversions)]
         let prev_tp = p.prev_rows as f64 * 1000.0 / p.prev_ms as f64;
         if prev_tp > 0.0 && prev_tp / cur_tp >= REGRESSION_RATIO {
             let tail = if mode_shares_the_source(run_mode) {
@@ -369,6 +373,7 @@ pub(super) fn print(agg: &RunAggregate) {
         eprintln!("  dest retries: {v}");
     }
     if agg.duration_ms > 0 && agg.total_rows > 0 {
+        #[expect(clippy::as_conversions)]
         let rps = agg.total_rows as f64 * 1000.0 / agg.duration_ms as f64;
         eprintln!("  throughput:  {} rows/s", format_rate(rps));
     }
@@ -435,6 +440,7 @@ fn format_duration(ms: i64) -> String {
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
     let s = total_secs % 60;
+    #[expect(clippy::as_conversions)]
     if h > 0 {
         format!("{}h {}m {}s", h, m, s)
     } else if m > 0 {
@@ -533,6 +539,7 @@ impl ChildReport {
         legs: &std::collections::HashSet<String>,
         ev: &super::ipc::ChildEvent,
     ) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match ev {
             super::ipc::ChildEvent::Finished {
                 export_name,
@@ -581,7 +588,9 @@ pub(super) fn collect_child_entries(
                         answered_by_run: None,
                         rows: m.total_rows,
                         files: m.files_produced,
+                        #[expect(clippy::as_conversions)]
                         bytes: m.bytes_written.max(0) as u64,
+                        #[expect(clippy::as_conversions)]
                         bytes_read: m.bytes_read.max(0) as u64,
                         duration_ms: m.duration_ms,
                         mode: m.mode.unwrap_or_default(),
@@ -757,6 +766,7 @@ mod tests {
     }
 
     /// The `Finished` event a child prints for a run of `name`.
+    #[expect(clippy::as_conversions)]
     fn finished(name: &str, rows: i64) -> super::super::ipc::ChildEvent {
         super::super::ipc::ChildEvent::Finished {
             export_name: name.into(),

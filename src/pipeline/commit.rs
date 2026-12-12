@@ -283,10 +283,12 @@ pub(crate) fn write_sink_parts(
     let mut written = Vec::with_capacity(count);
     for (idx, part) in parts.into_iter().enumerate() {
         let one = || -> Result<PartRecord> {
+            #[expect(clippy::as_conversions)]
             crate::test_hook::maybe_error_at_index("sink_part_write", idx as i64)?;
             if let Some(fmt) = validate {
                 crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
             }
+            #[expect(clippy::as_conversions)]
             write_part_file(
                 dest,
                 part.tmp.path(),
@@ -398,11 +400,13 @@ pub(crate) fn record_part(
         }),
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     let cursor_high: Option<&str> = match &kind {
         PartKind::Page { cursor_high, .. } => cursor_high.as_deref(),
         _ => None,
     };
 
+    #[expect(clippy::as_conversions)]
     if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))
         && let Err(e) = st.record_durable_part(crate::state::DurablePart {
             run_id: &summary.run_id,
@@ -660,6 +664,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(clippy::as_conversions)]
     fn write_part_file_copies_to_destination_and_returns_real_bytes_and_fingerprint() {
         let src_dir = tempfile::tempdir().unwrap();
         let dst_dir = tempfile::tempdir().unwrap();
@@ -867,6 +872,7 @@ pub(crate) mod tests {
 
         let events = summary.journal.chunk_events();
         assert_eq!(events.len(), 1, "must journal one ChunkCompleted");
+        #[expect(clippy::wildcard_enum_match_arm)]
         match &events[0].event {
             RunEvent::ChunkCompleted {
                 chunk_index,
@@ -928,6 +934,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn synthetic_parts(n: usize) -> Vec<PartRecord> {
+        #[expect(clippy::as_conversions)]
         (0..n)
             .map(|i| PartRecord {
                 file_name: format!("part_{i}.parquet"),
@@ -983,6 +990,7 @@ pub(crate) mod tests {
         let parts = synthetic_parts(5);
 
         for (i, p) in parts.iter().enumerate() {
+            #[expect(clippy::as_conversions)]
             record_part(
                 &plan,
                 &mut summary,

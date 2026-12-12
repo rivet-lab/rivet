@@ -51,6 +51,7 @@ pub(crate) fn parse_date_flexible(s: &str) -> Option<chrono::NaiveDate> {
 /// representations (some drivers stringify an integer `min`/`max` as `42.0`).
 pub(crate) fn parse_scalar_i64(raw: &str) -> crate::error::Result<i64> {
     let t = raw.trim();
+    #[expect(clippy::as_conversions)]
     t.parse::<i64>()
         .or_else(|_| t.parse::<f64>().map(|x| x as i64))
         .map_err(|_| {

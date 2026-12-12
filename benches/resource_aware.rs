@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 /// Resource-aware benchmark suite — Phase 2 stabilization.
 ///
 /// Covers the four resource-control features added in v0.5.0:
@@ -31,6 +32,7 @@ fn narrow_batch(n: usize) -> RecordBatch {
         Field::new("ts", DataType::Int64, false),
     ]));
     let col = |off: i64| -> Arc<dyn Array> {
+        #[expect(clippy::as_conversions)]
         Arc::new(Int64Array::from_iter_values(off..off + n as i64))
     };
     RecordBatch::try_new(
@@ -122,6 +124,7 @@ fn bench_auto_shrink(c: &mut Criterion) {
     let actual = batch_bytes(&batch);
 
     let mut g = c.benchmark_group("auto_shrink");
+    #[expect(clippy::as_conversions)]
     g.throughput(Throughput::Elements(N_ROWS as u64));
 
     // No split needed (limit >> batch size)
@@ -171,6 +174,7 @@ fn bench_compression(c: &mut Criterion) {
 
     let batch = narrow_batch(N_ROWS);
     let mut g = c.benchmark_group("compression_profiles");
+    #[expect(clippy::as_conversions)]
     g.throughput(Throughput::Elements(N_ROWS as u64));
 
     g.bench_function("none", |b| {
@@ -214,6 +218,7 @@ fn bench_compression(c: &mut Criterion) {
 /// The real implementation is in src/config/models.rs; we reproduce the
 /// computation here to avoid needing a live config object.
 fn compute_rows_per_group(schema: &Schema, target_mb: u64) -> usize {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let estimated_row_bytes: u64 = schema
         .fields()
         .iter()
@@ -230,6 +235,7 @@ fn compute_rows_per_group(schema: &Schema, target_mb: u64) -> usize {
         return 1000;
     }
     let target_bytes = target_mb * 1024 * 1024;
+    #[expect(clippy::as_conversions)]
     ((target_bytes / estimated_row_bytes) as usize).max(1000)
 }
 
@@ -287,6 +293,7 @@ fn bench_quality_cap(c: &mut Criterion) {
     let batch = hc_batch(N_ROWS);
 
     let mut g = c.benchmark_group("quality_uniqueness_cap");
+    #[expect(clippy::as_conversions)]
     g.throughput(Throughput::Elements(N_ROWS as u64));
 
     // No cap — track all N_ROWS distinct values

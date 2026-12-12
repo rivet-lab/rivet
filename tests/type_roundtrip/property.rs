@@ -60,6 +60,7 @@ fn row_strategy() -> impl Strategy<Value = GenRow> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
 
+    #[expect(clippy::as_conversions)]
     #[test]
     #[ignore = "live: requires docker compose up -d mysql"]
     fn mysql_value_roundtrip(rows in proptest::collection::vec(row_strategy(), 1..16)) {

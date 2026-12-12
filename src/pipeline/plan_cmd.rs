@@ -396,6 +396,7 @@ fn build_plan_artifact(
         }
     };
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     let fingerprint = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => chunk_plan_fingerprint(
             &plan.base_query,

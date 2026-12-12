@@ -65,10 +65,14 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
         conn.exec_first(TABLE_STATS_SQL, (table,))?;
     let (row_estimate, total_bytes) = match row_and_size {
         Some((rows, data, idx)) => {
+            #[expect(clippy::as_conversions)]
             let r = rows.map(|n| n as i64).unwrap_or(0);
             let bytes = match (data, idx) {
+                #[expect(clippy::as_conversions)]
                 (Some(d), Some(i)) => Some((d + i) as i64),
+                #[expect(clippy::as_conversions)]
                 (Some(d), None) => Some(d as i64),
+                #[expect(clippy::as_conversions)]
                 (None, Some(i)) => Some(i as i64),
                 (None, None) => None,
             };

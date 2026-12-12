@@ -751,6 +751,7 @@ fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::erro
     if failures.is_empty() {
         return Ok(());
     }
+    #[expect(clippy::unwrap_used)]
     let primary_idx = representative_failure_idx(&failures).unwrap();
     let primary = failures.remove(primary_idx);
     if failures.is_empty() {
@@ -965,6 +966,7 @@ pub(super) fn run_mode_label(peak: usize, processes: bool) -> &'static str {
 }
 
 /// Does this export DOMINATE the pool floor (more than its fair share of the predicted total across `m` slots) while being heavy (not `parallel_safe`)?
+#[expect(clippy::as_conversions)]
 fn dominates_as_heavy(predicted_secs: f64, total: f64, m: usize, parallel_safe: bool) -> bool {
     predicted_secs > total / (m.max(1) as f64) && !parallel_safe
 }
@@ -976,6 +978,7 @@ fn wave_header(label: &str, total: usize, pending: usize) -> Option<String> {
 
 /// The pool's closing line: the actual makespan (`actual_ms`) against the predicted one, in minutes.
 fn makespan_graded(actual_ms: i64, predicted_secs: f64) -> String {
+    #[expect(clippy::as_conversions)]
     let actual_secs = actual_ms as f64 / 1000.0;
     format!(
         "  Pool: actual makespan {:.1} min vs predicted {:.1} min ({:+.0}%) — the model grades itself every run",
@@ -1191,6 +1194,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
     } = *w;
     loop {
         let export = {
+            #[expect(clippy::unwrap_used)]
             let mut q = queue.lock().unwrap();
             if q.is_empty() {
                 break;
@@ -1198,6 +1202,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
             let flags: Vec<bool> = q.iter().map(|e| is_parallel_safe(e)).collect();
             match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst)) {
                 Some(i) => {
+                    #[expect(clippy::unwrap_used)]
                     let e = q.remove(i).unwrap();
                     if !is_parallel_safe(e) {
                         heavy_running.store(true, AtomicOrdering::SeqCst);
@@ -1245,6 +1250,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
         let (res, summary) = pair;
+        #[expect(clippy::unwrap_used)]
         collected.lock().unwrap().push((res, summary, window));
     }
 }
@@ -1487,6 +1493,7 @@ pub(crate) fn run_pool(
         )
     );
 
+    #[expect(clippy::unwrap_used)]
     let PoolTally {
         summaries,
         failures,

@@ -880,6 +880,7 @@ impl PgChangeStream {
                 }
             }
         }
+        #[expect(clippy::as_conversions)]
         if !stopped_to_spool && (n_rows < self.batch_limit as usize || !yielded_any) {
             self.exhausted = true;
         }
@@ -1261,6 +1262,7 @@ fn owed_after_ack(owed_through: Option<u64>, acked: Option<u64>) -> Option<u64> 
 }
 
 /// Wire budget per peek: the sink's ack cadence (the part rollover), clamped to the `pg_logical_slot_peek_changes` int4 arg.
+#[expect(clippy::as_conversions)]
 fn wire_budget(peek: crate::source::cdc::PeekBound) -> i32 {
     peek.rows_capped().min(i32::MAX as usize) as i32
 }
@@ -1311,6 +1313,7 @@ fn parse_lsn(lsn: &str) -> Option<u64> {
 /// Frame one raw `test_decoding` wire row — `(lsn, data)` — as spill bytes.
 fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + lsn.len() + data.len());
+    #[expect(clippy::as_conversions)]
     out.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
     out.extend_from_slice(lsn.as_bytes());
     out.extend_from_slice(data.as_bytes());
@@ -1326,6 +1329,7 @@ fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
             rec.len()
         );
     }
+    #[expect(clippy::as_conversions)]
     let n = u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
     let end = 4usize
         .checked_add(n)
@@ -4146,6 +4150,7 @@ mod tests {
             let _ = map_pg_value(&typ, &val, quoted);
         }
 
+        #[expect(clippy::as_conversions)]
         #[test]
         fn pg_timestamp_parse_total_and_offset_correct(
             h in 0u32..24, mi in 0u32..60, sec in 0u32..60,
@@ -6839,6 +6844,7 @@ mod slot_creation_warning_tests {
                 "pg cdc: slot 's' is missing but the checkpoint file holds a position from a prior run and this export's snapshot is on record",
             ),
         ] {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match slot_action("s", false, prior(c, n)) {
                 SlotAction::Refuse(why) => assert!(why.starts_with(lead), "({c}, {n}): {why}"),
                 other => panic!("({c}, {n}) must refuse, got {other:?}"),
@@ -6924,6 +6930,7 @@ mod slot_creation_warning_tests {
         let mut images = whole_or_none.to_vec();
         images.push(("public.orders".into(), OldImage::PrimaryKey));
         images.push(("public.items".into(), OldImage::IndexColumns));
+        #[expect(clippy::wildcard_enum_match_arm)]
         match row_image_verdict(&images) {
             RowImage::KeyOnlyDeletes { why } => assert_eq!(
                 why,

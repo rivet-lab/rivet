@@ -112,7 +112,9 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
         return None;
     }
     let digits = format!("{int}{frac}");
+    #[expect(clippy::as_conversions)]
     let point = int.len() as i64 + exp;
+    #[expect(clippy::as_conversions)]
     let (whole, fraction) = if point <= 0 {
         (
             String::new(),
@@ -124,6 +126,7 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
             String::new(),
         )
     } else {
+        #[expect(clippy::as_conversions)]
         let (w, f) = digits.split_at(point as usize);
         (w.to_string(), f.to_string())
     };
@@ -971,6 +974,7 @@ fn pin_frontier(conn: &Connection, low_water: u64) -> Result<Scns> {
 fn list_logs(conn: &Connection, resetlogs: &str) -> Result<(Vec<LogFile>, Vec<LogFile>)> {
     let parse = |r: Vec<Option<String>>| -> Option<LogFile> {
         let n = |i: usize| r.get(i)?.as_deref()?.parse::<u64>().ok();
+        #[expect(clippy::as_conversions)]
         Some(LogFile {
             name: r.first()?.clone()?,
             thread: n(1)? as u32,

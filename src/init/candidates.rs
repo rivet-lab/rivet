@@ -40,6 +40,7 @@ pub(super) fn cursor_candidates(info: &TableInfo) -> Vec<CursorCandidate> {
             score -= 10;
         }
 
+        #[expect(clippy::as_conversions)]
         let position_bonus = (info.columns.len() as i32 - idx as i32).clamp(0, 5);
         score += position_bonus;
 

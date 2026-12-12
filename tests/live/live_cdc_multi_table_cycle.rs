@@ -98,6 +98,7 @@ fn buffered(bq: &BqLive, table: &str) -> i64 {
 /// a row, and a fan-out that lands table A's events under table B's prefix shows
 /// up in `SUM(id)` (every count would still agree).
 fn ids(k: usize, from: i64, to: i64) -> Vec<i64> {
+    #[expect(clippy::as_conversions)]
     (from..=to).map(|i| (k as i64) * 100 + i).collect()
 }
 

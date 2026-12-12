@@ -84,6 +84,7 @@ pub(crate) fn run_mongo_parallel(
             });
         }
     });
+    #[expect(clippy::wildcard_enum_match_arm)]
     let drained = fan.finish(
         plan,
         summary,
@@ -132,6 +133,7 @@ fn range_worker_pages(
     ext: &str,
     fan: &super::fan_in::FanIn,
 ) -> Result<()> {
+    #[expect(clippy::as_conversions)]
     let unit = commit::UnitId::Chunk(worker as i64);
     let src = MongoSource::connect(url, plan.source.tls.as_ref(), plan.source.mongo.as_ref())?
         .with_id_range(lo, hi);
@@ -145,6 +147,7 @@ fn range_worker_pages(
     let mut page = 0usize;
 
     loop {
+        #[expect(clippy::as_conversions)]
         if let Err(e) =
             crate::test_hook::maybe_error_at_index("mongo_parallel_worker", worker as i64)
         {

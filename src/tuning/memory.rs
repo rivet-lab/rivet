@@ -13,6 +13,7 @@ use arrow::datatypes::{DataType, SchemaRef};
 pub fn estimate_row_bytes(schema: &SchemaRef) -> usize {
     const STRING_ESTIMATE: usize = 256;
     let mut total: usize = 0;
+    #[expect(clippy::wildcard_enum_match_arm)]
     for field in schema.fields() {
         total += match field.data_type() {
             DataType::Boolean | DataType::Int8 | DataType::UInt8 => 1,
@@ -84,7 +85,9 @@ pub(crate) fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
     // ~2× the adaptive batch target (Arrow builders + parquet row-group + zstd
     // hold roughly twice the raw in-flight batch). Linked to the source of truth
     // so it tracks the batch target instead of drifting.
+    #[expect(clippy::as_conversions)]
     const CEIL_MB: u64 = 2 * DEFAULT_BATCH_TARGET_MB as u64;
+    #[expect(clippy::as_conversions)]
     let b = avg_row_bytes.max(0) as u64;
     (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, CEIL_MB)
 }
@@ -94,6 +97,7 @@ pub(crate) fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
 /// `parallel`; slightly *over*-estimates past ~4 workers (allocator reuse) — the
 /// safe direction for a budget. Validated against the sweep (par 4 wide: est 436
 /// vs measured 444 MB; par 8 narrow: est 166 vs 169 MB).
+#[expect(clippy::as_conversions)]
 pub(crate) fn estimate_peak_rss_mb(parallel: usize, avg_row_bytes: i64) -> u64 {
     const PROCESS_BASE_MB: u64 = 16;
     PROCESS_BASE_MB + parallel as u64 * per_worker_rss_mb(avg_row_bytes)

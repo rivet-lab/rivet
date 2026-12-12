@@ -77,6 +77,7 @@ fn value_start(b: &[u8], i: &mut usize, open: &mut Vec<u8>) -> Start {
 
 impl Start {
     fn opened(self) -> Start {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Start::Done => Start::Opened,
             other => other,

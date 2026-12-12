@@ -222,6 +222,7 @@ fn cdc_picks_up_a_column_added_between_runs() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[expect(clippy::as_conversions)]
 fn cdc_throughput_drains_a_large_backlog() {
     const N: i64 = 5_000;
     let d = tempfile::tempdir().unwrap();
@@ -3423,6 +3424,7 @@ fn crash_with_a_spilled_tail(rig: &Rig) -> String {
 }
 
 /// The union of both runs' parts (`ids`, read by DuckDB) must hold the transaction exactly once.
+#[expect(clippy::as_conversions)]
 fn assert_spilled_transaction_whole_once(ids: &[i64]) {
     let got: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
     let want: std::collections::BTreeSet<i64> = (0..SPILL_CRASH_ROWS).collect();
@@ -3961,6 +3963,7 @@ fn roast_mysql_until_current_open_bound_two_runs_lose_nothing() {
 /// A throwaway PostgreSQL database on the CDC server.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[expect(clippy::as_conversions)]
 fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
     let cdc_db = CdcDb::new("cdc_part");
     let slot = unique_name("rivet_part_slot");
@@ -8459,6 +8462,7 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
 /// A transaction past the memory cap SPILLS to disk and delivers exactly the rows a transaction under the cap delivers.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[expect(clippy::as_conversions)]
 fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     use postgres::NoTls;
     const ROWS: usize = 400;
@@ -8590,6 +8594,7 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 /// A MySQL transaction past the memory cap spills through the GENERAL frame and delivers all of it.
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
+#[expect(clippy::as_conversions)]
 fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     const ROWS: usize = 400;
     const CAP: usize = 50;
@@ -8710,7 +8715,9 @@ fn roast_mysql_cdc_a_rolled_back_myisam_statement_is_framed_as_its_own_transacti
     let changes = read_cdc_changes(&rig.out_dir());
     let mut ids: Vec<i64> = changes.iter().map(|c| c.id).collect();
     ids.sort_unstable();
+    #[expect(clippy::as_conversions)]
     let mut expected: Vec<i64> = (1..=KEPT_BY_MYISAM as i64).collect();
+    #[expect(clippy::as_conversions)]
     expected.extend(100..=99 + COMMITTED as i64);
     assert_eq!(
         ids, expected,

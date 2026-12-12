@@ -49,6 +49,7 @@ fn seed_distinct_payload() -> (String, PgTable) {
 
 #[test]
 #[ignore = "live: requires docker compose postgres + azurite, and the az CLI on PATH"]
+#[expect(clippy::as_conversions)]
 fn cloud_multipart_azure_rotation_distinct_keys_and_all_rows() {
     require_alive(LiveService::Postgres);
     require_alive(LiveService::Azurite);

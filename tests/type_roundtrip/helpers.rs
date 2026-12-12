@@ -216,10 +216,12 @@ pub fn assert_pg_doc_parquet_schema(schema: &SchemaRef) {
     assert_field_dtype(schema, "interval_col", DataType::Utf8);
     assert_field_dtype(schema, "enum_col", DataType::Utf8);
     assert_field_dtype(schema, "large_text", DataType::Utf8);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("tags").unwrap().data_type() {
         DataType::List(f) => assert_eq!(f.data_type(), &DataType::Utf8),
         dt => panic!("tags expected List<Utf8>, got {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("nums").unwrap().data_type() {
         DataType::List(f) => assert_eq!(f.data_type(), &DataType::Int32),
         dt => panic!("nums expected List<Int32>, got {dt:?}"),

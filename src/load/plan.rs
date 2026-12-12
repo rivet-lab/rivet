@@ -669,6 +669,7 @@ fn build_plans_keyed(
                 .err()
                 .map(|e| format!("{e:#}"))
         });
+        #[expect(clippy::wildcard_enum_match_arm)]
         let clustering = match eff_load.cluster_by {
             KeyColumns::Auto => Clustering::Auto(cluster_by),
             _ => Clustering::Written(cluster_by),
@@ -1006,6 +1007,7 @@ fn resolve_keys(
     if fit == SpecFit::Strict
         && let Some(missing) = pk.iter().find(|c| type_of(c).is_none())
     {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let fix = match &load.pk {
             KeyColumns::Auto => {
                 "`rivet run` recorded it as the source table's key; name the export's own key \

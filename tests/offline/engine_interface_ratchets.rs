@@ -52,6 +52,7 @@ struct EngineEnum {
 
 /// The attributes of an item, for the item kinds that can hold code.
 fn item_attrs(i: &Item) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         Item::Fn(x) => &x.attrs,
         Item::Mod(x) => &x.attrs,
@@ -70,6 +71,7 @@ fn item_attrs(i: &Item) -> &[Attribute] {
 
 /// The attributes of an impl item.
 fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         ImplItem::Fn(x) => &x.attrs,
         ImplItem::Const(x) => &x.attrs,
@@ -81,6 +83,7 @@ fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
 
 /// The attributes of a trait item.
 fn trait_item_attrs(i: &TraitItem) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         TraitItem::Fn(x) => &x.attrs,
         TraitItem::Const(x) => &x.attrs,
@@ -194,6 +197,7 @@ fn engine_enums(files: &[(String, syn::File)]) -> Vec<EngineEnum> {
             let (_, ast) = files.iter().find(|(f, _)| f == home).unwrap_or_else(|| {
                 panic!("{home} is not a product file: the engine enum {name} moved")
             });
+            #[expect(clippy::wildcard_enum_match_arm)]
             let def = ast
                 .items
                 .iter()
@@ -324,6 +328,7 @@ fn segments(p: &syn::Path) -> Vec<String> {
 
 /// The trait names a bound list names.
 fn bound_names<'b>(bounds: impl IntoIterator<Item = &'b TypeParamBound>) -> Vec<String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     bounds
         .into_iter()
         .filter_map(|b| match b {
@@ -335,6 +340,7 @@ fn bound_names<'b>(bounds: impl IntoIterator<Item = &'b TypeParamBound>) -> Vec<
 
 /// The name a type goes by in an id: its last path segment, `dyn Trait` for a trait object, `-` for anything else.
 fn type_name(t: &Type) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         Type::Path(p) => p
             .path
@@ -357,6 +363,7 @@ fn trait_label(p: &syn::Path) -> String {
     let Some(last) = p.segments.last() else {
         return "-".to_string();
     };
+    #[expect(clippy::wildcard_enum_match_arm)]
     let args = match &last.arguments {
         PathArguments::AngleBracketed(a) => a
             .args
@@ -454,6 +461,7 @@ fn unique_join(labels: &[String]) -> String {
 
 /// The tuple patterns an arm pattern is or holds at its top.
 fn tuple_cases(p: &Pat) -> Vec<&PatTuple> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match p {
         Pat::Tuple(t) => vec![t],
         Pat::Or(o) => o.cases.iter().flat_map(tuple_cases).collect(),
@@ -529,6 +537,7 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// The label when the operand is an engine variant, through references, parentheses and derefs.
     fn engine_operand(&self, e: &Expr) -> Option<String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match e {
             Expr::Path(p) if p.qself.is_none() => self.engine_path(&p.path),
             Expr::Reference(r) => self.engine_operand(&r.expr),
@@ -585,6 +594,7 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// Whether the pattern takes every engine value left: a bare `_` or binding, an or-case that does, or a tuple whose engine position does.
     fn engine_wild(&self, p: &Pat, positions: &[usize]) -> bool {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match p {
             Pat::Wild(_) => true,
             Pat::Ident(i) => match &i.subpat {
@@ -652,6 +662,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
     }
 
     fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let owner = match &*i.self_ty {
             Type::Path(p) => p
                 .path
@@ -889,6 +900,7 @@ fn pointee(p: &syn::Path) -> Option<Vec<&Type>> {
     ) {
         return None;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &last.arguments {
         PathArguments::AngleBracketed(a) => Some(
             a.args
@@ -905,6 +917,7 @@ fn pointee(p: &syn::Path) -> Option<Vec<&Type>> {
 
 /// The bounds of the trait object a self type is, itself or behind `Box`, `Arc`, `Rc`, `Pin` or a reference.
 fn dyn_bounds(t: &Type) -> Option<Vec<String>> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         Type::TraitObject(o) => Some(bound_names(&o.bounds)),
         Type::Reference(r) => dyn_bounds(&r.elem),
@@ -917,6 +930,7 @@ fn dyn_bounds(t: &Type) -> Option<Vec<String>> {
 
 /// The names of the type parameters a self type is made of: `T`, `&T`, `Box<T>`.
 fn self_params(t: &Type, out: &mut Vec<String>) {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         Type::Reference(r) => self_params(&r.elem, out),
         Type::Paren(p) => self_params(&p.elem, out),
@@ -931,6 +945,7 @@ fn self_params(t: &Type, out: &mut Vec<String>) {
 
 /// The traits a `where Self: X` clause of a trait names.
 fn self_bounds(g: &syn::Generics) -> Vec<String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     g.where_clause
         .iter()
         .flat_map(|w| w.predicates.iter())
@@ -951,6 +966,7 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
     }
 
     fn visit_item_trait(&mut self, i: &'ast ItemTrait) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         self.into.traits.push(TraitDef {
             file: self.file.to_string(),
             name: i.ident.to_string(),
@@ -984,6 +1000,7 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
             }
         };
         if !bounds.is_empty() {
+            #[expect(clippy::wildcard_enum_match_arm)]
             self.into.extensions.push(Extension {
                 file: self.file.to_string(),
                 label: label.to_string(),

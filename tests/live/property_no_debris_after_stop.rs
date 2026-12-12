@@ -236,6 +236,7 @@ fn parked_and_signalled(
     let armed = hook.armed(PARK_MS);
     let mut envs: Vec<(&str, &str)> = base_envs.to_vec();
     envs.push((hook.kind.env(), &armed));
+    #[expect(clippy::wildcard_enum_match_arm)]
     match hook.kind {
         axes::Kind::PauseAt => envs.push(("RIVET_TEST_PAUSE_MARKER", &marker_text)),
         _ => envs.push(("RIVET_TEST_BLOCK_MS", PARK_MS)),
@@ -247,6 +248,7 @@ fn parked_and_signalled(
         if gone(&mut run) {
             return Err(format!("the run ended before it parked at {}", hook.name));
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         let ready = match hook.kind {
             axes::Kind::PauseAt => marker.exists(),
             _ => {
@@ -298,7 +300,11 @@ fn parked_and_signalled(
             unreachable!("only a parked run takes a signal")
         }
     };
-    let rc = unsafe { libc::kill(run.id() as i32, sig) };
+    #[expect(clippy::undocumented_unsafe_blocks)]
+    let rc = unsafe {
+        #[expect(clippy::as_conversions)]
+        libc::kill(run.id() as i32, sig)
+    };
     if rc != 0 {
         return Err("the signal was not delivered".into());
     }
@@ -514,6 +520,7 @@ fn grade_variant(
     v: &axes::Variant,
     clean: &mut BTreeMap<axes::Shape, Vec<i64>>,
 ) -> (axes::Verdict, String) {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v.axis {
         axes::Axis::Warehouse => (
             axes::Verdict::NotGraded,

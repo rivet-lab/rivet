@@ -383,6 +383,7 @@ pub(crate) fn chunk_sparsity_from_counts(
     chunk_size: usize,
 ) -> ChunkSparsityInfo {
     let range_span = Knob::range_span(min_i, max_i);
+    #[expect(clippy::as_conversions)]
     let density = row_count as f64 / range_span as f64;
     let logical_windows = Knob::logical_windows(range_span, chunk_size);
     let is_sparse = row_count > 0 && density < 0.1 && logical_windows > 10;
@@ -431,6 +432,7 @@ pub(crate) fn check_sparse_range(
         return None;
     }
 
+    #[expect(clippy::as_conversions)]
     let empty_pct = ((1.0 - info.density).clamp(0.0, 1.0) * 100.0) as u32;
     Some(format!(
         "Sparse key range: ~{}% of chunk windows will be empty (range {}..{}, ~{} rows). \
@@ -460,6 +462,7 @@ pub(crate) fn check_oversized_chunk(
         return None;
     }
 
+    #[expect(clippy::as_conversions)]
     let rows_per_chunk: i64 = if export.chunk_by_key.is_some() {
         Knob::saturating_i64(export.chunk_size)
     } else {
@@ -527,6 +530,7 @@ pub(crate) fn check_connection_limit(
              then verify your parallel setting manually."
                 .to_string(),
         ),
+        #[expect(clippy::as_conversions)]
         Some(max_conn) if parallel as u32 >= max_conn => Some(format!(
             "parallel={parallel} meets or exceeds DB max_connections={max_conn} — \
              workers will compete for connections and some may fail. \
@@ -567,6 +571,7 @@ pub(crate) fn recommend_parallelism(
 ) -> (u32, &'static str) {
     if export.chunk_by_key.is_some() {
         return match export.parallel {
+            #[expect(clippy::as_conversions)]
             n if n > 1 => (
                 n as u32,
                 "keyset fans key-range workers — each seeks a disjoint slice",
@@ -752,6 +757,7 @@ pub(crate) fn build_suggestion(
         HealthVerdict::Acceptable => {
             if rows > 10_000_000 {
                 let mut msg = format!("Large dataset (~{}M rows).", rows / 1_000_000);
+                #[expect(clippy::wildcard_enum_match_arm)]
                 match export.mode {
                     ExportMode::Full => {
                         msg.push_str(" Switch to incremental mode with an indexed cursor column to avoid re-reading unchanged rows.");
@@ -773,6 +779,7 @@ pub(crate) fn build_suggestion(
             if !uses_index {
                 parts.push("No index detected -- full table scan.".to_string());
             }
+            #[expect(clippy::wildcard_enum_match_arm)]
             match export.mode {
                 ExportMode::Full if export.cursor_column.is_none() => {
                     parts.push(

@@ -122,6 +122,11 @@ pub(crate) fn date_literal_format(engine: SqlEngine) -> &'static str {
     }
 }
 
+/// The day the Unix epoch falls on, the zero of a day-counted chunk key.
+fn unix_epoch() -> NaiveDate {
+    chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.date_naive()
+}
+
 /// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
 pub(crate) fn build_chunk_query_sql(
     base_query: &str,
@@ -136,7 +141,7 @@ pub(crate) fn build_chunk_query_sql(
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
-            let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+            let epoch = unix_epoch();
             let start_date = epoch + chrono::Duration::days(start);
             let end_date = epoch + chrono::Duration::days(end + 1);
             return format!(
@@ -157,7 +162,7 @@ pub(crate) fn build_chunk_query_sql(
     }
 
     if chunk_by_days {
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+        let epoch = unix_epoch();
         let start_date = epoch + chrono::Duration::days(start);
         let end_date = epoch + chrono::Duration::days(end + 1);
         return format!(
@@ -213,6 +218,7 @@ fn day_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 }
 
 fn month_start(d: NaiveDate) -> NaiveDate {
+    #[expect(clippy::expect_used)]
     NaiveDate::from_ymd_opt(d.year(), d.month(), 1).expect("month-start is always valid")
 }
 
@@ -236,6 +242,7 @@ fn month_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 }
 
 fn year_start(d: NaiveDate) -> NaiveDate {
+    #[expect(clippy::expect_used)]
     NaiveDate::from_ymd_opt(d.year(), 1, 1).expect("year-start is always valid")
 }
 

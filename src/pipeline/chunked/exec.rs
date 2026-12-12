@@ -296,6 +296,7 @@ mod tests {
     struct EmptySource;
 
     impl crate::source::Source for EmptySource {
+        #[expect(clippy::unimplemented)]
         fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
             unimplemented!("not needed in chunked exec tests")
         }
@@ -371,6 +372,7 @@ mod tests {
     struct RowsThenEmpty(usize);
 
     impl crate::source::Source for RowsThenEmpty {
+        #[expect(clippy::unimplemented)]
         fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
             unimplemented!("not needed in chunked exec tests")
         }

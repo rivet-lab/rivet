@@ -256,6 +256,7 @@ fn uncovered_axes_do_not_grow() {
         .iter()
         .filter(|r| field(r, "coverage").as_deref() == Some("gap"))
         .count();
+    #[expect(clippy::as_conversions)]
     let declared = matrix()
         .get("gap_ratchet")
         .and_then(|v| v.as_u64())

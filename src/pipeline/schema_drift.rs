@@ -133,6 +133,7 @@ pub(super) fn is_upgrade_label_migration(
     if already_labelled && seeded!("schema-drift-label-migration-repeats", false, true) {
         return false;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match new.delivery {
         Delivery::Text(TextForm::ServerText) => {
             old.map(|c| c.data_type.clone())

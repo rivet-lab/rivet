@@ -270,6 +270,7 @@ impl QualityTracker {
         }
         for (col, max_ratio) in &qc.null_ratio_max {
             let nulls = self.null_counts.get(col).copied().unwrap_or(0);
+            #[expect(clippy::as_conversions)]
             let ratio = nulls as f64 / total_rows as f64;
             if ratio > *max_ratio {
                 issues.push(QualityIssue {

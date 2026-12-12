@@ -37,6 +37,7 @@ impl RunShape {
     }
 
     fn to_json(&self) -> String {
+        #[expect(clippy::expect_used)]
         serde_json::to_string(&self.0).expect("a map of strings serializes")
     }
 

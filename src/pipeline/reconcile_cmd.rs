@@ -206,6 +206,7 @@ pub(crate) fn reconcile_chunked_tasks<F>(
 where
     F: FnMut(&str) -> Result<Option<i64>>,
 {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let cp = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
         _ => crate::rivet_bail!(

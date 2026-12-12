@@ -836,7 +836,9 @@ impl MysqlChangeStream {
                 .query_first("SHOW MASTER STATUS")?
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
         };
+        #[expect(clippy::expect_used)]
         let file: String = row.get(0).expect("binlog file column");
+        #[expect(clippy::expect_used)]
         let pos: u64 = row.get(1).expect("binlog pos column");
         Ok((file, pos))
     }
@@ -1039,7 +1041,9 @@ impl MysqlChangeStream {
                 return Ok(false);
             }
         };
+        #[expect(clippy::as_conversions)]
         let log_pos = ev.header().log_pos() as u64;
+        #[expect(clippy::as_conversions)]
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
         let data = ev.read_data()?;
         if grants_re_read_due(
@@ -1082,6 +1086,7 @@ impl MysqlChangeStream {
                     .insert(tme.table_id(), (std::sync::Arc::new(tme), names, labels));
             }
             Some(EventData::RowsEvent(re)) => {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let op = match &re {
                     RowsEventData::WriteRowsEvent(_) => ChangeOp::Insert,
                     RowsEventData::UpdateRowsEvent(_) => ChangeOp::Update,
@@ -1396,6 +1401,7 @@ fn lexer_may_refuse(policy: bool, mentioned: bool) -> bool {
 }
 
 fn classify_rows_event(ev: &RowsEventData<'_>) -> UndecodableRows {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match ev {
         RowsEventData::WriteRowsEventV1(_)
         | RowsEventData::UpdateRowsEventV1(_)
@@ -1489,6 +1495,7 @@ fn refuse_replica_without_relog(conn: &mut Conn) -> Result<()> {
 
 /// The server's error number of a driver error, when the server sent one.
 fn server_error_code(e: &mysql::Error) -> Option<u16> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match e {
         mysql::Error::MySqlError(m) => Some(m.code),
         _ => None,
@@ -1647,6 +1654,7 @@ fn word_is(toks: &[Tok<'_>], at: usize, w: &str) -> bool {
 
 /// The table name read at `at` as `(schema when given, table, index past it)`; `None` when no name stands there.
 fn table_name_at(toks: &[Tok<'_>], at: usize) -> Option<(Option<String>, String, usize)> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let part = |i: usize| match toks.get(i)? {
         Tok::Word(w) => Some((*w).to_string()),
         quoted => quoted.identifier(),
@@ -1751,6 +1759,7 @@ fn alter_header(tokens: &[AlterToken], event_db: &str) -> Option<((String, Strin
 fn alter_spec_starts(tokens: &[AlterToken], at: usize) -> Vec<usize> {
     let (mut depth, mut starts) = (0usize, vec![at]);
     for (i, tok) in tokens.iter().enumerate().skip(at) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match tok {
             AlterToken::Punct('(') => depth += 1,
             AlterToken::Punct(')') => depth = depth.saturating_sub(1),
@@ -2242,6 +2251,7 @@ pub(crate) fn names_purged_binlog(code: u16, message: &str) -> bool {
 
 /// A binlog dump error as it is shown: a purged log is a `SOURCE_CDC_LOG_GAP` refusal, anything else the driver's own error.
 fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &e {
         mysql::Error::MySqlError(m) if names_purged_binlog(m.code, &m.message) => {
             crate::source::cdc::checkpoint_identity::log_gap(purged_binlog_message(
@@ -3704,14 +3714,17 @@ mod tests {
         fde: &'a mysql_common::binlog::events::FormatDescriptionEvent<'a>,
         event_type: mysql_common::binlog::consts::EventType,
     ) -> T {
+        #[expect(clippy::as_conversions)]
         let ctx = mysql_common::binlog::BinlogCtx::new(raw.len(), fde, event_type as u8);
         T::deserialize(ctx, &mut mysql_common::io::ParseBuf(raw)).expect("an event")
     }
 
     fn table_map_event(id: u64, db: &str, table: &str) -> TableMapEvent<'static> {
         let mut raw = id.to_le_bytes()[..6].to_vec();
+        #[expect(clippy::as_conversions)]
         raw.extend([0, 0, db.len() as u8]);
         raw.extend(db.as_bytes());
+        #[expect(clippy::as_conversions)]
         raw.extend([0, table.len() as u8]);
         raw.extend(table.as_bytes());
         raw.extend([0, 1, 3, 0, 0]);
@@ -4540,6 +4553,7 @@ mod tests {
             RowImage::Whole
         ));
         for bad in ["MINIMAL", "noblob"] {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match MysqlChangeStream::row_image_verdict(Some(bad)) {
                 RowImage::Partial { why } => assert!(
                     why.contains(bad) && why.contains("Set `binlog_row_image = FULL`"),
@@ -5497,6 +5511,7 @@ impl CheckpointIdentity {
 
     /// What to WARN about when the resume proceeds but could not be verified.
     pub(crate) fn warning(&self) -> Option<String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Unverifiable => Some(format!(
                 "mysql cdc: this checkpoint carries no server identity, so rivet cannot \

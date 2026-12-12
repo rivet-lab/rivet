@@ -34,6 +34,7 @@
 //! When the schema MUST change incompatibly: document the migration in
 //! CHANGELOG, update the fixture in the same PR, and ideally provide a
 //! one-shot migration tool.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use serde_json::Value;
 

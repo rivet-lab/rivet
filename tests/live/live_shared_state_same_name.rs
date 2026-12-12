@@ -66,6 +66,7 @@ fn fleet(bq: &BqLive, shape: fn(Rig, &str, &BqLive, &str) -> Rig) -> Vec<Leg> {
         .into_iter()
         .enumerate()
     {
+        #[expect(clippy::as_conversions)]
         let k = k as i64;
         let ebq = dataset_for(bq, engine);
         let label = format!("same_{engine}");
@@ -375,6 +376,7 @@ impl StateOracle {
 /// After every cycle: the state says one baseline per PREFIX, a spec per
 /// successful run, and the newest run per prefix succeeded.
 fn assert_state_accounts_for(oracle: &mut StateOracle, legs: &[Leg], step: &str, cdc: bool) {
+    #[expect(clippy::as_conversions)]
     for leg in legs {
         if cdc {
             assert_eq!(
@@ -468,6 +470,7 @@ fn cdc_cycle(mut legs: Vec<Leg>, state: &str) {
     //    state must not let a neighbour's success or crash change this run's verdict.
     for victim in 0..legs.len() {
         for leg in legs.iter_mut() {
+            #[expect(clippy::as_conversions)]
             leg.scn.insert(leg.k * 100 + 11 + victim as i64);
             leg.scn.settle();
         }

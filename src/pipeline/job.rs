@@ -78,6 +78,7 @@ pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
 
 /// The resolved strategy's `(label, key column)` — the column the run pages by.
 fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Keyset(k) => Some(("keyset", &k.key_column)),
         ExtractionStrategy::Chunked(c) => Some(("chunked", &c.column)),
@@ -297,11 +298,14 @@ pub(super) fn build_metric_row(
     plan: &ResolvedRunPlan,
     tuning_class: &str,
 ) -> crate::state::MetricRow {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
+        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => (
             Some(crate::config::quantity::Knob::saturating_i64(cp.chunk_size)),
             Some(cp.parallel as i64),
         ),
+        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => (
             Some(crate::config::quantity::Knob::saturating_i64(kp.chunk_size)),
             Some(kp.parallel.max(1) as i64),
@@ -319,18 +323,25 @@ pub(super) fn build_metric_row(
         tuning_profile: Some(tuning_class.to_string()),
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
+        #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
+        #[expect(clippy::as_conversions)]
         bytes_written: summary.bytes_written as i64,
+        #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
+        #[expect(clippy::as_conversions)]
         retries: summary.retries as i64,
         validated: summary.validated,
         schema_changed: summary.schema_changed,
+        #[expect(clippy::as_conversions)]
         files_committed: summary.files_committed as i64,
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
+        #[expect(clippy::as_conversions)]
         batch_size: summary.batch_size as i64,
+        #[expect(clippy::as_conversions)]
         batch_size_memory_mb: summary.batch_size_memory_mb.map(|m| m as i64),
         skip_reason: summary.skip_reason.clone(),
         schema_fingerprint: summary.schema_fingerprint.clone(),
@@ -514,6 +525,7 @@ fn pg_temp_bytes_warning(
     if delta <= PG_TEMP_BYTES_WARN_MIN {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let mb = delta as f64 / (1024.0 * 1024.0);
     let remedy = "Consider lowering `tuning.batch_size` or setting \
                   `tuning.batch_size_memory_mb` below PG's `work_mem`.";
@@ -1242,8 +1254,14 @@ fn ok_outcome(
     (status, reason)
 }
 
+/// The largest of the sampled, final and starting resident sizes, as the `i64` a run summary keeps.
+pub(super) fn peak_rss_mb(sampled: usize, after: usize, before: usize) -> i64 {
+    i64::try_from(sampled.max(after).max(before)).unwrap_or(i64::MAX)
+}
+
 /// The column a run with nothing new was waiting on.
 fn awaited_column(strategy: &ExtractionStrategy) -> Option<&str> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match strategy {
         ExtractionStrategy::Keyset(k) if k.incremental => Some(k.key_column.as_str()),
         other => other.cursor_column(),
@@ -1451,8 +1469,8 @@ fn execute_resolved_plan(
     summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
     summary.nulled_cells = plan.nulled_cells.snapshot();
     warn_nulled_cells(&summary.nulled_cells);
-    summary.duration_ms = start.elapsed().as_millis() as i64;
-    summary.peak_rss_mb = rss_peak.max(rss_after).max(rss_before) as i64;
+    summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let tuning_class = plan.tuning.profile_name().to_string();
@@ -1860,6 +1878,7 @@ fn run_export_job_inner(
     } else {
         meta.get()
     };
+    #[expect(clippy::as_conversions)]
     let planned = match super::planning::plan_batch_export(
         probe.map(|s| s as &mut dyn crate::source::Source),
         config,
@@ -2128,6 +2147,7 @@ mod snapshot_leg_tests {
 
     /// One finished run of `name` that wrote `rows` rows in `files` parts.
     fn wrote(name: &str, status: &str, rows: i64, files: usize) -> (Result<()>, RunSummary) {
+        #[expect(clippy::as_conversions)]
         let summary = RunSummary {
             run_id: format!("{name}_run"),
             export_name: name.into(),
@@ -2243,6 +2263,16 @@ mod snapshot_leg_tests {
 #[cfg(test)]
 mod tests {
     use crate::plan::test_support::test_plan;
+
+    /// The summary keeps the largest of the three sizes, and a size past `i64::MAX` saturates instead of wrapping negative.
+    #[test]
+    fn peak_rss_is_the_largest_size_and_saturates() {
+        assert_eq!(super::peak_rss_mb(10, 20, 5), 20);
+        assert_eq!(super::peak_rss_mb(30, 20, 5), 30);
+        assert_eq!(super::peak_rss_mb(10, 20, 50), 50);
+        assert_eq!(super::peak_rss_mb(0, 0, 0), 0);
+        assert_eq!(super::peak_rss_mb(usize::MAX, 1, 1), i64::MAX);
+    }
 
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
     #[test]
@@ -4549,6 +4579,7 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-reconcile", export);
             summary.total_rows = total_rows;
             for (i, rows) in part_rows.iter().enumerate() {
+                #[expect(clippy::as_conversions)]
                 summary.manifest_parts.push(crate::manifest::ManifestPart {
                     part_id: i as u32,
                     path: format!("part-{i}.parquet"),

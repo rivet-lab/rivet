@@ -247,6 +247,7 @@ fn parse_work_mem(raw: &str) -> Option<i64> {
         "tb" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
         _ => return None,
     };
+    #[expect(clippy::as_conversions)]
     let bytes = (num * multiplier) as i64;
     (bytes > 0).then_some(bytes)
 }
@@ -492,6 +493,7 @@ fn pg_run_export(
     let configured_batch_size = tuning.batch_size;
     let mut ctl = AdaptiveBatchController::new(tuning, configured_batch_size);
     ctl.seed_pressure(if tuning.adaptive {
+        #[expect(clippy::as_conversions)]
         pg_sample_checkpoints_req(guard.client_mut()).map(|v| v as u64)
     } else {
         None
@@ -547,7 +549,9 @@ fn pg_run_export(
         let row_count = rows.len();
         total_rows += row_count;
 
+        #[expect(clippy::expect_used)]
         let s = schema.as_ref().expect("schema set on first iteration");
+        #[expect(clippy::expect_used)]
         let cols = columns_cache
             .as_ref()
             .expect("columns set on first iteration");
@@ -567,6 +571,7 @@ fn pg_run_export(
 
         sink.on_batch(&batch)?;
 
+        #[expect(clippy::as_conversions)]
         if let Some((new, under_pressure)) =
             ctl.after_batch(|| pg_sample_checkpoints_req(guard.client_mut()).map(|v| v as u64))
         {
@@ -737,6 +742,7 @@ impl super::Source for PostgresSource {
 
     /// Governor pressure proxy: `checkpoints_req` — WAL volume forcing checkpoints.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
+        #[expect(clippy::as_conversions)]
         pg_sample_checkpoints_req(&mut self.client).map(|v| v.max(0) as u64)
     }
 
@@ -861,11 +867,14 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     if precision <= 0 || precision > 76 {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let precision_u = precision as u8;
     if scale < i32::from(i8::MIN) || scale > i32::from(i8::MAX) {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let scale_i = scale as i8;
+    #[expect(clippy::as_conversions)]
     if scale_i > precision as i8 {
         return None;
     }
@@ -873,6 +882,7 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
 }
 
 /// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+#[expect(clippy::as_conversions)]
 fn pg_server_limit(work_mem: i64) -> ServerLimit {
     ServerLimit {
         bytes: ((work_mem as f64) * 0.7) as usize,

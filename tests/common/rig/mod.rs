@@ -1257,6 +1257,7 @@ impl CdcScenario {
 
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match &mut self.exec {
             ScnExec::Mongo(m) => m.drop_collection(&self.table),
             _ => {
@@ -1268,6 +1269,7 @@ impl CdcScenario {
 
     /// The table as the engine's SQL names it (`dbo.` on SQL Server).
     fn qualified(&self) -> String {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self.exec {
             ScnExec::Mssql { .. } => format!("dbo.{}", self.table),
             _ => self.table.clone(),
@@ -1276,6 +1278,7 @@ impl CdcScenario {
 
     /// The dedup key a `load:` block names for this scenario's table.
     pub fn pk(&self) -> &'static str {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self.exec {
             ScnExec::Mongo(_) => "_id",
             _ => "id",
@@ -1287,6 +1290,7 @@ impl CdcScenario {
     // MSSQL change counter stays exact.
 
     pub fn insert(&mut self, id: i64) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match &mut self.exec {
             ScnExec::Mongo(m) => m.insert_many(
                 &self.table,
@@ -1300,6 +1304,7 @@ impl CdcScenario {
     }
 
     pub fn update(&mut self, id: i64) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match &mut self.exec {
             ScnExec::Mongo(m) => m.upsert_set(&self.table, id, "v", "99"),
             _ => {
@@ -1316,6 +1321,7 @@ impl CdcScenario {
     }
 
     pub fn delete(&mut self, id: i64) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match &mut self.exec {
             ScnExec::Mongo(m) => m.delete_one(&self.table, id),
             _ => {
@@ -1389,6 +1395,7 @@ impl CdcScenario {
             ScnExec::Mssql { .. } => {
                 super::mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) FROM {t}"))
             }
+            #[expect(clippy::as_conversions)]
             ScnExec::Mongo(m) => m.count(&self.table) as i64,
             #[cfg(feature = "oracle")]
             ScnExec::Oracle => super::ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {t}"))

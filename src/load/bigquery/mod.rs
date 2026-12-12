@@ -260,6 +260,7 @@ impl BigQueryLoader {
         let built = BigQueryApi::for_dataset(&self.project, &self.dataset, &credential)?
             .journaled(self.journal.clone());
         let _ = self.api.set(built);
+        #[expect(clippy::expect_used)]
         Ok(self.api.get().expect("the client was just set"))
     }
 
@@ -915,6 +916,7 @@ pub(crate) fn partition_expr(
             )
         }
         PartitionForm::Ingestion(g) => {
+            #[expect(clippy::wildcard_enum_match_arm)]
             let expr = match g {
                 Granularity::Day => "_PARTITIONDATE".to_string(),
                 _ => format!("TIMESTAMP_TRUNC(_PARTITIONTIME, {})", g.as_sql()),
@@ -966,6 +968,7 @@ fn compact_summary(row: &[Option<String>]) -> Result<(u64, usize)> {
                 )
             })
     };
+    #[expect(clippy::as_conversions)]
     Ok((cell(0, "changes_rows")?, cell(1, "merge_jobs")? as usize))
 }
 
@@ -1005,6 +1008,7 @@ fn sanitize_label(s: &str) -> String {
     if mapped == s && mapped.len() <= MAX_LABEL_LEN {
         return mapped;
     }
+    #[expect(clippy::as_conversions)]
     let digest = format!("{:08x}", xxhash_rust::xxh3::xxh3_64(s.as_bytes()) as u32);
     let mut out: String = mapped
         .chars()

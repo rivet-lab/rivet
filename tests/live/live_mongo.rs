@@ -126,6 +126,7 @@ fn mongo_parallel_export_records_form_b_checksum() {
 /// `gc_orphans` debris, not evidence about what the run reported.
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
+#[expect(clippy::as_conversions)]
 fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     require_alive(LiveService::Mongo);
     let db = unique_name("mwcnt");

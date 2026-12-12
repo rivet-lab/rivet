@@ -64,6 +64,7 @@ fn write_cdc_part_without_op(path: &Path, ids: &[i64]) {
         arrow::datatypes::Field::new("__seq", arrow::datatypes::DataType::Int64, false),
         arrow::datatypes::Field::new("__pos", arrow::datatypes::DataType::Utf8, false),
     ]));
+    #[expect(clippy::as_conversions)]
     let batch = arrow::record_batch::RecordBatch::try_new(
         schema.clone(),
         vec![

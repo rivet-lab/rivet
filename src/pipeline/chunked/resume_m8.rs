@@ -210,6 +210,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
             }
         }
         next_id += 1;
+        #[expect(clippy::as_conversions)]
         let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
         let adopted = super::super::commit::adopt_part(
             summary,
@@ -532,6 +533,7 @@ fn rehydrate_and_reset(
         let Some(idx) = idx else {
             return Err(committed_part_gone(&name));
         };
+        #[expect(clippy::as_conversions)]
         let n = state.reset_chunk_task_for_re_export(
             run_id,
             idx as i64,
@@ -635,6 +637,7 @@ pub(crate) mod tests {
     fn m8_manifest(run_id: &str, parts: Vec<crate::manifest::ManifestPart>) -> RunManifest {
         use crate::manifest::{ManifestDestination, ManifestSource, ManifestStatus};
         let row_count = parts.iter().map(|p| p.rows).sum();
+        #[expect(clippy::as_conversions)]
         let part_count = parts.len() as u32;
         RunManifest {
             split_window: None,
@@ -1173,6 +1176,7 @@ pub(crate) mod tests {
             m8_part("part-c.parquet", 10, 9),
             m8_part("part-d.parquet", 10, 1),
         ];
+        #[expect(clippy::as_conversions)]
         for (i, p) in parts.iter_mut().enumerate() {
             p.part_id = (i + 1) as u32;
         }
@@ -1269,6 +1273,7 @@ pub(crate) mod tests {
             m8_part("chunk0-p0.parquet", 30, 5),
             m8_part("chunk0-p1.parquet", 20, 7),
         ];
+        #[expect(clippy::as_conversions)]
         for (i, p) in parts.iter_mut().enumerate() {
             p.part_id = (i + 1) as u32;
         }
@@ -1574,6 +1579,7 @@ pub(crate) mod tests {
             state
                 .complete_chunk_task(run_id, chunk, 10, Some(name))
                 .unwrap();
+            #[expect(clippy::as_conversions)]
             state
                 .record_file(FilePart {
                     run_id,

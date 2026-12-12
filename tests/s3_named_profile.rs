@@ -1,4 +1,5 @@
 //! A named `aws_profile` is used or refused by code; an ambient identity never replaces it.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,7 @@ impl Stand {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("credentials"), credentials).unwrap();
         std::fs::write(dir.path().join("config"), config).unwrap();
+        #[expect(clippy::undocumented_unsafe_blocks)]
         unsafe {
             for k in AWS_ENV {
                 std::env::remove_var(k);
@@ -68,6 +70,7 @@ impl Stand {
 
 impl Drop for Stand {
     fn drop(&mut self) {
+        #[expect(clippy::undocumented_unsafe_blocks)]
         unsafe {
             for (k, v) in &self.saved {
                 match v {

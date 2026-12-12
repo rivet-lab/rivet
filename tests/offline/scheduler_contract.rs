@@ -260,6 +260,7 @@ fn check_error(e: &Value, at: &str, message: bool, extra: &[Field]) -> Check {
             || format!("{at}: crashed is exit_code null, retryable true, uncoded"),
         )?;
     } else {
+        #[expect(clippy::as_conversions)]
         let exit = e["exit_code"]
             .as_i64()
             .ok_or_else(|| format!("{at}: only `crashed` has no exit_code"))?
@@ -354,6 +355,7 @@ fn check_run_entry(v: &Value, at: &str) -> Check {
 
 /// How stop-worthy a failure is; `None` for a killed unit, which has no exit code.
 fn stop_rank(f: &Value) -> Option<u8> {
+    #[expect(clippy::as_conversions)]
     let class = ExitClass::from_code(f["exit_code"].as_i64()? as i32)?;
     Some(class.stop_rank())
 }
@@ -389,6 +391,7 @@ fn folded_text(failures: &[Value], primary: usize, exit_class: i64, fold: Fold) 
         .map(|i| msg(&failures[i]))
         .collect();
     let (n, others, primary) = (failures.len(), others.join("; "), msg(&failures[primary]));
+    #[expect(clippy::wildcard_enum_match_arm)]
     match fold {
         Fold::Loads => {
             format!("{n} load(s) failed; representative error follows (also: {others}): {primary}")
@@ -586,6 +589,7 @@ fn check_xcom(v: &Value, at: &str) -> Check {
 fn class_without_object(exit_status: Option<i64>) -> (&'static str, Option<i64>) {
     match exit_status {
         None => ("crashed", None),
+        #[expect(clippy::as_conversions)]
         Some(c @ (1 | 3..=6)) => (CLASS_NAMES[c as usize - 1].1, Some(c)),
         Some(101) => ("internal", Some(6)),
         Some(129..=255) => ("crashed", None),
@@ -652,6 +656,7 @@ fn no_retired_word(v: &Value, at: &str) -> Check {
             format!("{at}: `{s}` carries a word the contract retired")
         })
     };
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         Value::String(s) => clean(s),
         Value::Array(a) => a.iter().try_for_each(|child| no_retired_word(child, at)),
@@ -672,6 +677,7 @@ fn holds(name: &str, v: &Value) -> Check {
 
 /// Every string value stored under `key` anywhere inside `v`.
 fn values_of(v: &Value, key: &str, out: &mut BTreeSet<String>) {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         Value::Object(m) => {
             for (k, child) in m {
@@ -850,6 +856,7 @@ fn a_wrong_type_an_unknown_word_or_a_moved_key_is_refused() {
         let slot = v
             .pointer_mut(parent)
             .unwrap_or_else(|| panic!("{name}{parent}"));
+        #[expect(clippy::wildcard_enum_match_arm)]
         match slot {
             Value::Array(a) => a[key.parse::<usize>().unwrap()] = bad.clone(),
             other => other[key] = bad.clone(),

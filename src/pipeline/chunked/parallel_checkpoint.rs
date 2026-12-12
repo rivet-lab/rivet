@@ -303,6 +303,7 @@ fn record_durable_parts(
     parts: &[super::super::commit::PartRecord],
 ) {
     for rec in parts {
+        #[expect(clippy::as_conversions)]
         if let Err(e) = store.record_durable_part(crate::state::DurablePart {
             file_name: &rec.file_name,
             rows: rec.rows,

@@ -205,6 +205,7 @@ fn ignored_row_group_rows_warning(pc: &crate::config::ParquetConfig) -> Option<S
 /// The unit an Arrow date/timestamp type stores, or `None` for a type no warehouse partitions by.
 fn partition_unit_of(data_type: &arrow::datatypes::DataType) -> Option<PartitionUnit> {
     use arrow::datatypes::{DataType, TimeUnit};
+    #[expect(clippy::wildcard_enum_match_arm)]
     match data_type {
         DataType::Date32 => Some(PartitionUnit::Days),
         DataType::Date64 => Some(PartitionUnit::Millis),
@@ -385,12 +386,14 @@ impl ExportSink {
     pub fn new(plan: &ResolvedRunPlan) -> Result<Self> {
         let tmp = tempfile::NamedTempFile::new()?;
         let exported_at_us = chrono::Utc::now().timestamp_micros();
+        #[expect(clippy::wildcard_enum_match_arm)]
         let strip_internal_column = match &plan.strategy {
             ExtractionStrategy::Incremental(p) if p.mode == IncrementalCursorMode::Coalesce => {
                 Some(IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL.to_string())
             }
             _ => None,
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         Ok(Self {
             writer: None,
             format_type: plan.format,
@@ -560,6 +563,7 @@ impl ExportSink {
         for (idx, field) in schema.fields().iter().enumerate() {
             let col = batch.column(idx);
             let per_byte = hex_digits_per_byte(field);
+            #[expect(clippy::wildcard_enum_match_arm)]
             let over: Option<usize> = match field.data_type() {
                 DataType::Utf8 => col.as_any().downcast_ref::<StringArray>().and_then(|a| {
                     a.iter()
@@ -587,6 +591,7 @@ impl ExportSink {
                     .and_then(|a| a.iter().flatten().map(|b| b.len()).find(|&n| n > limit)),
                 _ => None,
             };
+            #[expect(clippy::as_conversions)]
             if let Some(value_bytes) = over {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_VALUE_TOO_LARGE,
@@ -629,19 +634,24 @@ impl ExportSink {
         let schema = batch.schema();
         for (idx, field) in schema.fields().iter().enumerate() {
             let col = batch.column(idx);
+            #[expect(clippy::wildcard_enum_match_arm)]
             let batch_max: Option<u64> = match field.data_type() {
+                #[expect(clippy::as_conversions)]
                 DataType::Utf8 => col
                     .as_any()
                     .downcast_ref::<StringArray>()
                     .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max()),
+                #[expect(clippy::as_conversions)]
                 DataType::LargeUtf8 => col
                     .as_any()
                     .downcast_ref::<LargeStringArray>()
                     .and_then(|a| a.iter().flatten().map(|s| s.len() as u64).max()),
+                #[expect(clippy::as_conversions)]
                 DataType::Binary => col
                     .as_any()
                     .downcast_ref::<BinaryArray>()
                     .and_then(|a| a.iter().flatten().map(|b| b.len() as u64).max()),
+                #[expect(clippy::as_conversions)]
                 DataType::LargeBinary => col
                     .as_any()
                     .downcast_ref::<LargeBinaryArray>()
@@ -721,6 +731,7 @@ impl ExportSink {
         };
         self.total_rows += dest_batch.num_rows();
         if let Some(rp) = self.row_progress.as_mut() {
+            #[expect(clippy::as_conversions)]
             let n = dest_batch.num_rows() as i64;
             let total = rp
                 .streamed
@@ -905,6 +916,7 @@ impl BatchSink for ExportSink {
     }
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
+        #[expect(clippy::as_conversions)]
         self.bytes_read.fetch_add(
             batch.get_array_memory_size() as u64,
             std::sync::atomic::Ordering::Relaxed,

@@ -666,6 +666,7 @@ fn state_changes(
             Role::Rows(kind) => kind,
             Role::Telemetry | Role::Journal => Leftover::ResumePoint,
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         let table_kind = |row: &str| match row_kind {
             Leftover::ChunkCheckpoint => Leftover::ChunkCheckpoint,
             _ if gone.contains(&field(row, "export_name")) => Leftover::ResumePoint,

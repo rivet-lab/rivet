@@ -871,6 +871,7 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
         Some((&marker, "decimal(12,2)")),
         out.path(),
     );
+    #[expect(clippy::as_conversions)]
     let cost = check_cost_through_forward(rig, &name, MSSQL_URL, out.path(), &|_| {
         mssql_first_row_probes_of(&marker) as usize
     });

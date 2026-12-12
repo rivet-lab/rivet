@@ -51,6 +51,7 @@ impl Eng {
     }
 
     fn col(self) -> &'static str {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Eng::Oracle => "V",
             _ => "v",
@@ -92,6 +93,7 @@ impl Eng {
         let table = unique_name("jot_x");
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
         let dml = format!("INSERT INTO {table} (id, v) VALUES (1, {value}), (2, NULL)");
+        #[expect(clippy::wildcard_enum_match_arm)]
         let guard: Box<dyn std::any::Any> = match self {
             Eng::Mysql => {
                 use mysql::prelude::Queryable;
@@ -355,6 +357,7 @@ fn nested(depth: usize) -> String {
 
 /// The text the server itself holds in `v` of `table`, by row id.
 fn server_json_text(eng: Eng, table: &str) -> Vec<Option<String>> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match eng {
         Eng::Postgres => pg_connect()
             .query(&format!("SELECT v::text FROM {table} ORDER BY id"), &[])
@@ -387,6 +390,7 @@ fn native_json(eng: Eng, ty: &str, values: &[String]) {
             .chain([format!("({}, NULL)", values.len() + 1)])
             .collect::<Vec<_>>()
             .join(", ");
+        #[expect(clippy::wildcard_enum_match_arm)]
         let _guard: Box<dyn std::any::Any> = match eng {
             Eng::Postgres => {
                 let mut c = pg_connect();

@@ -187,6 +187,7 @@ fn build_manifest(run_id: &str, status: ManifestStatus, parts: Vec<ManifestPart>
         .filter(|p| p.status == PartStatus::Committed)
         .map(|p| p.rows)
         .sum();
+    #[expect(clippy::as_conversions)]
     let part_count = parts
         .iter()
         .filter(|p| p.status == PartStatus::Committed)
@@ -1761,6 +1762,7 @@ fn dataset_dir() -> tempfile::TempDir {
 }
 
 fn parts_with_payloads(payloads: &[&[u8]]) -> Vec<ManifestPart> {
+    #[expect(clippy::as_conversions)]
     payloads
         .iter()
         .enumerate()
@@ -1857,6 +1859,7 @@ fn verify_at_destination_flags_missing_part_with_part_id() {
     assert!(!v.passed);
     assert_eq!(v.parts_verified, 1);
     assert_eq!(v.parts_failed, 1);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let missing = v.failures.iter().find_map(|f| match f {
         ManifestVerificationFailure::PartMissing { part_id, path } => {
             Some((*part_id, path.clone()))
@@ -1867,6 +1870,7 @@ fn verify_at_destination_flags_missing_part_with_part_id() {
 }
 
 #[test]
+#[expect(clippy::as_conversions)]
 fn verify_at_destination_flags_size_drift_with_expected_and_actual() {
     let dir = dataset_dir();
     let payloads: &[&[u8]] = &[b"original-12B"];
@@ -1878,6 +1882,7 @@ fn verify_at_destination_flags_size_drift_with_expected_and_actual() {
 
     let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
     assert!(!v.passed);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let mismatch = v.failures.iter().find_map(|f| match f {
         ManifestVerificationFailure::PartSizeMismatch {
             part_id,
@@ -2291,6 +2296,7 @@ fn rivet_validate_subcommand_exits_nonzero_on_missing_part() {
         part(2, 200, 8192, "xxh3:2222222222222222"),
     ];
     for p in &parts {
+        #[expect(clippy::as_conversions)]
         std::fs::write(dest_dir.join(&p.path), vec![0u8; p.size_bytes as usize]).unwrap();
     }
     let m = build_manifest(

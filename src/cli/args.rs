@@ -1266,6 +1266,7 @@ mod tests {
             "bench_*",
         ])
         .expect("repeatable --include/--exclude must parse");
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cli.command {
             Commands::Init {
                 include, exclude, ..
@@ -1295,6 +1296,7 @@ mod tests {
             "rivet.yaml",
         ])
         .expect("space-separated globs after one flag must parse");
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cli.command {
             Commands::Init {
                 include,
@@ -1318,6 +1320,7 @@ mod tests {
     fn init_clap_include_exclude_default_empty() {
         let cli = Cli::try_parse_from(["rivet", "init", "--source", "postgresql://localhost/db"])
             .expect("init without globs must parse");
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cli.command {
             Commands::Init {
                 include, exclude, ..
@@ -1377,6 +1380,7 @@ mod tests {
             Ok(cli) => cli,
             Err(e) => panic!("validate should parse, got: {e}"),
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cli.command {
             Commands::Validate(a) => a.depth,
             _ => panic!("expected the Validate subcommand"),

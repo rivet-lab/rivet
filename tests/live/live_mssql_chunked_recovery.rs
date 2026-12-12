@@ -104,6 +104,7 @@ fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: 
 
 // ─── C2: sequential — crash after chunk 0 file (before commit) → re-runs ─────
 
+#[expect(clippy::as_conversions)]
 fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce(
     state: &StateCell,
 ) {
@@ -194,6 +195,7 @@ fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleas
 
 // ─── C3: parallel checkpoint — panic during worker → clean resume ────────────
 
+#[expect(clippy::as_conversions)]
 fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates(
     state: &StateCell,
 ) {
@@ -311,6 +313,7 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 
 // ─── C4: parallel — stuck-running recovery via at-least-once ─────────────────
 
+#[expect(clippy::as_conversions)]
 fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(
     state: &StateCell,
 ) {

@@ -76,6 +76,7 @@ impl Wh {
 
     fn live_pairs(&self, relation: &str) -> Vec<(i64, i64)> {
         let to_i64 = |v: &serde_json::Value| -> i64 {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match v {
                 serde_json::Value::String(s) => s.parse().expect("a number"),
                 other => other.as_i64().expect("a number"),
@@ -219,6 +220,7 @@ fn churn(scn: &mut CdcScenario) {
     scn.settle();
 }
 
+#[expect(clippy::as_conversions)]
 fn craft(wh: &Wh, changes: &str) {
     let log = crafted_log();
     for c in &log {

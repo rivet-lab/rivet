@@ -89,6 +89,7 @@ fn fn_bodies(src: &str) -> Vec<(String, String)> {
         let mut depth = 0i32;
         let mut body = String::new();
         let mut started = false;
+        #[expect(clippy::as_conversions)]
         while i < lines.len() {
             let l = lines[i];
             body.push_str(l);

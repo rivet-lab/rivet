@@ -241,6 +241,7 @@ fn stalled_under_its_lease<T>(
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let pid = holder_pid(&holder);
+        #[expect(clippy::as_conversions)]
         let held = Held::stop(pid as u32);
         let acted = act(&holder);
         drop(held);
@@ -759,6 +760,7 @@ fn a_pooled_load_of_sixteen_tables_shares_one_budget_of_storage_connections() {
 /// A pooled load of sixteen tables holds at most one state connection per worker plus the keeper's.
 #[test]
 #[ignore = "live: requires postgres + a PostgreSQL state server + BigQuery creds"]
+#[expect(clippy::as_conversions)]
 fn a_pooled_load_holds_one_state_connection_per_worker_plus_one() {
     const POOL: usize = 16;
     let Some(bq) = BqLive::from_env("lease_ceiling") else {

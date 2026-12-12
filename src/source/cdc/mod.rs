@@ -755,7 +755,9 @@ impl PeekBound {
     /// Resolve to a positive `upto_nchanges`-style row cap the adapters clamp to their SQL arg width.
     pub(crate) fn rows_capped(self) -> usize {
         match self {
+            #[expect(clippy::as_conversions)]
             PeekBound::Sized(n) => n.clamp(1, i32::MAX as usize),
+            #[expect(clippy::as_conversions)]
             PeekBound::Unbounded => i32::MAX as usize,
         }
     }
@@ -3037,6 +3039,7 @@ mod tests {
     }
 
     /// One update on `table` naming four columns and carrying `n` values in its after image.
+    #[expect(clippy::as_conversions)]
     fn named_update(table: &str, lsn: &str, n: usize) -> super::ChangeEvent {
         super::ChangeEvent {
             after: Some((0..n as i64).map(RivetValue::Int).collect()),
@@ -3048,6 +3051,7 @@ mod tests {
     }
 
     /// An update on `orders` with a whole four-value after image and a before image of `n` values named by `names` (the event's own four names when `None`).
+    #[expect(clippy::as_conversions)]
     fn update_with_before(n: usize, names: Option<&[&str]>) -> super::ChangeEvent {
         super::ChangeEvent {
             before: Some((0..n as i64).map(RivetValue::Int).collect()),
@@ -3478,18 +3482,26 @@ mod tests {
     impl EnvGuard {
         fn unset(key: &'static str) -> Self {
             let prior = std::env::var(key).ok();
-            unsafe { std::env::remove_var(key) };
+            #[expect(clippy::undocumented_unsafe_blocks)]
+            unsafe {
+                std::env::remove_var(key)
+            };
             Self { key, prior }
         }
         fn set(&self, v: &str) {
-            unsafe { std::env::set_var(self.key, v) };
+            #[expect(clippy::undocumented_unsafe_blocks)]
+            unsafe {
+                std::env::set_var(self.key, v)
+            };
         }
     }
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prior {
+                #[expect(clippy::undocumented_unsafe_blocks)]
                 Some(v) => unsafe { std::env::set_var(self.key, v) },
+                #[expect(clippy::undocumented_unsafe_blocks)]
                 None => unsafe { std::env::remove_var(self.key) },
             }
         }

@@ -256,6 +256,7 @@ fn is_call_paren(t: &Toks, open: usize) -> bool {
 /// Token indexes of the literals that denote `want` where text is searched or split: inside a call's arguments, or an operand of `=`, `==` or `!=`.
 fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
     let punct = |i: Option<usize>| {
+        #[expect(clippy::wildcard_enum_match_arm)]
         i.and_then(|i| tok(t, i)).and_then(|x| match x {
             Tok::Punct(c) => Some(*c),
             _ => None,
@@ -263,6 +264,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
     };
     let (mut open, mut sites) = (Vec::<bool>::new(), Vec::new());
     for (i, (x, _)) in t.iter().enumerate() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match x {
             Tok::Punct('(') => open.push(is_call_paren(t, i)),
             Tok::Punct('[' | '{') => open.push(false),

@@ -32,9 +32,11 @@ pub fn build_prioritization_inputs(
 
     let cursor_quality = infer_cursor_quality(plan, &hints);
 
+    #[expect(clippy::as_conversions)]
     let estimated_rows = computed.row_estimate.map(|r| r.max(0) as u64);
 
     let chunk_count = if computed.chunk_count > 0 {
+        #[expect(clippy::as_conversions)]
         Some(computed.chunk_count as u32)
     } else {
         None
@@ -62,6 +64,7 @@ pub fn build_prioritization_inputs(
 }
 
 fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: &PrioritizationHints) -> CursorQuality {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Incremental(p) => match p.mode {
             IncrementalCursorMode::Coalesce => {
@@ -104,6 +107,7 @@ fn infer_freshness_hint(
     _computed: &ComputedPlanData,
     _diagnostics: &PlanDiagnostics,
 ) -> Option<SourceFreshnessHint> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::TimeWindow { days_window, .. } if *days_window <= 7 => {
             Some(SourceFreshnessHint::Recent)

@@ -862,6 +862,7 @@ fn apply_warns_when_the_same_export_degrades_run_over_run() {
         "a mode switch is refused as ModeChanged — both applies must record the same \
          export mode; got {rows:?}"
     );
+    #[expect(clippy::as_conversions)]
     let ratio = (base.total_rows as f64 / base.duration_ms as f64)
         / (degraded.total_rows as f64 / degraded.duration_ms as f64);
     assert!(

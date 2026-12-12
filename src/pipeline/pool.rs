@@ -57,6 +57,7 @@ fn predict_history(
     name: &str,
 ) -> (PredictedFrom, Option<i64>, Option<String>) {
     if let Some(m) = state.get_last_success_metric(name).ok().flatten() {
+        #[expect(clippy::as_conversions)]
         let secs = (m.duration_ms as f64 / 1000.0).max(0.001);
         return (PredictedFrom::Measured(secs), m.peak_rss_mb, Some(m.run_at));
     }
@@ -69,6 +70,7 @@ fn predict_history(
     let longest = attempts.iter().max_by_key(|m| m.duration_ms);
     let peak_rss = attempts.iter().filter_map(|m| m.peak_rss_mb).max();
     match longest {
+        #[expect(clippy::as_conversions)]
         Some(m) => (
             PredictedFrom::FailedAttemptFloor(
                 (m.duration_ms as f64 / 1000.0)
@@ -99,6 +101,7 @@ pub(crate) fn split_unit_from(giant: &PredictedFrom, share_secs: f64) -> Predict
 
 /// Reconcile a split unit's inherited SEED with the unit's OWN history.
 pub(crate) fn reconcile_split_seed(seed: &PredictedFrom, own: &PredictedFrom) -> PredictedFrom {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match own {
         PredictedFrom::Placeholder(_) => seed.clone(),
         _ => own.clone(),
@@ -130,6 +133,7 @@ pub(crate) fn repartitioned_unit_prediction(
     if prior_n <= realized {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let share = cohort.iter().map(|u| u.from.secs()).sum::<f64>() / realized as f64;
     if cohort.iter().all(|u| {
         matches!(
@@ -217,6 +221,7 @@ pub(crate) fn classification_counts(fs: &[PredictedFrom]) -> (usize, usize, usiz
 /// The "prediction is a LOWER BOUND" line — or `None` when every prediction in the schedule rests on a real success.
 pub(crate) fn lower_bound_hedge(attempt_n: usize, placeholder_n: usize) -> Option<String> {
     let unmeasured = attempt_n + placeholder_n;
+    #[expect(clippy::as_conversions)]
     (unmeasured > 0).then(|| {
         format!(
             "prediction is a LOWER BOUND: {unmeasured} export(s) have no successful run to \
@@ -310,6 +315,7 @@ pub(crate) fn predicted_makespan_secs(items: &[PoolItem], workers: usize) -> f64
 
 /// The floor no scheduler can beat: `max(longest single export, total/M)`.
 pub(crate) fn makespan_floor_secs(items: &[PoolItem], workers: usize) -> f64 {
+    #[expect(clippy::as_conversions)]
     let w = workers.max(1) as f64;
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
     let longest = items.iter().map(|i| i.predicted_secs).fold(0.0, f64::max);
@@ -331,6 +337,7 @@ pub(crate) fn split_factor(
     if second_longest_secs <= 0.0 || predicted_secs <= r * second_longest_secs {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let n = (predicted_secs / second_longest_secs).ceil() as usize;
     Some(n.clamp(2, max_split.max(2)))
 }
@@ -346,6 +353,7 @@ pub(crate) fn split_dominating(items: &[PoolItem], r: f64, max_split: usize) -> 
     let Some(n) = split_factor(longest.predicted_secs, second.predicted_secs, r, max_split) else {
         return items.to_vec();
     };
+    #[expect(clippy::as_conversions)]
     let piece = longest.predicted_secs / n as f64;
     let mut out: Vec<PoolItem> = items
         .iter()
@@ -375,6 +383,7 @@ pub(crate) fn advise_split(
         return None;
     };
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
+    #[expect(clippy::as_conversions)]
     if longest.predicted_secs <= total / m.max(1) as f64 {
         return None;
     }
@@ -659,6 +668,7 @@ mod prediction_tests {
             ("big", "r3", 600_000, "interrupted"),
             ("big", "r4", 300_000, "failed"),
         ]);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match predict_secs(&s, "big") {
             PredictedFrom::FailedAttemptFloor(secs) => {
                 assert!(
@@ -682,11 +692,13 @@ mod prediction_tests {
             .map(|(e, r, d, s)| (*e, r.as_str(), *d, *s))
             .collect();
         let s = store_with(&owned);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match predict_secs(&s, "t") {
             PredictedFrom::Measured(secs) => assert!((secs - 120.0).abs() < 1.0, "got {secs}"),
             _ => panic!("a successful run must classify as Measured even past 25 failures"),
         }
         let empty = store_with(&[]);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match predict_secs(&empty, "unknown") {
             PredictedFrom::Placeholder(secs) => assert_eq!(secs, POOL_PLACEHOLDER_SECS),
             _ => panic!("no history must classify as Placeholder"),

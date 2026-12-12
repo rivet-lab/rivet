@@ -16,6 +16,8 @@ use serde_json::Value as Json;
 use crate::source::value_checksum::ListElem;
 
 /// Days from the Unix epoch (1970-01-01) for `Date32`.
+#[expect(clippy::as_conversions)]
+#[expect(clippy::expect_used)]
 fn epoch_days(d: NaiveDate) -> i32 {
     (d - NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch")).num_days() as i32
 }
@@ -51,9 +53,12 @@ impl RivetValue {
             Value::NULL => RivetValue::Null,
             Value::Int(i) => RivetValue::Int(*i),
             Value::UInt(u) => RivetValue::UInt(*u),
+            #[expect(clippy::as_conversions)]
             Value::Float(f) => RivetValue::Float(*f as f64),
             Value::Double(d) => RivetValue::Float(*d),
-            Value::Date(y, mo, d, h, mi, s, us) => {
+            Value::Date(y, mo, d, h, mi, s, us) =>
+            {
+                #[expect(clippy::as_conversions)]
                 NaiveDate::from_ymd_opt(*y as i32, *mo as u32, *d as u32)
                     .and_then(|date| date.and_hms_micro_opt(*h as u32, *mi as u32, *s as u32, *us))
                     .map_or_else(
@@ -62,6 +67,7 @@ impl RivetValue {
                     )
             }
             Value::Time(neg, days, h, mi, s, us) => {
+                #[expect(clippy::as_conversions)]
                 let micros =
                     ((*days as i64 * 86_400 + *h as i64 * 3_600 + *mi as i64 * 60 + *s as i64)
                         * 1_000_000)
@@ -330,6 +336,7 @@ fn flag_value(v: i128) -> Result<bool, FixRefusal> {
 
 /// The value a Boolean column stores for `v`: a boolean, or an integer that is a flag.
 fn bool_value(v: &RivetValue) -> Result<bool, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bool(b) => Ok(*b),
         RivetValue::Int(i) => flag_value(i128::from(*i)),
@@ -340,6 +347,7 @@ fn bool_value(v: &RivetValue) -> Result<bool, FixRefusal> {
 
 /// The value an integer column of width `T` stores for `v`: exact integer text parses; text that is no integer and overflow refuse by value, as the batch converters do.
 fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let wide: i128 = match v {
         RivetValue::Bool(b) => i128::from(*b),
         RivetValue::Int(i) => i128::from(*i),
@@ -359,9 +367,12 @@ fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
 /// The value a Float64 column stores for `v`; decimal text is read by the shared parser and refused when a float8 would round it.
 fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
     use crate::types::decimal::{DecimalAsF64, decimal_text_to_f64_exact};
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Float(f) => Ok(*f),
+        #[expect(clippy::as_conversions)]
         RivetValue::Int(i) => Ok(*i as f64),
+        #[expect(clippy::as_conversions)]
         RivetValue::UInt(u) => Ok(*u as f64),
         RivetValue::Bytes(b) => match std::str::from_utf8(b).map(decimal_text_to_f64_exact) {
             Ok(DecimalAsF64::Exact(f)) => Ok(f),
@@ -385,9 +396,13 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
 
 /// The value a Float32 column stores for `v`, cast directly (never through f64) so rounding matches batch.
 fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
+        #[expect(clippy::as_conversions)]
         RivetValue::Float(f) => Ok(*f as f32),
+        #[expect(clippy::as_conversions)]
         RivetValue::Int(i) => Ok(*i as f32),
+        #[expect(clippy::as_conversions)]
         RivetValue::UInt(u) => Ok(*u as f32),
         RivetValue::Bytes(b) => std::str::from_utf8(b)
             .ok()
@@ -399,6 +414,7 @@ fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
 
 /// The Date32 a DateTime at midnight stores; a time of day is refused, never dropped.
 fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) if d.time() == chrono::NaiveTime::MIN => Ok(epoch_days(d.date())),
         RivetValue::DateTime(_) => Err(FixRefusal::by_value(
@@ -410,6 +426,7 @@ fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
 
 /// The UTC instant a timestamp cell stores, as microseconds since the epoch.
 fn timestamp_micros_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => Ok(d.and_utc().timestamp_micros()),
         _ => Err(NO_READING.into()),
@@ -418,6 +435,7 @@ fn timestamp_micros_value(v: &RivetValue) -> Result<i64, FixRefusal> {
 
 /// The UTC instant a timestamp cell stores, as nanoseconds since the epoch; a value outside 1677-09-21..2262-04-11 is refused by code.
 fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => d.and_utc().timestamp_nanos_opt().ok_or_else(|| FixRefusal {
             reason: format!(
@@ -442,6 +460,7 @@ fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
 
 /// The Time64 microseconds a time of day stores; a duration outside one day is refused.
 fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeMicros(us) if crate::types::is_time_of_day(*us) => Ok(*us),
         RivetValue::TimeMicros(_) => Err(FixRefusal::by_value(
@@ -460,6 +479,7 @@ fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
 
 /// Nanoseconds since midnight of a `TIME` cell, for a `Time64(ns)` column.
 fn time_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeNanos(ns) if (0..crate::types::MICROS_PER_DAY * 1_000).contains(ns) => {
             Ok(*ns)
@@ -492,6 +512,7 @@ const NOT_A_DECIMAL: &str = "is not representable in this decimal column (NaN/In
 
 /// The refusal of a decimal cell: a number the column's digits cannot hold is decided by the value; any other variant has no reading.
 fn decimal_refusal(v: &RivetValue) -> FixRefusal {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bytes(_) | RivetValue::Int(_) | RivetValue::UInt(_) | RivetValue::Float(_) => {
             FixRefusal::by_value(NOT_A_DECIMAL)
@@ -534,6 +555,7 @@ pub(crate) fn build_column(
     }
 
     let n = cells.len();
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match dt {
         DataType::Boolean => Arc::new(typed_col!(BooleanBuilder::with_capacity(n), bool_value)),
         DataType::Int8 => Arc::new(typed_col!(Int8Builder::with_capacity(n), int_value::<i8>)),
@@ -594,6 +616,7 @@ pub(crate) fn build_column(
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => Arc::new(typed_col!(
             BinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
@@ -601,6 +624,7 @@ pub(crate) fn build_column(
                 _ => Err(NO_READING.to_string()),
             }
         )),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::LargeBinary => Arc::new(typed_col!(
             LargeBinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
@@ -616,7 +640,9 @@ pub(crate) fn build_column(
                         b.append_null();
                         continue;
                     }
-                    Some(v @ V::Bytes(by)) => {
+                    Some(v @ V::Bytes(by)) =>
+                    {
+                        #[expect(clippy::as_conversions)]
                         fixed_binary_bytes(by, *w as usize).ok_or_else(|| {
                             CellRefusal::refused(
                                 row,
@@ -631,6 +657,7 @@ pub(crate) fn build_column(
                     }
                     Some(v) => return Err(CellRefusal::new(row, v, NO_READING)),
                 };
+                #[expect(clippy::expect_used)]
                 b.append_value(&bytes)
                     .expect("fixed_binary_bytes returns exactly the column width");
             }
@@ -647,6 +674,7 @@ pub(crate) fn build_column(
 
 /// The text a Utf8 column stores for `v`; an array has no text reading here.
 fn text_value(v: &RivetValue) -> Result<String, String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Array(_) => Err("is an array, which a text column cannot hold".into()),
         other => Ok(render_str(other)),
@@ -676,8 +704,11 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
                 }
             };
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         match dt {
-            DataType::Boolean => {
+            DataType::Boolean =>
+            {
+                #[expect(clippy::as_conversions)]
                 if let Ok(b) = bool_value(c) {
                     acc = acc.wrapping_add(xxh3_64(&[b as u8]));
                 }
@@ -708,6 +739,7 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
                 }
             }
             DataType::FixedSizeBinary(n) => {
+                #[expect(clippy::as_conversions)]
                 if let V::Bytes(by) = c
                     && let Some(bytes) = fixed_binary_bytes(by, *n as usize)
                 {
@@ -740,8 +772,10 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Int16, V::Int(_)) => ListElem::I16(int_value(e)?),
         (DataType::Int32, V::Int(_)) => ListElem::I32(int_value(e)?),
         (DataType::Int64, V::Int(i)) => ListElem::I64(*i),
+        #[expect(clippy::as_conversions)]
         (DataType::Float32, V::Float(x)) => ListElem::F32(*x as f32),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
+        #[expect(clippy::as_conversions)]
         (DataType::Float64, V::Int(i)) => ListElem::F64(*i as f64),
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
         _ => return Err(NO_READING.into()),
@@ -790,7 +824,8 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
@@ -825,10 +860,12 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match field.data_type() {
         DataType::Date32 => {
             list_mapped!(Date32Builder::new(), date_value, b, x => b.append_value(x))
@@ -845,6 +882,8 @@ fn build_list_column(
             b,
             x => b.append_value(x)
         ),
+        #[expect(clippy::expect_used)]
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::FixedSizeBinary(16) => list_mapped!(
             FixedSizeBinaryBuilder::new(16),
             |e: &RivetValue| match e {
@@ -854,6 +893,7 @@ fn build_list_column(
             b,
             x => b.append_value(&x).expect("fixed_binary_bytes returns exactly 16 bytes")
         ),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => list_mapped!(
             BinaryBuilder::new(),
             |e: &RivetValue| match e {
@@ -869,6 +909,7 @@ fn build_list_column(
         DataType::Int64 => list_col!(Int64Builder::new(), ListElem::I64(x) => x),
         DataType::Float32 => list_col!(Float32Builder::new(), ListElem::F32(x) => x),
         DataType::Float64 => list_col!(Float64Builder::new(), ListElem::F64(x) => x),
+        #[expect(clippy::expect_used)]
         DataType::Utf8 => list_col!(
             StringBuilder::new(),
             ListElem::Str(x) => String::from_utf8(x).expect("text_value is UTF-8")
@@ -882,7 +923,9 @@ const F64_EXACT_SCALED_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// A finite fixed-point f64 rendered at `scale` decimal places, or `None` when its scaled magnitude is past the f64-exact range (already rounded → refuse, so `build_column` fails loud instead of storing a falsely-exact decimal).
 fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
+    #[expect(clippy::as_conversions)]
     let prec = scale.max(0) as usize;
+    #[expect(clippy::as_conversions)]
     if f.abs() * 10f64.powi(prec as i32) >= F64_EXACT_SCALED_LIMIT {
         return None;
     }
@@ -891,6 +934,7 @@ fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
 
 /// As [`decimal_to_i128`] but into `i256` for `Decimal256` columns.
 fn decimal_to_i256(v: &RivetValue, scale: i8) -> Option<arrow::datatypes::i256> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let s = match v {
         RivetValue::Bytes(b) => std::str::from_utf8(b).ok()?.trim().to_string(),
         RivetValue::Int(i) => i.to_string(),
@@ -903,6 +947,7 @@ fn decimal_to_i256(v: &RivetValue, scale: i8) -> Option<arrow::datatypes::i256> 
 
 /// Parse a decimal carried as source bytes (e.g.
 fn decimal_to_i128(v: &RivetValue, scale: i8) -> Option<i128> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let s = match v {
         RivetValue::Bytes(b) => std::str::from_utf8(b).ok()?.trim().to_string(),
         RivetValue::Int(i) => i.to_string(),
@@ -1070,6 +1115,7 @@ fn hex_refusal(n: usize, digits: &str) -> String {
 impl MysqlCellFix {
     /// The value the typed column needs for wire value `v`, or why the wire value has no reading.
     pub(crate) fn applies_to(&self, dt: &DataType, delivery: &crate::types::Delivery) -> bool {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             MysqlCellFix::TimeOfDay => matches!(dt, DataType::Time64(TimeUnit::Microsecond)),
             MysqlCellFix::HexWkb => {
@@ -1109,7 +1155,9 @@ impl MysqlCellFix {
                 word.iter_mut().zip(b).for_each(|(d, s)| *d = *s);
                 set_labels(labels.map_err(label_refusal)?, u64::from_le_bytes(word))
             }
-            (MysqlCellFix::SetLabels(_), V::Int(i)) => {
+            (MysqlCellFix::SetLabels(_), V::Int(i)) =>
+            {
+                #[expect(clippy::as_conversions)]
                 set_labels(labels.map_err(label_refusal)?, *i as u64)
             }
             (MysqlCellFix::SetLabels(_), V::UInt(u)) => {
@@ -1135,6 +1183,7 @@ impl MysqlCellFix {
         }
         let Some(listed) = &wire.labels else {
             let out = self.apply(v)?;
+            #[expect(clippy::wildcard_enum_match_arm)]
             return match &out {
                 RivetValue::Bytes(b)
                     if b.contains(&b'?')
@@ -1163,7 +1212,9 @@ impl MysqlCellFix {
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),
             (MysqlCellFix::BitBool, V::Int(i)) => V::Bool(*i != 0),
             (MysqlCellFix::BitBool, V::UInt(u)) => V::Bool(*u != 0),
-            (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 => {
+            (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 =>
+            {
+                #[expect(clippy::as_conversions)]
                 V::UInt(b.iter().fold(0u64, |acc, x| (acc << 8) | *x as u64))
             }
             (MysqlCellFix::YearText, V::Bytes(b)) => {
@@ -1175,6 +1226,7 @@ impl MysqlCellFix {
             }
             (MysqlCellFix::MediumIntSign, V::Int(i)) if *i >= (1 << 23) => V::Int(*i - (1 << 24)),
             (MysqlCellFix::MediumIntSign, V::UInt(u)) => {
+                #[expect(clippy::as_conversions)]
                 let i = *u as i64;
                 V::Int(if i >= (1 << 23) { i - (1 << 24) } else { i })
             }
@@ -1278,6 +1330,7 @@ fn enum_label(labels: &[String], idx: i64) -> Result<RivetValue, FixRefusal> {
     if idx <= 0 {
         return Ok(RivetValue::Bytes(Vec::new()));
     }
+    #[expect(clippy::as_conversions)]
     labels
         .get(idx as usize - 1)
         .map(|l| RivetValue::Bytes(l.clone().into_bytes()))
@@ -1352,6 +1405,7 @@ pub(crate) fn iso_nanos_zone(m: &crate::types::TypeMapping) -> Option<bool> {
 
 /// The cell an `iso_timestamp_nanos` text column stores: the batch export's text of the same value, every other cell untouched.
 pub(crate) fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => {
             RivetValue::Bytes(crate::types::iso_timestamp_nanos(d, zoned).into_bytes())
@@ -1545,6 +1599,7 @@ mod tests {
     /// The text `native`'s ENUM label `idx` (1-based) is written as, or the refusal.
     fn enum_text(native: &str, idx: i64) -> Result<String, FixRefusal> {
         let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::Int(idx))? {
             RivetValue::Bytes(b) => Ok(String::from_utf8(b).unwrap()),
             other => panic!("{other:?}"),
@@ -1554,6 +1609,7 @@ mod tests {
     /// The text `native`'s SET members in `mask` are written as.
     fn set_text(native: &str, mask: u64) -> String {
         let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::UInt(mask)).unwrap() {
             RivetValue::Bytes(b) => String::from_utf8(b).unwrap(),
             other => panic!("{other:?}"),
@@ -1566,6 +1622,7 @@ mod tests {
         let want = [
             "C:\\temp", "a\nb", "c\rd", "n\0z", "it's", "lit\\n", "e\\", "\\\\", "\\'x",
         ];
+        #[expect(clippy::as_conversions)]
         for (i, w) in want.iter().enumerate() {
             assert_eq!(
                 enum_text(native, i as i64 + 1).unwrap(),
@@ -1597,6 +1654,7 @@ mod tests {
             "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}",
             "it's",
         ];
+        #[expect(clippy::as_conversions)]
         for (i, w) in want.iter().enumerate() {
             assert_eq!(
                 enum_text(native, i as i64 + 1).unwrap(),
@@ -1617,6 +1675,7 @@ mod tests {
     fn a_set_of_more_than_eight_members_reads_its_second_byte() {
         let native = "set('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10')";
         let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::Bytes(vec![0x01, 0x02])).unwrap() {
             RivetValue::Bytes(b) => assert_eq!(String::from_utf8(b).unwrap(), "m1,m10"),
             other => panic!("{other:?}"),
@@ -1628,6 +1687,7 @@ mod tests {
         let native = "set('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10')";
         let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
         let nine = vec![0x01, 0, 0, 0, 0, 0, 0, 0, 0xff];
+        #[expect(clippy::wildcard_enum_match_arm)]
         match fix.apply(&RivetValue::Bytes(nine.clone())).unwrap() {
             RivetValue::Bytes(b) => assert_eq!(b, nine),
             other => panic!("{other:?}"),
@@ -1705,6 +1765,7 @@ mod tests {
     }
 
     fn text(v: RivetValue) -> String {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             RivetValue::Bytes(b) => String::from_utf8(b).unwrap(),
             other => panic!("{other:?}"),
@@ -1841,6 +1902,7 @@ mod tests {
     #[test]
     fn labels_that_start_or_end_with_x_are_not_hex_literals() {
         let native = "enum('x','x''','xx','ax')";
+        #[expect(clippy::as_conversions)]
         for (i, want) in ["x", "x'", "xx", "ax"].iter().enumerate() {
             assert_eq!(enum_text(native, i as i64 + 1).unwrap(), *want, "{i}");
         }

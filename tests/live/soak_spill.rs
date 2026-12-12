@@ -112,6 +112,7 @@ fn soak_cycles() -> usize {
 /// running away, not the spill failing to bound it (which it never claimed to do
 /// end-to-end). Compare the two numbers yourself with `RIVET_SOAK_CAP` above
 /// `RIVET_SOAK_ROWS`; when the sink learns to spill, that gap is the evidence.
+#[expect(clippy::as_conversions)]
 fn rss_ceiling() -> u64 {
     env_usize("RIVET_SOAK_RSS_MB", 256) as u64 * 1024 * 1024
 }
@@ -178,6 +179,7 @@ const SMALL: usize = 3;
 ///
 /// A free function rather than three copies, because the *questions* are the same on
 /// every engine and only the seeding differs. Copies drift; this is the seam.
+#[expect(clippy::as_conversions)]
 fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u64) {
     let census = rig.row_census();
     assert_eq!(
@@ -224,6 +226,7 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
     // 2026-08-29: nightly ran exactly that shape). nextest sets NEXTEST=1 per
     // test process; without it, say the measurement is unattributable instead
     // of asserting a number that grades the wrong test.
+    #[expect(clippy::as_conversions)]
     if std::env::var_os("NEXTEST").is_some() {
         assert!(
             peak <= rss_ceiling(),
@@ -481,6 +484,7 @@ fn soak_spill_mssql() {
         // The capture job is ASYNCHRONOUS: running before it has copied the rows
         // reads a short window and the next cycle re-reads it, which looks like a
         // resume bug rather than a fixture that did not wait.
+        #[expect(clippy::as_conversions)]
         wait_for_capture(&ci, seeded as i64);
 
         let out = run_cycle(&rig);

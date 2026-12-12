@@ -129,6 +129,7 @@ pub(crate) fn part_verdict(
     }
     let inside = |k: &Key| match *k {
         Key::Int(v) => (lo..=hi).contains(&v),
+        #[expect(clippy::as_conversions)]
         Key::Float(v) => v >= lo as f64 && v <= hi as f64,
         Key::Null => false,
     };
@@ -184,6 +185,7 @@ fn parquet_keys(bytes: Vec<u8>, column: &str, by_days: bool) -> Result<Keys> {
 fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
     let dt = col.data_type();
     let cast = |to: &DataType| arrow::compute::cast(col, to);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let keys = match dt {
         DataType::Date32 | DataType::Date64 | DataType::Timestamp(..) if by_days => {
             date32_keys(&cast(&DataType::Date32)?)
@@ -198,6 +200,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
         | DataType::UInt32
         | DataType::UInt64 => {
             let a = cast(&DataType::Int64)?;
+            #[expect(clippy::expect_used)]
             let a = a
                 .as_any()
                 .downcast_ref::<Int64Array>()
@@ -212,6 +215,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
         | DataType::Decimal128(..)
         | DataType::Decimal256(..) => {
             let a = cast(&DataType::Float64)?;
+            #[expect(clippy::expect_used)]
             let a = a
                 .as_any()
                 .downcast_ref::<Float64Array>()
@@ -225,6 +229,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
 
 /// The days of a `Date32` array.
 fn date32_keys(a: &dyn Array) -> Vec<Key> {
+    #[expect(clippy::expect_used)]
     let a = a
         .as_any()
         .downcast_ref::<arrow::array::Date32Array>()
@@ -249,6 +254,7 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
                 format!("no column `{column}`"),
             )
         })?;
+    #[expect(clippy::expect_used)]
     let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
     let mut keys = Vec::new();
     for record in reader.records() {

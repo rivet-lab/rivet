@@ -439,6 +439,7 @@ const TRANSIENT_STOP_MEMORY: Duration = Duration::from_secs(5 * 60);
 impl SharedToken {
     /// The remembered stop to hand back instead of asking the endpoint again, if one is still in force at `now`.
     fn replay_stop(&self, now: Instant) -> Option<anyhow::Error> {
+        #[expect(clippy::expect_used)]
         let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
@@ -452,6 +453,7 @@ impl SharedToken {
     }
 
     /// Remember `err` when it is a refused grant or an endpoint that kept failing; any other error is not a verdict on the credential.
+    #[expect(clippy::expect_used)]
     fn remember_stop(&self, err: &anyhow::Error, now: Instant) {
         let Some(code) = crate::error::code_of(err).filter(|c| {
             c.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
@@ -467,6 +469,7 @@ impl SharedToken {
     }
 
     /// Forget the remembered stop after a mint succeeded.
+    #[expect(clippy::expect_used)]
     fn forget_stop(&self) {
         *self.stopped.lock().expect("ADC stop memory poisoned") = None;
     }
@@ -504,6 +507,7 @@ impl AdcUserTokenLoader {
     }
 
     fn cached_token(&self, now: Instant) -> Option<GoogleToken> {
+        #[expect(clippy::expect_used)]
         let cache = self.minted.token.lock().expect("ADC token cache poisoned");
         cache
             .as_ref()
@@ -538,6 +542,7 @@ impl AdcUserTokenLoader {
             GCS_SCOPE,
         );
         {
+            #[expect(clippy::expect_used)]
             let mut cache = self.minted.token.lock().expect("ADC token cache poisoned");
             *cache = Some(MintedToken {
                 token: token.clone(),
@@ -731,6 +736,7 @@ fn per_identity<V>(
     key: String,
     make: impl FnOnce() -> V,
 ) -> Arc<V> {
+    #[expect(clippy::expect_used)]
     let mut map = registry
         .get_or_init(Default::default)
         .lock()
@@ -795,6 +801,7 @@ pub(crate) fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
 fn urlenc(s: &str) -> String {
     s.bytes()
         .flat_map(|b| match b {
+            #[expect(clippy::as_conversions)]
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 vec![b as char]
             }
@@ -975,6 +982,7 @@ impl BlockingAdcTokenSource {
     /// [`REFRESH_THRESHOLD`] of life left, otherwise a fresh refresh_token grant.
     /// A fresh token, minted at most once however many threads ask concurrently.
     pub(crate) fn access_token(&self) -> Result<Secret> {
+        #[expect(clippy::expect_used)]
         let mut cache = self.minted.lock().expect("ADC token cache poisoned");
         if let Some(fresh) = cache
             .as_ref()

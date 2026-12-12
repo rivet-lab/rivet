@@ -82,9 +82,11 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
     let sign = if unscaled < 0 { "-" } else { "" };
     let digits = unscaled.unsigned_abs().to_string();
     if scale <= 0 {
+        #[expect(clippy::as_conversions)]
         let zeros = if unscaled == 0 { 0 } else { -scale as usize };
         return format!("{sign}{digits}{}", "0".repeat(zeros));
     }
+    #[expect(clippy::as_conversions)]
     let scale = scale as usize;
     let padded = format!("{digits:0>width$}", width = scale + 1);
     let (int, frac) = padded.split_at(padded.len() - scale);
@@ -95,6 +97,7 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
 pub fn iso8601_duration(months: i32, days: i32, micros: i64) -> String {
     let mut out = String::from("P");
     let (years, months) = (months / 12, months % 12);
+    #[expect(clippy::as_conversions)]
     for (v, unit) in [
         (years as i64, 'Y'),
         (months as i64, 'M'),
@@ -453,6 +456,7 @@ mod tests {
     fn hex_bytes_matches_a_digit_table_for_every_byte_and_the_mssql_lsn_shape() {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let all: Vec<u8> = (0..=255u8).collect();
+        #[expect(clippy::as_conversions)]
         let expected: String = all
             .iter()
             .flat_map(|b| {

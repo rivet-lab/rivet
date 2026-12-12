@@ -1042,7 +1042,6 @@ exclude_re = [
     "replace - with .* in ExportSink::on_batch_inner$",
     # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "^src/config/source\\.rs:668:17: replace < with (==|>)$",
     # 2026-12-10: the `while i < all.len()` loop in SourceType::ALL only runs a compile-time assertion; `<` to `==` or `>` skips it and ALL keeps the same value, so no runtime test can differ; the assertion itself is RED at build time (a duplicated entry fails with E0080); closes never.
     "^src/engine\\.rs:69:17: replace < with (==|>)$",
     # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes

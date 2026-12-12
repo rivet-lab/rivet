@@ -119,7 +119,9 @@ pub fn canon_num(s: &str) -> String {
     let zeros = all.len() - all.trim_start_matches('0').len();
     let digits = &all[zeros..];
     // Position of the decimal point within `digits`.
+    #[expect(clippy::as_conversions)]
     let point = int.len() as i64 + exp - zeros as i64;
+    #[expect(clippy::as_conversions)]
     let (i, f) = if digits.is_empty() {
         ("0".to_string(), String::new())
     } else if point <= 0 {

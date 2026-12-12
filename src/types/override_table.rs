@@ -121,6 +121,7 @@ fn native_class(native: &str) -> Native {
 }
 
 fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         Bool if native == Native::Bit => &[Bool, I64, Binary, Text],
         I16 | I32 | I64 | U64 if native == Native::Bit => &[I64, Binary, Text],
@@ -149,6 +150,7 @@ fn mysql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
 }
 
 fn postgres_reads(src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         I16 | I32 | I64 => &[I16, I32, I64, Dec, Text],
         Bool => &[Text],
@@ -165,6 +167,7 @@ fn postgres_reads(src: Kind, tgt: Kind) -> bool {
 }
 
 fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         Dec if native == Native::Money => &[Dec, F64, Text],
         Dec => &[Dec, Text],
@@ -186,6 +189,7 @@ fn mssql_reads(native: Native, src: Kind, tgt: Kind) -> bool {
 }
 
 fn oracle_reads(native: Native, src: Kind, tgt: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let allowed: &[Kind] = match src {
         _ if native == Native::Number => &[I16, I32, I64, F64, Dec, Text, Json],
         F32 => &[F32, F64, Text, Json],
@@ -212,6 +216,7 @@ fn decimal_fits(engine: SourceType, tgt: &RivetType) -> bool {
 
 /// Whether the pair narrows by type alone: a fraction into an integer, or a 64-bit or decimal number into a 32-bit float.
 fn narrows(src: &RivetType, t: Kind) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match src {
         RivetType::Decimal { scale, .. } => *scale > 0 && matches!(t, I16 | I32 | I64) || t == F32,
         RivetType::Float64 => t == F32,
@@ -480,12 +485,13 @@ pub(crate) fn is_server_text_projection(
 
 /// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
 fn is_numeric_list(src: &RivetType) -> bool {
-    match src {
-        RivetType::List { inner } => match &**inner {
-            RivetType::Decimal { .. } => true,
-            RivetType::Unsupported { native_type, .. } => native_type == "numeric",
-            _ => false,
-        },
+    let RivetType::List { inner } = src else {
+        return false;
+    };
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match &**inner {
+        RivetType::Decimal { .. } => true,
+        RivetType::Unsupported { native_type, .. } => native_type == "numeric",
         _ => false,
     }
 }
@@ -646,6 +652,7 @@ pub fn refusal_message(
             (detected, target),
             (RivetType::Time { .. }, RivetType::Time { .. })
         );
+    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match target {
         _ if mysql_time => "Remove the override: the column is delivered as \
              `[-]hh:mm:ss.ffffff` text on batch and on CDC."

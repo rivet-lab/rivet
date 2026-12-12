@@ -399,10 +399,12 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
         return Ok(()); // a plain single-snapshot selection is always coherent
     }
     let plain = selected.len() - split.len();
+    #[expect(clippy::unwrap_used)]
     let bottoms = split
         .iter()
         .filter(|m| m.split_window.as_ref().unwrap().lo.is_none())
         .count();
+    #[expect(clippy::unwrap_used)]
     let tops = split
         .iter()
         .filter(|m| m.split_window.as_ref().unwrap().hi.is_none())
@@ -436,10 +438,12 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
     // must equal the multiset of non-None `hi` bounds. Compare them sorted — order-free, no
     // numeric parse of opaque key text (a gap leaves a `hi` with no matching `lo`; an overlap
     // leaves a `lo` with no matching `hi`).
+    #[expect(clippy::unwrap_used)]
     let mut los: Vec<&String> = split
         .iter()
         .filter_map(|m| m.split_window.as_ref().unwrap().lo.as_ref())
         .collect();
+    #[expect(clippy::unwrap_used)]
     let mut his: Vec<&String> = split
         .iter()
         .filter_map(|m| m.split_window.as_ref().unwrap().hi.as_ref())

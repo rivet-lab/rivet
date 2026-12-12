@@ -379,6 +379,7 @@ impl MongoSource {
             .database(self.session.db())
             .collection::<Document>(collection);
         let ids: Vec<Bson> = self.session.block_on(async move {
+            #[expect(clippy::as_conversions)]
             let mut cursor = coll
                 .aggregate(vec![
                     doc! { "$sample": { "size": sample_size as i64 } },
@@ -438,6 +439,7 @@ fn blob_schema(mappings: &[TypeMapping]) -> SchemaRef {
     let fields = mappings
         .iter()
         .map(|m| {
+            #[expect(clippy::expect_used)]
             crate::types::build_arrow_field(m)
                 .expect("blob columns (String/Json) always have an Arrow mapping")
         })
@@ -485,6 +487,7 @@ fn seekable_id_span(collection: &str, lo_id: &Bson, hi_id: &Bson) -> Result<()> 
 }
 
 fn is_id_nan(id: &Bson) -> bool {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match id {
         Bson::Double(f) => f.is_nan(),
         Bson::Decimal128(d) => d.to_string().to_ascii_lowercase().contains("nan"),
@@ -493,6 +496,7 @@ fn is_id_nan(id: &Bson) -> bool {
 }
 
 fn id_bracket(v: &Bson) -> Option<u8> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match v {
         Bson::Double(_) | Bson::Int32(_) | Bson::Int64(_) | Bson::Decimal128(_) => 0,
         Bson::Null => 1,
@@ -533,6 +537,7 @@ pub(super) fn hetero_id_guidance() -> &'static str {
 
 fn encode_id_cursor(id: &Bson) -> String {
     let mut buf = Vec::new();
+    #[expect(clippy::expect_used)]
     doc! { "_id": id.clone() }
         .to_writer(&mut buf)
         .expect("a one-field BSON document always serializes");
@@ -714,6 +719,7 @@ impl Source for MongoSource {
                 }
             };
             let mut find = coll.find(filter);
+            #[expect(clippy::as_conversions)]
             if let Some(page) = page_limit {
                 find = find.sort(doc! { "_id": 1 }).limit(page as i64);
             }
@@ -846,7 +852,9 @@ fn nested_i64(doc: &Document, path: &[&str]) -> Option<i64> {
     }
     match cur.get(leaf) {
         Some(Bson::Int64(v)) => Some(*v),
+        #[expect(clippy::as_conversions)]
         Some(Bson::Int32(v)) => Some(*v as i64),
+        #[expect(clippy::as_conversions)]
         Some(Bson::Double(v)) => Some(*v as i64),
         _ => None,
     }
@@ -888,6 +896,7 @@ pub(crate) fn max_connections(url: &str, tls: Option<&TlsConfig>) -> Option<u32>
             .await
             .ok()?;
         let conns = status.get_document("connections").ok()?;
+        #[expect(clippy::as_conversions)]
         let avail = conns
             .get_i32("available")
             .ok()
@@ -1037,6 +1046,7 @@ mod tests {
 
     #[test]
     fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
+        #[expect(clippy::as_conversions)]
         let ceiling = i32::MAX as usize;
         for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
             let cap = super::mongo_batch_byte_cap(Some(mb));
@@ -1175,6 +1185,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::as_conversions)]
     fn roast_default_batch_byte_cap_is_bounded_not_unlimited() {
         let cap = mongo_batch_byte_cap(None);
         assert!(

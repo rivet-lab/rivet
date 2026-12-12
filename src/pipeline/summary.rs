@@ -391,6 +391,7 @@ impl RunSummary {
 
     /// Report this run's outcome as a `Finished` event; a no-op outside capturing mode.
     pub(super) fn emit_finished(&self) {
+        #[expect(clippy::as_conversions)]
         ipc::emit_event(&ChildEvent::Finished {
             export_name: self.export_name.clone(),
             run_id: self.run_id.clone(),
@@ -433,6 +434,7 @@ impl RunSummary {
             "failed" => "✗",
             _ => "•",
         };
+        #[expect(clippy::as_conversions)]
         let body = if self.status == "failed" {
             let err = self
                 .error_message
@@ -473,6 +475,7 @@ impl RunSummary {
         rows.push(self.status_row());
         rows.push(self.tuning_row());
         rows.push(("rows", fmt_thousands(self.total_rows)));
+        #[expect(clippy::as_conversions)]
         rows.push(("files", fmt_thousands(self.files_produced as i64)));
         rows.extend(self.output_row());
         rows.extend(self.position_row());
@@ -502,12 +505,14 @@ impl RunSummary {
     /// `tuning` — profile + configured batch_size, noting the memory cap when `batch_size_memory_mb` is set.
     fn tuning_row(&self) -> Row {
         let value = match self.batch_size_memory_mb {
+            #[expect(clippy::as_conversions)]
             Some(mem) => format!(
                 "profile={}, batch_size={} (batch_size_memory_mb={}MiB → batch size capped, see `memory cap:` in the log)",
                 self.tuning_profile,
                 fmt_thousands(self.batch_size as i64),
                 mem
             ),
+            #[expect(clippy::as_conversions)]
             None => format!(
                 "profile={}, batch_size={}",
                 self.tuning_profile,
@@ -549,6 +554,7 @@ impl RunSummary {
         if self.nulled_cells.is_empty() {
             return None;
         }
+        #[expect(clippy::as_conversions)]
         let cols: Vec<String> = self
             .nulled_cells
             .iter()
@@ -589,6 +595,7 @@ impl RunSummary {
         if temp <= 0 {
             return None;
         }
+        #[expect(clippy::as_conversions)]
         let temp_mb = temp as f64 / (1024.0 * 1024.0);
         let label = if temp > 100 * 1024 * 1024 {
             format!(
@@ -876,7 +883,9 @@ fn fmt_duration_ms(ms: i64) -> String {
     let total_secs = ms / 1000;
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
+    #[expect(clippy::as_conversions)]
     let s_frac = (ms % 60_000) as f64 / 1000.0;
+    #[expect(clippy::as_conversions)]
     if h > 0 {
         format!("{}h {:02}m {:04.1}s", h, m, s_frac)
     } else if m > 0 {
@@ -900,6 +909,7 @@ fn fmt_thousands(n: i64) -> String {
         if i > 0 && from_end.is_multiple_of(3) {
             out.push(',');
         }
+        #[expect(clippy::as_conversions)]
         out.push(*b as char);
     }
     out

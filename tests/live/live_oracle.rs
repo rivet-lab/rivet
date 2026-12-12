@@ -62,6 +62,7 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
     if a.is_null(i) {
         return None;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match a.data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, _) => {
             let us = a
@@ -300,6 +301,7 @@ fn a_region_named_time_zone_exports_as_its_utc_instant() {
 /// every row once, across page boundaries.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
+#[expect(clippy::as_conversions)]
 fn keyset_over_a_bare_number_pk_reads_every_row_once() {
     require_alive(LiveService::Oracle);
     let t = seed_oracle_numeric_table(2_500);
@@ -653,6 +655,7 @@ fn an_init_generated_config_runs_on_a_key_the_oracle_planner_cannot_seek() {
 /// Keyset over the wide seeded ORDERS re-executes one page statement many times; every row lands once.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
+#[expect(clippy::as_conversions)]
 fn keyset_over_a_wide_table_survives_many_page_reexecutions() {
     require_alive(LiveService::Oracle);
     let out = tempfile::tempdir().unwrap();
@@ -928,6 +931,7 @@ fn an_unaliased_rowid_is_refused_with_the_alias_fix() {
 
 /// Every source row landed exactly once: the database's own `COUNT(*)` against
 /// DuckDB's row count and distinct-`ID` count over the parts in `out`.
+#[expect(clippy::as_conversions)]
 fn assert_every_row_once(out: &Path, table: &str, ctx: &str) {
     let source: i64 = ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {table}"))[0][0]
         .as_deref()
@@ -1189,6 +1193,7 @@ fn rivet_sessions_on(conn: &oracledb::Connection, table: &str) -> Vec<String> {
 /// every row still lands exactly once.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
+#[expect(clippy::as_conversions)]
 fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
     require_alive(LiveService::Oracle);
     let t = OracleTable::create(
@@ -2988,7 +2993,9 @@ fn unistr(s: &str) -> String {
     let body: String = s
         .encode_utf16()
         .map(|u| match u {
-            0x20..=0x7e if u != u16::from(b'\\') && u != u16::from(b'\'') => {
+            0x20..=0x7e if u != u16::from(b'\\') && u != u16::from(b'\'') =>
+            {
+                #[expect(clippy::as_conversions)]
                 char::from(u as u8).to_string()
             }
             _ => format!("\\{u:04X}"),
@@ -3523,6 +3530,7 @@ fn oracle_and_mysql_exports_agree_on_every_row() {
         t
     };
     let (ora, my) = (ora_table(ROWS), seed_mysql_numeric_table(ROWS));
+    #[expect(clippy::as_conversions)]
     for (mode, ora_lines, my_lines) in [
         ("full", &[][..], &[][..]),
         (

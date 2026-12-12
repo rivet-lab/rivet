@@ -524,7 +524,10 @@ exports:
 
 #[test]
 fn url_env_missing_var_lists_export_command_and_alternative() {
-    unsafe { std::env::remove_var("RIVET_DOCTEST_DATABASE_URL_X") };
+    #[expect(clippy::undocumented_unsafe_blocks)]
+    unsafe {
+        std::env::remove_var("RIVET_DOCTEST_DATABASE_URL_X")
+    };
     let yaml = r#"
 source:
   type: postgres
@@ -556,7 +559,10 @@ exports:
 
 #[test]
 fn password_env_missing_var_includes_export_hint() {
-    unsafe { std::env::remove_var("RIVET_DOCTEST_PASSWORD_Y") };
+    #[expect(clippy::undocumented_unsafe_blocks)]
+    unsafe {
+        std::env::remove_var("RIVET_DOCTEST_PASSWORD_Y")
+    };
     let yaml = r#"
 source:
   type: postgres

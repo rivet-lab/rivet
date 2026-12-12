@@ -97,6 +97,7 @@ pub(crate) fn run_ui(rx: Receiver<UiMessage>, name_floor: usize, n_cards: usize)
     let width = pick_width();
     let term = console::Term::stderr();
     let (rows, _) = term.size();
+    #[expect(clippy::as_conversions)]
     if should_render_interactive(term.features().is_attended(), rows as usize, n_cards) {
         run_ui_interactive(rx, width, name_floor);
     } else {
@@ -447,6 +448,7 @@ impl CardState {
 
     /// Body used while the export is still running.
     fn running_body(&self) -> String {
+        #[expect(clippy::as_conversions)]
         let elapsed_ms = self.started_at.elapsed().as_millis() as i64;
         let chunks_label = if self.total_chunks > 0 {
             format!("{}/{} chunks", self.chunks_done, self.total_chunks)
@@ -454,8 +456,10 @@ impl CardState {
             "preparing…".to_string()
         };
         let eta_label = if self.chunks_done > 0 && self.total_chunks > self.chunks_done {
+            #[expect(clippy::as_conversions)]
             let total_ms_est =
                 elapsed_ms as f64 * (self.total_chunks as f64 / self.chunks_done as f64);
+            #[expect(clippy::as_conversions)]
             let remaining = (total_ms_est - elapsed_ms as f64).max(0.0) as i64;
             fmt_duration_ms(remaining)
         } else if self.total_chunks > 0 && self.chunks_done >= self.total_chunks {
@@ -464,6 +468,7 @@ impl CardState {
             "—".to_string()
         };
         let rate_label = if elapsed_ms >= 500 && self.rows > 0 {
+            #[expect(clippy::as_conversions)]
             let rps = self.rows as f64 * 1000.0 / elapsed_ms as f64;
             format!("  {}", fmt_rate(rps))
         } else {
@@ -497,10 +502,12 @@ fn render_final_line(
     } else {
         String::new()
     };
+    #[expect(clippy::as_conversions)]
+    let files = files_produced as i64;
     format!(
         "{:>11} rows  {:>3} files  {:>9}  {:>8}{}",
         fmt_thousands(total_rows),
-        fmt_thousands(files_produced as i64),
+        fmt_thousands(files),
         format_bytes(bytes_written),
         fmt_duration_ms(duration_ms),
         rss
@@ -520,10 +527,12 @@ fn log_frame(last_drawn_lines: usize, line: &str) -> String {
 
 fn pick_width() -> usize {
     let (_, cols) = console::Term::stderr().size();
+    #[expect(clippy::as_conversions)]
     (cols as usize).clamp(60, 100)
 }
 
 fn fmt_rows(rows: i64) -> String {
+    #[expect(clippy::as_conversions)]
     if rows >= 1_000_000 {
         format!("{:.1}M rows", rows as f64 / 1_000_000.0)
     } else if rows >= 1_000 {
@@ -561,14 +570,17 @@ fn fmt_duration_ms(ms: i64) -> String {
     if ms < 0 {
         return "0s".into();
     }
+    #[expect(clippy::as_conversions)]
     let total_secs_f = ms as f64 / 1000.0;
     if ms < 60_000 {
         return format!("{:.1}s", total_secs_f);
     }
+    #[expect(clippy::as_conversions)]
     let mut secs = total_secs_f as i64;
     let hours = secs / 3600;
     secs %= 3600;
     let mins = secs / 60;
+    #[expect(clippy::as_conversions)]
     let rem_secs = total_secs_f - (hours as f64 * 3600.0) - (mins as f64 * 60.0);
     if hours > 0 {
         format!("{}h {:02}m {:04.1}s", hours, mins, rem_secs)
@@ -881,6 +893,7 @@ mod tests {
     fn dangerous_control_bytes(s: &str) -> Vec<char> {
         s.chars()
             .filter(|&c| {
+                #[expect(clippy::as_conversions)]
                 let cp = c as u32;
                 (cp <= 0x1f && c != '\t' && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
             })

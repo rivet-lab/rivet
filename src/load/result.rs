@@ -124,6 +124,7 @@ impl JobJournal {
     }
 
     /// Record the files and runs the load consumed and the rows it landed.
+    #[expect(clippy::as_conversions)]
     pub(crate) fn consumed(&self, files: usize, runs: usize, landed: u64) {
         self.journal().consumed = Some((files as u64, runs as u64, landed));
     }
