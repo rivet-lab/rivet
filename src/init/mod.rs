@@ -1683,7 +1683,11 @@ fn record_primary_keys(
     let mut failed: Vec<&str> = Vec::new();
     for s in snapshots {
         let relation = relation_for_key(&kind, s.source_schema.as_deref(), &s.source_table);
-        match src.primary_key(&relation) {
+        match src
+            .catalog()
+            .primary_key(&relation)
+            .and_then(crate::source::catalog::CatalogAnswer::settle)
+        {
             Ok(Some(pk)) => {
                 if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
                     log::debug!(
@@ -1793,7 +1797,9 @@ fn read_source_keys(
     };
     let unread = record_source_keys(infos, mode_override, |info| {
         let schema = (!info.schema.is_empty()).then_some(info.schema.as_str());
-        src.primary_key(&relation_for_key(&kind, schema, &info.table))
+        src.catalog()
+            .primary_key(&relation_for_key(&kind, schema, &info.table))
+            .and_then(crate::source::catalog::CatalogAnswer::settle)
     });
     if let Some(notice) = unread_keys_notice(&unread) {
         log::warn!("{notice}");
@@ -1815,36 +1821,15 @@ fn relation_for_key(
 
 #[cfg(test)]
 mod tests {
-    /// A source that answers `primary_key` from a fixed map and records the relations it was asked about.
-    struct KeySource {
+    /// A source that answers `primary_key` with `b` and records the relations it was asked about.
+    fn key_source(
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    }
-
-    impl crate::source::Source for KeySource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!()
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            unreachable!()
-        }
-
-        fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-            self.asked.lock().unwrap().push(table.to_string());
-            Ok(Some(vec!["b".into()]))
-        }
+    ) -> crate::source::catalog::scripted::ScriptedSource {
+        use crate::source::catalog::{CatalogAnswer, scripted::*};
+        ScriptedSource::over(ScriptedCatalog::default().key_with(move |table| {
+            asked.lock().unwrap().push(table.to_string());
+            Ok(CatalogAnswer::Known(vec!["b".into()]))
+        }))
     }
 
     #[test]
@@ -1867,7 +1852,7 @@ mod tests {
             "mysql://u:p@h/db",
             &wh,
             Some("incremental"),
-            move |_| Ok(Box::new(KeySource { asked: log })),
+            move |_| Ok(Box::new(key_source(log))),
         );
         assert_eq!(*asked.lock().unwrap(), vec!["`s`.`t`", "`t`"]);
         assert_eq!(infos[0].columns[1].key_position, Some(1));

@@ -337,32 +337,13 @@ mod tests {
     use super::*;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
-    use crate::source::BatchSink;
     use crate::state::StateStore;
 
     use super::super::ChunkSource;
+    use crate::source::catalog::scripted::ScriptedSource;
 
-    struct EmptySource;
-
-    impl crate::source::Source for EmptySource {
-        #[expect(clippy::unimplemented)]
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            unimplemented!("not needed in chunked exec tests")
-        }
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn BatchSink,
-        ) -> crate::error::Result<()> {
-            Ok(())
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+    fn empty_source() -> ScriptedSource {
+        ScriptedSource::default().exports_nothing()
     }
 
     fn chunked_plan_struct() -> ResolvedRunPlan {
@@ -387,7 +368,7 @@ mod tests {
         let plan = chunked_plan_struct();
         let mut summary = empty_summary(&plan);
         let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
-        let mut src = EmptySource;
+        let mut src = empty_source();
 
         let progress = state.claim(plan.progress_key()).expect("claim");
         crate::pipeline::single::run_export(
@@ -418,24 +399,15 @@ mod tests {
     }
 
     /// Three `id` rows on the first export call, a schema with no rows after it.
-    struct RowsThenEmpty(usize);
-
-    impl crate::source::Source for RowsThenEmpty {
-        #[expect(clippy::unimplemented)]
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            unimplemented!("not needed in chunked exec tests")
-        }
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            sink: &mut dyn BatchSink,
-        ) -> crate::error::Result<()> {
+    fn rows_then_empty() -> ScriptedSource {
+        let mut calls = 0usize;
+        ScriptedSource::default().export_with(move |_, sink| {
             use arrow::datatypes::{DataType, Field, Schema};
             let schema =
                 std::sync::Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
             sink.on_schema(std::sync::Arc::clone(&schema))?;
-            self.0 += 1;
-            if self.0 > 1 {
+            calls += 1;
+            if calls > 1 {
                 return Ok(());
             }
             let ids = arrow::array::Int64Array::from(vec![1, 2, 3]);
@@ -443,14 +415,7 @@ mod tests {
                 schema,
                 vec![std::sync::Arc::new(ids)],
             )?)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     /// A chunk with rows commits its part; a chunk that saw a schema but no rows writes nothing and journals its completion.
@@ -461,7 +426,7 @@ mod tests {
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let mut summary = empty_summary(&plan);
         run_chunked_sequential(
-            &mut RowsThenEmpty(0),
+            &mut rows_then_empty(),
             &plan,
             &mut summary,
             None,
@@ -486,7 +451,7 @@ mod tests {
     fn sequential_empty_precomputed_returns_ok_with_zero_rows() {
         let plan = chunked_plan_struct();
         let mut summary = empty_summary(&plan);
-        let mut src = EmptySource;
+        let mut src = empty_source();
         run_chunked_sequential(
             &mut src,
             &plan,
@@ -503,7 +468,7 @@ mod tests {
     fn sequential_one_chunk_zero_rows_skips_destination_write() {
         let plan = chunked_plan_struct();
         let mut summary = empty_summary(&plan);
-        let mut src = EmptySource;
+        let mut src = empty_source();
         run_chunked_sequential(
             &mut src,
             &plan,
@@ -520,7 +485,7 @@ mod tests {
     fn sequential_multiple_empty_chunks_all_processed() {
         let plan = chunked_plan_struct();
         let mut summary = empty_summary(&plan);
-        let mut src = EmptySource;
+        let mut src = empty_source();
         run_chunked_sequential(
             &mut src,
             &plan,

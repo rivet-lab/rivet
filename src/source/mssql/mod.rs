@@ -21,6 +21,8 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::catalog::{Catalog, CatalogAnswer, Unknown};
+use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::dialect::SqlEngine;
@@ -523,36 +525,191 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
     Ok(row.and_then(|r| scalar_to_string(&r)))
 }
 
+impl Catalog for MssqlSource {
+    fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        let catalog_hints = self.mssql_catalog_hints_opt(query);
+        let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
+        let overrides = column_overrides.clone();
+        let Self { rt, client, .. } = self;
+        rt.block_on(async {
+            let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    "mssql: type-probe query failed",
+                    e,
+                )
+            })?;
+            let columns = stream
+                .columns()
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: type-probe metadata failed",
+                        e,
+                    )
+                })?
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            let _ = stream.into_first_result().await;
+            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
+        })
+    }
+
+    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+        let sql = format!(
+            "SELECT STRING_AGG(c.name, CHAR(31)) WITHIN GROUP (ORDER BY ic.key_ordinal) \
+             FROM sys.indexes i \
+             JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+             JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
+             WHERE i.is_primary_key = 1 AND i.object_id = OBJECT_ID(N'{}')",
+            table.replace('\'', "''")
+        );
+        Ok(CatalogAnswer::known_or(
+            crate::source::split_key_list(self.query_scalar(&sql)?),
+            Unknown::NotInCatalog,
+        ))
+    }
+
+    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
+        CatalogAnswer::read(column_grants::readable_relation(self, table).map(|(_, _, r)| r))
+    }
+
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>> {
+        Ok(CatalogAnswer::known_or(
+            self.described_nullable(query, column)?,
+            Unknown::NotInCatalog,
+        ))
+    }
+
+    fn finer_than_microsecond_columns(
+        &mut self,
+        table: &str,
+    ) -> Result<CatalogAnswer<Vec<String>>> {
+        let (schema, table) = table.split_once('.').unwrap_or(("dbo", table));
+        Ok(CatalogAnswer::Known(
+            finer_than_microsecond_columns(self, schema, table)?
+                .into_iter()
+                .map(|(column, _)| column)
+                .collect(),
+        ))
+    }
+
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &str,
+    ) -> Result<CatalogAnswer<Vec<String>>> {
+        describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
+        Ok(CatalogAnswer::Known(
+            self.query_scalar(&finer_than_microsecond_in_query_sql(query))?
+                .map(|s| split_char31(&s))
+                .unwrap_or_default(),
+        ))
+    }
+
+    fn native_column_types(
+        &mut self,
+        _table: &str,
+    ) -> Result<CatalogAnswer<Vec<(String, String)>>> {
+        Ok(CatalogAnswer::Unknown(Unknown::NoSuchCatalog))
+    }
+}
+
+impl MssqlSource {
+    /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
+    fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        let describe = format!(
+            "EXEC sp_describe_first_result_set @tsql = N'{}', @params = NULL, @browse_information_mode = 0",
+            query.replace('\'', "''")
+        );
+        let Self { rt, client, .. } = self;
+        rt.block_on(async {
+            let rows = client
+                .query(describe.as_str(), &[])
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: result-set description failed",
+                        e,
+                    )
+                })?
+                .into_first_result()
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: reading the result-set description failed",
+                        e,
+                    )
+                })?;
+            let described = rows
+                .iter()
+                .find(|r| r.get::<&str, _>("name") == Some(column))
+                .and_then(|r| r.get::<bool, _>("is_nullable"));
+            if seeded!("cursor-nullability-claimed-without-the-table-catalog", true, described != Some(true)) {
+                return Ok(described);
+            }
+            let Some((schema, table)) = parse_mssql_simple_from_table(query) else {
+                return Ok(None);
+            };
+            let base = match crate::sql::bare_column_source(query, column) {
+                _ if seeded!(
+                    "cursor-nullability-not-traced-to-its-source-column",
+                    true,
+                    false
+                ) =>
+                {
+                    column.to_string()
+                }
+                Some(part) => part.name,
+                None => return Ok(None),
+            };
+            let catalog = format!(
+                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[{}].[{}]') AND c.name = N'{}'",
+                schema.replace(']', "]]").replace('\'', "''"),
+                table.replace(']', "]]").replace('\'', "''"),
+                base.replace('\'', "''")
+            );
+            let row = client
+                .query(catalog.as_str(), &[])
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: column catalog read failed",
+                        e,
+                    )
+                })?
+                .into_row()
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        "mssql: reading the column catalog failed",
+                        e,
+                    )
+                })?;
+            Ok(row.and_then(|r| r.get::<bool, _>(0)))
+        })
+    }
+}
+
 impl Source for MssqlSource {
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Mssql)
     }
 
+    fn catalog(&mut self) -> &mut dyn Catalog {
+        self
+    }
+
     fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection> {
         introspect_mssql_on(self, qualified_table)
-    }
-
-    fn readable_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        column_grants::readable_relation(self, table).map(|(_, _, r)| Some(r))
-    }
-
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
-        let (schema, table) = table.split_once('.').unwrap_or(("dbo", table));
-        Ok(finer_than_microsecond_columns(self, schema, table)?
-            .into_iter()
-            .map(|(column, _)| column)
-            .collect())
-    }
-
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
-        Ok(self
-            .query_scalar(&finer_than_microsecond_in_query_sql(query))?
-            .map(|s| split_char31(&s))
-            .unwrap_or_default())
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
@@ -702,18 +859,6 @@ impl Source for MssqlSource {
         Ok(())
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-        let sql = format!(
-            "SELECT STRING_AGG(c.name, CHAR(31)) WITHIN GROUP (ORDER BY ic.key_ordinal) \
-             FROM sys.indexes i \
-             JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
-             JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             WHERE i.is_primary_key = 1 AND i.object_id = OBJECT_ID(N'{}')",
-            table.replace('\'', "''")
-        );
-        Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
-    }
-
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
         let Self { rt, client, .. } = self;
         rt.block_on(scalar_on(client, sql))
@@ -743,117 +888,6 @@ impl Source for MssqlSource {
                     Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
                 }
             }
-        })
-    }
-
-    fn type_mappings(
-        &mut self,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query);
-        let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
-        let overrides = column_overrides.clone();
-        let Self { rt, client, .. } = self;
-        rt.block_on(async {
-            let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
-                crate::error::coded_driver(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    "mssql: type-probe query failed",
-                    e,
-                )
-            })?;
-            let columns = stream
-                .columns()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        "mssql: type-probe metadata failed",
-                        e,
-                    )
-                })?
-                .map(<[_]>::to_vec)
-                .unwrap_or_default();
-            let _ = stream.into_first_result().await;
-            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
-        })
-    }
-
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        let describe = format!(
-            "EXEC sp_describe_first_result_set @tsql = N'{}', @params = NULL, @browse_information_mode = 0",
-            query.replace('\'', "''")
-        );
-        let Self { rt, client, .. } = self;
-        rt.block_on(async {
-            let rows = client
-                .query(describe.as_str(), &[])
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        "mssql: result-set description failed",
-                        e,
-                    )
-                })?
-                .into_first_result()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        "mssql: reading the result-set description failed",
-                        e,
-                    )
-                })?;
-            let described = rows
-                .iter()
-                .find(|r| r.get::<&str, _>("name") == Some(column))
-                .and_then(|r| r.get::<bool, _>("is_nullable"));
-            if seeded!("cursor-nullability-claimed-without-the-table-catalog", true, described != Some(true)) {
-                return Ok(described);
-            }
-            let Some((schema, table)) = parse_mssql_simple_from_table(query) else {
-                return Ok(None);
-            };
-            let base = match crate::sql::bare_column_source(query, column) {
-                _ if seeded!(
-                    "cursor-nullability-not-traced-to-its-source-column",
-                    true,
-                    false
-                ) =>
-                {
-                    column.to_string()
-                }
-                Some(part) => part.name,
-                None => return Ok(None),
-            };
-            let catalog = format!(
-                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'[{}].[{}]') AND c.name = N'{}'",
-                schema.replace(']', "]]").replace('\'', "''"),
-                table.replace(']', "]]").replace('\'', "''"),
-                base.replace('\'', "''")
-            );
-            let row = client
-                .query(catalog.as_str(), &[])
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        "mssql: column catalog read failed",
-                        e,
-                    )
-                })?
-                .into_row()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        "mssql: reading the column catalog failed",
-                        e,
-                    )
-                })?;
-            Ok(row.and_then(|r| r.get::<bool, _>(0)))
         })
     }
 

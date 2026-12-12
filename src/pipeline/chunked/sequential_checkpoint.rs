@@ -300,14 +300,8 @@ mod tests {
     use std::sync::Arc;
 
     /// A source that streams three `id` rows whatever the query.
-    struct ThreeRows;
-
-    impl Source for ThreeRows {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
+    fn three_rows() -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(|_, sink| {
             let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
             sink.on_schema(Arc::clone(&schema))?;
             let ids = Int64Array::from(vec![1, 2, 3]);
@@ -315,17 +309,7 @@ mod tests {
                 schema,
                 vec![Arc::new(ids)],
             )?)
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     #[test]
@@ -345,7 +329,7 @@ mod tests {
         let mut summary = RunSummary::stub_for_testing("r1", "orders");
         let mut debris = Vec::new();
         let (rows, parts, _, _) = export_one_chunk_range(
-            &mut ThreeRows,
+            &mut three_rows(),
             "SELECT id FROM t",
             &cp,
             1,

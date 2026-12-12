@@ -3,6 +3,7 @@
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::catalog::Catalog;
 use crate::source::mssql::MssqlSource;
 
 use crate::types::ColumnOverrides;
@@ -111,7 +112,8 @@ pub(super) fn introspect(
     if columns.is_empty() {
         return Err(super::table_not_found(&format!("{schema}.{table}")));
     }
-    let probe = conn.type_mappings(
+    let probe = Catalog::type_mappings(
+        conn,
         &super::select_all(crate::sql::dialect::SqlEngine::Mssql, &[schema, table]),
         &ColumnOverrides::default(),
     );
@@ -260,41 +262,31 @@ mod tests {
 
 #[cfg(test)]
 mod list_tables_tests {
-    /// A source that answers the listing with `names` joined by `RS` and keeps the SQL it was asked.
-    struct Listing(Option<String>, Vec<String>);
+    use crate::source::catalog::scripted::ScriptedSource;
+    use std::sync::{Arc, Mutex};
 
-    impl crate::source::Source for Listing {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            unreachable!()
-        }
-        fn query_scalar(&mut self, sql: &str) -> crate::error::Result<Option<String>> {
-            self.1.push(sql.to_string());
-            Ok(self.0.clone())
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            unreachable!()
-        }
+    /// A source that answers the listing with `names` joined by `RS` and keeps the SQL it was asked.
+    fn listing(names: Option<String>) -> (ScriptedSource, Arc<Mutex<Vec<String>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let src = ScriptedSource::default().scalar_with(move |sql| {
+            seen.lock().unwrap().push(sql.to_string());
+            Ok(names.clone())
+        });
+        (src, asked)
     }
 
     /// The listing asks for the schema's tables and views without the shipped ones, and returns every name the server sent.
     #[test]
     fn the_listing_leaves_out_shipped_objects_and_returns_every_name() {
         let rs = super::RS.to_string();
-        let mut src = Listing(Some(["orders", "o'brien", ""].join(&rs)), Vec::new());
+        let (mut src, asked) = listing(Some(["orders", "o'brien", ""].join(&rs)));
         let names = super::list_tables(&mut src, "sa'les").unwrap();
         assert_eq!(names, vec!["orders".to_string(), "o'brien".to_string()]);
-        let sql = &src.1[0];
+        let sql = &asked.lock().unwrap()[0];
         assert!(sql.contains("'IsMSShipped') = 0"), "{sql}");
         assert!(sql.contains("TABLE_SCHEMA = N'sa''les'"), "{sql}");
-        let mut empty = Listing(None, Vec::new());
+        let (mut empty, _) = listing(None);
         assert!(super::list_tables(&mut empty, "dbo").unwrap().is_empty());
     }
 }

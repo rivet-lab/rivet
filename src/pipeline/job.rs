@@ -124,13 +124,11 @@ fn capture_open_forensics(
         Ok(mappings) => {
             if want_key {
                 if let Some(relation) = plan.source_table.as_deref() {
-                    summary.open_primary_key = src.primary_key(relation).unwrap_or_else(|e| {
-                        log::warn!(
-                            "export '{}': could not read the primary key of `{relation}`: {e:#}",
-                            plan.export_name
-                        );
-                        None
-                    });
+                    summary.open_primary_key = crate::source::catalog::primary_key_of(
+                        src.catalog(),
+                        &plan.export_name,
+                        relation,
+                    );
                 }
                 summary.open_finer_than_microsecond =
                     crate::preflight::type_report::finer_than_microsecond_of(
@@ -4220,35 +4218,19 @@ mod tests {
     }
 
     /// A source that answers the run's metadata probes from a script.
-    struct ScriptedSource {
+    fn scripted(
         count: std::result::Result<Option<String>, String>,
         mappings: Vec<crate::types::TypeMapping>,
-    }
-
-    impl crate::source::Source for ScriptedSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            self.count.clone().map_err(|e| anyhow::anyhow!(e))
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(self.mappings.clone())
-        }
-        fn server_context(&mut self) -> Option<String> {
-            Some(r#"{"engine":"scripted"}"#.into())
-        }
-        fn primary_key(&mut self, table: &str) -> crate::error::Result<Option<Vec<String>>> {
-            Ok(Some(vec![format!("pk_of_{table}")]))
-        }
+    ) -> crate::source::catalog::scripted::ScriptedSource {
+        use crate::source::catalog::{CatalogAnswer, scripted::*};
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(mappings)
+                .key_with(|table| Ok(CatalogAnswer::Known(vec![format!("pk_of_{table}")]))),
+        )
+        .exports_nothing()
+        .scalar_with(move |_| count.clone().map_err(|e| anyhow::anyhow!(e)))
+        .context(r#"{"engine":"scripted"}"#)
     }
 
     /// A source config whose port refuses every connection.
@@ -4259,7 +4241,10 @@ mod tests {
     }
 
     /// The run's metadata connection, already holding `src`.
-    fn meta_holding(cfg: &SourceConfig, src: ScriptedSource) -> MetaConn<'_> {
+    fn meta_holding(
+        cfg: &SourceConfig,
+        src: crate::source::catalog::scripted::ScriptedSource,
+    ) -> MetaConn<'_> {
         MetaConn {
             cfg,
             src: Some(Box::new(src)),
@@ -4460,13 +4445,13 @@ mod tests {
             let mut plan = chunked_plan_with_quality(None);
             plan.source = unreachable_source();
             plan.source_table = Some("public.orders".into());
-            let scripted = ScriptedSource {
-                count: Ok(None),
-                mappings: vec![
+            let scripted = scripted(
+                Ok(None),
+                vec![
                     mapping("payload", "text", RivetType::String),
                     mapping("id", "bigint unsigned", RivetType::Int64),
                 ],
-            };
+            );
             let state = StateStore::open_in_memory().unwrap();
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = meta_holding(&plan.source, scripted);
@@ -4495,38 +4480,14 @@ mod tests {
         assert_eq!(probed(false).0.open_primary_key, None);
     }
 
-    struct FinerSource;
-
-    impl crate::source::Source for FinerSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(Vec::new())
-        }
-        fn finer_than_microsecond_columns(
-            &mut self,
-            _table: &str,
-        ) -> crate::error::Result<Vec<String>> {
-            Ok(vec!["BY_CATALOG".into()])
-        }
-        fn finer_than_microsecond_in_query(
-            &mut self,
-            _query: &str,
-        ) -> crate::error::Result<Vec<String>> {
-            Ok(vec!["BY_QUERY".into()])
-        }
+    fn finer_source() -> crate::source::catalog::scripted::ScriptedSource {
+        use crate::source::catalog::scripted::*;
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .finer_columns(&["BY_CATALOG"])
+                .finer_in_query(&["BY_QUERY"]),
+        )
+        .exports_nothing()
     }
 
     /// The open probe reads the sub-microsecond columns from the catalog for a table export and from the query's description for a query export, only when the load wants the key.
@@ -4540,7 +4501,7 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = MetaConn {
                 cfg: &plan.source,
-                src: Some(Box::new(FinerSource)),
+                src: Some(Box::new(finer_source())),
             };
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
             summary.open_finer_than_microsecond
@@ -4579,10 +4540,10 @@ mod tests {
                     status: crate::manifest::PartStatus::Committed,
                 });
             }
-            let scripted = ScriptedSource {
-                count: count.map(|v| v.map(str::to_string)).map_err(str::to_string),
-                mappings: Vec::new(),
-            };
+            let scripted = scripted(
+                count.map(|v| v.map(str::to_string)).map_err(str::to_string),
+                Vec::new(),
+            );
             let mut meta = meta_holding(&source, scripted);
             let why = reconcile_source_count(&plan, &mut summary, &mut meta);
             (why, summary.source_count, summary.reconciled)

@@ -99,7 +99,10 @@ fn refuse_text_declared_temporal(
         return Ok(());
     }
     let only = crate::types::ColumnOverrides::from([(column.to_string(), target.clone())]);
-    let Ok(detected) = src.type_mappings(query, &crate::types::ColumnOverrides::new()) else {
+    let Ok(detected) = src
+        .catalog()
+        .type_mappings(query, &crate::types::ColumnOverrides::new())
+    else {
         return Ok(());
     };
     let Some(declared) = server_text_declared(SourceType::Postgres, &detected, &only) else {
@@ -142,7 +145,7 @@ pub(crate) fn admission(
         &parse_column_overrides(&export.columns, &export.name)?,
         export.table.as_deref(),
     );
-    let mappings = match src.type_mappings(query, &overrides) {
+    let mappings = match src.catalog().type_mappings(query, &overrides) {
         Ok(m) => m,
         Err(e) => return Ok(unverified(export, column, &e)),
     };
@@ -150,7 +153,11 @@ pub(crate) fn admission(
         return Ok(Admission::Admitted);
     };
     refuse_text_declared_temporal(src, config, export, query, column, &overrides)?;
-    let nullable = match src.column_nullable(query, column) {
+    let nullable = match src
+        .catalog()
+        .column_nullable(query, column)
+        .and_then(|answer| answer.settle())
+    {
         Ok(n) => n,
         Err(e) => return Ok(unverified(export, column, &e)),
     };
@@ -303,7 +310,8 @@ mod tests {
         assert_eq!(got, None);
     }
 
-    use crate::plan::test_support::ProbeSource;
+    use crate::plan::test_support::describing;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     fn config_of(source_type: &str) -> Config {
         Config::from_yaml(&format!(
@@ -315,7 +323,7 @@ mod tests {
     }
 
     fn verdict(
-        probe: &mut ProbeSource,
+        probe: &mut ScriptedSource,
         config: &Config,
         mode: IncrementalCursorMode,
         column: &str,
@@ -334,7 +342,7 @@ mod tests {
     #[test]
     fn a_nullable_cursor_is_refused_with_its_code() {
         let config = config_of("postgres");
-        let mut probe = ProbeSource::describing(RivetType::Int64, Some(true));
+        let mut probe = describing(RivetType::Int64, Some(true));
         let got = verdict(
             &mut probe,
             &config,
@@ -351,7 +359,7 @@ mod tests {
     #[test]
     fn an_unrenderable_cursor_is_refused_with_its_code() {
         let config = config_of("postgres");
-        let mut probe = ProbeSource::describing(RivetType::Bool, Some(false));
+        let mut probe = describing(RivetType::Bool, Some(false));
         let got = verdict(
             &mut probe,
             &config,
@@ -373,7 +381,7 @@ mod tests {
             (None, IncrementalCursorMode::SingleColumn),
             (Some(true), IncrementalCursorMode::Coalesce),
         ] {
-            let mut probe = ProbeSource::describing(RivetType::Int64, nullable);
+            let mut probe = describing(RivetType::Int64, nullable);
             let got = verdict(&mut probe, &config, mode, "k").unwrap();
             assert_eq!(got, Admission::Admitted, "{nullable:?} {mode:?}");
         }
@@ -385,8 +393,11 @@ mod tests {
         let config = config_of("postgres");
         let mut other = mapping_of(RivetType::Bool);
         other.column_name = "other".to_string();
-        let mut probe = ProbeSource::describing(RivetType::Int64, Some(false));
-        probe.mappings = Ok(vec![other, mapping_of(RivetType::Int64)]);
+        let mut probe = ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(vec![other, mapping_of(RivetType::Int64)])
+                .nullable(false),
+        );
         let single = IncrementalCursorMode::SingleColumn;
         assert_eq!(
             verdict(&mut probe, &config, single, "k").unwrap(),
@@ -403,7 +414,7 @@ mod tests {
     fn a_mongo_source_is_admitted_without_a_question() {
         let mut config = config_of("postgres");
         config.source.source_type = SourceType::Mongo;
-        let mut probe = ProbeSource::describing(RivetType::Bool, Some(true));
+        let mut probe = describing(RivetType::Bool, Some(true));
         let single = IncrementalCursorMode::SingleColumn;
         assert_eq!(
             verdict(&mut probe, &config, single, "k").unwrap(),
@@ -416,25 +427,28 @@ mod tests {
     fn the_entry_point_refuses_with_the_code_and_admits_the_rest() {
         let config = config_of("postgres");
         let export = config.exports[0].clone();
-        let run = |probe: &mut ProbeSource| {
+        let run = |probe: &mut ScriptedSource| {
             admit_incremental_cursor(Some(probe), &config, &export, "SELECT k FROM t", "k")
         };
-        let mut nullable = ProbeSource::describing(RivetType::Int64, Some(true));
+        let mut nullable = describing(RivetType::Int64, Some(true));
         let err = run(&mut nullable).expect_err("a nullable cursor");
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some(crate::error::codes::PLAN_CURSOR_NULLABLE.id)
         );
-        let mut boolean = ProbeSource::describing(RivetType::Bool, Some(false));
+        let mut boolean = describing(RivetType::Bool, Some(false));
         let err = run(&mut boolean).expect_err("an unrenderable cursor");
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some(crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED.id)
         );
-        let mut fine = ProbeSource::describing(RivetType::Int64, Some(false));
+        let mut fine = describing(RivetType::Int64, Some(false));
         run(&mut fine).expect("a NOT NULL integer cursor");
-        let mut unasked = ProbeSource::describing(RivetType::Int64, None);
-        unasked.nullable = Err("entry point cannot ask".to_string());
+        let mut unasked = ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(vec![mapping_of(RivetType::Int64)])
+                .nullable_fails("entry point cannot ask"),
+        );
         run(&mut unasked).expect("an unverified cursor is not refused");
     }
 
@@ -443,15 +457,18 @@ mod tests {
     fn a_source_that_cannot_be_asked_is_unverified_with_the_cause() {
         let config = config_of("postgres");
         let single = IncrementalCursorMode::SingleColumn;
-        let mut probe = ProbeSource::describing(RivetType::Int64, None);
-        probe.mappings = Err("no describe".to_string());
+        let mut probe =
+            ScriptedSource::over(ScriptedCatalog::default().mapping_fails("no describe"));
         let want = Admission::Unverified(
             "export 'orders': cursor_column 'k' was not checked for NULLs or a renderable type: no describe"
                 .to_string(),
         );
         assert_eq!(verdict(&mut probe, &config, single, "k").unwrap(), want);
-        let mut probe = ProbeSource::describing(RivetType::Int64, None);
-        probe.nullable = Err("no describe".to_string());
+        let mut probe = ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(vec![mapping_of(RivetType::Int64)])
+                .nullable_fails("no describe"),
+        );
         assert_eq!(verdict(&mut probe, &config, single, "k").unwrap(), want);
     }
 
@@ -499,7 +516,7 @@ mod tests {
     }
 
     fn text_declared(config: &Config, detected: RivetType, declared: RivetType) -> Result<()> {
-        let mut probe = ProbeSource::describing(detected, Some(false));
+        let mut probe = describing(detected, Some(false));
         let overrides = crate::types::ColumnOverrides::from([("k".to_string(), declared)]);
         refuse_text_declared_temporal(
             &mut probe,
@@ -548,7 +565,7 @@ mod tests {
             text_declared(&pg, RivetType::Date, RivetType::Int64).is_ok(),
             "a declaration that is not text"
         );
-        let mut probe = ProbeSource::describing(RivetType::Date, Some(false));
+        let mut probe = describing(RivetType::Date, Some(false));
         let overrides = crate::types::ColumnOverrides::from([("k".to_string(), RivetType::String)]);
         assert!(
             refuse_text_declared_temporal(

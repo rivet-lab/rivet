@@ -56,6 +56,8 @@ The engine implements these steps. None has a default body.
 
 The catalog step is one read: check and run both take the answer from it, so an answer is read once and judged the same way by both (ADR-0040 I3).
 
+Step 3 built it as `source::catalog`. `Source::catalog()` lends a `Catalog` whose seven questions (`type_mappings`, `primary_key`, `readable_columns`, `column_nullable`, `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`) have no default body on any engine. A question that may find nothing returns `CatalogAnswer`: `Known(value)`, `Unknown(NotInCatalog | NoSuchCatalog)`, or `Refused(error)`, where `Refused` carries the coded refusal the engine raised, so its text is unchanged. A failure that is not a coded refusal stays the read's error. The answer is not cached on the source: the CDC resolver asks again after a DDL, and a cache would hand it the old answer. `primary_key_of` is the one judge of a missing or unreadable key that check and run both call. `source_type`, `readable_columns`, `harm_counters`, `server_context` and `primary_key` are required. The offline fakes are one `ScriptedSource` over one `ScriptedCatalog`.
+
 ### D3 - One engine identity, with derived views
 
 `SourceType` is the one engine identity. `CdcEngine`, `types::override_table::Engine` and `load::cdc::SourceEngine` become exhaustive views derived from it, with no reverse conversion. The view of an engine that does not exist for a leg (Oracle in `load::cdc`) is a coded refusal produced where the view is derived, not a `_` arm.
@@ -144,7 +146,7 @@ Each step is one PR. A step is behaviour-preserving and proven by a byte-identic
 
 | Step | Scope | Proof | Review |
 |---|---|---|---|
-| 0 | ledgers from PR #1438: `engine-branches.txt` (422 lines) and `source-trait-defaults.txt` (17 lines), shrink-only through `hold` | the ledgers hold the current sites | rivet-verifier |
+| 0 | ledgers from PR #1438: `engine-branches.txt` (422 lines) and `source-trait-defaults.txt` (17 lines; 9 after step 3), shrink-only through `hold` | the ledgers hold the current sites | rivet-verifier |
 | 1 | dialect (D5). The `load/plan.rs` quote escape goes in its own PR; it is not reachable today | byte-identical oracle per SQL engine | rivet-verifier |
 | 2 | identity (D3), with the golden key pinned first | golden key test; byte-identical state | owner review |
 | 3 | catalog step (D2): the test fakes move onto one scriptable fake; the five universally overridden defaults become required; one catalog read for check and run | check-equals-run per engine | rivet-verifier. MySQL row-estimate decided 2026-12-11 (owner): MySQL keeps the estimate in the keyset sampler |

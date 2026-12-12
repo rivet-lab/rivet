@@ -50,7 +50,11 @@ fn grants_projection(
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
-    Ok(conn.readable_columns(table)?.map(|r| r.select))
+    Ok(conn
+        .catalog()
+        .readable_columns(table)?
+        .settle()?
+        .map(|r| r.select))
 }
 
 fn diagnose_mssql(
@@ -274,37 +278,22 @@ use crate::sql::strip_select_star_from;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::ReadableColumns;
 
-    struct Grants(Option<&'static str>);
-
-    impl Source for Grants {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("a projection exports nothing")
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unreachable!("a projection reads no scalar")
-        }
-
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            unreachable!("a projection reads no types")
-        }
-
-        fn readable_columns(&mut self, _table: &str) -> Result<Option<ReadableColumns>> {
-            Ok(self.0.map(|select| ReadableColumns {
-                columns: vec!["id".into()],
-                select: select.into(),
-            }))
-        }
+    /// A source whose catalog answers `dbo.t` with the readable projection `select`, or with nothing.
+    fn grants(select: Option<&'static str>) -> ScriptedSource {
+        let catalog = match select {
+            Some(select) => ScriptedCatalog::default().readable(
+                "dbo.t",
+                ReadableColumns {
+                    columns: vec!["id".into()],
+                    select: select.into(),
+                },
+            ),
+            None => ScriptedCatalog::default(),
+        };
+        ScriptedSource::over(catalog)
     }
 
     fn export_of(extra_yaml: &str) -> ExportConfig {
@@ -319,14 +308,14 @@ mod tests {
     fn a_table_under_the_grants_policy_is_checked_through_its_readable_projection_only() {
         let select = "SELECT [id] FROM [dbo].[t]";
         let table = export_of("table: dbo.t\n");
-        let on = grants_projection(&mut Grants(Some(select)), &table, true).unwrap();
+        let on = grants_projection(&mut grants(Some(select)), &table, true).unwrap();
         assert_eq!(on.as_deref(), Some(select));
-        let off = grants_projection(&mut Grants(Some(select)), &table, false).unwrap();
+        let off = grants_projection(&mut grants(Some(select)), &table, false).unwrap();
         assert_eq!(off, None);
-        let whole = grants_projection(&mut Grants(None), &table, true).unwrap();
+        let whole = grants_projection(&mut grants(None), &table, true).unwrap();
         assert_eq!(whole, None);
         let query = export_of("query: SELECT 1\n");
-        let no_table = grants_projection(&mut Grants(Some(select)), &query, true).unwrap();
+        let no_table = grants_projection(&mut grants(Some(select)), &query, true).unwrap();
         assert_eq!(no_table, None);
     }
 

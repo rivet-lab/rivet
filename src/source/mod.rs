@@ -1,4 +1,5 @@
 pub(crate) mod batch_controller;
+pub mod catalog;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 pub(crate) mod json_text;
@@ -140,8 +141,8 @@ impl TableIntrospection {
         base: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<()> {
-        self.primary_key = src.primary_key(table)?.unwrap_or_default();
-        let mappings = src.type_mappings(base, column_overrides)?;
+        self.primary_key = src.catalog().primary_key(table)?.settle_or_default()?;
+        let mappings = src.catalog().type_mappings(base, column_overrides)?;
         self.tuple_cursor_columns = mappings
             .iter()
             .filter(|m| m.arrow_type.as_ref().is_some_and(is_tuple_cursor_type))
@@ -302,9 +303,7 @@ pub(crate) const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
 
 pub trait Source: Send {
     /// The engine this source reads, which the override table is keyed by; `None` for a source that is no engine.
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        None
-    }
+    fn source_type(&self) -> Option<crate::config::SourceType>;
 
     /// Execute `request.query` and stream batches into `sink`.
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
@@ -344,22 +343,8 @@ pub trait Source: Send {
         Ok(())
     }
 
-    /// The columns of `table` this account may read and the `SELECT` naming only them; `None` without column grants.
-    fn readable_columns(&mut self, _table: &str) -> Result<Option<cdc::ReadableColumns>> {
-        Ok(None)
-    }
-
-    /// Return `TypeMapping` for every column in `query` without fetching rows.
-    fn type_mappings(
-        &mut self,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>>;
-
-    /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        Ok(None)
-    }
+    /// The catalog this source answers check, plan and run from.
+    fn catalog(&mut self) -> &mut dyn catalog::Catalog;
 
     /// Sample the monotonic FOREIGN-pressure counter for the OPT-2 concurrency governor.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
@@ -367,34 +352,10 @@ pub trait Source: Send {
     }
 
     /// The Tier-2 source-harm counter snapshot (locks, rows read, buffer misses, temp spills) the pipeline deltas around a run window and stores in `export_harm`.
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
-        None
-    }
+    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>>;
 
     /// A best-effort JSON snapshot of the source SERVER's forensic context.
-    fn server_context(&mut self) -> Option<String> {
-        None
-    }
-
-    /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    /// The primary key columns of `table` in key order; `None` when it has none or the engine cannot tell.
-    fn primary_key(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
-        Ok(None)
-    }
-
-    /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels (MySQL `COLUMN_TYPE`.
-    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
-        Ok(Vec::new())
-    }
+    fn server_context(&mut self) -> Option<String>;
 }
 
 /// Split a catalog's unit-separator-joined key list; an empty list is no key.
@@ -625,7 +586,7 @@ pub(crate) fn refuse_override_wire_mismatch(
     if column_overrides.is_empty() {
         return Ok(());
     }
-    if let Err(e) = src.type_mappings(base_query, column_overrides) {
+    if let Err(e) = src.catalog().type_mappings(base_query, column_overrides) {
         if is_wire_mismatch(&e) {
             return Err(e);
         }
@@ -1137,43 +1098,44 @@ mod override_probe_tests {
     use super::*;
     use crate::config::SourceType;
     use crate::error::{CodedError, codes};
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::RivetType;
     use arrow::datatypes::Schema;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
-    struct Scripted {
-        fail: Option<crate::error::Code>,
-        table_fail: Option<crate::error::Code>,
+    struct Probed {
         seen: Vec<(String, Option<String>)>,
         sink_stopped: Option<bool>,
     }
 
-    impl Source for Scripted {
-        fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-            self.seen.push((
+    type Watch = Arc<Mutex<Probed>>;
+
+    fn scripted(
+        fail: Option<crate::error::Code>,
+        table_fail: Option<crate::error::Code>,
+    ) -> (ScriptedSource, Watch) {
+        let watch = Watch::default();
+        let seen = Arc::clone(&watch);
+        let catalog = ScriptedCatalog::default().mapping_with(move |_, _| match table_fail {
+            Some(code) => Err(anyhow::Error::new(CodedError::new(code, "table"))),
+            None => Ok(Vec::new()),
+        });
+        let source = ScriptedSource::over(catalog).export_with(move |request, sink| {
+            let mut probed = seen.lock().unwrap();
+            probed.seen.push((
                 request.query.to_string(),
                 request.catalog_hint_query.map(str::to_string),
             ));
-            if let Some(code) = self.fail {
+            if let Some(code) = fail {
                 return Err(anyhow::Error::new(CodedError::new(code, "scripted")));
             }
             let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
             let stopped = sink.on_batch(&batch);
-            self.sink_stopped = Some(stopped.is_err());
+            probed.sink_stopped = Some(stopped.is_err());
             stopped
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-
-        fn type_mappings(&mut self, _q: &str, _o: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
-            match self.table_fail {
-                Some(code) => Err(anyhow::Error::new(CodedError::new(code, "table"))),
-                None => Ok(Vec::new()),
-            }
-        }
+        });
+        (source, watch)
     }
 
     fn overrides() -> ColumnOverrides {
@@ -1182,10 +1144,7 @@ mod override_probe_tests {
 
     #[test]
     fn the_runs_wire_refusal_is_returned_with_its_code() {
-        let mut src = Scripted {
-            fail: Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH),
-            ..Default::default()
-        };
+        let (mut src, _) = scripted(Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH), None);
         let err =
             refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
                 .unwrap_err();
@@ -1197,10 +1156,7 @@ mod override_probe_tests {
 
     #[test]
     fn a_value_refusal_of_the_probe_is_returned_with_its_code() {
-        let mut src = Scripted {
-            fail: Some(codes::SOURCE_VALUE_UNREPRESENTABLE),
-            ..Default::default()
-        };
+        let (mut src, _) = scripted(Some(codes::SOURCE_VALUE_UNREPRESENTABLE), None);
         let err =
             refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
                 .unwrap_err();
@@ -1212,45 +1168,29 @@ mod override_probe_tests {
 
     #[test]
     fn any_other_failure_of_the_probe_is_no_verdict() {
-        let mut src = Scripted {
-            fail: Some(codes::SOURCE_QUERY_FAILED),
-            ..Default::default()
-        };
+        let (mut src, _) = scripted(Some(codes::SOURCE_QUERY_FAILED), None);
         refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
             .unwrap();
     }
 
     #[test]
     fn the_probe_reads_one_row_of_the_export_query_and_stops_after_the_first_batch() {
-        let mut src = Scripted::default();
+        let (mut src, watch) = scripted(None, None);
         refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
             .unwrap();
         assert_eq!(
-            src.seen,
+            watch.lock().unwrap().seen,
             vec![(
                 query::first_row_probe_sql(crate::sql::dialect::SqlEngine::Postgres, "SELECT 1"),
                 Some("SELECT 1".to_string())
             )]
         );
-        assert_eq!(src.sink_stopped, Some(true));
-    }
-
-    /// An engine that does not override the catalog read declares no column finer than a microsecond.
-    #[test]
-    fn a_source_without_the_catalog_read_declares_no_finer_column() {
-        let mut src = Scripted::default();
-        assert_eq!(
-            src.finer_than_microsecond_columns("t").unwrap(),
-            Vec::<String>::new()
-        );
+        assert_eq!(watch.lock().unwrap().sink_stopped, Some(true));
     }
 
     #[test]
     fn no_override_or_a_document_source_reads_nothing() {
-        let mut src = Scripted {
-            fail: Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH),
-            ..Default::default()
-        };
+        let (mut src, watch) = scripted(Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH), None);
         refuse_override_wire_mismatch(
             &mut src,
             SourceType::Postgres,
@@ -1259,35 +1199,29 @@ mod override_probe_tests {
         )
         .unwrap();
         refuse_override_wire_mismatch(&mut src, SourceType::Mongo, "{}", &overrides()).unwrap();
-        assert_eq!(src.seen.len(), 0);
+        assert_eq!(watch.lock().unwrap().seen.len(), 0);
     }
 
     #[test]
     fn the_tables_refusal_stops_check_on_every_engine_before_any_row_is_read() {
         for engine in [SourceType::Postgres, SourceType::Mongo] {
-            let mut src = Scripted {
-                table_fail: Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH),
-                ..Default::default()
-            };
+            let (mut src, watch) = scripted(None, Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH));
             let err = refuse_override_wire_mismatch(&mut src, engine, "SELECT 1", &overrides())
                 .unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
                 Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
             );
-            assert!(src.seen.is_empty());
+            assert!(watch.lock().unwrap().seen.is_empty());
         }
     }
 
     #[test]
     fn any_other_failure_of_the_catalog_read_falls_through_to_the_row_probe() {
-        let mut src = Scripted {
-            table_fail: Some(codes::SOURCE_QUERY_FAILED),
-            ..Default::default()
-        };
+        let (mut src, watch) = scripted(None, Some(codes::SOURCE_QUERY_FAILED));
         refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
             .unwrap();
-        assert_eq!(src.seen.len(), 1);
+        assert_eq!(watch.lock().unwrap().seen.len(), 1);
     }
 
     #[test]

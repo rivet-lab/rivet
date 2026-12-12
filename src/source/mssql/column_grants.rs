@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{MssqlClient, MssqlSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::Source;
+use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::column_grants::{KeyCatalog, NamesMatch, projection_sql, require_readable_keys};
 use crate::sql::quote_ident;
@@ -263,7 +263,7 @@ impl KeyCatalog for MssqlKeys<'_> {
     }
 
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
-        Ok(self.src.primary_key(configured)?.unwrap_or_default())
+        self.src.primary_key(configured)?.settle_or_default()
     }
 
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {

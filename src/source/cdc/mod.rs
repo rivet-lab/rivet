@@ -1261,6 +1261,7 @@ impl<'s> CdcSchemaResolver<'s> {
             readable.map_or_else(|| format!("SELECT * FROM {table}"), |r| r.select.clone());
         let mut mappings = match self
             .source()
+            .catalog()
             .type_mappings(&select, &crate::types::ColumnOverrides::new())
         {
             Ok(m) => m,
@@ -1292,7 +1293,11 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.column_name
             );
         }
-        let full = self.source().native_column_types(table)?;
+        let full = self
+            .source()
+            .catalog()
+            .native_column_types(table)?
+            .settle_or_default()?;
         for m in &mut mappings {
             if let Some(ct) = native_type_for(&full, &m.column_name) {
                 m.source_native_type = ct.to_string();
@@ -1312,7 +1317,12 @@ impl<'s> CdcSchemaResolver<'s> {
             &mut planned,
             overrides,
             || Ok(declared),
-            || self.source().finer_than_microsecond_in_query(&select),
+            || {
+                self.source()
+                    .catalog()
+                    .finer_than_microsecond_in_query(&select)?
+                    .settle_or_default()
+            },
         )?;
         Ok(planned)
     }
@@ -1351,7 +1361,10 @@ pub(crate) fn stream_override_refusal(
     query: &str,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    let Ok(mappings) = src.type_mappings(query, &crate::types::ColumnOverrides::new()) else {
+    let Ok(mappings) = src
+        .catalog()
+        .type_mappings(query, &crate::types::ColumnOverrides::new())
+    else {
         return Ok(());
     };
     refuse_by_override_table(src, query, &mappings, overrides)?;
@@ -1412,7 +1425,7 @@ pub(crate) fn refuse_by_override_table(
     if seeded!("cdc-integer-override-skips-table", true, routed.is_empty()) {
         return Ok(());
     }
-    src.type_mappings(query, &routed).map(drop)
+    src.catalog().type_mappings(query, &routed).map(drop)
 }
 
 /// The CDC plan for one column: kept when the builder builds it, else the server's own text.
@@ -1503,7 +1516,11 @@ fn grants_moved_under_a_failed_read(
     {
         return err;
     }
-    let Ok(Some(now)) = src.readable_columns(table) else {
+    let Ok(Some(now)) = src
+        .catalog()
+        .readable_columns(table)
+        .and_then(crate::source::catalog::CatalogAnswer::settle)
+    else {
         return err;
     };
     let named =
@@ -1569,6 +1586,7 @@ pub(crate) fn resolve_checkpoint(raw: &str, config_dir: &std::path::Path) -> Pat
 #[cfg(test)]
 mod mod_decisions {
     use super::*;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     /// The two buffer caps, the sequence stamp and the byte estimate.
     #[test]
@@ -1772,66 +1790,24 @@ mod mod_decisions {
         }
     }
 
-    struct Rereads(anyhow::Result<Option<Vec<&'static str>>>);
-
-    impl crate::source::Source for Rereads {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("a re-read exports nothing")
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unreachable!("a re-read reads no scalar")
-        }
-
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            unreachable!("a re-read reads no types")
-        }
-
-        fn readable_columns(&mut self, _table: &str) -> Result<Option<ReadableColumns>> {
-            match &self.0 {
-                Ok(c) => Ok(c.as_ref().map(|c| readable(c))),
-                Err(e) => Err(anyhow::anyhow!("{e:#}")),
-            }
-        }
+    fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {
+        let catalog = match now {
+            Ok(Some(columns)) => ScriptedCatalog::default().readable("d.t", readable(&columns)),
+            Ok(None) => ScriptedCatalog::default(),
+            Err(e) => ScriptedCatalog::default().readable_fails(&format!("{e:#}")),
+        };
+        ScriptedSource::over(catalog)
     }
 
-    struct Fine(crate::types::RivetType, Vec<String>);
-
-    impl crate::source::Source for Fine {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("a resolve exports nothing")
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unreachable!("a resolve reads no scalar")
-        }
-
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![crate::types::TypeMapping::from_source(
-                &crate::types::SourceColumn::simple("c", "source", true),
-                self.0.clone(),
-            )])
-        }
-
-        fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
-            Ok(self.1.clone())
-        }
+    fn fine(source: crate::types::RivetType, finer: &[&str]) -> ScriptedSource {
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(vec![crate::types::TypeMapping::from_source(
+                    &crate::types::SourceColumn::simple("c", "source", true),
+                    source,
+                )])
+                .finer_in_query(finer),
+        )
     }
 
     /// The stream resolver grades a narrowing override as `check` does, so `--strict` refuses what `check` reports lossy: a time override by the result column, a decimal override by its digits.
@@ -1847,7 +1823,7 @@ mod mod_decisions {
         let fidelity = |source: RivetType, finer: &[&str], declared: Option<RivetType>| {
             let overrides: ColumnOverrides =
                 declared.into_iter().map(|t| ("c".to_string(), t)).collect();
-            let mut src = Fine(source, finer.iter().map(|c| c.to_string()).collect());
+            let mut src = fine(source, finer);
             CdcSchemaResolver::lent(SourceType::Mssql, &mut src)
                 .resolve("dbo.t", &overrides, None)
                 .unwrap()[0]
@@ -1875,7 +1851,7 @@ mod mod_decisions {
         let before = readable(&["id", "name", "pass"]);
         let failed = || anyhow::anyhow!("type probe failed");
         let run = |now: anyhow::Result<Option<Vec<&'static str>>>, err| {
-            super::grants_moved_under_a_failed_read(&mut Rereads(now), "d.t", &before, err)
+            super::grants_moved_under_a_failed_read(&mut rereads(now), "d.t", &before, err)
         };
 
         let moved = run(Ok(Some(vec!["id", "name"])), failed());
@@ -3536,36 +3512,21 @@ mod error_code_tests {
 #[cfg(test)]
 mod override_table_tests {
     use crate::config::SourceType;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
-    struct TableSource(Vec<TypeMapping>);
-
-    impl crate::source::Source for TableSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            unreachable!("a plan-time read exports nothing")
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            unreachable!("a plan-time read reads no scalar")
-        }
-
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            overrides: &ColumnOverrides,
-        ) -> crate::error::Result<Vec<TypeMapping>> {
-            if overrides.is_empty() {
-                return Ok(self.0.clone());
-            }
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-                "the batch table refuses this pair"
-            )
-        }
+    fn table_source(mappings: Vec<TypeMapping>) -> ScriptedSource {
+        ScriptedSource::over(
+            ScriptedCatalog::default().mapping_with(move |_, overrides| {
+                if overrides.is_empty() {
+                    return Ok(mappings.clone());
+                }
+                crate::rivet_bail!(
+                    crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
+                    "the batch table refuses this pair"
+                )
+            }),
+        )
     }
 
     fn numeric() -> TypeMapping {
@@ -3586,7 +3547,7 @@ mod override_table_tests {
     #[test]
     fn an_integer_override_over_a_numeric_is_the_batch_tables_pair_and_nothing_else_is() {
         use crate::error::assert_coded;
-        let mut src = TableSource(vec![numeric()]);
+        let mut src = table_source(vec![numeric()]);
         let detected = vec![numeric()];
         let err =
             super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
@@ -3611,7 +3572,7 @@ mod override_table_tests {
     }
 
     fn routed(m: TypeMapping, target: RivetType) -> bool {
-        let mut src = TableSource(vec![m.clone()]);
+        let mut src = table_source(vec![m.clone()]);
         super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
@@ -3754,7 +3715,10 @@ mod override_table_tests {
     fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_only() {
         use crate::config::SourceType as S;
         let routed_on = |engine: Option<S>, m: TypeMapping| {
-            let mut src = OfEngine(engine, TableSource(vec![m.clone()]));
+            let mut src = table_source(vec![m.clone()]);
+            if let Some(engine) = engine {
+                src = src.engine(engine);
+            }
             super::refuse_by_override_table(&mut src, "q", &[m], &declared(RivetType::Json))
                 .is_err()
         };
@@ -3788,34 +3752,6 @@ mod override_table_tests {
         assert!(routed(beyond_day(), us.clone()));
         assert!(!routed(beyond_day(), RivetType::Text));
         assert!(!routed(column("time", us.clone()), us));
-    }
-
-    struct OfEngine(Option<crate::config::SourceType>, TableSource);
-
-    impl crate::source::Source for OfEngine {
-        fn source_type(&self) -> Option<crate::config::SourceType> {
-            self.0
-        }
-
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            unreachable!("a plan-time read exports nothing")
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            unreachable!("a plan-time read reads no scalar")
-        }
-
-        fn type_mappings(
-            &mut self,
-            query: &str,
-            overrides: &ColumnOverrides,
-        ) -> crate::error::Result<Vec<TypeMapping>> {
-            self.1.type_mappings(query, overrides)
-        }
     }
 }
 

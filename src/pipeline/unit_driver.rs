@@ -186,7 +186,10 @@ fn refuse_a_cursor_case_miss(
     let Some(cursor) = plan.strategy.cursor_extract_column() else {
         return err;
     };
-    let Ok(columns) = src.type_mappings(&plan.base_query, &plan.column_overrides) else {
+    let Ok(columns) = src
+        .catalog()
+        .type_mappings(&plan.base_query, &plan.column_overrides)
+    else {
         return err;
     };
     let names: Vec<&str> = columns.iter().map(|c| c.column_name.as_str()).collect();

@@ -15,6 +15,8 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::catalog::{Catalog, CatalogAnswer, Unknown};
+use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::dialect::SqlEngine;
@@ -791,72 +793,7 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
-impl Source for OracleSource {
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Oracle)
-    }
-
-    fn introspect_for_chunking(
-        &mut self,
-        qualified_table: &str,
-    ) -> Result<crate::source::TableIntrospection> {
-        introspect_oracle_on(self, qualified_table)
-    }
-
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
-        let (owner, table) = crate::sql::oracle_catalog_preds(table);
-        Ok(declared_wider_columns(self, &owner, &table)?
-            .into_iter()
-            .filter(|(_, wider)| *wider == crate::source::keyset_key::Wider::FinerTimestamp)
-            .map(|(column, _)| column)
-            .collect())
-    }
-
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        Ok(self
-            .describe(query)?
-            .iter()
-            .filter(|m| {
-                let native = kind::native_label(m);
-                native.starts_with("timestamp")
-                    && arrow_convert::sub_microsecond(&native, m.scale())
-            })
-            .map(|m| m.name().to_string())
-            .collect())
-    }
-
-    fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let result = self.export_within_budget(request, sink);
-        let reset = self.conn.set_call_timeout(None).ora();
-        result.and(reset)
-    }
-
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.scalar_read(sql)
-    }
-
-    fn query_scalar_within(
-        &mut self,
-        sql: &str,
-        statement_timeout_s: u64,
-    ) -> Result<Option<String>> {
-        if statement_timeout_s == 0 {
-            return self.scalar_read(sql);
-        }
-        let budget = std::time::Duration::from_secs(statement_timeout_s);
-        self.conn.set_call_timeout(Some(budget)).ora()?;
-        let started = std::time::Instant::now();
-        let read = self.scalar_read(sql).map_err(|e| {
-            if budget_spent(started.elapsed(), budget) {
-                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
-            } else {
-                e
-            }
-        });
-        let reset = self.conn.set_call_timeout(None).ora();
-        read.and_then(|v| reset.map(|()| v))
-    }
-
+impl Catalog for OracleSource {
     fn type_mappings(
         &mut self,
         query: &str,
@@ -865,13 +802,80 @@ impl Source for OracleSource {
         let projection = self.projected(query)?;
         let metas = self.describe(&projection.sql)?;
         arrow_convert::oracle_type_mappings(
-            &metas[..projection.native.len()],
+            &metas[..projection.native.len()], // allow-byte-slice
             &projection.native,
             column_overrides,
         )
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+        let (owner, name) = crate::sql::oracle_catalog_preds(table);
+        let sql = format!(
+            "SELECT cc.column_name \
+             FROM all_constraints c JOIN all_cons_columns cc \
+               ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+             WHERE c.constraint_type = 'P' AND c.table_name = {name} AND c.owner = {owner} \
+             ORDER BY cc.position"
+        );
+        Ok(CatalogAnswer::known_or(
+            crate::source::non_empty_keys(self.query_list(&sql)?),
+            Unknown::NotInCatalog,
+        ))
+    }
+
+    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
+        CatalogAnswer::read(column_grants::readable_relation(self, table).map(|(_, _, r)| r))
+    }
+
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>> {
+        Ok(CatalogAnswer::known_or(
+            self.described_nullable(query, column)?,
+            Unknown::NotInCatalog,
+        ))
+    }
+
+    fn finer_than_microsecond_columns(
+        &mut self,
+        table: &str,
+    ) -> Result<CatalogAnswer<Vec<String>>> {
+        let (owner, table) = crate::sql::oracle_catalog_preds(table);
+        Ok(CatalogAnswer::Known(
+            declared_wider_columns(self, &owner, &table)?
+                .into_iter()
+                .filter(|(_, wider)| *wider == crate::source::keyset_key::Wider::FinerTimestamp)
+                .map(|(column, _)| column)
+                .collect(),
+        ))
+    }
+
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &str,
+    ) -> Result<CatalogAnswer<Vec<String>>> {
+        Ok(CatalogAnswer::Known(
+            self.describe(query)?
+                .iter()
+                .filter(|m| {
+                    let native = kind::native_label(m);
+                    native.starts_with("timestamp")
+                        && arrow_convert::sub_microsecond(&native, m.scale())
+                })
+                .map(|m| m.name().to_string())
+                .collect(),
+        ))
+    }
+
+    fn native_column_types(
+        &mut self,
+        _table: &str,
+    ) -> Result<CatalogAnswer<Vec<(String, String)>>> {
+        Ok(CatalogAnswer::Unknown(Unknown::NoSuchCatalog))
+    }
+}
+
+impl OracleSource {
+    /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
+    fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
         let projection = self.projected(query)?;
         let metas = self.describe(&projection.sql)?;
         let described = metas
@@ -925,6 +929,55 @@ impl Source for OracleSource {
             .and_then(|v| v.as_deref())
             .map(|v| v == "Y"))
     }
+}
+
+impl Source for OracleSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Oracle)
+    }
+
+    fn catalog(&mut self) -> &mut dyn Catalog {
+        self
+    }
+
+    fn introspect_for_chunking(
+        &mut self,
+        qualified_table: &str,
+    ) -> Result<crate::source::TableIntrospection> {
+        introspect_oracle_on(self, qualified_table)
+    }
+
+    fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+        let result = self.export_within_budget(request, sink);
+        let reset = self.conn.set_call_timeout(None).ora();
+        result.and(reset)
+    }
+
+    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+        self.scalar_read(sql)
+    }
+
+    fn query_scalar_within(
+        &mut self,
+        sql: &str,
+        statement_timeout_s: u64,
+    ) -> Result<Option<String>> {
+        if statement_timeout_s == 0 {
+            return self.scalar_read(sql);
+        }
+        let budget = std::time::Duration::from_secs(statement_timeout_s);
+        self.conn.set_call_timeout(Some(budget)).ora()?;
+        let started = std::time::Instant::now();
+        let read = self.scalar_read(sql).map_err(|e| {
+            if budget_spent(started.elapsed(), budget) {
+                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
+            } else {
+                e
+            }
+        });
+        let reset = self.conn.set_call_timeout(None).ora();
+        read.and_then(|v| reset.map(|()| v))
+    }
 
     /// Source-harm counters over the run window (needs SELECT on V$SYSSTAT / V$SYSTEM_EVENT, e.g.
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
@@ -957,25 +1010,6 @@ impl Source for OracleSource {
 
     fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
         cdc::refuse_unmineable_by(table, |sql| self.query_rows(sql))
-    }
-
-    fn readable_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        column_grants::readable_relation(self, table).map(|(_, _, r)| Some(r))
-    }
-
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-        let (owner, name) = crate::sql::oracle_catalog_preds(table);
-        let sql = format!(
-            "SELECT cc.column_name \
-             FROM all_constraints c JOIN all_cons_columns cc \
-               ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
-             WHERE c.constraint_type = 'P' AND c.table_name = {name} AND c.owner = {owner} \
-             ORDER BY cc.position"
-        );
-        Ok(crate::source::non_empty_keys(self.query_list(&sql)?))
     }
 }
 

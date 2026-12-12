@@ -210,9 +210,18 @@ fn conforms(engine: SqlEngine) {
     );
 
     // primary_key: the key columns in KEY order, none for a table without a key.
-    assert_eq!(s.primary_key(&table).unwrap(), Some(cols(&["id"])));
-    assert_eq!(s.primary_key(&two_key).unwrap(), Some(cols(&["b", "a"])));
-    assert_eq!(s.primary_key(&keyless).unwrap(), None);
+    assert_eq!(
+        s.catalog().primary_key(&table).unwrap().settle().unwrap(),
+        Some(cols(&["id"]))
+    );
+    assert_eq!(
+        s.catalog().primary_key(&two_key).unwrap().settle().unwrap(),
+        Some(cols(&["b", "a"]))
+    );
+    assert_eq!(
+        s.catalog().primary_key(&keyless).unwrap().settle().unwrap(),
+        None
+    );
 
     // introspect_for_chunking: the integer key, the keyset keys with the primary key first, the row count.
     let seen = s.introspect_for_chunking(&table).expect("introspect");
@@ -240,6 +249,7 @@ fn conforms(engine: SqlEngine) {
 
     // type_mappings: every column of the query, in order, with a native and an Arrow type.
     let types = s
+        .catalog()
         .type_mappings(&format!("SELECT * FROM {table}"), &Default::default())
         .expect("type_mappings");
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
@@ -256,7 +266,11 @@ fn conforms(engine: SqlEngine) {
     assert_eq!(types[5].arrow_type, Some(DataType::Utf8));
 
     // native_column_types: full types where the wire lacks them, nothing elsewhere.
-    let native = s.native_column_types(&table).expect("native_column_types");
+    let native = s
+        .catalog()
+        .native_column_types(&table)
+        .and_then(|answer| answer.settle_or_default())
+        .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
             native.contains(&("server_time".to_string(), "datetime(6)".to_string()))
@@ -358,19 +372,30 @@ fn a_source_answers_every_method_mongo() {
     let count = "SELECT COUNT(*) FROM (SELECT * FROM t) AS _rivet_reconcile";
     assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
     assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
-    assert_eq!(s.primary_key("t").unwrap(), Some(vec!["_id".to_string()]));
+    assert_eq!(
+        s.catalog().primary_key("t").unwrap().settle().unwrap(),
+        Some(vec!["_id".to_string()])
+    );
     let refused = s.introspect_for_chunking("t").expect_err("no chunked mode");
     assert!(
         format!("{refused:#}").contains("chunked mode is not supported"),
         "{refused:#}"
     );
     let types = s
+        .catalog()
         .type_mappings("SELECT * FROM t", &Default::default())
         .unwrap();
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
     assert_eq!(names, ["_id", "document"]);
     assert!(types.iter().all(|t| t.arrow_type == Some(DataType::Utf8)));
-    assert_eq!(s.native_column_types("t").unwrap(), vec![]);
+    assert_eq!(
+        s.catalog()
+            .native_column_types("t")
+            .unwrap()
+            .settle_or_default()
+            .unwrap(),
+        vec![]
+    );
     context_names_the_engine(s, "mongodb");
     counters_are_the_engines_own(s, "mongo_");
     assert_eq!(

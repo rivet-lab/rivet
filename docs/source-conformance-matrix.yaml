@@ -35,7 +35,7 @@ scenarios:
     oracle:   { test: a_source_answers_every_method_oracle }
 
   - id: source_primary_key
-    what: "primary_key returns the key columns in KEY order (a two-column key declared `(b, a)`), and none for a table without a key (MongoDB: always `_id`)"
+    what: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
     postgres: { test: a_source_answers_every_method_postgres }
     mysql:    { test: a_source_answers_every_method_mysql }
     mssql:    { test: a_source_answers_every_method_mssql }
@@ -51,7 +51,7 @@ scenarios:
     oracle:   { test: a_source_answers_every_method_oracle }
 
   - id: source_type_mappings
-    what: "type_mappings lists every column of the query in order with a native type and an Arrow type"
+    what: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
     postgres: { test: a_source_answers_every_method_postgres }
     mysql:    { test: a_source_answers_every_method_mysql }
     mssql:    { test: a_source_answers_every_method_mssql }
@@ -59,7 +59,7 @@ scenarios:
     oracle:   { test: a_source_answers_every_method_oracle }
 
   - id: source_native_column_types
-    what: "native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
+    what: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
     postgres: { test: a_source_answers_every_method_postgres }
     mysql:    { test: a_source_answers_every_method_mysql }
     mssql:    { test: a_source_answers_every_method_mssql }

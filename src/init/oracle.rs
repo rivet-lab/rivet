@@ -3,6 +3,7 @@
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::catalog::Catalog;
 use crate::source::oracle::OracleSource;
 
 use crate::types::ColumnOverrides;
@@ -86,7 +87,8 @@ pub(super) fn introspect(
              names upper-case — check the spelling, and that the user can SELECT it."
         );
     }
-    let probe = conn.type_mappings(
+    let probe = Catalog::type_mappings(
+        conn,
         &super::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
         &ColumnOverrides::default(),
     );

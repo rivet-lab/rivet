@@ -1196,31 +1196,15 @@ mod tests {
     }
 
     /// A source whose key spans 1..=230, with no NULL key and no column to drift.
-    struct KeysTo230;
-
-    impl crate::source::Source for KeysTo230 {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("planning reads no rows")
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn keys_to_230() -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().scalar_with(|sql| {
             let sql = sql.to_lowercase();
             let bound = [("min(", "1"), ("max(", "230")];
             let asked = bound.iter().find(|(f, _)| sql.contains(f));
             Ok(asked
                 .filter(|_| !sql.contains("is null"))
                 .map(|(_, v)| v.to_string()))
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     #[test]
@@ -1229,7 +1213,7 @@ mod tests {
         let plan = make_plan("orders");
         let mut summary = make_summary(&plan, "run-1");
         let mut planned = |source: &ChunkSource| {
-            resumed_chunk_plan(&mut KeysTo230, &plan, &state, &mut summary, source).unwrap()
+            resumed_chunk_plan(&mut keys_to_230(), &plan, &state, &mut summary, source).unwrap()
         };
         assert_eq!(
             planned(&ChunkSource::Detect),
@@ -1578,7 +1562,7 @@ mod tests {
         cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
         let idle = IdleSources::default();
         assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
-        idle.give(Box::new(KeysTo230));
+        idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");
         assert_eq!(
             reused.query_scalar("SELECT max(id) FROM orders").unwrap(),

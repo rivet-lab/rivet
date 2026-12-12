@@ -152,8 +152,13 @@ pub(crate) fn run_capture(
                 }
                 None => k,
             },
-            None => match resolver.source().primary_key(&probe) {
-                Ok(k) => k.unwrap_or_default(),
+            None => match resolver
+                .source()
+                .catalog()
+                .primary_key(&probe)
+                .and_then(crate::source::catalog::CatalogAnswer::settle_or_default)
+            {
+                Ok(k) => k,
                 Err(e) => return (Vec::new(), Err(e)),
             },
         };

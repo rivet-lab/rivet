@@ -664,11 +664,9 @@ exclude_re = [
     # the_recipe_column_types_reach_the_stream_and_the_recorded_spec (Decimal(12,4)
     # from the recipe must land in the spec).
     "replace capture_and_record -> Result<\\(\\)>",
-    # 2026-11-11: the default `Source::finer_than_microsecond_columns` already returns an empty list, so `Ok(vec![])` is the same value; the other stubs are killed offline.
-    "replace Source::finer_than_microsecond_columns -> Result<Vec<String>> with Ok\\(vec!\\[\\]\\)",
     # information_schema query; the empty/non-empty decision is `split_key_list`.
     # Live: a_wide_composite_key_is_recorded_whole_mysql (the GROUP_CONCAT case).
-    "replace <impl super::Source for MysqlSource>::primary_key -> Result<Option<Vec<String>>>",
+    "replace <impl Catalog for MysqlSource>::primary_key -> Result<CatalogAnswer<Vec<String>>>",
     # Binlog framing inside the live-only `MysqlChangeStream::fill` (already
     # excluded above): the commit-marker close and the rows-event arm. `true`
     # never defers a past-bound commit (until_current open-bound tests), `false`
@@ -954,7 +952,7 @@ exclude_re = [
     #   lose the TIMESTAMP(9) lossy mark: the_type_report_marks_a_timestamp_9_column_lossy
     #   fails `left: "exact", right: "lossy"`.
     "replace <impl Source for MssqlSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
-    "replace <impl Source for MssqlSource>::type_mappings -> Result<Vec<TypeMapping>> with Ok\\(vec!\\[\\]\\)",
+    "replace <impl Catalog for MssqlSource>::type_mappings -> Result<Vec<TypeMapping>> with Ok\\(vec!\\[\\]\\)",
     "replace native_type -> String with (String::new\\(\\)|.xyzzy.\\.into\\(\\))$",
     # - MysqlChangeStream::refuse_nameless_binlog -> Ok(()) lets a MINIMAL server open:
     #   mysql_cdc_refuses_minimal_row_metadata_at_open fails "MINIMAL must fail the run".

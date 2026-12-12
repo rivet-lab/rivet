@@ -205,7 +205,10 @@ fn catalog_for_text_check(
             }
         },
     };
-    match src.type_mappings(base_query, &crate::types::ColumnOverrides::new()) {
+    match src
+        .catalog()
+        .type_mappings(base_query, &crate::types::ColumnOverrides::new())
+    {
         Ok(detected) => Some(detected),
         Err(e) => {
             warn_text_declaration_unchecked(parent, "describe", &e);
@@ -488,57 +491,22 @@ mod tests {
     }
 
     use super::*;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     /// A source that answers the column probe with one Lossy column.
-    struct LossySource;
-
-    impl Source for LossySource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            use crate::types::{RivetType, SourceColumn, TypeFidelity, TypeMapping};
-            let mut m = TypeMapping::from_source(
-                &SourceColumn::simple("ts", "timestamp(9)", true),
-                RivetType::String,
-            );
-            m.fidelity = TypeFidelity::Lossy;
-            Ok(vec![m])
-        }
+    fn lossy_source() -> ScriptedSource {
+        use crate::types::{RivetType, SourceColumn, TypeFidelity, TypeMapping};
+        let mut m = TypeMapping::from_source(
+            &SourceColumn::simple("ts", "timestamp(9)", true),
+            RivetType::String,
+        );
+        m.fidelity = TypeFidelity::Lossy;
+        probing(vec![m])
     }
 
     /// A source that answers the column probe with the mappings it was given.
-    struct ScriptedSource(Vec<crate::types::TypeMapping>);
-
-    impl Source for ScriptedSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(self.0.clone())
-        }
+    fn probing(mappings: Vec<crate::types::TypeMapping>) -> ScriptedSource {
+        ScriptedSource::over(ScriptedCatalog::default().mapping(mappings)).exports_nothing()
     }
 
     fn one_export_config(source_type: &str, extra: &str) -> Config {
@@ -587,7 +555,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let admit = |strict: bool| {
             admit_columns(
-                &mut LossySource,
+                &mut lossy_source(),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -633,7 +601,7 @@ mod tests {
             let mut plan = crate::plan::test_support::test_plan();
             plan.format = format;
             admit_columns(
-                &mut ScriptedSource(vec![m]),
+                &mut probing(vec![m]),
                 &config,
                 &plan,
                 &config.exports[0],
@@ -721,7 +689,7 @@ mod tests {
             let column = crate::types::SourceColumn::simple("d", native, true);
             let mapping = crate::types::TypeMapping::from_source(&column, rivet_type);
             #[expect(clippy::as_conversions)]
-            Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
+            Ok(Box::new(probing(vec![mapping])) as Box<dyn Source>)
         }
     }
 
@@ -768,26 +736,12 @@ mod tests {
     }
 
     /// A source whose catalog describe fails with a connection string in the error.
-    struct DescribeFails;
-
-    impl Source for DescribeFails {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            anyhow::bail!("describe refused at postgres://u:describe_pw@127.0.0.1:1/db")
-        }
+    fn describe_fails() -> ScriptedSource {
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping_fails("describe refused at postgres://u:describe_pw@127.0.0.1:1/db"),
+        )
+        .exports_nothing()
     }
 
     /// A one-shot source connector the test hands the guard in place of the real connect.
@@ -838,7 +792,7 @@ mod tests {
         let leg = named_leg(&pg, "warn_describe");
         let admitted = run(&pg, &leg, &declared_text_plan("d"), |_| {
             #[expect(clippy::as_conversions)]
-            Ok(Box::new(DescribeFails) as Box<dyn Source>)
+            Ok(Box::new(describe_fails()) as Box<dyn Source>)
         });
         assert!(admitted.is_ok());
         let said = warnings_of("warn_describe");
@@ -858,7 +812,7 @@ mod tests {
         let column = crate::types::SourceColumn::simple("d", "date", true);
         let mapping =
             crate::types::TypeMapping::from_source(&column, crate::types::RivetType::Date);
-        let mut probe = ScriptedSource(vec![mapping]);
+        let mut probe = probing(vec![mapping]);
         let err = refuse_text_the_stream_renders_otherwise(
             &pg,
             &named_leg(&pg, "probe_refuses"),
@@ -872,7 +826,7 @@ mod tests {
             &pg,
             &named_leg(&pg, "probe_warns"),
             &declared_text_plan("d"),
-            Some(&mut DescribeFails),
+            Some(&mut describe_fails()),
             |_| panic!("a held probe must not open a second connection"),
         );
         assert!(admitted.is_ok());
@@ -884,7 +838,7 @@ mod tests {
     /// A scripted source whose describe returns one nullable `date` column named `d`.
     fn date_probe() -> ScriptedSource {
         let column = crate::types::SourceColumn::simple("d", "date", true);
-        ScriptedSource(vec![crate::types::TypeMapping::from_source(
+        probing(vec![crate::types::TypeMapping::from_source(
             &column,
             crate::types::RivetType::Date,
         )])
@@ -1022,7 +976,7 @@ mod tests {
         for (name, config, export, plan) in cases {
             let connect: ConnectFn = if name == "silent_clean_read" {
                 #[expect(clippy::as_conversions)]
-                Box::new(|_| Ok(Box::new(ScriptedSource(Vec::new())) as Box<dyn Source>))
+                Box::new(|_| Ok(Box::new(probing(Vec::new())) as Box<dyn Source>))
             } else if name == "silent_text_over_text" {
                 Box::new(|_| {
                     let column = crate::types::SourceColumn::simple("d", "text", true);
@@ -1031,7 +985,7 @@ mod tests {
                         crate::types::RivetType::String,
                     );
                     #[expect(clippy::as_conversions)]
-                    Ok(Box::new(ScriptedSource(vec![mapping])) as Box<dyn Source>)
+                    Ok(Box::new(probing(vec![mapping])) as Box<dyn Source>)
                 })
             } else {
                 Box::new(move |_| anyhow::bail!("connect refused for {name}"))
@@ -1253,27 +1207,15 @@ mod tests {
     }
 
     /// A source that counts the catalog reads it answers.
-    struct CountingSource(std::cell::Cell<usize>, Vec<crate::types::TypeMapping>);
-
-    impl Source for CountingSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            self.0.set(self.0.get() + 1);
-            Ok(self.1.clone())
-        }
+    fn counting(
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        mappings: Vec<crate::types::TypeMapping>,
+    ) -> ScriptedSource {
+        ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(mappings.clone())
+        }))
+        .exports_nothing()
     }
 
     /// The wrapper reads the catalog only for a SQL Server baseline leg that declares an override, refuses on what it read, and admits with no catalog to read.
@@ -1288,7 +1230,8 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         plan.column_overrides = declare(RivetType::Text);
         let run = |config: &Config, export: &ExportConfig, plan: &ResolvedRunPlan| {
-            let mut src = CountingSource(std::cell::Cell::new(0), vec![dated("datetime2")]);
+            let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut src = counting(std::sync::Arc::clone(&reads), vec![dated("datetime2")]);
             let out = refuse_mssql_datetime_text_in_a_cdc_baseline(
                 Some(&mut src),
                 config,
@@ -1296,7 +1239,7 @@ mod tests {
                 plan,
                 |_| panic!("a held probe must not open a second connection"),
             );
-            (out, src.0.get())
+            (out, reads.load(std::sync::atomic::Ordering::SeqCst))
         };
         let (out, reads) = run(&mssql, &leg, &plan);
         crate::error::assert_coded(&out.unwrap_err(), "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
@@ -1336,7 +1279,7 @@ mod tests {
             "{said:?}"
         );
         let leg = named_leg(&mssql, "mssql_describe_fails");
-        let mut held = DescribeFails;
+        let mut held = describe_fails();
         assert!(
             refuse_mssql_datetime_text_in_a_cdc_baseline(
                 Some(&mut held),
@@ -1382,7 +1325,7 @@ mod tests {
             &mssql,
             &named_leg(&mssql, "mssql_reconnects"),
             &plan,
-            |_| Ok(Box::new(ScriptedSource(vec![dated("datetime2")])) as Box<dyn Source>),
+            |_| Ok(Box::new(probing(vec![dated("datetime2")])) as Box<dyn Source>),
         )
         .expect_err("a datetime2 declared text, read on a connection of the guard's own");
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
