@@ -67,25 +67,45 @@ macro_rules! define_unit_phase {
 
 for_each_unit_phase!(define_unit_phase);
 
-/// A batch runner of the product: the arm the dispatch takes for a plan, and the axis the crash cells and the ledgers read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BatchRunner {
+macro_rules! define_batch_runner {
+    ($($(#[doc = $doc:literal])* $variant:ident => $label:literal;)+) => {
+        /// A batch runner of the product: the arm the dispatch takes for a plan, and the axis the crash cells and the ledgers read.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum BatchRunner {
+            $($(#[doc = $doc])* $variant),+
+        }
+
+        impl BatchRunner {
+            /// Every runner the dispatch can take, in table order.
+            pub const ALL: &'static [BatchRunner] = &[$(BatchRunner::$variant),+];
+
+            /// The name a cell module, a ledger key and a ledger column carry for this runner.
+            pub const fn label(self) -> &'static str {
+                match self {
+                    $(BatchRunner::$variant => $label),+
+                }
+            }
+        }
+    };
+}
+
+define_batch_runner! {
     /// One unit for the whole run: a full, incremental or time-window export.
-    Single,
+    Single => "single";
     /// Key-range chunks, one after another.
-    ChunkedSequential,
+    ChunkedSequential => "chunked_sequential";
     /// Key-range chunks across `parallel` workers.
-    ChunkedParallel,
+    ChunkedParallel => "chunked_parallel";
     /// Key-range chunks one after another, with a checkpoint a rerun resumes from.
-    ChunkedSequentialCheckpoint,
+    ChunkedSequentialCheckpoint => "chunked_sequential_checkpoint";
     /// Key-range chunks across `parallel` workers, with a checkpoint a rerun resumes from.
-    ChunkedParallelCheckpoint,
+    ChunkedParallelCheckpoint => "chunked_parallel_checkpoint";
     /// Keyset (seek) pages, one after another.
-    KeysetSequential,
+    KeysetSequential => "keyset_sequential";
     /// Keyset pages across `parallel` key-range workers on a SQL engine.
-    KeysetParallel,
+    KeysetParallel => "keyset_parallel";
     /// Keyset pages across `parallel` `_id`-range workers on MongoDB.
-    MongoParallel,
+    MongoParallel => "mongo_parallel";
 }
 
 impl BatchRunner {
@@ -116,18 +136,6 @@ impl BatchRunner {
         }
     }
 
-    /// Every runner the dispatch can take, in declaration order.
-    pub const ALL: &'static [BatchRunner] = &[
-        BatchRunner::Single,
-        BatchRunner::ChunkedSequential,
-        BatchRunner::ChunkedParallel,
-        BatchRunner::ChunkedSequentialCheckpoint,
-        BatchRunner::ChunkedParallelCheckpoint,
-        BatchRunner::KeysetSequential,
-        BatchRunner::KeysetParallel,
-        BatchRunner::MongoParallel,
-    ];
-
     /// Whether the crash-point cells of `resilience_batch_crash` grade this runner; the others are graded by their own recovery cells.
     pub const fn has_crash_cells(self) -> bool {
         match self {
@@ -154,20 +162,6 @@ impl BatchRunner {
             | BatchRunner::ChunkedParallelCheckpoint => source.supports_mode(ExportMode::Chunked),
             BatchRunner::KeysetParallel => source.is_sql(),
             BatchRunner::MongoParallel => !source.is_sql(),
-        }
-    }
-
-    /// The name a cell module, a ledger key and a ledger column carry for this runner.
-    pub const fn label(self) -> &'static str {
-        match self {
-            BatchRunner::Single => "single",
-            BatchRunner::ChunkedSequential => "chunked_sequential",
-            BatchRunner::ChunkedParallel => "chunked_parallel",
-            BatchRunner::ChunkedSequentialCheckpoint => "chunked_sequential_checkpoint",
-            BatchRunner::ChunkedParallelCheckpoint => "chunked_parallel_checkpoint",
-            BatchRunner::KeysetSequential => "keyset_sequential",
-            BatchRunner::KeysetParallel => "keyset_parallel",
-            BatchRunner::MongoParallel => "mongo_parallel",
         }
     }
 }
@@ -1022,15 +1016,19 @@ mod tests {
         })
     }
 
-    fn keyset(parallel: usize) -> ExtractionStrategy {
+    fn keyset_with(parallel: usize, checkpoint: bool, incremental: bool) -> ExtractionStrategy {
         ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
             key_column: "id".into(),
             chunk_size: 10,
-            checkpoint: false,
-            incremental: false,
+            checkpoint,
+            incremental,
             parallel,
             key_rest: Vec::new(),
         })
+    }
+
+    fn keyset(parallel: usize) -> ExtractionStrategy {
+        keyset_with(parallel, false, false)
     }
 
     fn plan_of(strategy: ExtractionStrategy, engine: SourceType) -> ResolvedRunPlan {
@@ -1074,19 +1072,21 @@ mod tests {
 
     #[test]
     fn the_list_holds_exactly_the_runners_the_dispatch_reaches() {
-        let reached: BTreeSet<&str> = [
-            (ExtractionStrategy::Snapshot, SourceType::Postgres),
-            (chunked(1, false), SourceType::Postgres),
-            (chunked(2, false), SourceType::Postgres),
-            (chunked(1, true), SourceType::Postgres),
-            (chunked(2, true), SourceType::Postgres),
-            (keyset(1), SourceType::Postgres),
-            (keyset(2), SourceType::Postgres),
-            (keyset(2), SourceType::Mongo),
-        ]
-        .into_iter()
-        .map(|(strategy, engine)| BatchRunner::of(&plan_of(strategy, engine)).label())
-        .collect();
+        let mut reached = BTreeSet::new();
+        for engine in SourceType::ALL {
+            let mut strategies = vec![ExtractionStrategy::Snapshot];
+            for parallel in 0..=3 {
+                for flag in [false, true] {
+                    strategies.push(chunked(parallel, flag));
+                    for incremental in [false, true] {
+                        strategies.push(keyset_with(parallel, flag, incremental));
+                    }
+                }
+            }
+            for strategy in strategies {
+                reached.insert(BatchRunner::of(&plan_of(strategy, engine)).label());
+            }
+        }
         let listed: BTreeSet<&str> = BatchRunner::ALL.iter().map(|r| r.label()).collect();
         assert_eq!(reached, listed);
     }
