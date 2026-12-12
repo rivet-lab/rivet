@@ -1,5 +1,6 @@
 //! Module layering of `src/`: a top-level module references only the modules below it in `LAYERS`.
 //! Today's upward references are `EXCEPTIONS`; that list only shrinks.
+//! The pairs of modules that reference each other are `CYCLES`; that list only shrinks too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -89,6 +90,188 @@ const EXCEPTIONS: &[&str] = &[
     "preflight -> pipeline::chunked::strip_select_star_from",
     "source -> preflight::cdc_health::pg_foreign_slots_warning",
     "source -> preflight::cdc_health::pg_retained_wal_warning",
+]; // ratchet-pin: end
+
+/// Whether the two directions of a pair meet in product code or only through test code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CycleKind {
+    Code,
+    TestOnly,
+}
+
+/// One pinned pair of top-level modules that reference each other, `a` sorted before `b`.
+struct PinnedCycle {
+    a: &'static str,
+    b: &'static str,
+    kind: CycleKind,
+    reason: &'static str,
+}
+
+/// Module pairs that reference each other, measured 2026-12-12 on main 8394e6c8 (ADR-0044). Shrink-only.
+const CYCLES: &[PinnedCycle] = &[
+    // ratchet-pin: module-cycles (review 2027-02-01) strings
+    PinnedCycle {
+        a: "cli",
+        b: "redact",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: redact -> cli in src/redact.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "config",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: config -> load in src/config/gcp_secret.rs; closed by ADR-0044 step 2",
+    },
+    PinnedCycle {
+        a: "config",
+        b: "source",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: config -> source in src/config/source.rs; closed by ADR-0044 step 2",
+    },
+    PinnedCycle {
+        a: "config",
+        b: "url_text",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: url_text -> config in src/url_text.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "connect",
+        b: "error",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> connect in src/error/retry.rs; closed by ADR-0044 step 1",
+    },
+    PinnedCycle {
+        a: "connect",
+        b: "pipeline",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: both edges in src/connect/mod.rs and src/pipeline/job.rs; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "destination",
+        b: "gcp_auth",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: gcp_auth -> destination in src/gcp_auth.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "destination",
+        b: "pipeline",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: destination -> pipeline in src/destination/local.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "enrich",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: enrich -> load in src/enrich.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> load in src/error.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "manifest",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> manifest in src/error.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "quality",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> quality in src/error/retry.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "source",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> source in src/error/retry.rs; closed by ADR-0044 step 1",
+    },
+    PinnedCycle {
+        a: "gcp_auth",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: gcp_auth -> load in src/gcp_auth.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "init",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: init -> load in src/init/yaml_scaffold.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "load",
+        b: "pipeline",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: load -> pipeline in src/load/orchestrate.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "load",
+        b: "preflight",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: preflight -> load in src/preflight/mod.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "notify",
+        b: "pipeline",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: notify -> pipeline::RunSummary, listed in EXCEPTIONS; closed when the item moves below its caller",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "plan",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: plan -> pipeline in src/plan/build.rs; closed by ADR-0044 step 5",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "preflight",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: preflight -> pipeline::chunked, listed in EXCEPTIONS; closed by ADR-0044 step 5",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "redact",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: redact -> pipeline in src/redact.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "source",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: source -> pipeline in src/source/cdc/mod.rs; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "plan",
+        b: "preflight",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: plan -> preflight::ExportDiagnostic, listed in EXCEPTIONS; closed by ADR-0044 step 5",
+    },
+    PinnedCycle {
+        a: "plan",
+        b: "source",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: plan -> source, listed in EXCEPTIONS; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "preflight",
+        b: "source",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: source -> preflight::cdc_health, listed in EXCEPTIONS; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "redact",
+        b: "secret",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: redact -> secret in src/redact.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "redact",
+        b: "url_text",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: url_text -> redact in src/url_text.rs; closed when the test stops naming the module",
+    },
 ]; // ratchet-pin: end
 
 /// Keywords that open an item or a `let`, where a top-level `,` does not end it.
@@ -259,10 +442,11 @@ struct PathRef {
     bind: Option<String>,
 }
 
-/// What one file contributes: its paths, module declarations, exported macros and bare macro calls.
+/// What one file contributes: its paths, module declarations, exported macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`.
 #[derive(Default)]
 struct FileScan {
     paths: Vec<PathRef>,
+    gated: Vec<FileScan>,
     test_mods: Vec<Vec<String>>,
     inline_mods: Vec<Vec<String>>,
     macros: Vec<String>,
@@ -439,9 +623,21 @@ fn use_tree(
     }
 }
 
-/// Scans one file whose module path from its crate root is `base`, outside `#[cfg(test)]` items.
+/// Scans one file whose module path from its crate root is `base`; `#[cfg(test)]` items are scanned apart into `gated`.
 fn scan_file(text: &str, base: &[String]) -> FileScan {
-    let t = lex(text);
+    scan_tokens(&lex(text), base)
+}
+
+/// Folds a scan of test-gated tokens into `out` as one gated scan.
+fn keep_gated(out: &mut FileScan, mut sub: FileScan) {
+    out.test_mods.append(&mut sub.test_mods);
+    out.unread.append(&mut sub.unread);
+    out.gated.append(&mut sub.gated);
+    out.gated.push(sub);
+}
+
+/// Scans the tokens of a file or item whose module path from its crate root is `base`.
+fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
     let mut out = FileScan::default();
     let (mut i, mut depth, mut exported, mut unbalanced) = (0, 0usize, false, false);
     let mut mods: Vec<(String, usize)> = Vec::new();
@@ -453,13 +649,13 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
         let line = t[i].1;
         match &t[i].0 {
             Tok::Punct('#') => {
-                let inner = tok(&t, i + 1) == Some(&Tok::Punct('!'));
+                let inner = tok(t, i + 1) == Some(&Tok::Punct('!'));
                 let open = i + 1 + usize::from(inner);
-                if tok(&t, open) != Some(&Tok::Punct('[')) {
+                if tok(t, open) != Some(&Tok::Punct('[')) {
                     i += 1;
                     continue;
                 }
-                let close = closer_of(&t, open);
+                let close = closer_of(t, open);
                 let attr = &t[(open + 1).min(close)..close.min(t.len())];
                 match test_gate(attr) {
                     None => {
@@ -473,6 +669,7 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                     }
                     Some(true) if inner && depth == 0 => {
                         out.test_mods.push(base.to_vec());
+                        keep_gated(&mut out, scan_tokens(&t[(close + 1).min(t.len())..], base));
                         return out;
                     }
                     Some(true) if inner => {
@@ -482,12 +679,16 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                         i = close + 1;
                     }
                     Some(true) => {
-                        if let Some(name) = mod_declaration(&t, close + 1) {
+                        if let Some(name) = mod_declaration(t, close + 1) {
                             let mut path = ctx(&mods);
                             path.push(name);
                             out.test_mods.push(path);
                         }
-                        i = skip_item(&t, close + 1);
+                        let end = skip_item(t, close + 1);
+                        let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
+                        let item = &t[(close + 1).min(t.len())..stop.min(t.len())];
+                        keep_gated(&mut out, scan_tokens(item, &ctx(&mods)));
+                        i = end;
                     }
                 }
             }
@@ -503,7 +704,7 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                 }
                 i += 1;
             }
-            Tok::Ident(w) if w == "mod" => match (ident_at(&t, i + 1), tok(&t, i + 2)) {
+            Tok::Ident(w) if w == "mod" => match (ident_at(t, i + 1), tok(t, i + 2)) {
                 (Some(name), Some(Tok::Punct('{'))) => {
                     mods.push((name.to_string(), depth));
                     out.inline_mods.push(ctx(&mods));
@@ -512,10 +713,10 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                 }
                 _ => i += 1,
             },
-            Tok::Ident(w) if w == "use" && tok(&t, i + 1) != Some(&Tok::Punct('<')) => {
-                let end = use_tree(&t, i + 1, Vec::new(), &ctx(&mods), &mut out.paths);
+            Tok::Ident(w) if w == "use" && tok(t, i + 1) != Some(&Tok::Punct('<')) => {
+                let end = use_tree(t, i + 1, Vec::new(), &ctx(&mods), &mut out.paths);
                 match end {
-                    Some(end) if tok(&t, end) == Some(&Tok::Punct(';')) => i = end + 1,
+                    Some(end) if tok(t, end) == Some(&Tok::Punct(';')) => i = end + 1,
                     _ => {
                         out.unread
                             .push(format!("{line}: a `use` tree this guard cannot read"));
@@ -526,13 +727,13 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
             Tok::Ident(w) => {
                 let mut segs = vec![w.clone()];
                 let mut j = i + 1;
-                while let (Some(Tok::Sep), Some(s)) = (tok(&t, j), ident_at(&t, j + 1)) {
+                while let (Some(Tok::Sep), Some(s)) = (tok(t, j), ident_at(t, j + 1)) {
                     segs.push(s.to_string());
                     j += 2;
                 }
-                let bang = tok(&t, j) == Some(&Tok::Punct('!'));
+                let bang = tok(t, j) == Some(&Tok::Punct('!'));
                 if w == "macro_rules" {
-                    if let (true, Some(name)) = (exported && bang, ident_at(&t, j + 1)) {
+                    if let (true, Some(name)) = (exported && bang, ident_at(t, j + 1)) {
                         out.macros.push(name.to_string());
                     }
                     exported = false;
@@ -591,13 +792,13 @@ fn resolve_path(
 
 /// The names a file's `use` declarations bind to library modules.
 fn module_aliases(
-    scan: &FileScan,
+    paths: &[&PathRef],
     root: &str,
     modules: &BTreeSet<Vec<String>>,
 ) -> BTreeMap<String, Vec<String>> {
     let mut map = BTreeMap::new();
     for _ in 0..3 {
-        for p in &scan.paths {
+        for p in paths {
             let (Some(name), Some(target)) = (&p.bind, resolve_path(p, root, &map, modules)) else {
                 continue;
             };
@@ -609,13 +810,14 @@ fn module_aliases(
     map
 }
 
-/// One product reference from a top-level module to another.
+/// One reference from a top-level module to another; `test` marks one that only test code makes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reference {
     from: String,
     to: String,
     item: String,
     at: String,
+    test: bool,
 }
 
 /// One scanned file: its `src/`-relative path, layer, module path, and the path head that names the library root.
@@ -650,8 +852,8 @@ fn unit_of<'a>(rel: &'a str, text: &str) -> Unit<'a> {
     }
 }
 
-/// Every product reference between top-level modules of `files` (`src/`-relative path, text), and what the scan could not read.
-fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
+/// Every reference between top-level modules of `files` (`src/`-relative path, text), test-only ones flagged, and what the scan could not read.
+fn all_references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
     let units: Vec<Unit> = files.iter().map(|(rel, text)| unit_of(rel, text)).collect();
     let library = |u: &&Unit| u.root == "crate";
     let test_mods: BTreeSet<&[String]> = units
@@ -659,12 +861,9 @@ fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
         .filter(library)
         .flat_map(|u| u.found.test_mods.iter().map(Vec::as_slice))
         .collect();
-    let under_test = |u: &Unit| (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
-    let product: Vec<&Unit> = units
-        .iter()
-        .filter(|u| !library(u) || !under_test(u))
-        .collect();
-    let lib: Vec<&Unit> = product.iter().copied().filter(library).collect();
+    let under_test =
+        |u: &Unit| library(&u) && (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
+    let lib: Vec<&Unit> = units.iter().filter(library).collect();
     let mut modules: BTreeSet<Vec<String>> = lib.iter().map(|u| u.base.clone()).collect();
     modules.extend(lib.iter().flat_map(|u| u.found.inline_mods.iter().cloned()));
     modules.remove(&Vec::new());
@@ -684,7 +883,7 @@ fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
         .collect();
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
-        let aliases = module_aliases(&u.found, u.root, &modules);
+        let aliases = module_aliases(&u.found.paths.iter().collect::<Vec<_>>(), u.root, &modules);
         for p in u.found.paths.iter().filter(|p| p.ctx.is_empty()) {
             if let Some(name) = &p.bind {
                 root_names.insert(name, resolve_path(p, u.root, &aliases, &modules));
@@ -692,43 +891,65 @@ fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
         }
     }
     let (mut refs, mut unread) = (Vec::new(), Vec::new());
-    for u in product {
-        unread.extend(u.found.unread.iter().map(|e| format!("src/{}:{e}", u.rel)));
-        let aliases = module_aliases(&u.found, u.root, &modules);
-        let mut push = |target: Vec<String>, line: usize| {
-            if target[0] != u.layer {
-                refs.push(Reference {
-                    from: u.layer.clone(),
-                    to: target[0].clone(),
-                    item: target.join("::"),
-                    at: format!("src/{}:{line}", u.rel),
-                });
-            }
+    for u in &units {
+        let whole = under_test(u);
+        let mut scans: Vec<(&FileScan, bool)> = vec![(&u.found, whole)];
+        scans.extend(u.found.gated.iter().map(|g| (g, true)));
+        let product_paths: Vec<&PathRef> = if whole {
+            Vec::new()
+        } else {
+            u.found.paths.iter().collect()
         };
-        for p in &u.found.paths {
-            let Some(mut target) =
-                resolve_path(p, u.root, &aliases, &modules).filter(|t| !t.is_empty())
-            else {
-                continue;
+        let every_path: Vec<&PathRef> = scans.iter().flat_map(|(s, _)| s.paths.iter()).collect();
+        unread.extend(u.found.unread.iter().map(|e| format!("src/{}:{e}", u.rel)));
+        for (scan, test) in scans {
+            let aliases = module_aliases(
+                if test { &every_path } else { &product_paths },
+                u.root,
+                &modules,
+            );
+            let mut push = |target: Vec<String>, line: usize| {
+                if target[0] != u.layer {
+                    refs.push(Reference {
+                        from: u.layer.clone(),
+                        to: target[0].clone(),
+                        item: target.join("::"),
+                        at: format!("src/{}:{line}", u.rel),
+                        test,
+                    });
+                }
             };
-            let head = target[0].clone();
-            if !tops.contains(head.as_str()) {
-                target = match (macros.get(head.as_str()), root_names.get(head.as_str())) {
-                    (Some(owner), _) => chained(&[owner.to_string()], &target),
-                    (None, Some(Some(real))) => chained(real, &target[1..]),
-                    (None, Some(None)) => continue,
-                    (None, None) => chained(&["lib".to_string()], &target),
+            for p in &scan.paths {
+                let Some(mut target) =
+                    resolve_path(p, u.root, &aliases, &modules).filter(|t| !t.is_empty())
+                else {
+                    continue;
                 };
+                let head = target[0].clone();
+                if !tops.contains(head.as_str()) {
+                    target = match (macros.get(head.as_str()), root_names.get(head.as_str())) {
+                        (Some(owner), _) => chained(&[owner.to_string()], &target),
+                        (None, Some(Some(real))) => chained(real, &target[1..]),
+                        (None, Some(None)) => continue,
+                        (None, None) => chained(&["lib".to_string()], &target),
+                    };
+                }
+                push(target, p.line);
             }
-            push(target, p.line);
-        }
-        for (line, name) in &u.found.calls {
-            if let Some(owner) = macros.get(name.as_str()) {
-                push(vec![owner.to_string(), name.clone()], *line);
+            for (line, name) in &scan.calls {
+                if let Some(owner) = macros.get(name.as_str()) {
+                    push(vec![owner.to_string(), name.clone()], *line);
+                }
             }
         }
     }
     (refs, unread)
+}
+
+/// Every product reference between top-level modules of `files`, and what the scan could not read.
+fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
+    let (refs, unread) = all_references(files);
+    (refs.into_iter().filter(|r| !r.test).collect(), unread)
 }
 
 /// Every reason the tree breaks the layering: unplaced modules, unreadable shapes, new upward references, stale exceptions.
@@ -781,6 +1002,106 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     for stale in listed.iter().filter(|e| !seen.contains(**e)) {
         errors.push(format!(
             "stale exception `{stale}`: that upward reference is gone, delete its line from EXCEPTIONS"
+        ));
+    }
+    errors
+}
+
+/// The pairs of top-level modules that reference each other, with the first reference of each direction.
+fn cycles_in(refs: &[Reference]) -> BTreeMap<(String, String), (CycleKind, [Reference; 2])> {
+    let first = |from: &str, to: &str, product: bool| -> Option<&Reference> {
+        refs.iter()
+            .filter(|r| r.from == from && r.to == to && (!product || !r.test))
+            .min_by(|x, y| (x.test, &x.at).cmp(&(y.test, &y.at)))
+    };
+    let pairs: BTreeSet<(&str, &str)> = refs
+        .iter()
+        .map(|r| (r.from.as_str(), r.to.as_str()))
+        .filter(|(from, to)| from < to)
+        .collect();
+    let mut out = BTreeMap::new();
+    for (a, b) in pairs {
+        let (Some(a_to_b), Some(b_to_a)) = (first(a, b, false), first(b, a, false)) else {
+            continue;
+        };
+        let code = first(a, b, true).zip(first(b, a, true));
+        let (kind, edges) = match code {
+            Some((x, y)) => (CycleKind::Code, [x, y]),
+            None => (CycleKind::TestOnly, [a_to_b, b_to_a]),
+        };
+        out.insert(
+            (a.to_string(), b.to_string()),
+            (kind, edges.map(Reference::clone)),
+        );
+    }
+    out
+}
+
+/// One reference as the verdict names it: its edge, its file:line, and `(test)` when only test code makes it.
+fn place(r: &Reference) -> String {
+    let test = if r.test { " (test)" } else { "" };
+    format!("{} -> {} at {}{test}", r.from, r.item, r.at)
+}
+
+/// Every reason the module cycles differ from the pin: a new pair, a pair that is gone or changed kind, a malformed row.
+fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for w in pins.windows(2) {
+        if (w[0].a, w[0].b) >= (w[1].a, w[1].b) {
+            errors.push("CYCLES must be sorted by (a, b) and free of duplicates".to_string());
+        }
+    }
+    for p in pins {
+        let dated = p.reason.split_once(": ").is_some_and(|(d, _)| {
+            d.len() == 10
+                && d.bytes().enumerate().all(|(i, c)| {
+                    matches!(i, 4 | 7) == (c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+                })
+        });
+        if p.a >= p.b || !dated {
+            errors.push(format!(
+                "CYCLES row `{} <-> {}`: `a` sorts before `b` and the reason starts with `YYYY-MM-DD: `",
+                p.a, p.b
+            ));
+        }
+    }
+    let found = cycles_in(refs);
+    let place = |r: &Reference| {
+        format!(
+            "{} -> {} at {}{}",
+            r.from,
+            r.item,
+            r.at,
+            if r.test { " (test)" } else { "" }
+        )
+    };
+    for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
+        let pinned = pins.iter().find(|p| p.a == a && p.b == b);
+        let named = format!(
+            "`{a} <-> {b}` ({kind:?}) via {}; {}",
+            place(a_to_b),
+            place(b_to_a)
+        );
+        match pinned.map(|p| p.kind) {
+            None => errors.push(format!(
+                "new module cycle {named}: cut one direction, or pin the pair in CYCLES with a dated reason"
+            )),
+            Some(CycleKind::TestOnly) if *kind == CycleKind::Code => errors.push(format!(
+                "module cycle {named}: pinned as test-only, now meets in product code, cut the product edge"
+            )),
+            Some(CycleKind::Code) if *kind == CycleKind::TestOnly => errors.push(format!(
+                "module cycle {named}: no longer meets in product code, change its CYCLES kind to TestOnly"
+            )),
+            Some(CycleKind::Code | CycleKind::TestOnly) => {}
+        }
+    }
+    for p in pins
+        .iter()
+        .filter(|p| !found.contains_key(&(p.a.to_string(), p.b.to_string())))
+    {
+        errors.push(format!(
+            "stale cycle pin `{} <-> {}`: the pair no longer references each other, delete its row from CYCLES",
+            p.a, p.b
         ));
     }
     errors
@@ -885,6 +1206,131 @@ fn src_references_only_point_down_except_the_listed_ones() {
     }
     let errors = layer_verdict(&files, &layers, EXCEPTIONS);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn module_cycles_are_the_pinned_ones() {
+    let (refs, unread) = all_references(&src_files());
+    assert_eq!(unread, Vec::<String>::new());
+    let found = cycles_in(&refs);
+    for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
+        println!(
+            "cycle | {a} | {b} | {kind:?} | {} | {}",
+            place(a_to_b),
+            place(b_to_a)
+        );
+    }
+    let errors = cycle_verdict(&refs, CYCLES);
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+/// The cycle verdict of an in-memory tree against `pins`.
+fn cycles_of(files: &[(&str, &str)], pins: &[PinnedCycle]) -> Vec<String> {
+    let (refs, unread) = all_references(&in_memory_files(files));
+    assert_eq!(unread, Vec::<String>::new());
+    cycle_verdict(&refs, pins)
+}
+
+#[test]
+fn a_new_cycle_is_named_with_one_place_per_direction() {
+    let files = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "pub fn a() {}\nfn b() { crate::high::up(); }\n"),
+        ("high.rs", "pub fn up() {}\n\nfn c() { crate::low::a(); }\n"),
+    ];
+    assert_eq!(
+        cycles_of(&files, &[]),
+        vec![
+            "new module cycle `high <-> low` (Code) via high -> low::a at src/high.rs:3; low -> high::up at \
+             src/low.rs:2: cut one direction, or pin the pair in CYCLES with a dated reason"
+        ]
+    );
+}
+
+#[test]
+fn a_vanished_or_lowered_cycle_fails_until_its_pin_follows() {
+    let pin = |kind| {
+        [PinnedCycle {
+            a: "high",
+            b: "low",
+            kind,
+            reason: "2026-12-12: a test pair",
+        }]
+    };
+    let both = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "fn b() { crate::high::up(); }\n"),
+        ("high.rs", "fn c() { crate::low::a(); }\n"),
+    ];
+    assert_eq!(
+        cycles_of(&both, &pin(CycleKind::Code)),
+        Vec::<String>::new()
+    );
+    let one_way = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "fn b() { crate::high::up(); }\n"),
+        ("high.rs", "\n"),
+    ];
+    assert_eq!(
+        cycles_of(&one_way, &pin(CycleKind::Code)),
+        vec![
+            "stale cycle pin `high <-> low`: the pair no longer references each other, delete its row \
+             from CYCLES"
+        ]
+    );
+    let test_back = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "fn b() { crate::high::up(); }\n"),
+        (
+            "high.rs",
+            "#[cfg(test)]\nmod tests { fn c() { crate::low::a(); } }\n",
+        ),
+    ];
+    let lowered = cycles_of(&test_back, &pin(CycleKind::Code));
+    assert_eq!(lowered.len(), 1, "{lowered:?}");
+    assert!(
+        lowered[0].starts_with("module cycle `high <-> low` (TestOnly) via high -> low::a at src/high.rs:2 (test); low -> high::up at src/low.rs:1: no longer meets in product code"),
+        "{lowered:?}"
+    );
+    assert_eq!(
+        cycles_of(&test_back, &pin(CycleKind::TestOnly)),
+        Vec::<String>::new()
+    );
+    let raised = cycles_of(&both, &pin(CycleKind::TestOnly));
+    assert!(
+        raised[0].contains("pinned as test-only, now meets in product code"),
+        "{raised:?}"
+    );
+}
+
+#[test]
+fn a_cycle_row_with_no_date_or_out_of_order_fails() {
+    let files = [("lib.rs", "pub mod low;\n"), ("low.rs", "\n")];
+    let row = |a, b, reason| PinnedCycle {
+        a,
+        b,
+        kind: CycleKind::Code,
+        reason,
+    };
+    let errors = cycles_of(
+        &files,
+        &[
+            row("low", "high", "2026-12-12: x"),
+            row("a", "b", "no date"),
+        ],
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("sorted by (a, b)")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("`YYYY-MM-DD: `"))
+            .count(),
+        2,
+        "{errors:?}"
+    );
 }
 
 #[test]
