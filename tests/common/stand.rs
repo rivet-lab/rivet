@@ -13,9 +13,9 @@ pub const LABEL_PREFIX: &str = "io.rivet.stand.";
 const LIVE_PREFIX: &str = "live.";
 const LOOPBACK: &str = "127.0.0.1";
 
+/// An exhaustive enum whose variants carry a compose label: `ALL`, `label` and `parse`.
 macro_rules! labelled_enum {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
-        $(#[$meta])*
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum $name {
             $($variant),+
@@ -38,7 +38,6 @@ macro_rules! labelled_enum {
 }
 
 labelled_enum! {
-    /// What a stand service is for.
     Role {
         Batch => "batch",
         Cdc => "cdc",
@@ -52,7 +51,6 @@ labelled_enum! {
 }
 
 labelled_enum! {
-    /// A CI stack a gate profile is started in.
     Stack {
         Core => "core",
         Lean => "lean",
@@ -62,7 +60,6 @@ labelled_enum! {
 }
 
 labelled_enum! {
-    /// A load warehouse kind, the unit of `LoadTarget`.
     WarehouseKind {
         Bigquery => "bigquery",
         Snowflake => "snowflake",
