@@ -169,9 +169,7 @@ pub struct Slot {
 impl Slot {
     /// Guard `name` on the CDC stand; build it BEFORE the first command that can create the slot.
     pub fn new(name: impl Into<String>) -> Self {
-        let url = std::env::var("postgres_cdc_url()")
-            .unwrap_or_else(|_| super::env::postgres_cdc_url().to_string());
-        Self::on(&url, name)
+        Self::on(super::env::postgres_cdc_url(), name)
     }
 
     /// Guard `name` on the instance at `url`.
@@ -289,8 +287,7 @@ impl Drop for PgSetting {
 }
 
 fn url() -> String {
-    std::env::var("postgres_cdc_url()")
-        .unwrap_or_else(|_| "postgresql://rivet:rivet@127.0.0.1:5434/rivet".to_string())
+    super::env::postgres_cdc_url().to_string()
 }
 
 fn connect() -> postgres::Client {
