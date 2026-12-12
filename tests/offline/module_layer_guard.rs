@@ -286,6 +286,7 @@ const CYCLES: &[PinnedCycle] = &[
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
+    Raw(String),
     Sep,
     Punct(char),
     Lit(String),
@@ -332,8 +333,17 @@ fn string_body(
     i + 1 + hashes
 }
 
-/// Rust source as tokens with 1-based lines: comments dropped, literals blanked, a string that is exactly a `crate::` path kept as that path.
+/// Rust source as tokens with 1-based lines: comments dropped, literals blanked, a string that is exactly a `crate::` path kept as that path; `r#name` reads as the plain word.
 pub(crate) fn lex(text: &str) -> Toks {
+    lex_with(text, false)
+}
+
+/// Like `lex`, but `r#name` is a `Tok::Raw`, which is a name and never a keyword.
+pub(crate) fn lex_marking_raw(text: &str) -> Toks {
+    lex_with(text, true)
+}
+
+fn lex_with(text: &str, mark_raw: bool) -> Toks {
     let c: Vec<char> = text.chars().collect();
     let word = |x: char| x.is_alphanumeric() || x == '_';
     let (mut i, mut line, mut out) = (0, 1, Toks::new());
@@ -404,7 +414,20 @@ pub(crate) fn lex(text: &str) -> Toks {
                 ));
                 i = end;
             } else if w == "r" && hashes == 1 && c.get(i + 1).is_some_and(|x| word(*x)) {
-                i += 1;
+                let from = i + 1;
+                i = from;
+                while i < c.len() && word(c[i]) {
+                    i += 1;
+                }
+                let name: String = c[from..i].iter().collect();
+                out.push((
+                    if mark_raw {
+                        Tok::Raw(name)
+                    } else {
+                        Tok::Ident(name)
+                    },
+                    at,
+                ));
             } else if ch.is_ascii_digit() {
                 out.push((Tok::Lit(w), at));
             } else {
@@ -449,10 +472,18 @@ pub(crate) fn tok(t: &[(Tok, usize)], i: usize) -> Option<&Tok> {
     t.get(i).map(|x| &x.0)
 }
 
-/// The identifier at `i`, when the token is one.
+/// The plain word at `i` (a keyword or a name), when the token is one; a raw identifier is not.
 pub(crate) fn ident_at(t: &[(Tok, usize)], i: usize) -> Option<&str> {
     match tok(t, i) {
         Some(Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// The name at `i`, plain or raw: a raw identifier is a name and never a keyword.
+pub(crate) fn name_at(t: &[(Tok, usize)], i: usize) -> Option<&str> {
+    match tok(t, i) {
+        Some(Tok::Ident(s) | Tok::Raw(s)) => Some(s.as_str()),
         _ => None,
     }
 }
@@ -469,7 +500,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
                     return k;
                 }
             }
-            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     t.len()
@@ -504,6 +535,34 @@ fn names_a_path_attribute(attr: &[(Tok, usize)]) -> bool {
     }
 }
 
+/// Whether a `cfg_attr` carries `macro_use`, which hides the macros of its `mod` from this guard.
+fn cfg_attr_sets_macro_use(attr: &[(Tok, usize)]) -> bool {
+    ident_at(attr, 0) == Some("cfg_attr")
+        && (1..attr.len()).any(|k| ident_at(attr, k) == Some("macro_use"))
+}
+
+/// Whether the token at `i` sits in a generic parameter list (`fn f<..>`, `struct S<..>`, `impl<..>`), found by walking back to the `<` that opens it.
+fn in_generic_params(t: &[(Tok, usize)], i: usize) -> bool {
+    let mut open = 0usize;
+    for k in (0..i).rev() {
+        match tok(t, k) {
+            Some(Tok::Punct('>')) if k > 0 && tok(t, k - 1) != Some(&Tok::Punct('-')) => open += 1,
+            Some(Tok::Punct('<')) if open > 0 => open -= 1,
+            Some(Tok::Punct('<')) => {
+                let after_item = k >= 2
+                    && matches!(
+                        ident_at(t, k - 2),
+                        Some("fn" | "struct" | "enum" | "union" | "trait" | "type")
+                    );
+                return after_item || ident_at(t, k.wrapping_sub(1)) == Some("impl");
+            }
+            Some(Tok::Punct(';' | '{' | '}')) | None => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The index after any attributes that start at `i`.
 pub(crate) fn after_attributes(t: &[(Tok, usize)], mut i: usize) -> usize {
     while tok(t, i) == Some(&Tok::Punct('#')) && tok(t, i + 1) == Some(&Tok::Punct('[')) {
@@ -529,13 +588,13 @@ pub(crate) fn mod_declaration(t: &[(Tok, usize)], i: usize) -> Option<String> {
     let i = after_visibility(t, after_attributes(t, i));
     let declares = ident_at(t, i) == Some("mod") && tok(t, i + 2) == Some(&Tok::Punct(';'));
     declares
-        .then(|| ident_at(t, i + 1).map(str::to_string))
+        .then(|| name_at(t, i + 1).map(str::to_string))
         .flatten()
 }
 
 /// Whether an item or a `let` starts at `i`, where a top-level `,` does not end it: a keyword counts only with the shape an item gives it (`fn(` is a type, `union:` a field).
 pub(crate) fn starts_item(t: &[(Tok, usize)], i: usize) -> bool {
-    let named = ident_at(t, i + 1).is_some();
+    let named = name_at(t, i + 1).is_some();
     match ident_at(t, i) {
         Some("let") => true,
         Some("fn" | "struct" | "enum" | "trait" | "mod" | "type" | "static") => named,
@@ -574,7 +633,7 @@ pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
             }
             Tok::Punct(';') if depth == 0 => return i + 1,
             Tok::Punct(',') if depth == 0 && !item => return i + 1,
-            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
         i += 1;
     }
@@ -616,13 +675,13 @@ fn use_tree(
                 pre.push("::".into());
                 i += 1;
             }
-            Tok::Ident(s) => {
+            Tok::Ident(s) | Tok::Raw(s) => {
                 pre.push(s.clone());
                 i += 1;
                 match tok(t, i) {
                     Some(Tok::Sep) => i += 1,
                     Some(Tok::Ident(a)) if a == "as" => {
-                        out.push(use_leaf(pre, Some(ident_at(t, i + 1)?), line, ctx));
+                        out.push(use_leaf(pre, Some(name_at(t, i + 1)?), line, ctx));
                         return Some(i + 2);
                     }
                     _ => {
@@ -646,7 +705,9 @@ fn use_tree(
                     match tok(t, i)? {
                         Tok::Punct(',') => i += 1,
                         Tok::Punct('}') => {}
-                        Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => return None,
+                        Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {
+                            return None;
+                        }
                     }
                 }
             }
@@ -657,7 +718,7 @@ fn use_tree(
 
 /// Scans one file whose module path from its crate root is `base`; `#[cfg(test)]` items are scanned apart into `gated`.
 fn scan_file(text: &str, base: &[String]) -> FileScan {
-    scan_tokens(&lex(text), base)
+    scan_tokens(&lex_marking_raw(text), base)
 }
 
 /// Folds a scan of test-gated tokens into `out` as one gated scan.
@@ -707,6 +768,16 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 if names_a_path_attribute(attr) {
                     out.unread.push(format!(
                         "{line}: a `#[path]` on a `mod`: files are matched by module name, so this guard cannot place the file"
+                    ));
+                }
+                if cfg_attr_sets_macro_use(attr) {
+                    out.unread.push(format!(
+                        "{line}: a `macro_use` inside `cfg_attr`: put `#[macro_use]` on the `mod` itself"
+                    ));
+                }
+                if !inner && in_generic_params(t, i) {
+                    out.unread.push(format!(
+                        "{line}: an attribute inside a generic parameter list: this guard cannot tell what it gates"
                     ));
                 }
                 if ident_at(attr, 0) == Some("macro_use") {
@@ -769,7 +840,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 let Pending {
                     macro_use: used, ..
                 } = std::mem::take(&mut pending);
-                match (ident_at(t, i + 1), tok(t, i + 2)) {
+                match (name_at(t, i + 1), tok(t, i + 2)) {
                     (Some(name), Some(Tok::Punct('{'))) => {
                         if used {
                             out.unread.push(format!(
@@ -803,19 +874,20 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                     }
                 }
             }
-            Tok::Ident(w) => {
+            Tok::Ident(w) | Tok::Raw(w) => {
+                let word = ident_at(t, i);
                 let mut segs = vec![w.clone()];
                 let mut j = i + 1;
-                while let (Some(Tok::Sep), Some(s)) = (tok(t, j), ident_at(t, j + 1)) {
+                while let (Some(Tok::Sep), Some(s)) = (tok(t, j), name_at(t, j + 1)) {
                     segs.push(s.to_string());
                     j += 2;
                 }
                 let bang = tok(t, j) == Some(&Tok::Punct('!'));
-                if w != "macro_rules" && starts_item(t, i) {
+                if word != Some("macro_rules") && starts_item(t, i) {
                     pending = Pending::default();
                 }
-                if w == "macro_rules" {
-                    if let (true, Some(name)) = (bang, ident_at(t, j + 1)) {
+                if word == Some("macro_rules") {
+                    if let (true, Some(name)) = (bang, name_at(t, j + 1)) {
                         let kept = if pending.exported {
                             &mut out.macros
                         } else {
@@ -1694,7 +1766,7 @@ fn a_keyword_opens_an_item_only_with_an_item_shape() {
         ("async move { f() }", false),
     ];
     for (text, item) in shapes {
-        let toks = lex(text);
+        let toks = lex_marking_raw(text);
         let at = after_visibility(&toks, 0);
         assert_eq!(starts_item(&toks, at), item, "{text}");
     }
@@ -1729,6 +1801,113 @@ fn shorthand() { S { #[cfg(test)] union, b: crate::high::Shorthand }; }
             "low -> high::Var",
             "low -> high::Weak",
         ]
+    );
+}
+
+#[test]
+fn a_raw_identifier_is_a_name_and_never_a_keyword() {
+    for word in [
+        "let",
+        "fn",
+        "struct",
+        "enum",
+        "trait",
+        "mod",
+        "type",
+        "static",
+        "union",
+        "macro_rules",
+        "const",
+        "impl",
+        "use",
+        "unsafe",
+        "async",
+        "extern",
+    ] {
+        let toks = lex_marking_raw(&format!("r#{word} name {{}}"));
+        assert!(!starts_item(&toks, 0), "r#{word}");
+        assert_eq!(ident_at(&toks, 0), None, "r#{word}");
+        assert_eq!(name_at(&toks, 0), Some(word), "r#{word}");
+    }
+    let low = "\
+pub struct Field { #[cfg(test)] r#let: u8, b: crate::high::Field }
+pub fn param(#[cfg(test)] r#let: u8, b: crate::high::Param) {}
+pub enum Var { #[cfg(test)] r#let, B(crate::high::Var) }
+fn shorthand() { S { #[cfg(test)] r#let, b: crate::high::Shorthand }; }
+fn through() { crate::r#high::Raw::new(); }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(
+        found,
+        vec![
+            "low -> high::Field",
+            "low -> high::Param",
+            "low -> high::Raw::new",
+            "low -> high::Shorthand",
+            "low -> high::Var",
+        ]
+    );
+}
+
+#[test]
+fn an_attribute_in_a_generic_parameter_list_is_an_error() {
+    let low = "\
+pub struct P<#[cfg(test)] const N: usize, T: Into<crate::secret::Secret>>(T);
+pub fn p<#[cfg(test)] const N: usize, T>(t: T) -> T { let _ = crate::secret::Secret::new(String::new()); t }
+pub fn q<T, #[cfg(test)] U>(t: T) {}
+impl<#[cfg(test)] const N: usize> Q<N> {}
+";
+    let files = in_memory_files(&[
+        ("lib.rs", "pub mod low;\npub mod secret;\n"),
+        ("low.rs", low),
+        ("secret.rs", "\n"),
+    ]);
+    let (_, unread) = references(&files);
+    let lines: Vec<&str> = unread
+        .iter()
+        .map(|u| u.split(':').next().unwrap_or(""))
+        .collect();
+    assert_eq!(lines.len(), 4, "{unread:?}");
+    assert!(
+        unread.iter().all(|u| u.contains("generic parameter list")),
+        "{unread:?}"
+    );
+}
+
+#[test]
+fn an_attribute_outside_generics_is_not_a_generic_parameter_attribute() {
+    let low = "\
+pub fn f<F: Fn() -> u8>(#[cfg(test)] a: u8, b: crate::high::Param) {}
+pub struct S { a: Vec<u8>, #[cfg(test)] x: Option<crate::high::Gated>, y: crate::high::Field }
+fn g() { let ok = 1 < 2 && 3 > 2; }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(found, vec!["low -> high::Field", "low -> high::Param"]);
+}
+
+#[test]
+fn a_macro_use_inside_cfg_attr_is_an_error_not_a_guess() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[cfg_attr(unix, macro_use)]\nmod m;\n#[cfg_attr(unix, allow(dead_code))]\nmod n;\n",
+        ),
+        ("m.rs", "\n"),
+        ("n.rs", "\n"),
+    ]);
+    let (_, unread) = references(&files);
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(
+        unread[0].contains("a `macro_use` inside `cfg_attr`"),
+        "{unread:?}"
     );
 }
 

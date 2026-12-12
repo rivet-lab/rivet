@@ -258,7 +258,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
     let punct = |i: Option<usize>| {
         i.and_then(|i| tok(t, i)).and_then(|x| match x {
             Tok::Punct(c) => Some(*c),
-            Tok::Ident(_) | Tok::Sep | Tok::Lit(_) => None,
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Lit(_) => None,
         })
     };
     let (mut open, mut sites) = (Vec::<bool>::new(), Vec::new());
@@ -279,7 +279,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
                     sites.push(i);
                 }
             }
-            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     sites
