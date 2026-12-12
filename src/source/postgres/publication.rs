@@ -453,7 +453,7 @@ mod tests {
             let mut c = match Client::connect(url, postgres::NoTls) {
                 Ok(c) => c,
                 Err(e) if url == PG18 => {
-                    crate::test_hook::skip_live(&format!(
+                    crate::skip_log::skip_live(&format!(
                         "the optional dev/stand pg18-cdc (:5618) is not up: {e}"
                     ));
                     continue;
