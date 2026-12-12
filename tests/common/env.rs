@@ -79,7 +79,7 @@ pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 /// `dev/mssql/init.sql` (piped through sqlcmd by the live-test setup).
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
 
-/// The CDC-configured engines (`cdc` profile), their URLs read from the compose labels of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.
+/// The CDC-configured engines (`cdc` profile), their URLs read from the stand registry entries of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.
 pub fn postgres_cdc_url() -> &'static str {
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("postgres-cdc"))
@@ -97,7 +97,7 @@ pub fn mssql_cdc_url() -> &'static str {
 fn stand_url(service: &str) -> String {
     match stand::stand().entry(service).map(|e| e.url()) {
         Ok(Some(url)) => url,
-        Ok(None) => panic!("{service}: the compose labels carry no dsn"),
+        Ok(None) => panic!("{service}: the stand entry carries no dsn"),
         Err(e) => panic!("{e}"),
     }
 }
@@ -621,7 +621,7 @@ impl LiveService {
         all
     };
 
-    /// The host, port and start hint the compose labels give this service; `None` port when it is probed by container health.
+    /// The host, port and start hint the stand registry gives this service; `None` port when it is probed by container health.
     fn addr(self) -> (String, Option<u16>, String) {
         let name = format!("{self:?}");
         let registry = stand::stand();

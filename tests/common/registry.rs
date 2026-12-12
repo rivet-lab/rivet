@@ -60,11 +60,11 @@ fn running_container(service: &str) -> Option<&'static str> {
         .then(|| &*Box::leak(one.to_string().into_boxed_str()))
 }
 
-/// Connection URL of a stand service, from its compose `dsn` label.
+/// Connection URL of a stand service, from its stand registry `dsn`.
 pub fn stand_url(service: &str) -> String {
     match entry(service).url() {
         Some(url) => url,
-        None => panic!("{service}: the compose labels carry no dsn"),
+        None => panic!("{service}: the stand entry carries no dsn"),
     }
 }
 
