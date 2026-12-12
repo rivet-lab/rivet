@@ -263,6 +263,19 @@ delete its line: the stale-entry check makes both one change. A new module goes 
 exception list does not grow; the test prints the reference count of every module
 pair (`--no-capture`) for that.
 
+### Module cycles
+
+Two top-level modules that reference each other form a cycle. The same scan finds them,
+and `CYCLES` in that file pins the exact set under the shrink-only pin `module-cycles`:
+one row per pair (`a` sorts before `b`) with its kind and a dated reason. A `Code` pair
+has a reference in each direction from product code; a `TestOnly` pair needs a
+reference from `#[cfg(test)]` code to close it, and the verdict marks that reference
+`(test)`. The guard fails on a pair that is not pinned (naming one `file:line` per
+direction), on a pinned pair that is gone, and on a pair whose kind changed: a `Code`
+pair that became `TestOnly` is lowered in the same diff, and a `TestOnly` pair that
+became `Code` is a new product cycle. The count of cyclic pairs is the measure
+ADR-0044 sizes its steps with.
+
 ## CDC gremlins (real faults)
 
 `tests/live/gremlin_cdc.rs` (+ the capture-job stall in `live_cdc_mssql.rs`)
