@@ -382,6 +382,11 @@ pub struct OracleSource {
     conn: Connection,
 }
 
+/// Whether a described column is a TIMESTAMP whose fraction is finer than a microsecond.
+fn is_finer_timestamp(native: &str, scale: i8) -> bool {
+    native.starts_with("timestamp") && arrow_convert::sub_microsecond(native, scale)
+}
+
 impl OracleSource {
     /// Connect to `oracle://user:pass@host:port/service`, honouring the shared TLS config.
     pub fn connect_with_tls(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
@@ -855,11 +860,7 @@ impl Catalog for OracleSource {
         Ok(CatalogAnswer::Known(
             self.describe(query)?
                 .iter()
-                .filter(|m| {
-                    let native = kind::native_label(m);
-                    native.starts_with("timestamp")
-                        && arrow_convert::sub_microsecond(&native, m.scale())
-                })
+                .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
                 .map(|m| m.name().to_string())
                 .collect(),
         ))
@@ -1520,6 +1521,15 @@ mod tests {
 mod error_code_tests {
     use super::*;
     use crate::config::{TlsConfig, TlsMode};
+
+    /// Only a TIMESTAMP past six fractional digits counts: an interval or a coarser timestamp does not.
+    #[test]
+    fn only_a_timestamp_past_six_fraction_digits_is_finer_than_a_microsecond() {
+        assert!(is_finer_timestamp("timestamp", 9));
+        assert!(!is_finer_timestamp("timestamp", 6));
+        assert!(!is_finer_timestamp("interval_ds", 9));
+        assert!(!is_finer_timestamp("number", 9));
+    }
 
     /// The object-column refusal names the column, the three `query:` forms that read it, and the documented SDO_UTIL functions.
     #[test]
