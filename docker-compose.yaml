@@ -1,3 +1,162 @@
+x-stand:
+  project: rivet
+  services:
+    postgres:
+      role: batch
+      primary: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      live: {Postgres: 5432}
+    mysql:
+      role: batch
+      primary: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      live: {Mysql: 3306}
+    mssql:
+      role: batch
+      primary: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      live: {Mssql: 1433}
+    oracle:
+      role: batch
+      primary: true
+      engine: oracle
+      dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/FREEPDB1"
+      live: {Oracle: 1521}
+    postgres-cdc:
+      role: cdc
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-cdc:
+      role: cdc
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-reset:
+      role: cdc
+      engine: mysql
+      dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
+      gate: mysql-reset
+      live: {MysqlReset: 3306}
+    mssql-cdc:
+      role: cdc
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql-governor:
+      role: batch
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      gate: governor
+      seed_sql: "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
+      live: {MssqlGovernor: 1433}
+    minio:
+      role: store
+      destination: s3
+      dsn: "http://{addr}"
+      port: 9000
+      gate: minio
+      live: {Minio: 9000}
+    fake-gcs:
+      role: store
+      destination: gcs
+      dsn: "http://{addr}"
+      gate: fake-gcs
+      live: {FakeGcs: 4443}
+    azurite:
+      role: store
+      destination: azure
+      dsn: "http://{addr}"
+      gate: azurite
+      live: {Azurite: 10000}
+    pgbouncer:
+      role: pooler
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      port: 6432
+      gate: pgbouncer
+      live: {PgBouncer: 6432}
+    proxysql:
+      role: pooler
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      port: 6033
+      gate: proxysql
+      live: {ProxySql: 6033}
+    mysql-tz:
+      role: batch
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      gate: mysql-tz
+      live: {MysqlTz: 3306}
+    proxysql-tz:
+      role: pooler
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      gate: proxysql-tz
+      live: {ProxySqlTz: 6033}
+    toxiproxy:
+      role: proxy
+      port: 8474
+      live: {Toxiproxy: 8474, PostgresToxi: 15432, PostgresStateToxi: 15433, MysqlToxi: 13306}
+    duckdb:
+      role: validator
+      live: {DuckDb: health}
+    clickhouse:
+      role: warehouse
+      warehouse: clickhouse
+      dsn: "http://{addr}"
+      port: 8123
+      gate: clickhouse
+      live: {ClickHouse: 8123}
+    clickhouse-tz:
+      role: warehouse
+      warehouse: clickhouse
+      dsn: "http://{addr}"
+      gate: tz
+      live: {ClickHouseTz: 8123}
+    mongo:
+      role: batch
+      primary: true
+      engine: mongo
+      dsn: "mongodb://{addr}"
+      live: {Mongo: 27017}
+    mongo-rs:
+      role: cdc
+      engine: mongo
+      dsn: "mongodb://{addr}/?directConnection=true"
+      port_env: RIVET_TEST_MONGO_RS_PORT
+      gate: mongo-rs
+      stacks: [lean, full, mongo]
+      live: {MongoRs: 27017}
+    mongo-auth:
+      role: batch
+      engine: mongo
+      dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin"
+      gate: mongo-auth
+      stacks: [lean, full, mongo]
+      live: {MongoAuth: 27017}
+    mongo-auth-rs:
+      role: cdc
+      engine: mongo
+      dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin&directConnection=true"
+      gate: mongo-auth-rs
+      stacks: [lean, full, mongo]
+      live: {MongoAuthRs: 27017}
+    mongos:
+      role: shard-router
+      engine: mongo
+      dsn: "mongodb://{addr}/?directConnection=true"
+      port_env: RIVET_TEST_MONGO_SHARD_PORT
+      gate: shard
+      stacks: [lean, full]
+      live: {MongoShard: 27017}
+    mysql-stmt-84-lctn1:
+      role: batch
+      engine: mysql
+      dsn: "mysql://root@{addr}"
+      gate: mysql-stmt
+
 x-images:
   postgres12: &img-postgres12 postgres:12.22@sha256:2f2a8c2a7d10862e7fba2602e304523554f9df8244c632dafe2628ccb398fb5c
   postgres13: &img-postgres13 postgres:13.23@sha256:4689940c683801b4ab839ab3b0a0a3555a5fe425371422310944e89eca7d8068
@@ -27,7 +186,7 @@ x-images:
 
 x-mssql-env: &mssql-env
   ACCEPT_EULA: "Y"
-  MSSQL_SA_PASSWORD: "Rivet_Passw0rd!"
+  MSSQL_SA_PASSWORD: "${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}"
   MSSQL_PID: Developer
   MSSQL_MEMORY_LIMIT_MB: "2048"
 
@@ -51,15 +210,15 @@ services:
   postgres:
     image: *img-postgres16
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_PORT:-5432}:5432"
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -71,15 +230,15 @@ services:
   postgres-state:
     image: *img-postgres16
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet_state
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_STATE_PORT:-5433}:5432"
     volumes:
       - postgres_state_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet -d rivet_state"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet} -d rivet_state"]
       interval: 5s
       # 30 s, not 3: under slow IO (devbox, a whole live run) a 3 s probe timed out and marked
       # the state server unhealthy while it was only slow (the :5433 finding, 2026-10-20).
@@ -96,15 +255,15 @@ services:
     image: *img-postgres12
     profiles: ["legacy"]
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
     ports:
-      - "127.0.0.1:5412:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_12_PORT:-5412}:5432"
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -113,15 +272,15 @@ services:
     image: *img-postgres13
     profiles: ["legacy"]
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
     ports:
-      - "127.0.0.1:5413:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_13_PORT:-5413}:5432"
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -130,15 +289,15 @@ services:
     image: *img-postgres14
     profiles: ["legacy"]
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
     ports:
-      - "127.0.0.1:5414:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_14_PORT:-5414}:5432"
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -147,15 +306,15 @@ services:
     image: *img-postgres15
     profiles: ["legacy"]
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
     ports:
-      - "127.0.0.1:5415:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_15_PORT:-5415}:5432"
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -172,16 +331,16 @@ services:
     command:
       - "--default-authentication-plugin=mysql_native_password"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3306:3306"
+      - "127.0.0.1:${RIVET_MYSQL_PORT:-3306}:3306"
     volumes:
       - ./dev/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -197,7 +356,7 @@ services:
     environment:
       <<: *mssql-env
     ports:
-      - "127.0.0.1:1433:1433"
+      - "127.0.0.1:${RIVET_MSSQL_PORT:-1433}:1433"
     healthcheck:
       # sqlcmd lives at tools18 on the 2022 image; `-C` trusts the self-signed
       # server cert the container generates on first boot.
@@ -220,10 +379,10 @@ services:
     image: *img-oracle-free
     environment:
       ORACLE_PASSWORD: rivet
-      APP_USER: rivet
-      APP_USER_PASSWORD: rivet
+      APP_USER: ${RIVET_ORACLE_USER:-rivet}
+      APP_USER_PASSWORD: ${RIVET_ORACLE_PASSWORD:-rivet}
     ports:
-      - "127.0.0.1:1521:1521"
+      - "127.0.0.1:${RIVET_ORACLE_PORT:-1521}:1521"
     volumes:
       - ./dev/oracle/init:/container-entrypoint-initdb.d:ro
     healthcheck: *oracle-healthcheck
@@ -237,7 +396,7 @@ services:
       ORACLE_PASSWORD: rivet
       RIVET_STAND_LATIN1_PDB: "1"
     ports:
-      - "127.0.0.1:1531:1521"
+      - "127.0.0.1:${RIVET_ORACLE_LATIN1_PORT:-1531}:1521"
     volumes:
       - ./dev/oracle/init:/container-entrypoint-initdb.d:ro
     healthcheck: *oracle-healthcheck
@@ -254,13 +413,13 @@ services:
     profiles: ["cdc"]
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32"]
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
     ports:
-      - "127.0.0.1:5434:5432"
+      - "127.0.0.1:${RIVET_POSTGRES_CDC_PORT:-5434}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -276,18 +435,18 @@ services:
     profiles: ["cdc-standby"]
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32", "-c", "max_wal_senders=8"]
     environment:
-      POSTGRES_USER: rivet
-      POSTGRES_PASSWORD: rivet
+      POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+      POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
       POSTGRES_DB: rivet
       POSTGRES_HOST_AUTH_METHOD: trust
     ports:
-      - "127.0.0.1:5437:5432"
+      - "127.0.0.1:${RIVET_PG_CDC_PRIMARY_PORT:-5437}:5432"
     # trust auth covers `host all all` but NOT the `replication` pseudo-database;
     # this init hook adds the replication line so pg_basebackup can connect.
     volumes:
       - ./dev/cdc/primary-hba.sh:/docker-entrypoint-initdb.d/00-replication-hba.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -298,9 +457,9 @@ services:
       pg-cdc-primary:
         condition: service_healthy
     environment:
-      PGPASSWORD: rivet
+      PGPASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
     ports:
-      - "127.0.0.1:5436:5432"
+      - "127.0.0.1:${RIVET_PG_CDC_STANDBY_PORT:-5436}:5432"
     user: postgres
     entrypoint:
       - bash
@@ -308,7 +467,7 @@ services:
       - |
         set -e
         if [ ! -s "$$PGDATA/PG_VERSION" ]; then
-          until pg_basebackup -h pg-cdc-primary -p 5432 -U rivet -D "$$PGDATA" -Fp -Xs -R -P; do
+          until pg_basebackup -h pg-cdc-primary -p 5432 -U ${RIVET_POSTGRES_USER:-rivet} -D "$$PGDATA" -Fp -Xs -R -P; do
             echo "waiting for primary to accept replication..."; sleep 2
           done
         fi
@@ -319,7 +478,7 @@ services:
         # pg_current_wal_lsn()-in-recovery path the adapter guards.
         exec docker-entrypoint.sh postgres -c wal_level=logical
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet && psql -U rivet -tAc 'SELECT pg_is_in_recovery()' | grep -qx t"]
+      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet} && psql -U ${RIVET_POSTGRES_USER:-rivet} -tAc 'SELECT pg_is_in_recovery()' | grep -qx t"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -342,16 +501,16 @@ services:
       # refuses MINIMAL (MySQL's own default), which maps values by position.
       - "--loose-binlog-row-metadata=FULL" # loose: 5.7 (the scout lane) has no such variable
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3307:3306"
+      - "127.0.0.1:${RIVET_MYSQL_CDC_PORT:-3307}:3306"
     volumes:
       - ./dev/cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -366,16 +525,16 @@ services:
       - "--binlog-format=ROW"
       - "--binlog-row-metadata=FULL"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3317:3306"
+      - "127.0.0.1:${RIVET_MYSQL_RESET_PORT:-3317}:3306"
     volumes:
       - ./dev/cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -388,7 +547,7 @@ services:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"
     ports:
-      - "127.0.0.1:1434:1433"
+      - "127.0.0.1:${RIVET_MSSQL_CDC_PORT:-1434}:1433"
     healthcheck:
       test:
         [
@@ -411,7 +570,7 @@ services:
       MSSQL_AGENT_ENABLED: "true"
       MSSQL_ENABLE_HADR: "1"
     ports:
-      - "127.0.0.1:1440:1433"
+      - "127.0.0.1:${RIVET_MSSQL_AG_PRIMARY_PORT:-1440}:1433"
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
       interval: 10s
@@ -428,7 +587,7 @@ services:
       MSSQL_AGENT_ENABLED: "true"
       MSSQL_ENABLE_HADR: "1"
     ports:
-      - "127.0.0.1:1441:1433"
+      - "127.0.0.1:${RIVET_MSSQL_AG_SECONDARY_PORT:-1441}:1433"
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
       interval: 10s
@@ -461,7 +620,7 @@ services:
     environment:
       <<: *mssql-env
     ports:
-      - "127.0.0.1:1435:1433"
+      - "127.0.0.1:${RIVET_MSSQL_GOVERNOR_PORT:-1435}:1433"
     healthcheck:
       test:
         [
@@ -490,16 +649,16 @@ services:
       - "--gtid-mode=ON"
       - "--enforce-gtid-consistency=ON"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3308:3306"
+      - "127.0.0.1:${RIVET_MYSQL_PRIMARY_PORT:-3308}:3306"
     volumes:
       - ./dev/cdc/replica-primary-init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -517,16 +676,16 @@ services:
       - "--gtid-mode=ON"
       - "--enforce-gtid-consistency=ON"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3309:3306"
+      - "127.0.0.1:${RIVET_MYSQL_REPLICA_PORT:-3309}:3306"
     volumes:
       - ./dev/cdc/replica-grant.sql:/docker-entrypoint-initdb.d/grant.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -546,16 +705,16 @@ services:
       - "--gtid-mode=ON"
       - "--enforce-gtid-consistency=ON"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3310:3306"
+      - "127.0.0.1:${RIVET_MYSQL_REPLICA_NOLOG_PORT:-3310}:3306"
     volumes:
       - ./dev/cdc/replica-grant.sql:/docker-entrypoint-initdb.d/grant.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -575,18 +734,18 @@ services:
       - "--default-authentication-plugin=mysql_native_password"
       - "--max-allowed-packet=67108864"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3357:3306"
+      - "127.0.0.1:${RIVET_MYSQL_57_PORT:-3357}:3306"
     volumes:
       # Dedicated 5.7 init that skips MySQL 8-only features (window functions
       # in `orders_sparse_for_export`). See dev/mysql/init_57.sql.
       - ./dev/mysql/init_57.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -598,14 +757,14 @@ services:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
+      - "127.0.0.1:${RIVET_MINIO_PORT_9000:-9000}:9000"
+      - "127.0.0.1:${RIVET_MINIO_PORT_9001:-9001}:9001"
 
   # GCS JSON API emulator (OpenDAL uses /storage/v1/... under this base URL).
   fake-gcs:
     image: *img-fake-gcs
     ports:
-      - "127.0.0.1:4443:4443"
+      - "127.0.0.1:${RIVET_FAKE_GCS_PORT:-4443}:4443"
     command:
       - "-scheme"
       - "http"
@@ -628,7 +787,7 @@ services:
       - "10000"
       - "--skipApiVersionCheck"
     ports:
-      - "127.0.0.1:10000:10000"
+      - "127.0.0.1:${RIVET_AZURITE_PORT:-10000}:10000"
 
   # --- Monitoring stack (Postgres metrics under load) ---
   postgres-exporter:
@@ -638,7 +797,7 @@ services:
     environment:
       DATA_SOURCE_NAME: "postgresql://rivet:rivet@postgres:5432/rivet?sslmode=disable"
     ports:
-      - "127.0.0.1:9187:9187"
+      - "127.0.0.1:${RIVET_POSTGRES_EXPORTER_PORT:-9187}:9187"
     depends_on:
       - postgres
 
@@ -649,7 +808,7 @@ services:
     volumes:
       - ./dev/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:${RIVET_PROMETHEUS_PORT:-9090}:9090"
     depends_on:
       - postgres-exporter
 
@@ -666,7 +825,7 @@ services:
       - ./dev/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./dev/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${RIVET_GRAFANA_PORT:-3000}:3000"
     depends_on:
       - prometheus
 
@@ -687,7 +846,7 @@ services:
       AUTH_TYPE: plain
       LISTEN_PORT: 6432
     ports:
-      - "127.0.0.1:6432:6432"
+      - "127.0.0.1:${RIVET_PGBOUNCER_PORT:-6432}:6432"
     depends_on:
       postgres:
         condition: service_healthy
@@ -714,7 +873,7 @@ services:
       AUTH_TYPE: plain
       LISTEN_PORT: 6433
     ports:
-      - "127.0.0.1:6433:6433"
+      - "127.0.0.1:${RIVET_PGBOUNCER_STATE_PORT:-6433}:6433"
     depends_on:
       postgres-state:
         condition: service_healthy
@@ -740,8 +899,8 @@ services:
     profiles: ["pool"]
     ports:
       # 6033: client-facing MySQL protocol port; 6032: ProxySQL admin SQL.
-      - "127.0.0.1:6033:6033"
-      - "127.0.0.1:6032:6032"
+      - "127.0.0.1:${RIVET_PROXYSQL_PORT_6033:-6033}:6033"
+      - "127.0.0.1:${RIVET_PROXYSQL_PORT_6032:-6032}:6032"
     depends_on:
       mysql:
         condition: service_healthy
@@ -762,14 +921,14 @@ services:
       - "--default-authentication-plugin=mysql_native_password"
       - "--default-time-zone=+03:00"
     environment:
-      MYSQL_ROOT_PASSWORD: rivet
-      MYSQL_USER: rivet
-      MYSQL_PASSWORD: rivet
+      MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+      MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+      MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
       MYSQL_DATABASE: rivet
     ports:
-      - "127.0.0.1:3397:3306"
+      - "127.0.0.1:${RIVET_MYSQL_TZ_PORT:-3397}:3306"
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -778,7 +937,7 @@ services:
     image: *img-proxysql
     profiles: ["tz"]
     ports:
-      - "127.0.0.1:6097:6033"
+      - "127.0.0.1:${RIVET_PROXYSQL_TZ_PORT:-6097}:6033"
     depends_on:
       mysql-tz:
         condition: service_healthy
@@ -789,16 +948,16 @@ services:
   toxiproxy:
     image: *img-toxiproxy
     ports:
-      - "127.0.0.1:8474:8474"   # HTTP API
-      - "127.0.0.1:15432:15432"  # proxied Postgres
-      - "127.0.0.1:13306:13306"  # proxied MySQL
-      - "127.0.0.1:13307:13307"  # proxied mysql-cdc (gremlin: binlog cut mid-drain)
-      - "127.0.0.1:14443:14443"  # proxied fake-gcs (gremlin: upload cut mid-part)
-      - "127.0.0.1:27019:27019"  # proxied Mongo (retry/faults: RST + latency mid-scan)
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_8474:-8474}:8474"   # HTTP API
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_15432:-15432}:15432"  # proxied Postgres
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_13306:-13306}:13306"  # proxied MySQL
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_13307:-13307}:13307"  # proxied mysql-cdc (gremlin: binlog cut mid-drain)
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_14443:-14443}:14443"  # proxied fake-gcs (gremlin: upload cut mid-part)
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_27019:-27019}:27019"  # proxied Mongo (retry/faults: RST + latency mid-scan)
       # proxied postgres-STATE (not the source): `rivet load --pool N` never touches
       # the source, so the only thing that can throttle or drop under it is the
       # LEDGER — every worker opens its own connection to it.
-      - "127.0.0.1:15433:15433"  # proxied postgres-state (load pool: ledger latency/outage)
+      - "127.0.0.1:${RIVET_TOXIPROXY_PORT_15433:-15433}:15433"  # proxied postgres-state (load pool: ledger latency/outage)
     depends_on:
       - postgres
       - mysql
@@ -867,9 +1026,9 @@ services:
       # MinIO already publishes 9000 (S3) and 9001 (console), so the ClickHouse
       # native protocol is exposed on 9002 to avoid collisions. Tests use the
       # HTTP interface on 8123 anyway.
-      - "127.0.0.1:8123:8123"
-      - "127.0.0.1:9002:9000"
-      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:${RIVET_CLICKHOUSE_PORT_8123:-8123}:8123"
+      - "127.0.0.1:${RIVET_CLICKHOUSE_PORT_9000:-9002}:9000"
+      - "127.0.0.1:${RIVET_CLICKHOUSE_PORT_8443:-8443}:8443"
     volumes:
       - ./tests/.live-tmp:/work
       # Allow the `file()` table function to read Parquet from /work — by
@@ -901,7 +1060,7 @@ services:
       CLICKHOUSE_PASSWORD: rivet
       CLICKHOUSE_DB: rivet
     ports:
-      - "127.0.0.1:8125:8123"
+      - "127.0.0.1:${RIVET_CLICKHOUSE_TZ_PORT:-8125}:8123"
     volumes:
       - ./dev/clickhouse/rivet_user.xml:/etc/clickhouse-server/users.d/rivet_user.xml:ro
     healthcheck:
@@ -917,7 +1076,7 @@ services:
   mongo:
     image: *img-mongo
     ports:
-      - "127.0.0.1:27017:27017"
+      - "127.0.0.1:${RIVET_MONGO_PORT:-27017}:27017"
     healthcheck:
       # `mongosh` on 5.0+, `mongo` on 4.x — try mongosh, fall back to mongo.
       test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'"]
@@ -956,7 +1115,7 @@ services:
     profiles: ["replica"]
     command: ["--replSet", "rs2", "--bind_ip_all"]
     ports:
-      - "127.0.0.1:27022:27017"
+      - "127.0.0.1:${RIVET_MONGO_RS2_A_PORT:-27022}:27017"
     healthcheck:
       # `mongo` is the 4.4 fallback (no mongosh there), as on mongo-rs.
       test: ["CMD-SHELL", "mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs2\",members:[{_id:0,host:\"mongo-rs2-a:27017\",priority:1},{_id:1,host:\"mongo-rs2-b:27017\",priority:0}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs2\",members:[{_id:0,host:\"mongo-rs2-a:27017\",priority:1},{_id:1,host:\"mongo-rs2-b:27017\",priority:0}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
@@ -970,7 +1129,7 @@ services:
     profiles: ["replica"]
     command: ["--replSet", "rs2", "--bind_ip_all"]
     ports:
-      - "127.0.0.1:27023:27017"
+      - "127.0.0.1:${RIVET_MONGO_RS2_B_PORT:-27023}:27017"
     healthcheck:
       test: ["CMD-SHELL", "mongosh --quiet --eval 'db.isMaster().secondary?quit(0):quit(1)' || mongo --quiet --eval 'db.isMaster().secondary?quit(0):quit(1)'"]
       interval: 5s
@@ -985,10 +1144,10 @@ services:
   mongo-auth:
     image: *img-mongo
     ports:
-      - "127.0.0.1:27020:27017"
+      - "127.0.0.1:${RIVET_MONGO_AUTH_PORT:-27020}:27017"
     environment:
-      MONGO_INITDB_ROOT_USERNAME: root
-      MONGO_INITDB_ROOT_PASSWORD: rootpass
+      MONGO_INITDB_ROOT_USERNAME: ${RIVET_MONGO_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     volumes:
       - ./dev/mongo/init-auth.js:/docker-entrypoint-initdb.d/init-auth.js:ro
     healthcheck:
@@ -1002,12 +1161,12 @@ services:
     image: *img-mongo
     entrypoint: ["bash", "-c", "openssl rand -base64 756 > /tmp/kf && chmod 400 /tmp/kf && chown mongodb:mongodb /tmp/kf && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/kf --bind_ip_all"]
     environment:
-      MONGO_INITDB_ROOT_USERNAME: root
-      MONGO_INITDB_ROOT_PASSWORD: rootpass
+      MONGO_INITDB_ROOT_USERNAME: ${RIVET_MONGO_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     ports:
       - "127.0.0.1:${MONGO_AUTH_RS_HOST_PORT:-27021}:27017"
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet -u root -p rootpass --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u root -p rootpass --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
+      test: ["CMD-SHELL", "mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
       interval: 5s
       timeout: 10s
       retries: 30
@@ -1055,7 +1214,7 @@ services:
     profiles: ["shard"]
     command: ["mongos", "--configdb", "shardcfg/mongo-shard-cfg:27017", "--bind_ip_all"]
     ports:
-      - "127.0.0.1:27991:27017"
+      - "127.0.0.1:${RIVET_MONGOS_PORT_27017:-27991}:27017"
     tmpfs: ["/data/db", "/data/configdb"]
     depends_on:
       mongo-shard-cfg: {condition: service_healthy}
@@ -1075,7 +1234,7 @@ services:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
       MYSQL_ROOT_HOST: "%"
     ports:
-      - "127.0.0.1:3331:3306"
+      - "127.0.0.1:${RIVET_MYSQL_STMT_80_PORT:-3331}:3306"
     tmpfs:
       - /var/lib/mysql
     volumes:
@@ -1091,14 +1250,14 @@ services:
     <<: *mysql-stmt
     image: *img-mysql84
     ports:
-      - "127.0.0.1:3332:3306"
+      - "127.0.0.1:${RIVET_MYSQL_STMT_84_PORT:-3332}:3306"
 
   mysql-stmt-84-lctn1:
     <<: *mysql-stmt
     image: *img-mysql84
     command: ["--lower-case-table-names=1"]
     ports:
-      - "127.0.0.1:3333:3306"
+      - "127.0.0.1:${RIVET_MYSQL_STMT_84_LCTN1_PORT:-3333}:3306"
 
 volumes:
   postgres_state_data:

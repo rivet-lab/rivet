@@ -1,8 +1,7 @@
 //! Shrink-only census of the stand knowledge written by hand outside tests/offline (ADR-0043 H0).
 
-use super::compose_stand::{ComposeService, is_compose_name, read_services};
+use super::stand::{ComposeService, is_compose_name, read_services};
 use regex::Regex;
-use serde_yaml_ng::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -26,8 +25,9 @@ const HARNESS_EXT: [&str; 12] = [
     ".xml",
 ];
 
-/// Harness paths that are fixtures or research notes, not stand knowledge.
-const NOT_STAND: [&str; 4] = [
+/// Harness paths that are fixtures, research notes or the generated stand view, not stand knowledge.
+const NOT_STAND: [&str; 5] = [
+    "dev/stand/stand.json",
     "tests/offline/",
     "tests/fixtures/",
     "dev/research/",
@@ -37,14 +37,14 @@ const NOT_STAND: [&str; 4] = [
 /// The hand nextest names live in this file.
 const NEXTEST: &str = ".config/nextest.toml";
 
-// 0 -> 812 (2026-12-11): the census at da28da9c (ADR-0043 H0), comments counted, whole-word cues; each migration to the stand registry lowers it.
-const PORT_LITERAL_PIN: usize = 812; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 812 -> 785 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the stand registry; each further migration lowers it.
+const PORT_LITERAL_PIN: usize = 785; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 const CONTAINER_LITERAL_PIN: usize = 229; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
-// 0 -> 450 (2026-12-11): the census at da28da9c (ADR-0043 H0), any scheme, seeds/ included; each DSN a cell takes from its need lowers it.
-const DSN_LITERAL_PIN: usize = 450; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
+const DSN_LITERAL_PIN: usize = 445; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 const REQUIRE_ALIVE_PIN: usize = 1225; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
@@ -104,46 +104,6 @@ fn in_scope(path: &str) -> bool {
         && !NOT_STAND.iter().any(|d| path.starts_with(d))
 }
 
-/// The compose project of a file the registry names, or none: the union of the `gate_profiles` project for that file and the `sources` container prefix when the file's services hold every source container; the union must be one project.
-fn stand_project(file: &str, services: &BTreeSet<String>, registry: &Value) -> Option<String> {
-    let named = registry
-        .get("gate_profiles")
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flat_map(|m| m.values())
-        .filter(|e| e.get("file").and_then(Value::as_str) == Some(file))
-        .filter_map(|e| e.get("project").and_then(Value::as_str))
-        .map(str::to_string);
-    let containers: Vec<&str> = registry
-        .get("sources")
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flat_map(|m| m.values())
-        .filter_map(|e| e.get("container").and_then(Value::as_str))
-        .collect();
-    let carried: Option<Vec<String>> = containers
-        .iter()
-        .map(|c| {
-            services
-                .iter()
-                .find_map(|s| c.strip_suffix(&format!("-{s}-1")))
-                .map(str::to_string)
-        })
-        .collect();
-    let all: BTreeSet<String> = named
-        .chain(
-            carried
-                .filter(|_| !containers.is_empty())
-                .unwrap_or_default(),
-        )
-        .collect();
-    assert!(
-        all.len() <= 1,
-        "{file}: the registry names more than one compose project: {all:?}"
-    );
-    all.into_iter().next()
-}
-
 /// Add the services of one stand file, under its compose project, to the stand description.
 fn add_services(services: &[ComposeService], project: &str, into: &mut Compose) {
     for svc in services {
@@ -162,10 +122,8 @@ fn add_services(services: &[ComposeService], project: &str, into: &mut Compose) 
     }
 }
 
-/// The stand's compose files, read once: the tracked compose files the registry names, and what they declare.
+/// The stand's compose files, read once: the tracked compose files that declare `x-stand`, and what they declare.
 fn read_compose(tracked: &[String]) -> (Vec<String>, Compose) {
-    let registry: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(REGISTRY))
-        .expect("the registry parses");
     let mut stand = Vec::new();
     let mut into = Compose {
         services: BTreeSet::new(),
@@ -177,8 +135,7 @@ fn read_compose(tracked: &[String]) -> (Vec<String>, Compose) {
         .filter(|f| is_compose_name(f.rsplit('/').next().unwrap_or(f)))
     {
         let services = read_services(&super::nonvacuity::subject_text(file), file);
-        let names = services.iter().map(|s| s.name.clone()).collect();
-        let Some(project) = stand_project(file, &names, &registry) else {
+        let Some(project) = services.iter().find_map(|s| s.project.clone()) else {
             continue;
         };
         add_services(&services, &project, &mut into);
@@ -457,24 +414,19 @@ fn the_census_counts_what_the_compose_files_declare() {
     );
 }
 
-/// A file's compose project comes from the registry, and a file the registry does not name is not a stand file.
+/// A file's compose project is its `x-stand` project, and a file without one is not a stand file.
 #[test]
-fn the_compose_project_of_a_file_comes_from_the_registry() {
-    let registry: Value = serde_yaml_ng::from_str(
-        "sources:\n  pg: {container: rivet-pg-1}\n  my: {container: rivet-my-1}\ngate_profiles:\n  x: {file: dev/stand/docker-compose.yaml, project: stand}\n",
-    )
-    .expect("registry fixture parses");
-    let services = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
-    let project = |file: &str, names: &[&str]| stand_project(file, &services(names), &registry);
+fn the_compose_project_of_a_file_is_its_x_stand_project() {
+    let project = |text: &str| {
+        read_services(text, "fixture")
+            .iter()
+            .find_map(|s| s.project.clone())
+    };
     assert_eq!(
-        project("docker-compose.yaml", &["pg", "my"]),
+        project("x-stand:\n  project: rivet\nservices:\n  pg:\n    image: x\n"),
         Some("rivet".to_string())
     );
-    assert_eq!(
-        project("dev/stand/docker-compose.yaml", &["other"]),
-        Some("stand".to_string())
-    );
-    assert_eq!(project("docs/recipes/a/docker-compose.yaml", &["pg"]), None);
+    assert_eq!(project("services:\n  pg:\n    image: x\n"), None);
 }
 
 /// The stand files found in the tree are the root file and the stand file, never the airflow recipe.

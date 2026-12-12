@@ -48,7 +48,7 @@ fn assert_drift_refusal(said: &str, export: &str) {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     let tbl = unique_name("cdc_drift_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -86,12 +86,12 @@ fn pg_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     let tbl = unique_name("cdc_drift_pg");
     let slot = unique_name("rivet_drift_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let mut rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok(); // creates the slot and records the schema baseline
@@ -203,12 +203,12 @@ fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
     let tbl = unique_name("cdc_keep_pg");
     let slot = unique_name("rivet_keep_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let c = std::cell::RefCell::new(c);
     a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(Rig::pg_cdc(&tbl, &slot), &|| {
         c.borrow_mut()
@@ -224,7 +224,7 @@ fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
     let tbl = unique_name("cdc_keep_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -318,7 +318,7 @@ fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn a_failed_cdc_run_sends_the_failure_notification() {
     let tbl = unique_name("cdc_notify_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -356,7 +356,7 @@ fn a_failed_cdc_run_sends_the_failure_notification() {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn a_cdc_export_names_the_batch_knobs_its_drain_ignores() {
     let tbl = unique_name("cdc_knobs_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -390,7 +390,7 @@ fn a_cdc_export_names_the_batch_knobs_its_drain_ignores() {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
     let tbl = unique_name("cdc_harm_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -459,12 +459,12 @@ fn pg_cdc_upgrade_baseline_takes_server_text_silently_and_still_refuses_a_new_co
     let tbl = unique_name("cdc_drift_upg");
     let slot = unique_name("rivet_drift_upg_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC, d DATE[], m NUMERIC[])"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok(); // creates the slot
@@ -557,13 +557,13 @@ fn a_snapshot_after_a_refused_run_is_taken_without_drift(policy: Option<&str>) {
     let tbl = unique_name("cdc_snap_upg");
     let slot = unique_name("rivet_snap_upg_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC, m NUMERIC[]); \
          INSERT INTO {tbl} VALUES (1, 1.50, ARRAY[2.5::numeric]), (2, 'NaN', NULL), (3, NULL, '{{}}')"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot).cdc_line("initial: snapshot");
     if let Some(line) = policy {
         rig = rig.export_line(line);
@@ -796,7 +796,7 @@ fn mysql_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
         hot_shape(r, t, &bq)
     });
     let exec = |q: &str| {
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc_url())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -815,7 +815,7 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
         hot_shape(r, t, &bq)
     });
     let exec = |q: &str| {
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -944,7 +944,7 @@ fn mysql_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new
         |r, _| equal_arity_shape(r),
     );
     let exec = |q: &str| {
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc_url())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -962,7 +962,7 @@ fn pg_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_na
         |r, _| equal_arity_shape(r),
     );
     let exec = |q: &str| {
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -977,7 +977,7 @@ fn mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_
         equal_arity_shape(r)
     });
     let exec = |q: &str| {
-        mysql::Pool::new(MYSQL_CDC_URL)
+        mysql::Pool::new(mysql_cdc_url())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -993,7 +993,7 @@ fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it(
         equal_arity_shape(r)
     });
     let exec = |q: &str| {
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -1078,12 +1078,12 @@ fn pg_cdc_stream_takes_an_added_column_without_an_arrow_type_without_drift() {
     let tbl = unique_name("cdc_added_inet");
     let slot = unique_name("rivet_added_inet_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok();
     c.batch_execute(&format!(

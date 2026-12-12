@@ -151,7 +151,7 @@ const CDC_LOAD: &str = "load: { target: bigquery, project: p, dataset: d, layout
 fn mysql_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partitions() {
     use mysql::prelude::Queryable as _;
     let tbl = unique_name("pfooter_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -181,13 +181,13 @@ fn pg_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partit
     let slot = unique_name("rivet_pfooter_slot");
     let _slot = Slot::new(slot.clone());
     let mut c =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres");
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, created_at DATE NOT NULL, p TEXT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).duckdb_oracle().top_line(CDC_LOAD);
     rig.run_ok(); // creates the slot
     c.batch_execute(&format!(

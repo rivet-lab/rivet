@@ -738,7 +738,7 @@ fn mssql_cdc_uniqueidentifier_value_is_preserved() {
 
 fn mssql_full_rig(table: &str, out: &std::path::Path) -> Rig {
     Rig::mssql_batch(&format!("{table}_batch"))
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .query(&format!("SELECT * FROM dbo.{table}"))
         .dest_path(out.to_path_buf())
 }
@@ -1480,7 +1480,7 @@ fn mssql_cdc_cli_path_case_only_table_mismatch_must_not_silently_drop_events() {
             &[
                 "cdc",
                 "--source",
-                MSSQL_CDC_URL,
+                mssql_cdc_url(),
                 "--capture-instance",
                 ci,
                 "--table",
@@ -1530,7 +1530,13 @@ fn mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     let dir = out.path().to_str().unwrap().to_string();
     let qualified = format!("dbo.{table}");
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", MSSQL_CDC_URL, "--capture-instance", &ci];
+        let mut args = vec![
+            "cdc",
+            "--source",
+            mssql_cdc_url(),
+            "--capture-instance",
+            &ci,
+        ];
         args.extend([
             "--table",
             &qualified,
@@ -1993,7 +1999,7 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = mssql_cdc_rig(&table, &format!("dbo_{table}"), &ckpt, &out)
-        .source_url(&MSSQL_CDC_URL.replace("/rivet", &format!("/{db}")));
+        .source_url(&mssql_cdc_url().replace("/rivet", &format!("/{db}")));
     let checked = run_rivet(&[
         "check",
         "--config",
@@ -2806,7 +2812,7 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
     assert_eq!(run_cells(&rig.run(), &out, "id", &["t7"]), want, "stream");
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     assert_eq!(
@@ -2857,7 +2863,7 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
     );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     let batched = run_cells(&batch.run(), batch_out.path(), "id", &["t7"]);

@@ -12,7 +12,7 @@ const BUCKET: &str = "rivet-qa-clickhouse-load";
 const PASSWORD_ENV: &str = "RIVET_TEST_CH_PASSWORD";
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -231,13 +231,13 @@ fn a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source()
     let tbl = unique_name("rivet_ch_pg");
     let slot = unique_name("rivet_ch_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
          INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let source = |c: &mut postgres::Client| -> Vec<(i64, i64)> {
         c.query(&format!("SELECT id, v FROM {tbl} ORDER BY id"), &[])
             .expect("read source")
@@ -278,13 +278,13 @@ fn a_postgres_cdc_delete_of_a_row_with_an_array_column_still_loads_and_a_null_ar
     let tbl = unique_name("rivet_ch_pgarr");
     let slot = unique_name("rivet_ch_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, a INT[]); \
          INSERT INTO {tbl} SELECT g, g, ARRAY[g::int] FROM generate_series(1, 5) g"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
     let view = format!("{}.{tbl}", db.0);
@@ -1075,13 +1075,13 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgr
     let tbl = unique_name("rivet_ch_pggc");
     let slot = unique_name("rivet_ch_pggc_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
          INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chload");
     let loader =
@@ -1093,7 +1093,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgr
             .cdc("rollover: 3"),
         &prefix,
     );
-    let mut writer = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut writer = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     a_load_from_another_state_db_crosses_a_rolling_cdc_run(
         loader,
         runner,
@@ -1108,7 +1108,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgr
         },
         || {
             let mut reader =
-                postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
             pg_rows(&mut reader, &tbl)
         },
     );
@@ -1160,13 +1160,13 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres
     let tbl = unique_name("rivet_ch_pgstart");
     let slot = unique_name("rivet_ch_pgstart_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
          INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chload");
     let loader = staged_at(Rig::pg_cdc(&tbl, &slot), &prefix).top_line(&load_line(
@@ -1181,7 +1181,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres
             .cdc("rollover: 3"),
         &prefix,
     );
-    let mut writer = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut writer = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     a_load_from_another_state_db_crosses_a_rolling_cdc_run(
         loader,
         runner,
@@ -1196,7 +1196,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres
         },
         || {
             let mut reader =
-                postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
             pg_rows(&mut reader, &tbl)
         },
     );
@@ -1531,13 +1531,13 @@ fn a_postgres_cdc_uuid_column_loads_into_clickhouse_as_native_uuid() {
     let slot = unique_name("rivet_ch_slot");
     let _slot = Slot::new(slot.clone());
     let [a, b, zero, full, _] = UUID_EDGES;
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, u UUID); \
          INSERT INTO {tbl} VALUES (1, '{a}'), (2, '{b}'), (3, NULL)"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
     let view = format!("{}.{tbl}", db.0);
@@ -1881,13 +1881,13 @@ fn a_change_log_with_tz_and_time_columns_takes_a_second_load() {
     let tbl = unique_name("rivet_ch_tz");
     let slot = unique_name("rivet_ch_tz_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, at TIMESTAMPTZ, t TIME); \
          INSERT INTO {tbl} VALUES (1, 1, '2026-01-01 10:00:00+00', '10:00:00.5')"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
     rig.run_ok();
@@ -3463,7 +3463,7 @@ fn mssql_nested_cell(shape: impl Fn(Rig) -> Rig) {
     };
     nested_cdc_prefix_cell(
         &table,
-        shape(Rig::mssql_batch(&table).source_url(MSSQL_CDC_URL)),
+        shape(Rig::mssql_batch(&table).source_url(mssql_cdc_url())),
         Rig::mssql_cdc(&table, &ci),
         &source,
         &change,
@@ -3501,7 +3501,7 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_my
     nested_cdc_prefix_cell(
         &tbl,
         Rig::mysql_batch(&tbl)
-            .source_url(MYSQL_CDC_URL)
+            .source_url(mysql_cdc_url())
             .mode("incremental")
             .export_line("cursor_column: id"),
         Rig::mysql_cdc(&tbl),
@@ -3520,7 +3520,7 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_po
     let slot = unique_name("rivet_ch_slot");
     let _slot = Slot::new(slot.clone());
     let c = std::cell::RefCell::new(
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg"),
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg"),
     );
     c.borrow_mut()
         .batch_execute(&format!(
@@ -3528,7 +3528,7 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_po
              INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
         ))
         .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let source = || -> Vec<(i64, i64)> {
         c.borrow_mut()
             .query(&format!("SELECT id, v FROM {tbl} ORDER BY id"), &[])
@@ -3547,7 +3547,7 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_po
     nested_cdc_prefix_cell(
         &tbl,
         Rig::pg_batch(&tbl)
-            .source_url(POSTGRES_CDC_URL)
+            .source_url(postgres_cdc_url())
             .mode("incremental")
             .export_line("cursor_column: id"),
         Rig::pg_cdc(&tbl, &slot),
@@ -3996,9 +3996,9 @@ fn five_configs_with_one_table_name_on_one_state_each_load_by_their_own_key() {
             rig: Rig::pg_batch,
         },
         NamedSource {
-            url: POSTGRES_CDC_URL,
+            url: postgres_cdc_url(),
             key: "ref_no",
-            rig: |t| Rig::pg_batch(t).source_url(POSTGRES_CDC_URL),
+            rig: |t| Rig::pg_batch(t).source_url(postgres_cdc_url()),
         },
         NamedSource {
             url: MYSQL_URL,
@@ -4006,9 +4006,9 @@ fn five_configs_with_one_table_name_on_one_state_each_load_by_their_own_key() {
             rig: Rig::mysql_batch,
         },
         NamedSource {
-            url: MYSQL_CDC_URL,
+            url: mysql_cdc_url(),
             key: "num",
-            rig: |t| Rig::mysql_batch(t).source_url(MYSQL_CDC_URL),
+            rig: |t| Rig::mysql_batch(t).source_url(mysql_cdc_url()),
         },
         NamedSource {
             url: MSSQL_URL,
@@ -4795,13 +4795,13 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     let tbl = unique_name("rivet_ch_pgrebase");
     let slot = unique_name("rivet_ch_slot");
     let _slot = Slot::new(slot.clone());
-    let pg = || postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let pg = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     pg().batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
          INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 3) g"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chrebase");
     let rig =
@@ -4834,7 +4834,7 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
     let slot = unique_name("rivet_ch_label_slot");
     let dom = unique_name("rivet_ch_dom");
     let _slot = Slot::new(slot.clone());
-    let pg = || postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let pg = || postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     pg().batch_execute(&format!(
         "CREATE DOMAIN {dom} AS text[]; \
          CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, m {dom}); \
@@ -4842,7 +4842,7 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
          INSERT INTO {tbl} SELECT g, g, ARRAY['a'] FROM generate_series(1, 3) g"
     ))
     .expect("seed");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chlabel");
     let rig =
@@ -5467,7 +5467,7 @@ fn cdc_array_stream(extra: Option<&str>) -> (String, Slot, PgTable, Db, Rig, pos
     let tbl = unique_name("rivet_ch_cdcarr");
     let slot = unique_name("rivet_ch_cdcarr_slot");
     let guard_slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT, a INT[]); \
          INSERT INTO {tbl} SELECT g, g, ARRAY[g::int] FROM generate_series(1, 5) g"
@@ -5477,7 +5477,7 @@ fn cdc_array_stream(extra: Option<&str>) -> (String, Slot, PgTable, Db, Rig, pos
         c.batch_execute(&format!("INSERT INTO {tbl} VALUES {row}"))
             .expect("extra row");
     }
-    let guard_tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let guard_tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db);
     (tbl, guard_slot, guard_tbl, db, rig, c)

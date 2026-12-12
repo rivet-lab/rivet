@@ -78,6 +78,8 @@ pub enum Mode {
 mod registry;
 #[path = "../common/sf_reader.rs"]
 mod sf_reader;
+#[path = "../common/stand.rs"]
+mod stand;
 use registry::{stand_bench_db, stand_bq_e2e, stand_container, stand_host_port};
 
 static PG_CLIENT: LazyLock<[&str; 6]> =
@@ -98,7 +100,7 @@ fn soak_slot() -> String {
 /// field, query dialect). Every access reads from here. See CONTEXT.md "Lane".
 struct Lane {
     source_type: &'static str,
-    host_port: &'static str,
+    host_port: String,
     container: &'static str,
     /// `docker exec` SQL-shell prefix; empty for a non-SQL source (Mongo).
     client: &'static [&'static str],
@@ -128,8 +130,8 @@ impl Lane {
             },
             (Postgres, Cdc) => Lane {
                 source_type: "postgres",
-                host_port: stand_host_port("postgres_cdc"),
-                container: stand_container("postgres_cdc"),
+                host_port: stand_host_port("postgres-cdc"),
+                container: stand_container("postgres-cdc"),
                 client: &*PG_CLIENT,
                 cdc_field: "      slot: {soak_slot}\n",
                 schema_qual: "",
@@ -146,8 +148,8 @@ impl Lane {
             },
             (Mysql, Cdc) => Lane {
                 source_type: "mysql",
-                host_port: stand_host_port("mysql_cdc"),
-                container: stand_container("mysql_cdc"),
+                host_port: stand_host_port("mysql-cdc"),
+                container: stand_container("mysql-cdc"),
                 client: &*MY_CLIENT,
                 cdc_field: "      server_id: 47010\n",
                 schema_qual: MY_SCHEMA_QUAL.as_str(),
@@ -156,8 +158,8 @@ impl Lane {
             // Targeting is known; SQL-dialect + CDC fields fill in as these wire up.
             (Mssql, m) => Lane {
                 source_type: "mssql",
-                host_port: stand_host_port(if m == Cdc { "mssql_cdc" } else { "mssql" }),
-                container: stand_container(if m == Cdc { "mssql_cdc" } else { "mssql" }),
+                host_port: stand_host_port(if m == Cdc { "mssql-cdc" } else { "mssql" }),
+                container: stand_container(if m == Cdc { "mssql-cdc" } else { "mssql" }),
                 client: &[],
                 cdc_field: "",
                 schema_qual: "",
@@ -165,8 +167,8 @@ impl Lane {
             },
             (Mongo, m) => Lane {
                 source_type: "mongo",
-                host_port: stand_host_port(if m == Cdc { "mongo_rs" } else { "mongo" }),
-                container: stand_container(if m == Cdc { "mongo_rs" } else { "mongo" }),
+                host_port: stand_host_port(if m == Cdc { "mongo-rs" } else { "mongo" }),
+                container: stand_container(if m == Cdc { "mongo-rs" } else { "mongo" }),
                 client: &[],
                 cdc_field: "",
                 schema_qual: "",
