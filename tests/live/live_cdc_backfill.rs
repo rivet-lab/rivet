@@ -25,7 +25,7 @@ use crate::common::*;
 use mysql::prelude::Queryable;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")

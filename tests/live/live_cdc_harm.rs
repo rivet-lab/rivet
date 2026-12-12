@@ -49,7 +49,7 @@ fn assert_gentle(rig: &Rig, counter: &str, ceiling: i64) {
 fn a_mysql_cdc_drain_reads_the_binlog_not_the_table() {
     use mysql::prelude::Queryable as _;
     let tbl = unique_name("harm_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .and_then(|p| p.get_conn())
         .expect("connect");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -83,13 +83,13 @@ fn a_pg_cdc_drain_reads_the_wal_not_the_table_and_records_what_it_decoded() {
     let tbl = unique_name("harm_pg");
     let slot = unique_name("rivet_harm_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} SELECT g, g FROM generate_series(1, {TABLE_ROWS}) g;"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).duckdb_oracle().no_oracle(
         "the test counts reads of the source table; the oracle's own read-back would be counted",
     );

@@ -210,7 +210,7 @@ impl Rig {
     }
 
     pub fn mysql_cdc(table: &str) -> Self {
-        let mut r = Self::new("mysql", super::env::MYSQL_CDC_URL, table);
+        let mut r = Self::new("mysql", super::env::mysql_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push("__CKPT__".into()); // resolved at render time
@@ -220,7 +220,7 @@ impl Rig {
     }
 
     pub fn mssql_cdc(table: &str, capture_instance: &str) -> Self {
-        let mut r = Self::new("mssql", super::env::MSSQL_CDC_URL, table);
+        let mut r = Self::new("mssql", super::env::mssql_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines
             .push(format!("capture_instance: {capture_instance}"));
@@ -229,7 +229,7 @@ impl Rig {
     }
 
     pub fn pg_cdc(table: &str, slot: &str) -> Self {
-        let mut r = Self::new("postgres", super::env::POSTGRES_CDC_URL, table);
+        let mut r = Self::new("postgres", super::env::postgres_cdc_url(), table);
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push(format!("slot: {slot}"));
@@ -953,7 +953,7 @@ pub fn read_one_batch(dir: &Path) -> arrow::record_batch::RecordBatch {
 /// A connection to the mysql-cdc instance (the boilerplate 18 call sites
 /// hand-rolled).
 pub fn cdc_conn() -> mysql::PooledConn {
-    mysql::Pool::new(super::env::MYSQL_CDC_URL)
+    mysql::Pool::new(super::env::mysql_cdc_url())
         .expect("pool")
         .get_conn()
         .expect("conn")
@@ -1079,14 +1079,14 @@ impl CdcScenario {
         let table = super::unique_name(label);
         let slot = super::unique_name(&format!("{label}_slot"));
         let sguard = super::pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(super::env::POSTGRES_CDC_URL, postgres::NoTls)
+        let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
         client
             .batch_execute(&format!(
                 "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
             ))
             .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::POSTGRES_CDC_URL, table.clone());
+        let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
         client
             .execute(
                 "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -1111,14 +1111,14 @@ impl CdcScenario {
         let table = super::unique_name(label);
         let slot = super::unique_name(&format!("{label}_slot"));
         let sguard = super::pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(super::env::POSTGRES_CDC_URL, postgres::NoTls)
+        let mut client = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
             .expect("connect postgres-cdc");
         client
             .batch_execute(&format!(
                 "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols})"
             ))
             .unwrap();
-        let tguard = super::pg::PgTable::adopt_on(super::env::POSTGRES_CDC_URL, table.clone());
+        let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
         client
             .batch_execute(&format!(
@@ -1456,7 +1456,7 @@ mod rig_render_goldens {
             [
                 "cdc",
                 "--source",
-                crate::common::env::POSTGRES_CDC_URL,
+                crate::common::env::postgres_cdc_url(),
                 "--table",
                 "t",
                 "--slot",

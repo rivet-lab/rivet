@@ -344,12 +344,12 @@ fn soak_spill_postgres() {
     let tbl = unique_name("soak_spill_pg");
     let slot = unique_name("soak_spill_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -419,7 +419,7 @@ fn soak_spill_mysql() {
     let rss_before = peak_child_rss_bytes();
 
     let tbl = unique_name("soak_spill_my");
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("pool")
         .get_conn()
         .expect("conn");
