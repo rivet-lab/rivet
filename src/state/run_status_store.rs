@@ -462,11 +462,11 @@ impl StateStore {
     /// The Postgres state named by `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
     pub(crate) fn postgres_for_test() -> Option<Self> {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
             return None;
         };
         if !url.starts_with("postgres") {
-            crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
             return None;
         }
         Some(
@@ -812,10 +812,10 @@ mod tests {
     #[test]
     fn pg_shared_state_cross_connection_visibility_and_supersession() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let pg = crate::state::StateRef::Postgres(url.into());
         let a = StateStore::open_at_ref(&pg).expect("conn A");

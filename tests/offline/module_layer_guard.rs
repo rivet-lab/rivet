@@ -9,6 +9,7 @@ use std::path::Path;
 const LAYERS: &[(&str, &str)] = &[
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
+    ("skip_log", "the one live-test skip recorder"),
     (
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
