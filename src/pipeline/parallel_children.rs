@@ -484,6 +484,7 @@ mod child_reaper {
         }
     }
 
+    #[allow(unsafe_code)]
     extern "C" fn handle(sig: libc::c_int) {
         for slot in &SLOTS {
             let pid = slot.load(Ordering::Acquire);
@@ -500,6 +501,7 @@ mod child_reaper {
     }
 
     /// Install the SIGTERM/SIGINT handler exactly once for the parent process.
+    #[allow(unsafe_code)]
     pub(super) fn install_once() {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;

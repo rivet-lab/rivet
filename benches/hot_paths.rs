@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 /// Performance benchmarks — before/after comparison for the key hot paths
 /// optimised in the performance audit.

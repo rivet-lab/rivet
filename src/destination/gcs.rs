@@ -259,7 +259,7 @@ mod tests {
             bucket: Some("b".into()),
             ..extra
         };
-        crate::test_env::set("RIVET_OP_TEST_KEY", "a2V5");
+        crate::host_env::set("RIVET_OP_TEST_KEY", "a2V5");
         let s3 = dest(
             DestinationType::S3,
             DestinationConfig {

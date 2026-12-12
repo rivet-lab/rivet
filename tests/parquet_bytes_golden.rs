@@ -1,4 +1,5 @@
 //! The Parquet bytes of ten writer shapes, pinned to the digests the v0.32.2 tag produced.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::{Arc, Mutex};

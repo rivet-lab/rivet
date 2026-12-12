@@ -264,7 +264,7 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
-  test_env.rs             Test-only process env set and remove, the one unsafe seam
+  host_env.rs             Product env reads; under test a process-global overlay replaces set_var
   test_num.rs             Test-only integer to float conversions
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)

@@ -18,8 +18,8 @@ const LAYERS: &[(&str, &str)] = &[
         "wall-clock ceilings of unit tests, widened under coverage",
     ),
     (
-        "test_env",
-        "the one place unit tests set or clear process env",
+        "host_env",
+        "the one place product code reads process env, overlaid by unit tests",
     ),
     (
         "test_arrow",

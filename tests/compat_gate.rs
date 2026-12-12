@@ -7,6 +7,7 @@
 //! them with the CURRENT code. When a format evolves, the new reader must
 //! keep accepting these bytes (add a new fixture generation alongside — never
 //! replace the old one).
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet::manifest::RunManifest;

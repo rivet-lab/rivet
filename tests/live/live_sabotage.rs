@@ -2163,19 +2163,15 @@ fn hold_a_lease(rig: &Rig, db: Option<&ScratchStateDb>) -> Box<dyn FnOnce() + Se
             })
         }
         None => {
-            use std::os::unix::io::AsRawFd;
             let path = rig
                 .config_path()
                 .parent()
                 .expect("a config directory")
                 .join(".rivet_state.db.lease-sab_cell_holder");
             let file = std::fs::File::create(&path).expect("a lease file beside the state");
-            // SAFETY: `flock` on a descriptor this cell owns.
-            let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            assert_eq!(locked, 0, "fixture: lock the lease file");
+            file.try_lock().expect("fixture: lock the lease file");
             Box::new(move || {
-                // SAFETY: `flock` on the descriptor this closure owns.
-                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                file.unlock().expect("release the lease file lock");
                 drop(file);
             })
         }

@@ -72,6 +72,7 @@ pub(crate) fn sweep_dead_spills(dir: &std::path::Path, is_alive: impl Fn(u32) ->
 }
 
 /// Is this spill file still OWNED — i.e.
+#[allow(unsafe_code)]
 fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -95,6 +96,7 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 }
 
 /// Whether a local process is running.
+#[allow(unsafe_code)]
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -136,6 +138,7 @@ fn flush_refusal(err: std::io::Error) -> anyhow::Error {
 
 impl SpillFile {
     /// Create one in `dir`, named for the caller so a leaked file says who left it.
+    #[allow(unsafe_code)]
     pub(crate) fn create(dir: &std::path::Path, label: &str) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         {
@@ -543,7 +546,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_sweep_collects_unlocked_spills_and_spares_locked_ones() {
-        use std::os::fd::AsRawFd as _;
         let d = dir();
         let token = "9999-cafef00d";
         let live = d.path().join(format!("rivet-spill-pg-tx-0-{token}.bin"));
@@ -559,9 +561,8 @@ mod tests {
             .open(&live)
             .expect("open the live file");
         assert_eq!(
-            // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
-            unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0,
+            holder.try_lock().ok(),
+            Some(()),
             "the fixture must actually HOLD the lock, or the spare arm is vacuous"
         );
 
@@ -1885,26 +1886,7 @@ mod event_cost {
         false
     }
 
-    #[cfg(target_os = "macos")]
-    fn rss_bytes() -> u64 {
-        // SAFETY: zeroed is a valid value of this plain C struct.
-        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        // SAFETY: ru is a writable rusage the call fills.
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
-            return 0;
-        }
-        u64::try_from(ru.ru_maxrss.max(0)).unwrap()
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    fn rss_bytes() -> u64 {
-        // SAFETY: zeroed is a valid value of this plain C struct.
-        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        // SAFETY: ru is a writable rusage the call fills.
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
-            return 0;
-        }
-        u64::try_from(ru.ru_maxrss.max(0)).unwrap_or(0) * 1024
-    }
+    use crate::test_budget::rss_bytes;
 
     fn narrow(i: u64, names: &std::sync::Arc<[String]>, pos: &Position) -> ChangeEvent {
         ChangeEvent {
@@ -1953,12 +1935,13 @@ mod event_cost {
             v.push(narrow(i, &names, &pos));
         }
         let after = rss_bytes();
-        let per = crate::test_num::f64_of(after - before) / crate::test_num::f64_of(N);
+        let per =
+            crate::test_num::f64_of(after.saturating_sub(before)) / crate::test_num::f64_of(N);
         let estimated: usize = v.iter().map(ChangeEvent::estimated_bytes).sum();
         println!(
             "{N} narrow events: RSS +{:.0} MB -> {per:.0} B/event | \
              estimated_bytes says {:.0} B/event | the cap under-counts {:.1}x",
-            crate::test_num::f64_of(after - before) / 1e6,
+            crate::test_num::f64_of(after.saturating_sub(before)) / 1e6,
             crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N),
             per / (crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)),
         );
@@ -1968,8 +1951,8 @@ mod event_cost {
         let end = rss_bytes();
         println!(
             "{N} cloned positions alone: RSS +{:.0} MB -> {:.0} B/clone",
-            crate::test_num::f64_of(end - mid) / 1e6,
-            crate::test_num::f64_of(end - mid) / crate::test_num::f64_of(N),
+            crate::test_num::f64_of(end.saturating_sub(mid)) / 1e6,
+            crate::test_num::f64_of(end.saturating_sub(mid)) / crate::test_num::f64_of(N),
         );
         assert_eq!(v.len(), usize::try_from(N).unwrap());
         assert_eq!(shared.len(), usize::try_from(N).unwrap());

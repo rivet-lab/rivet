@@ -79,23 +79,30 @@ pub fn maybe_send(config: Option<&NotificationsConfig>, summary: &RunSummary) {
         return;
     }
 
-    let url = match (&slack.webhook_url, &slack.webhook_url_env) {
-        (Some(u), _) => u.clone(),
-        (None, Some(env)) => match std::env::var(env) {
-            Ok(u) => crate::secret::Secret::new(u),
-            Err(_) => {
-                log::warn!("slack notification skipped: env var '{}' not set", env);
-                return;
-            }
-        },
-        (None, None) => {
-            log::warn!("slack notification skipped: no webhook_url or webhook_url_env configured");
-            return;
-        }
+    let Some(url) = webhook_url(slack) else {
+        return;
     };
 
     if let Err(e) = post_summary(&url, summary) {
         log::error!("slack notification not sent: {e:#}");
+    }
+}
+
+/// The webhook `slack` names: its literal URL, or the value of the env var it names; `None`, with the reason logged, when neither is set.
+fn webhook_url(slack: &crate::config::SlackConfig) -> Option<crate::secret::Secret> {
+    match (&slack.webhook_url, &slack.webhook_url_env) {
+        (Some(u), _) => Some(u.clone()),
+        (None, Some(env)) => match crate::host_env::var(env) {
+            Ok(u) => Some(crate::secret::Secret::new(u)),
+            Err(_) => {
+                log::warn!("slack notification skipped: env var '{}' not set", env);
+                None
+            }
+        },
+        (None, None) => {
+            log::warn!("slack notification skipped: no webhook_url or webhook_url_env configured");
+            None
+        }
     }
 }
 
@@ -243,18 +250,21 @@ mod tests {
         maybe_send(Some(&cfg), &stub_summary("success", Some(false)));
     }
 
+    /// A webhook named by an env var is the value that var reads as through the env seam, and none when it is unset.
     #[test]
-    fn missing_webhook_url_env_skips_silently() {
-        crate::test_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
-        let cfg = NotificationsConfig {
-            slack: Some(SlackConfig {
-                webhook_url: None,
-                webhook_url_env: Some("RIVET_TEST_SLACK_NONEXISTENT".into()),
-                on: vec![NotifyEvent::Failure],
-            }),
+    fn the_webhook_env_is_read_through_the_env_seam() {
+        let slack = |name: &str| SlackConfig {
+            webhook_url: None,
+            webhook_url_env: Some(name.into()),
+            on: vec![NotifyEvent::Failure],
         };
-        // should_send = true, but env var missing → skips
-        maybe_send(Some(&cfg), &stub_summary("failed", None));
+        crate::host_env::set("RIVET_TEST_SLACK_PRESENT", "https://hooks.example/T0/B0/X");
+        crate::host_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
+        assert!(
+            webhook_url(&slack("RIVET_TEST_SLACK_PRESENT"))
+                .is_some_and(|url| url == "https://hooks.example/T0/B0/X")
+        );
+        assert!(webhook_url(&slack("RIVET_TEST_SLACK_NONEXISTENT")).is_none());
     }
 
     #[test]

@@ -228,10 +228,10 @@ const PRODUCT_READS_IN_HARNESS_ENV: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every `RIVET_*` the product reads: an `env::var` literal, a clap `env = "..."`, or an `ENV_*` const naming one.
+/// Every `RIVET_*` the product reads: an `env::var` or `host_env::var` literal, a clap `env = "..."`, or an `ENV_*` const naming one.
 fn product_env_names() -> BTreeSet<String> {
     let re = regex::Regex::new(
-        r#"\benv::var(?:_os)?\(\s*"(RIVET_[A-Z0-9_]+)"|\benv\s*=\s*"(RIVET_[A-Z0-9_]+)"|\bconst\s+ENV_\w+\s*:\s*&str\s*=\s*"(RIVET_[A-Z0-9_]+)""#,
+        r#"\b(?:host_)?env::var(?:_os)?\(\s*"(RIVET_[A-Z0-9_]+)"|\benv\s*=\s*"(RIVET_[A-Z0-9_]+)"|\bconst\s+ENV_\w+\s*:\s*&str\s*=\s*"(RIVET_[A-Z0-9_]+)""#,
     )
     .unwrap();
     rust_files(&root().join("src"))
@@ -297,7 +297,7 @@ fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
     assert!(hooks.len() >= 5, "found only {hooks:?} in src/test_hook.rs");
     let env = regex::Regex::new(
-        r#"\benv::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+std::env::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
+        r#"\b(?:host_)?env::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+(?:std::env|(?:crate::)?host_env)::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
     )
     .unwrap();
     let hook = regex::Regex::new(&format!(r"\b({})\s*\(\s*([^,)]*)", hooks.join("|"))).unwrap();
@@ -353,16 +353,17 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/gcp_auth.rs env::var \"GOOGLE_APPLICATION_CREDENTIALS\"",
     "src/gcp_auth.rs env::var \"HOME\"",
     "src/gcp_auth.rs env::var \"XDG_CONFIG_HOME\"",
+    "src/host_env.rs env::var name",
     "src/load/bigquery/mod.rs maybe_panic_at \"compact_after_merge\"",
     "src/load/bigquery/mod.rs maybe_panic_at \"compact_before_merge\"",
     "src/load/bigquery/tests.rs env::var \"BIGQUERY_TEST_LOCATION\"",
     "src/load/bigquery/tests.rs env::var \"BIGQUERY_TEST_PROJECT\"",
-    "src/load/orchestrate.rs env::var \"RIVET_TEST_STATE_URL\"",
-    "src/load/bigquery/tests.rs env::var \"RIVET_BQ_TEST_DATASET\"",
     "src/load/bq_rest.rs env::var \"RIVET_BQ_ACCESS_TOKEN\"",
     "src/load/bq_rest.rs env::var \"RIVET_BQ_API_ENDPOINT\"",
-    "src/load/bq_rest.rs env::var \"RIVET_BQ_LOCATION\"",
     "src/load/clickhouse.rs env::var &self.password_env",
+    "src/load/orchestrate.rs env::var \"RIVET_TEST_STATE_URL\"",
+    "src/load/bigquery/tests.rs env::var \"RIVET_BQ_TEST_DATASET\"",
+    "src/load/bq_rest.rs env::var \"RIVET_BQ_LOCATION\"",
     "src/load/clickhouse.rs maybe_panic_at \"clickhouse_full_after_swap_created\"",
     "src/load/clickhouse.rs maybe_panic_at \"clickhouse_full_before_swap_in\"",
     "src/load/clickhouse.rs maybe_panic_at point",

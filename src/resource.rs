@@ -67,6 +67,7 @@ pub fn get_rss_mb() -> usize {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn macos_rss_mb() -> usize {
     use std::mem;
     // SAFETY: `task_info` is a stable macOS kernel API.  We zero-initialise the

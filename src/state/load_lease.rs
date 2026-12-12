@@ -28,6 +28,7 @@ impl LoadLease<'_> {
 }
 
 impl Drop for LoadLease<'_> {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         for file in [&self._file, &self._legacy].into_iter().flatten() {
             use std::os::unix::io::AsRawFd;
@@ -302,6 +303,7 @@ fn holder_text(holder: &str) -> String {
 }
 
 /// This host's name, the part of a holder id that says where its pid lives.
+#[allow(unsafe_code)]
 pub(super) fn host_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: `buf` is writable for the `buf.len()` bytes passed.
@@ -315,6 +317,7 @@ pub(super) fn host_name() -> String {
 }
 
 /// Whether `holder` (`host:pid:nonce`) names a process on THIS host that no longer exists.
+#[allow(unsafe_code)]
 fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     let mut parts = holder.splitn(3, ':');
     let (Some(h), Some(pid)) = (
@@ -360,6 +363,7 @@ fn lease_path(db: &std::path::Path, key: &str) -> std::path::PathBuf {
 }
 
 /// `path` opened and locked `how` (`LOCK_EX` / `LOCK_SH`) without waiting.
+#[allow(unsafe_code)]
 fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::File>> {
     use std::os::unix::io::AsRawFd;
     let file = if seeded!("unwritable-state-run-exports", true, false) {
@@ -393,6 +397,7 @@ fn legacy_lease_path(db: &std::path::Path, key: &str) -> Option<std::path::PathB
 }
 
 /// The first lease file beside the SQLite state `db`, by name, that another open file holds, as `(file name, holder)`.
+#[allow(unsafe_code)]
 pub(super) fn sqlite_lease_held(db: &std::path::Path) -> std::io::Result<Option<(String, String)>> {
     use std::os::unix::io::AsRawFd;
     let Some(name) = db.file_name() else {
@@ -557,6 +562,7 @@ impl StateStore {
     }
 
     /// Try to take the load lease for `key` (the target table); `None` when another process holds it.
+    #[allow(unsafe_code)]
     pub fn try_load_lease(&self, key: &str) -> Result<Option<LoadLease<'_>>> {
         match &self.state_ref {
             StateRef::Postgres(url) => {
@@ -882,29 +888,27 @@ mod tests {
         );
     }
 
-    /// A released lease is free at once even while a forked child still holds a copy of its descriptor (a sibling thread spawning a process between fork and exec).
+    /// A released lease is free at once even while another process still holds a copy of its descriptor (a sibling thread spawning a process between fork and exec).
     #[test]
     fn a_released_lease_is_free_while_a_forked_child_still_holds_its_descriptor() {
         let a = StateStore::open_in_memory().unwrap();
         let key = format!("p.d.forked_{}", std::process::id());
         let held = a.try_load_lease(&key).unwrap().expect("first holder");
-        // SAFETY: the child below calls only async-signal-safe functions and never returns.
-        let child = unsafe { libc::fork() };
-        assert!(child >= 0, "fork");
-        if child == 0 {
-            // SAFETY: sleep and _exit are async-signal-safe.
-            unsafe {
-                libc::sleep(30);
-                libc::_exit(0);
-            }
-        }
+        let copy = held
+            ._file
+            .as_ref()
+            .expect("a file lease")
+            .try_clone()
+            .unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::from(copy))
+            .spawn()
+            .unwrap();
         drop(held);
         let again = a.try_load_lease(&key).unwrap().is_some();
-        // SAFETY: child is the pid forked above and the status pointer is null.
-        unsafe {
-            libc::kill(child, libc::SIGKILL);
-            libc::waitpid(child, std::ptr::null_mut(), 0);
-        }
+        child.kill().unwrap();
+        child.wait().unwrap();
         assert!(again, "the lease must be free once its holder drops it");
     }
 }
@@ -988,7 +992,6 @@ mod lease_file_tests {
     /// A 0.32.1 run (an exclusive lock on the lossy-named file) and a run of this release on the same key exclude each other in both orders.
     #[test]
     fn a_holder_of_the_old_lease_name_and_this_release_exclude_each_other() {
-        use std::os::unix::io::AsRawFd;
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path().join("rivet.yaml").to_str().unwrap()).unwrap();
         let StateRef::Sqlite(db) = store.state_ref.clone() else {
@@ -1006,8 +1009,7 @@ mod lease_file_tests {
             store.try_load_lease("orders x").unwrap().is_none(),
             "and keeps excluding"
         );
-        // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
-        unsafe { libc::flock(held_by_0_32_1.as_raw_fd(), libc::LOCK_UN) };
+        held_by_0_32_1.unlock().unwrap();
         drop(held_by_0_32_1);
         let mine = store
             .try_load_lease("orders x")

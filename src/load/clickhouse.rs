@@ -177,7 +177,7 @@ impl ClickhouseLoader {
 
     /// The password `password_env` names.
     fn password(&self) -> Result<crate::secret::Secret> {
-        std::env::var(&self.password_env)
+        crate::host_env::var(&self.password_env)
             .map(crate::secret::Secret::new)
             .with_context(|| {
                 format!(
@@ -2229,7 +2229,7 @@ mod tests {
 
     #[test]
     fn a_failed_request_does_not_print_the_urls_password() {
-        crate::test_env::set("RIVET_CH_REDACT_TEST_PASSWORD", "x");
+        crate::host_env::set("RIVET_CH_REDACT_TEST_PASSWORD", "x");
         let loader = ClickhouseLoader::new(
             "http://u:hunter2@127.0.0.1:1",
             "d",
@@ -2278,7 +2278,7 @@ mod tests {
             .unwrap();
         });
         let password = "Cq3a9e1f07b2c4d85@:/?#&\u{c9}zZk6b1d0c7e9a2f4";
-        crate::test_env::set("RIVET_CH_ECHO_TEST_PASSWORD", password);
+        crate::host_env::set("RIVET_CH_ECHO_TEST_PASSWORD", password);
         let loader = ClickhouseLoader::new(
             &format!("http://{addr}"),
             "d",
@@ -2345,7 +2345,7 @@ mod tests {
                 .unwrap();
             }
         });
-        crate::test_env::set("RIVET_CH_JOURNAL_TEST_PASSWORD", "x");
+        crate::host_env::set("RIVET_CH_JOURNAL_TEST_PASSWORD", "x");
         let journal = crate::load::result::JobJournal::new(true);
         let loader = ClickhouseLoader::new(
             &format!("http://{addr}"),
@@ -2383,7 +2383,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse"]
     fn the_change_log_keeps_the_latest_source_position_whatever_the_insert_order() {
-        crate::test_env::set("RIVET_CH_VERSION_TEST_PASSWORD", "rivet");
+        crate::host_env::set("RIVET_CH_VERSION_TEST_PASSWORD", "rivet");
         let db = format!("rivet_chver_{}", std::process::id());
         let loader = ClickhouseLoader::new(
             "http://127.0.0.1:8123",
@@ -2446,7 +2446,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse"]
     fn an_unknown_position_shape_fails_the_insert() {
-        crate::test_env::set("RIVET_CH_SHAPE_TEST_PASSWORD", "rivet");
+        crate::host_env::set("RIVET_CH_SHAPE_TEST_PASSWORD", "rivet");
         let db = format!("rivet_chshape_{}", std::process::id());
         let loader = ClickhouseLoader::new(
             "http://127.0.0.1:8123",
@@ -2498,8 +2498,8 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse (with dev/clickhouse/named_collections.xml) + minio"]
     fn a_pulled_part_lands_by_column_name_and_a_null_key_refuses() {
-        crate::test_env::set("RIVET_CH_PULL_TEST_PASSWORD", "rivet");
-        crate::test_env::set("RIVET_CH_PULL_TEST_MINIO_KEY", "minioadmin");
+        crate::host_env::set("RIVET_CH_PULL_TEST_PASSWORD", "rivet");
+        crate::host_env::set("RIVET_CH_PULL_TEST_MINIO_KEY", "minioadmin");
         let db = format!("rivet_chpull_{}", std::process::id());
         let store: crate::config::DestinationConfig = serde_yaml_ng::from_str(
             "{ type: s3, bucket: rivet-qa-ch-pull, region: us-east-1, \
@@ -2677,7 +2677,7 @@ mod tests {
     /// build_loader marks a CDC plan's loader as CDC.
     #[test]
     fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
-        crate::test_env::set("RIVET_CH_WIRE_TEST_PASSWORD", "x");
+        crate::host_env::set("RIVET_CH_WIRE_TEST_PASSWORD", "x");
         let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
         plan.load.target = crate::load::plan::LoadTarget::Clickhouse {
             url: "http://127.0.0.1:1".into(),

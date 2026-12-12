@@ -120,29 +120,8 @@ impl Drop for MysqlCdcTable {
 /// can skew an A/B timing bound (bughunt 2026-08-13). Same advisory
 /// `flock(2)` shape as `toxiproxy_guard` — the kernel releases it on drop,
 /// panic included.
-pub struct MysqlGlobalsGuard {
-    _file: std::fs::File,
-}
-
-pub fn mysql_globals_guard() -> MysqlGlobalsGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join("rivet_qa_mysql_globals.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open mysql globals lock {}: {e}", path.display()));
-    // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    MysqlGlobalsGuard { _file: file }
+pub fn mysql_globals_guard() -> super::held_lock::HeldLock {
+    super::held_lock::HeldLock::take("rivet_qa_mysql_globals.lock")
 }
 
 /// RAII guard for a MySQL GLOBAL variable — restores the PREVIOUS value on scope

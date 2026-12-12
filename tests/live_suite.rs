@@ -17,6 +17,7 @@
 //!
 //! NOT consolidated (still their own targets, named individually by CI via `--test`):
 //! `live_differential` and `live_type_golden`.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
