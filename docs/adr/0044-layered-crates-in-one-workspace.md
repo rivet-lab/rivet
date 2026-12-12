@@ -19,23 +19,25 @@
 
     Code-only path form (measure 2). Rank of the layer order (Decision): core 0, config and state 1, source and engine crates 2, load 3, plan 4, pipeline 5, bin 6. The last column is the edge that goes against that order, which is the edge to cut:
 
-    | Pair | a -> b (files) | b -> a (files) | Edge against the order | Test-only? |
+    | Pair | a -> b (files) | b -> a (files) | Edge against the order | Kind (`CYCLES`) |
     |---|---|---|---|---|
-    | pipeline <-> plan | pipeline -> plan 43 | plan -> pipeline 1 | plan -> pipeline | no |
-    | pipeline <-> source | pipeline -> source 34 | source -> pipeline 1 | source -> pipeline | no |
-    | error <-> source | error -> source 1 | source -> error 36 | error -> source | no |
-    | config <-> source | config -> source 2 | source -> config 37 | config -> source | no |
-    | connect <-> error | connect -> error 3 | error -> connect 1 | error -> connect | yes (`src/error/retry.rs` tests) |
-    | connect <-> pipeline | connect -> pipeline 1 | pipeline -> connect 3 | connect -> pipeline | yes (`src/connect/mod.rs` test blocks) |
-    | pipeline <-> destination | pipeline -> destination 28 | destination -> pipeline 1 | destination -> pipeline | no |
-    | config <-> load | config -> load 2 | load -> config 13 | config -> load | no |
-    | init <-> load | init -> load 1 | load -> init 1 | load -> init | no |
-    | load <-> pipeline | load -> pipeline 2 | pipeline -> load 4 | load -> pipeline | no |
-    | load <-> preflight | load -> preflight 1 | preflight -> load 1 | load -> preflight | no |
-    | pipeline <-> preflight | pipeline -> preflight 7 | preflight -> pipeline 1 | preflight -> pipeline | no |
-    | plan <-> preflight | plan -> preflight 1 | preflight -> plan 6 | plan -> preflight | no |
-    | plan <-> source | plan -> source 3 | source -> plan 5 | source -> plan | no |
-    | preflight <-> source | preflight -> source 9 | source -> preflight 2 | source -> preflight | no |
+    | pipeline <-> plan | pipeline -> plan 43 | plan -> pipeline 1 | plan -> pipeline | TestOnly |
+    | pipeline <-> source | pipeline -> source 34 | source -> pipeline 1 | source -> pipeline | TestOnly |
+    | error <-> source | error -> source 1 | source -> error 36 | error -> source | TestOnly |
+    | config <-> source | config -> source 2 | source -> config 37 | config -> source | TestOnly |
+    | connect <-> error | connect -> error 3 | error -> connect 1 | error -> connect | TestOnly (`src/error/retry.rs` tests) |
+    | connect <-> pipeline | connect -> pipeline 1 | pipeline -> connect 3 | connect -> pipeline | TestOnly (`src/connect/mod.rs` test blocks) |
+    | pipeline <-> destination | pipeline -> destination 28 | destination -> pipeline 1 | destination -> pipeline | TestOnly |
+    | config <-> load | config -> load 2 | load -> config 13 | config -> load | TestOnly |
+    | init <-> load | init -> load 1 | load -> init 1 | load -> init | TestOnly |
+    | load <-> pipeline | load -> pipeline 2 | pipeline -> load 4 | load -> pipeline | TestOnly |
+    | load <-> preflight | load -> preflight 1 | preflight -> load 1 | load -> preflight | TestOnly |
+    | pipeline <-> preflight | pipeline -> preflight 7 | preflight -> pipeline 1 | preflight -> pipeline | Code |
+    | plan <-> preflight | plan -> preflight 1 | preflight -> plan 6 | plan -> preflight | Code |
+    | plan <-> source | plan -> source 3 | source -> plan 5 | source -> plan | Code |
+    | preflight <-> source | preflight -> source 9 | source -> preflight 2 | source -> preflight | Code |
+
+    The last column is the kind that `tests/offline/module_layer_guard.rs` pins in `CYCLES`, which is the single source for which pairs exist and of which kind. `Code` means product code references the other module in both directions; `TestOnly` means at least one direction exists only through `#[cfg(test)]` code. The file counts above include test code (this measure keeps `#[cfg(test)]` blocks), so only four of these fifteen are `Code`; the other eleven are `TestOnly`. `CYCLES` also pins the pairs this directory-only grep does not see because one side is a top-level file: `notify <-> pipeline` and `error <-> seeded` are `Code`, and eleven file-module pairs are `TestOnly`.
 
     Code-only use-statement form (measure 2, `use crate::<b>` lines, grouped `use` included): 8 pairs, `pipeline -> plan` 33 / `plan -> pipeline` 1; `config -> source` 1 / `source -> config` 27; `destination -> pipeline` 1 / `pipeline -> destination` 16; `error -> source` 1 / `source -> error` 32; `config -> load` 2 / `load -> config` 6; `plan -> preflight` 1 / `preflight -> plan` 3; `plan -> source` 2 / `source -> plan` 2; `preflight -> source` 1 / `source -> preflight` 4. Command: `/usr/bin/grep -rlE "use crate::<b>\b|use crate::\{[^}]*\b<b>\b" src/<a> | wc -l`, checked against the script on the pairs above.
 
@@ -99,7 +101,7 @@ Each crate is a separate delivery (Steps). The module boundary a crate creates i
 
 **Costs**
 
-- Break the cycles first. The code-only table in Context lists 15 pairs; each step cuts the edges against the order of its layer before the crate moves, so the move is a compile, not a rewrite.
+- Break the cycles first. `CYCLES` in `tests/offline/module_layer_guard.rs` pins every cyclic pair (28 rows today) and is the single source for the count; six of them are `Code` pairs that product code closes: `notify <-> pipeline`, `pipeline <-> preflight`, `plan <-> preflight`, `plan <-> source`, `preflight <-> source` and `error <-> seeded`. Each step cuts the product edges against the order of its layer before the crate moves, so the move is a compile, not a rewrite. The `TestOnly` pairs close when the test stops naming the module or the crate boundary moves its helper. `error <-> seeded` matters for step 1: `error` cannot move to `rivet-core` without `seeded`, which calls back into `error`.
 - `pub(crate)` becomes `pub` on the interfaces that cross a crate boundary. Each crossing item is named in the step PR.
 - Path updates in the ledgers that name file paths (`tests/offline/ledgers/*.txt`, `.cargo/mutants.toml`, the census in `tests/offline/stand_census_ratchet.rs`, and `dev/pytools/pr_ready.py`).
 - Feature flags are declared per crate (see Decision 5).
@@ -179,4 +181,4 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 
 ## Consequences of not doing it
 
-- The layer and isolation rules stay a review item. The 15 code-only cyclic module pairs (20 with doc links) stay, and a new `crate::` import between them is found in review, not by the build.
+- The layer and isolation rules stay a review item. The cyclic module pairs pinned in `CYCLES` stay (`tests/offline/module_layer_guard.rs` is the single source of the list and the count; six are `Code` pairs, the rest `TestOnly`), and a new `crate::` import between them is found by that guard, not by the build.

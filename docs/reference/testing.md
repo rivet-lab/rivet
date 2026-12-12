@@ -274,7 +274,8 @@ reference from `#[cfg(test)]` code to close it, and the verdict marks that refer
 direction), on a pinned pair that is gone, and on a pair whose kind changed: a `Code`
 pair that became `TestOnly` is lowered in the same diff, and a `TestOnly` pair that
 became `Code` is a new product cycle. The count of cyclic pairs is the measure
-ADR-0044 sizes its steps with.
+ADR-0044 sizes its steps with. A macro defined in a `#[macro_use] mod` belongs to that module, like an
+`#[macro_export]` one; a `#[path]` on a `mod` is a shape the scan cannot place, so it is an error.
 
 ## CDC gremlins (real faults)
 
