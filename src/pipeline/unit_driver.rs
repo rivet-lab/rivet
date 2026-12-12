@@ -1,10 +1,18 @@
 //! **Layer: Execution** - the read-unit driver (ADR-0042 D1): the one order a unit is read, sealed and committed in.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
+
 use super::RunSummary;
-use super::commit::{PartKind, UnitId};
+use super::commit::{Observations, PartKind, PartRecord, UnitChecksums, UnitId};
+use super::fan_in::{self, FanIn};
+use super::frame::RunnerFrame;
+use super::progress::ChunkProgressHandle;
 use super::sink::{ExportSink, PipelinedSink};
+use crate::config::{ExportMode, SourceType};
+use crate::destination::Destination;
 use crate::error::Result;
-use crate::plan::ResolvedRunPlan;
+use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
@@ -58,6 +66,92 @@ macro_rules! define_unit_phase {
 
 for_each_unit_phase!(define_unit_phase);
 
+/// A batch runner of the product: the arm the dispatch takes for a plan's strategy, and the axis the crash cells and the ledger read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchRunner {
+    /// One unit for the whole run: a full, incremental or time-window export.
+    Single,
+    /// Key-range chunks, one after another.
+    ChunkedSequential,
+    /// Key-range chunks across `parallel` workers.
+    ChunkedParallel,
+    /// Key-range chunks one after another, with a checkpoint a rerun resumes from.
+    ChunkedSequentialCheckpoint,
+    /// Key-range chunks across `parallel` workers, with a checkpoint a rerun resumes from.
+    ChunkedParallelCheckpoint,
+}
+
+impl BatchRunner {
+    /// The runner the dispatch takes for `strategy`; none for a strategy that has its own loop off the driver.
+    pub fn of(strategy: &ExtractionStrategy) -> Option<BatchRunner> {
+        match strategy {
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::TimeWindow { .. } => Some(BatchRunner::Single),
+            ExtractionStrategy::Chunked(_) => Some(
+                match (
+                    strategy.requires_parallel_execution(),
+                    strategy.is_resumable(),
+                ) {
+                    (false, false) => BatchRunner::ChunkedSequential,
+                    (true, false) => BatchRunner::ChunkedParallel,
+                    (false, true) => BatchRunner::ChunkedSequentialCheckpoint,
+                    (true, true) => BatchRunner::ChunkedParallelCheckpoint,
+                },
+            ),
+            ExtractionStrategy::Keyset(_) => None,
+        }
+    }
+
+    /// Every runner the dispatch can take, in declaration order.
+    pub const ALL: &'static [BatchRunner] = &[
+        BatchRunner::Single,
+        BatchRunner::ChunkedSequential,
+        BatchRunner::ChunkedParallel,
+        BatchRunner::ChunkedSequentialCheckpoint,
+        BatchRunner::ChunkedParallelCheckpoint,
+    ];
+
+    /// The `mode:` an export runs in to reach this runner.
+    pub const fn mode(self) -> ExportMode {
+        match self {
+            BatchRunner::Single => ExportMode::Full,
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => ExportMode::Chunked,
+        }
+    }
+
+    /// Whether a rerun resumes this runner's stopped run from a checkpoint rather than restarting it.
+    pub const fn resumes(self) -> bool {
+        match self {
+            BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
+                false
+            }
+            BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
+                true
+            }
+        }
+    }
+
+    /// Whether the engine has this runner: the config check accepts the runner's mode on it.
+    pub fn runs_on(self, source: SourceType) -> bool {
+        source.supports_mode(self.mode())
+    }
+
+    /// The name a cell module and a ledger key carry for this runner.
+    pub const fn label(self) -> &'static str {
+        match self {
+            BatchRunner::Single => "single",
+            BatchRunner::ChunkedSequential => "chunked_sequential",
+            BatchRunner::ChunkedParallel => "chunked_parallel",
+            BatchRunner::ChunkedSequentialCheckpoint => "chunked_sequential_checkpoint",
+            BatchRunner::ChunkedParallelCheckpoint => "chunked_parallel_checkpoint",
+        }
+    }
+}
+
 impl UnitPhase {
     /// Reach this phase: every test hook armed for it fires here, and nowhere else.
     pub(super) fn reach(self) {
@@ -83,11 +177,7 @@ pub(super) fn drive_unit(
     state: Option<&StateStore>,
     request: &source::ExportRequest<'_>,
 ) -> Result<Option<SealedUnit>> {
-    let mut sink = read_into_sink(src, plan, request)?;
-
-    UnitPhase::SourceRead.reach();
-
-    sink.finish_writer()?;
+    let mut sink = read_unit(src, plan, request, Feed::Whole)?;
 
     sink.drain_observations_into(&mut summary.ledger);
 
@@ -102,7 +192,7 @@ pub(super) fn drive_unit(
         return Ok(None);
     }
 
-    let frame = super::frame::RunnerFrame::open(plan)?;
+    let frame = RunnerFrame::open(plan)?;
     let (dest, ext) = (frame.dest, frame.ext);
     let ext = ext.as_str();
 
@@ -124,7 +214,7 @@ pub(super) fn drive_unit(
         |idx, count| part_file_name(&plan.export_name, &stamp, idx, count, ext),
     );
     let checksums = wrote.map(|()| sink.take_checksums());
-    super::fan_in::commit_unit(
+    fan_in::commit_unit(
         plan,
         summary,
         state,
@@ -141,24 +231,378 @@ pub(super) fn drive_unit(
     }))
 }
 
+/// How a unit's rows reach its sink: the pipelined writer a whole run may use, or a chunk's plain sink ticking the progress bar.
+enum Feed<'a> {
+    Whole,
+    Chunk(RowTicks<'a>),
+}
+
+/// The progress handle and the run-wide streamed-row counter a chunk's sink ticks.
+pub(super) type RowTicks<'a> = (&'a ChunkProgressHandle, &'a Arc<AtomicI64>);
+
+/// Read a unit's rows into a sink, reach [`UnitPhase::SourceRead`], then finish the writer.
+fn read_unit(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    request: &source::ExportRequest<'_>,
+    feed: Feed<'_>,
+) -> Result<ExportSink> {
+    finish_read(read_into_sink(src, plan, request, feed)?)
+}
+
+/// Reach [`UnitPhase::SourceRead`] for a sink whose rows are all read, then finish its writer.
+fn finish_read(mut sink: ExportSink) -> Result<ExportSink> {
+    UnitPhase::SourceRead.reach();
+    sink.finish_writer()?;
+    Ok(sink)
+}
+
 /// Stream the request's rows into a sink, the pipelined writer when it is on; a failed read is refused by code where a code fits.
 fn read_into_sink(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     request: &source::ExportRequest<'_>,
+    feed: Feed<'_>,
 ) -> Result<ExportSink> {
     let refuse = |e| refuse_an_incomparable_cursor(e, request.cursor, plan);
-    if PipelinedSink::enabled() {
-        let mut psink = PipelinedSink::spawn(plan)?;
-        let export_result = src.export(request, &mut psink);
-        let sink = psink.finish()?;
-        export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
-        Ok(sink)
-    } else {
-        let mut sink = ExportSink::new(plan)?;
-        let export_result = src.export(request, &mut sink);
-        export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
-        Ok(sink)
+    match feed {
+        Feed::Whole => {
+            if PipelinedSink::enabled() {
+                let mut psink = PipelinedSink::spawn(plan)?;
+                let export_result = src.export(request, &mut psink);
+                let sink = psink.finish()?;
+                export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
+                return Ok(sink);
+            }
+            let mut sink = ExportSink::new(plan)?;
+            let export_result = src.export(request, &mut sink);
+            export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
+            Ok(sink)
+        }
+        Feed::Chunk((handle, streamed)) => {
+            let mut sink =
+                ExportSink::new(plan)?.with_row_progress(handle.clone(), Arc::clone(streamed));
+            let export_result = src.export(request, &mut sink);
+            export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
+            Ok(sink)
+        }
+    }
+}
+
+/// A chunk of a chunked export: its index, its key window, and the step its runner runs before the chunk's parts are written.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ChunkSpec {
+    pub(super) index: i64,
+    pub(super) start: i64,
+    pub(super) end: i64,
+    pub(super) before_write: Option<fn() -> Result<()>>,
+}
+
+impl ChunkSpec {
+    /// The chunk `index` over `start..=end`, with `before_write` run before its parts are written.
+    pub(super) fn new(
+        index: i64,
+        start: i64,
+        end: i64,
+        before_write: Option<fn() -> Result<()>>,
+    ) -> Self {
+        Self {
+            index,
+            start,
+            end,
+            before_write,
+        }
+    }
+}
+
+/// Where a chunk's parts land: a destination opened for the chunk, or the run's shared one.
+pub(super) enum ChunkDest<'a> {
+    Fresh,
+    Shared(&'a dyn Destination),
+}
+
+/// Where a chunk's schema fingerprint goes: the run summary (first wins) or a cell the workers share.
+pub(super) enum Fingerprint<'a> {
+    Summary(&'a mut RunSummary),
+    Shared(&'a std::sync::OnceLock<String>),
+}
+
+impl Fingerprint<'_> {
+    /// Record the fingerprint of `schema`.
+    fn record(self, schema: &arrow::datatypes::Schema) {
+        match self {
+            Fingerprint::Summary(summary) => {
+                super::manifest_writer::record_run_schema_fingerprint(summary, schema);
+            }
+            Fingerprint::Shared(cell) => {
+                let columns = crate::state::arrow_schema_to_columns(schema);
+                let _ = cell.set(crate::state::schema_fingerprint(&columns));
+            }
+        }
+    }
+}
+
+/// A chunk read, written and not yet committed: its rows, durable parts, shape and the verdict of its write.
+pub(super) struct SealedChunk {
+    rows: i64,
+    parts: Vec<PartRecord>,
+    shape: Observations,
+    checksums: Result<UnitChecksums>,
+}
+
+/// A sealed chunk whose write succeeded.
+pub(super) struct Landed {
+    rows: i64,
+    parts: Vec<PartRecord>,
+    shape: Observations,
+    checksums: UnitChecksums,
+}
+
+/// A chunk whose rows are all read through the source, its writer not yet finished.
+pub(super) struct ReadChunk {
+    sink: ExportSink,
+    chunk: ChunkSpec,
+}
+
+/// Read one chunk through `src` and write its parts; an empty chunk writes none.
+pub(super) fn drive_chunk(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    cp: &ChunkedPlan,
+    chunk: ChunkSpec,
+    dest: ChunkDest<'_>,
+    ticks: RowTicks<'_>,
+    fingerprint: Fingerprint<'_>,
+) -> Result<SealedChunk> {
+    read_chunk(src, plan, cp, chunk, ticks)?.seal(plan, dest, fingerprint)
+}
+
+/// Read one chunk's rows through `src`: the source is done with once this returns.
+pub(super) fn read_chunk(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    cp: &ChunkedPlan,
+    chunk: ChunkSpec,
+    ticks: RowTicks<'_>,
+) -> Result<ReadChunk> {
+    let query = crate::plan::partition::build_chunk_query_sql(
+        &plan.base_query,
+        &cp.column,
+        chunk.start,
+        chunk.end,
+        cp.by_days.is_some(),
+        plan.sql_engine()?,
+    );
+    let request = source::ExportRequest::wrapped(
+        &query,
+        &plan.base_query,
+        &plan.tuning,
+        &plan.column_overrides,
+    )
+    .with_catalog_hint_query(plan.catalog_query.as_deref());
+    let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
+    Ok(ReadChunk { sink, chunk })
+}
+
+impl ReadChunk {
+    /// Finish the chunk's writer and write its parts; an empty chunk writes none.
+    pub(super) fn seal(
+        self,
+        plan: &ResolvedRunPlan,
+        dest: ChunkDest<'_>,
+        fingerprint: Fingerprint<'_>,
+    ) -> Result<SealedChunk> {
+        let Self { sink, chunk } = self;
+        let mut sink = finish_read(sink)?;
+        if let Some(schema) = sink.dest_schema.as_deref() {
+            fingerprint.record(schema);
+        }
+        let rows = rows_as_i64(sink.total_rows)?;
+        if sink.is_empty() {
+            return Ok(SealedChunk {
+                rows,
+                parts: Vec::new(),
+                shape: sink.take_shape(),
+                checksums: Ok(sink.take_checksums()),
+            });
+        }
+        if let Some(before_write) = chunk.before_write {
+            before_write()?;
+        }
+        let opened;
+        let (dest, ext) = match dest {
+            ChunkDest::Fresh => {
+                opened = RunnerFrame::open_unguarded(plan)?;
+                (opened.dest.as_ref(), opened.ext.clone())
+            }
+            ChunkDest::Shared(shared) => (shared, RunnerFrame::extension(plan)),
+        };
+        let base = super::commit::chunk_part_filename(&plan.export_name, chunk.index, &ext);
+        let (parts, wrote) = super::commit::write_sink_parts(
+            dest,
+            &mut sink,
+            plan.validate.then_some(plan.format),
+            |idx, count| super::commit::part_indexed_name(&base, idx, count),
+        );
+        let shape = sink.take_shape();
+        Ok(SealedChunk {
+            rows,
+            parts,
+            shape,
+            checksums: wrote.map(|()| sink.take_checksums()),
+        })
+    }
+}
+
+/// Commit a chunk's parts, shape and verdict as the chunk unit, then run its `checkpoint`.
+fn commit_chunk(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    state: Option<&StateStore>,
+    index: i64,
+    sealed: (Vec<PartRecord>, Observations, Result<UnitChecksums>),
+    checkpoint: impl FnOnce(&RunSummary) -> Result<()>,
+) -> Result<()> {
+    let (parts, shape, outcome) = sealed;
+    fan_in::commit_unit(
+        plan,
+        summary,
+        state,
+        UnitId::Chunk(index),
+        parts,
+        |_| PartKind::Chunk { chunk_index: index },
+        shape,
+        outcome,
+        checkpoint,
+    )
+}
+
+/// Record the parts a failed chunk left durable under unit `index` and return its failure.
+pub(super) fn commit_debris(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    state: Option<&StateStore>,
+    index: i64,
+    debris: Vec<PartRecord>,
+    failure: anyhow::Error,
+) -> Result<()> {
+    commit_chunk(
+        plan,
+        summary,
+        state,
+        index,
+        (debris, Observations::default(), Err(failure)),
+        |_| Ok(()),
+    )
+}
+
+/// The kind a drained part is journaled under; every chunked part belongs to a chunk unit.
+pub(super) fn chunk_part_kind(unit: UnitId) -> PartKind {
+    match unit {
+        UnitId::Chunk(chunk_index) => PartKind::Chunk { chunk_index },
+        other @ (UnitId::Run | UnitId::Page(_) | UnitId::Range(_)) => {
+            unreachable!("chunked parts are recorded under a chunk unit, not {other:?}")
+        }
+    }
+}
+
+/// A row count as the `i64` the state store and the progress bar carry; a count past `i64::MAX` is refused by code.
+fn rows_as_i64(rows: usize) -> Result<i64> {
+    i64::try_from(rows).map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("a chunk read {rows} rows, more than the state store can count"),
+        )
+    })
+}
+
+impl SealedChunk {
+    /// The rows the chunk held, as the state store counts them.
+    pub(super) fn rows(&self) -> i64 {
+        self.rows
+    }
+
+    /// Commit this chunk inline: its parts and shape are recorded even when its write failed, then the failure is returned.
+    pub(super) fn commit_inline(
+        self,
+        plan: &ResolvedRunPlan,
+        summary: &mut RunSummary,
+        state: Option<&StateStore>,
+        index: i64,
+    ) -> Result<()> {
+        commit_chunk(
+            plan,
+            summary,
+            state,
+            index,
+            (self.parts, self.shape, self.checksums),
+            |_| Ok(()),
+        )
+    }
+
+    /// The chunk as landed, or its write failure with the parts it left behind appended to `debris`.
+    pub(super) fn settle(self, debris: &mut Vec<PartRecord>) -> Result<Landed> {
+        match self.checksums {
+            Ok(checksums) => Ok(Landed {
+                rows: self.rows,
+                parts: self.parts,
+                shape: self.shape,
+                checksums,
+            }),
+            Err(e) => {
+                debris.extend(self.parts);
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Landed {
+    /// The durable parts, in write order.
+    pub(super) fn parts(&self) -> &[PartRecord] {
+        &self.parts
+    }
+
+    /// The rows the chunk held, as the state store counts them.
+    pub(super) fn rows(&self) -> i64 {
+        self.rows
+    }
+
+    /// The durable parts, consumed.
+    pub(super) fn into_parts(self) -> Vec<PartRecord> {
+        self.parts
+    }
+
+    /// Commit the chunk as unit `index`, then run its `checkpoint`.
+    pub(super) fn commit(
+        self,
+        plan: &ResolvedRunPlan,
+        summary: &mut RunSummary,
+        state: Option<&StateStore>,
+        index: i64,
+        checkpoint: impl FnOnce(&RunSummary) -> Result<()>,
+    ) -> Result<()> {
+        commit_chunk(
+            plan,
+            summary,
+            state,
+            index,
+            (self.parts, self.shape, Ok(self.checksums)),
+            checkpoint,
+        )
+    }
+
+    /// Hand a chunk that wrote parts to the fan-in under unit `index`; an empty chunk leaves nothing to hand over.
+    pub(super) fn give_to_fan(self, fan: &FanIn, index: i64) {
+        if self.parts.is_empty() {
+            return;
+        }
+        let unit = UnitId::Chunk(index);
+        for rec in self.parts {
+            fan.part(unit, rec);
+        }
+        fan.observe(self.shape);
+        fan.contribute(unit, self.checksums);
     }
 }
 
@@ -319,6 +763,401 @@ mod tests {
             }
             assert_eq!(phase.hook(), format!("after_{snake}"), "{name}");
         }
+    }
+
+    /// A row count within `i64` converts as it is; one past it is refused by the run-invariant code.
+    #[test]
+    fn a_row_count_past_what_the_state_store_counts_is_refused() {
+        assert_eq!(rows_as_i64(0).unwrap(), 0);
+        assert_eq!(rows_as_i64(3).unwrap(), 3);
+        if let Some(past) = usize::try_from(i64::MAX)
+            .ok()
+            .and_then(|m| m.checked_add(1))
+        {
+            crate::error::assert_coded(
+                &rows_as_i64(past).unwrap_err(),
+                "RIVET_INTERNAL_RUN_INVARIANT",
+                6,
+            );
+        }
+    }
+
+    #[test]
+    fn a_runner_runs_on_the_engines_that_accept_its_mode() {
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for &runner in BatchRunner::ALL {
+                assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
+            }
+        }
+        for &runner in BatchRunner::ALL {
+            let single = runner == BatchRunner::Single;
+            assert_eq!(runner.runs_on(SourceType::Mongo), single, "{runner:?}");
+            let mode = if single {
+                ExportMode::Full
+            } else {
+                ExportMode::Chunked
+            };
+            assert_eq!(runner.mode(), mode, "{runner:?}");
+        }
+    }
+
+    #[test]
+    fn every_runner_is_listed_once_under_its_own_label() {
+        let labels: BTreeSet<&str> = BatchRunner::ALL.iter().map(|r| r.label()).collect();
+        assert_eq!(labels.len(), BatchRunner::ALL.len(), "{labels:?}");
+        assert_eq!(
+            BatchRunner::ALL.first().map(|r| r.label()),
+            Some("single"),
+            "the single runner leads the list"
+        );
+    }
+
+    fn chunked(parallel: usize, checkpoint: bool) -> ExtractionStrategy {
+        ExtractionStrategy::Chunked(ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel,
+            by_days: None,
+            checkpoint,
+            max_attempts: 1,
+        })
+    }
+
+    #[test]
+    fn the_dispatch_takes_the_runner_its_strategy_names() {
+        assert_eq!(
+            BatchRunner::of(&ExtractionStrategy::Snapshot),
+            Some(BatchRunner::Single)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(1, false)),
+            Some(BatchRunner::ChunkedSequential)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(2, false)),
+            Some(BatchRunner::ChunkedParallel)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(1, true)),
+            Some(BatchRunner::ChunkedSequentialCheckpoint)
+        );
+        assert_eq!(
+            BatchRunner::of(&chunked(2, true)),
+            Some(BatchRunner::ChunkedParallelCheckpoint)
+        );
+    }
+
+    #[test]
+    fn the_list_holds_exactly_the_runners_the_dispatch_reaches() {
+        let reached: Vec<Option<BatchRunner>> = [
+            ExtractionStrategy::Snapshot,
+            chunked(1, false),
+            chunked(2, false),
+            chunked(1, true),
+            chunked(2, true),
+        ]
+        .iter()
+        .map(BatchRunner::of)
+        .collect();
+        let listed: Vec<Option<BatchRunner>> = BatchRunner::ALL.iter().copied().map(Some).collect();
+        assert_eq!(reached, listed);
+    }
+
+    #[test]
+    fn only_the_checkpoint_runners_resume() {
+        for &runner in BatchRunner::ALL {
+            assert_eq!(
+                runner.resumes(),
+                runner.label().ends_with("_checkpoint"),
+                "{runner:?}"
+            );
+        }
+        for (parallel, checkpoint) in [(1, false), (2, false), (1, true), (2, true)] {
+            let strategy = chunked(parallel, checkpoint);
+            let runner = BatchRunner::of(&strategy).expect("a chunked strategy has a runner");
+            assert_eq!(runner.resumes(), strategy.is_resumable(), "{runner:?}");
+        }
+    }
+
+    use crate::pipeline::progress::ChunkProgress;
+    use arrow::array::Int64Array;
+    use arrow::datatypes::{DataType, Field, Schema};
+
+    /// A source that streams `n` `id` rows whatever the query.
+    struct Rows(i64);
+
+    impl Source for Rows {
+        fn export(
+            &mut self,
+            _request: &source::ExportRequest<'_>,
+            sink: &mut dyn source::BatchSink,
+        ) -> Result<()> {
+            let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+            sink.on_schema(Arc::clone(&schema))?;
+            if self.0 == 0 {
+                return Ok(());
+            }
+            let ids = Int64Array::from_iter_values(1..=self.0);
+            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
+                schema,
+                vec![Arc::new(ids)],
+            )?)
+        }
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            Ok(vec![])
+        }
+    }
+
+    fn chunked_plan_for_tests() -> ChunkedPlan {
+        ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel: 1,
+            by_days: None,
+            checkpoint: false,
+            max_attempts: 1,
+        }
+    }
+
+    fn drive(
+        rows: i64,
+        index: i64,
+        dir: &std::path::Path,
+        fingerprint: Fingerprint<'_>,
+    ) -> Result<SealedChunk> {
+        let mut plan = test_plan();
+        plan.destination.path = Some(dir.to_string_lossy().into_owned());
+        let progress = ChunkProgress::new("orders", 1);
+        drive_chunk(
+            &mut Rows(rows),
+            &plan,
+            &chunked_plan_for_tests(),
+            ChunkSpec {
+                index,
+                start: 1,
+                end: 10,
+                before_write: None,
+            },
+            ChunkDest::Fresh,
+            (&progress.handle(), &Arc::new(AtomicI64::new(0))),
+            fingerprint,
+        )
+    }
+
+    fn names_in(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_chunk_reaches_its_phases_in_the_order_the_driver_owns() {
+        let out = tempfile::tempdir().unwrap();
+        let plan = {
+            let mut p = test_plan();
+            p.destination.path = Some(out.path().to_string_lossy().into_owned());
+            p
+        };
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        let _ = reached::take();
+        let sealed = drive(3, 7, out.path(), Fingerprint::Summary(&mut summary)).unwrap();
+        assert_eq!(sealed.rows(), 3);
+        assert_eq!(
+            reached::take(),
+            [UnitPhase::SourceRead],
+            "the part is not durable before the driver writes it"
+        );
+        sealed.commit_inline(&plan, &mut summary, None, 7).unwrap();
+        assert_eq!(
+            reached::take(),
+            [UnitPhase::FileWrite, UnitPhase::ManifestUpdate]
+        );
+        let names = names_in(out.path());
+        assert_eq!(names.len(), 1, "one chunk, one part: {names:?}");
+        assert!(names[0].starts_with("orders_"), "{names:?}");
+        assert!(
+            names[0].contains("_chunk7_"),
+            "the part names its chunk: {names:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_chunk_writes_no_part_and_reaches_no_commit_phase() {
+        let out = tempfile::tempdir().unwrap();
+        let plan = test_plan();
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        let _ = reached::take();
+        let sealed = drive(0, 0, out.path(), Fingerprint::Summary(&mut summary)).unwrap();
+        assert_eq!(sealed.rows(), 0);
+        assert!(names_in(out.path()).is_empty());
+        sealed.commit_inline(&plan, &mut summary, None, 0).unwrap();
+        assert_eq!(reached::take(), [UnitPhase::SourceRead]);
+    }
+
+    #[test]
+    fn a_chunk_schema_fingerprint_is_the_first_one_the_run_saw() {
+        let out = tempfile::tempdir().unwrap();
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        drive(1, 0, out.path(), Fingerprint::Summary(&mut summary)).unwrap();
+        let first = summary.schema_fingerprint.clone();
+        assert!(first.as_deref().is_some_and(|f| f.starts_with("xxh3:")));
+        summary.schema_fingerprint = Some("xxh3:kept".into());
+        drive(1, 1, out.path(), Fingerprint::Summary(&mut summary)).unwrap();
+        assert_eq!(summary.schema_fingerprint.as_deref(), Some("xxh3:kept"));
+        let cell = std::sync::OnceLock::new();
+        drive(1, 2, out.path(), Fingerprint::Shared(&cell)).unwrap();
+        assert_eq!(cell.get(), first.as_ref());
+        drive(0, 3, out.path(), Fingerprint::Shared(&cell)).unwrap();
+        assert_eq!(cell.get(), first.as_ref());
+    }
+
+    fn part(name: &str) -> PartRecord {
+        PartRecord {
+            file_name: name.into(),
+            rows: 1,
+            bytes: 1,
+            fingerprint: String::new(),
+            md5: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_failed_write_hands_its_parts_over_as_debris_and_a_good_one_lands() {
+        let sealed = |checksums| SealedChunk {
+            rows: 2,
+            parts: vec![part("a.parquet"), part("b.parquet")],
+            shape: Observations::default(),
+            checksums,
+        };
+        let mut debris = Vec::new();
+        let failed = sealed(Err(anyhow::anyhow!("disk full"))).settle(&mut debris);
+        assert_eq!(
+            failed.err().map(|e| e.to_string()).as_deref(),
+            Some("disk full")
+        );
+        let names: Vec<&str> = debris.iter().map(|p| p.file_name.as_str()).collect();
+        assert_eq!(names, ["a.parquet", "b.parquet"]);
+        let mut none = Vec::new();
+        let landed = sealed(Ok(UnitChecksums::default()))
+            .settle(&mut none)
+            .unwrap();
+        assert!(none.is_empty(), "a landed chunk leaves no debris");
+        assert_eq!(landed.rows(), 2);
+        assert_eq!(landed.parts().len(), 2);
+        assert_eq!(landed.into_parts().len(), 2);
+    }
+
+    #[test]
+    fn debris_is_recorded_and_the_failure_returned() {
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        let _ = reached::take();
+        let err = commit_debris(
+            &plan,
+            &mut summary,
+            None,
+            4,
+            vec![part("a.parquet")],
+            anyhow::anyhow!("boom"),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "boom");
+        assert_eq!(
+            reached::take(),
+            [UnitPhase::FileWrite, UnitPhase::ManifestUpdate],
+            "a part that is durable is recorded even when its chunk failed"
+        );
+    }
+
+    #[test]
+    fn a_landed_chunk_runs_its_checkpoint_after_its_parts_are_recorded() {
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        let landed = drive(2, 5, out.path(), Fingerprint::Summary(&mut summary))
+            .unwrap()
+            .settle(&mut Vec::new())
+            .unwrap();
+        let _ = reached::take();
+        let mut seen = None;
+        landed
+            .commit(&plan, &mut summary, None, 5, |_| {
+                seen = Some(reached::take());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            seen,
+            Some(vec![UnitPhase::FileWrite, UnitPhase::ManifestUpdate])
+        );
+    }
+
+    #[test]
+    fn a_landed_chunk_reaches_the_fan_only_when_it_wrote_a_part() {
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        for (rows, recorded) in [(2, true), (0, false)] {
+            let mut summary = RunSummary::stub_for_testing("r1", "orders");
+            let mut landed = drive(rows, 9, out.path(), Fingerprint::Summary(&mut summary))
+                .unwrap()
+                .settle(&mut Vec::new())
+                .unwrap();
+            landed.shape.column_max_bytes = [("id".to_string(), 8u64)].into();
+            let fan = FanIn::default();
+            landed.give_to_fan(&fan, 9);
+            let _ = reached::take();
+            fan.finish(
+                &plan,
+                &mut summary,
+                None,
+                None,
+                |_, unit| chunk_part_kind(unit),
+                |errs| anyhow::anyhow!("{errs:?}"),
+            )
+            .unwrap();
+            assert_eq!(
+                reached::take().contains(&UnitPhase::FileWrite),
+                recorded,
+                "{rows} rows"
+            );
+            assert_eq!(
+                summary.ledger.integrity.covered_units.len(),
+                usize::from(recorded)
+            );
+            assert_eq!(
+                summary.ledger.observed.column_max_bytes.get("id"),
+                recorded.then_some(&8u64)
+            );
+        }
+    }
+
+    #[test]
+    fn a_chunk_part_is_journaled_under_its_chunk() {
+        assert!(matches!(
+            chunk_part_kind(UnitId::Chunk(3)),
+            PartKind::Chunk { chunk_index: 3 }
+        ));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
 use super::summary::RunSummary;
+use super::unit_driver::BatchRunner;
 use crate::journal::RunEvent;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
@@ -1344,6 +1345,37 @@ fn settle_summary_status(
     }
 }
 
+/// Run `plan` on the batch runner its strategy dispatches to.
+fn run_batch_runner(
+    state: &StateStore,
+    progress: &crate::state::ProgressClaim<'_>,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    (config_path, chunk_source): (&str, chunked::ChunkSource),
+    meta: &mut MetaConn<'_>,
+) -> Result<()> {
+    match BatchRunner::of(&plan.strategy) {
+        Some(BatchRunner::ChunkedParallelCheckpoint) => run_chunked_parallel_checkpoint(
+            config_path,
+            state,
+            plan,
+            summary,
+            chunk_source,
+            meta,
+            progress,
+        ),
+        Some(BatchRunner::ChunkedParallel) => {
+            chunked::run_chunked_parallel(state, plan, summary, chunk_source, meta)
+        }
+        Some(
+            BatchRunner::Single
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedSequentialCheckpoint,
+        )
+        | None => run_with_reconnect(state, progress, plan, summary, config_path, chunk_source),
+    }
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1400,34 +1432,13 @@ fn execute_resolved_plan(
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
         Err(e) => Err(e),
-        Ok(()) if plan.strategy.requires_parallel_execution() => {
-            if plan.strategy.is_resumable() {
-                run_chunked_parallel_checkpoint(
-                    tail.runner_config_path,
-                    state,
-                    plan,
-                    &mut summary,
-                    tail.chunk_source,
-                    &mut meta,
-                    &progress,
-                )
-            } else {
-                chunked::run_chunked_parallel(
-                    state,
-                    plan,
-                    &mut summary,
-                    tail.chunk_source,
-                    &mut meta,
-                )
-            }
-        }
-        Ok(()) => run_with_reconnect(
+        Ok(()) => run_batch_runner(
             state,
             &progress,
             plan,
             &mut summary,
-            tail.runner_config_path,
-            tail.chunk_source,
+            (tail.runner_config_path, tail.chunk_source),
+            &mut meta,
         ),
     };
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);

@@ -11,6 +11,7 @@ enum Fault {
     ExtraRowInOrphan,
     CorruptedValue,
     LateRowsTwice,
+    ManifestBeforeTheFirstWrite,
 }
 
 struct Part {
@@ -22,6 +23,8 @@ struct Part {
 struct Model {
     page: Option<i64>,
     tracks: bool,
+    in_flight: usize,
+    failed_manifest: bool,
     fault: Fault,
     source: Cell<i64>,
     late: Cell<bool>,
@@ -53,10 +56,18 @@ impl Destination for ModelDest {
 }
 
 impl Model {
-    fn new(tracks: bool, page: Option<i64>, fault: Fault) -> Self {
+    fn new(cfg: Cfg, fault: Fault) -> Self {
+        let Cfg {
+            tracks,
+            page,
+            in_flight,
+            failed_manifest,
+        } = cfg;
         Self {
             page,
             tracks,
+            in_flight,
+            failed_manifest,
             fault,
             source: Cell::new(0),
             late: Cell::new(false),
@@ -96,6 +107,12 @@ impl Stand for Model {
     fn page_size(&self) -> Option<i64> {
         self.page
     }
+    fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+    fn failed_run_manifest_files(&self) -> usize {
+        if self.failed_manifest { 2 } else { 0 }
+    }
     fn seed(&mut self, rows: i64) {
         self.source.set(rows);
     }
@@ -114,14 +131,21 @@ impl Stand for Model {
     fn crash_at(&self, phase: UnitPhase) {
         let to = self.source.get();
         match phase {
-            UnitPhase::SourceRead => {}
+            UnitPhase::SourceRead => {
+                let stray = if self.failed_manifest {
+                    2
+                } else {
+                    usize::from(self.fault == Fault::ManifestBeforeTheFirstWrite)
+                };
+                self.manifest_files.set(self.manifest_files.get() + stray);
+            }
             UnitPhase::FileWrite => {
-                self.export(1, to, false, 1);
+                self.export(1, to, false, self.in_flight);
             }
             UnitPhase::ManifestUpdate => {
-                self.export(1, to, false, 1);
-                self.manifest.set(self.manifest.get() + 1);
-                if let Some(part) = self.parts.borrow_mut().last_mut() {
+                let written = self.export(1, to, false, self.in_flight);
+                self.manifest.set(self.manifest.get() + signed(written));
+                for part in self.parts.borrow_mut().iter_mut().rev().take(written) {
                     part.logged = true;
                 }
             }
@@ -159,7 +183,10 @@ impl Stand for Model {
         }
         self.runs.borrow_mut().push("success".to_string());
         match self.fault {
-            Fault::None | Fault::CorruptedValue | Fault::LateRowsTwice => {}
+            Fault::None
+            | Fault::CorruptedValue
+            | Fault::LateRowsTwice
+            | Fault::ManifestBeforeTheFirstWrite => {}
             Fault::StrayEmptyPart => self.parts.borrow_mut().push(Part {
                 ids: Vec::new(),
                 declared: false,
@@ -176,9 +203,6 @@ impl Stand for Model {
         let pages =
             rows / self.page.unwrap_or(rows) + i64::from(rows % self.page.unwrap_or(rows) != 0);
         usize::try_from(pages).unwrap_or(usize::MAX)
-    }
-    fn first_part_rows(&self, rows: i64) -> i64 {
-        self.page.map_or(rows, |p| p.min(rows))
     }
     fn manifest_rows(&self) -> i64 {
         self.manifest.get()
@@ -221,24 +245,45 @@ impl Stand for Model {
     }
 }
 
-const CONFIGS: [(bool, Option<i64>); 4] = [
-    (true, None),
-    (true, Some(3)),
-    (false, None),
-    (false, Some(3)),
+/// One shape of stand the bodies are run against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cfg {
+    tracks: bool,
+    page: Option<i64>,
+    in_flight: usize,
+    failed_manifest: bool,
+}
+
+const fn cfg(tracks: bool, page: Option<i64>, in_flight: usize, failed_manifest: bool) -> Cfg {
+    Cfg {
+        tracks,
+        page,
+        in_flight,
+        failed_manifest,
+    }
+}
+
+const CONFIGS: [Cfg; 5] = [
+    cfg(true, None, 1, false),
+    cfg(true, Some(3), 1, false),
+    cfg(false, None, 1, false),
+    cfg(false, Some(3), 1, false),
+    cfg(false, Some(3), 2, true),
 ];
 
-fn passes(phase: UnitPhase, tracks: bool, page: Option<i64>, fault: Fault) -> bool {
+const ONE_PAGE: Cfg = cfg(true, Some(100), 1, false);
+
+fn passes(phase: UnitPhase, cfg: Cfg, fault: Fault) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        grade(phase, &mut Model::new(tracks, page, fault));
+        grade(phase, &mut Model::new(cfg, fault));
     }))
     .is_ok()
 }
 
-fn every_config(phase: UnitPhase, fault: Fault) -> Vec<(bool, Option<i64>, bool)> {
+fn every_config(phase: UnitPhase, fault: Fault) -> Vec<(Cfg, bool)> {
     CONFIGS
         .iter()
-        .map(|&(tracks, page)| (tracks, page, passes(phase, tracks, page, fault)))
+        .map(|&cfg| (cfg, passes(phase, cfg, fault)))
         .collect()
 }
 
@@ -247,7 +292,7 @@ fn every_body_passes_the_honest_model() {
     for &phase in UnitPhase::ALL {
         let got = every_config(phase, Fault::None);
         assert!(
-            got.iter().all(|c| c.2),
+            got.iter().all(|c| c.1),
             "{} fails the honest model: {got:?}",
             phase.hook()
         );
@@ -259,7 +304,7 @@ fn a_stray_empty_part_after_a_recovery_fails_every_body() {
     for &phase in UnitPhase::ALL {
         let got = every_config(phase, Fault::StrayEmptyPart);
         assert!(
-            got.iter().all(|c| !c.2),
+            got.iter().all(|c| !c.1),
             "{} passes a stray part: {got:?}",
             phase.hook()
         );
@@ -272,7 +317,7 @@ fn an_extra_row_in_an_orphan_part_fails_the_bodies_that_leave_one() {
         let got = every_config(phase, Fault::ExtraRowInOrphan);
         assert!(
             got.iter()
-                .all(|&(tracks, page, ok)| ok == (!tracks && page.is_none())),
+                .all(|&(c, ok)| ok == (!c.tracks && c.page.is_none())),
             "{} passes an extra physical row: {got:?}",
             phase.hook()
         );
@@ -284,7 +329,7 @@ fn a_corrupted_value_in_a_declared_part_fails_every_body() {
     for &phase in UnitPhase::ALL {
         let got = every_config(phase, Fault::CorruptedValue);
         assert!(
-            got.iter().all(|c| !c.2),
+            got.iter().all(|c| !c.1),
             "{} passes a corrupted value: {got:?}",
             phase.hook()
         );
@@ -295,7 +340,7 @@ fn a_corrupted_value_in_a_declared_part_fails_every_body() {
 fn late_rows_exported_twice_fail_the_cursor_commit_body_on_its_row_count_alone() {
     let got = every_config(UnitPhase::CursorCommit, Fault::LateRowsTwice);
     assert!(
-        got.iter().all(|c| !c.2),
+        got.iter().all(|c| !c.1),
         "cursor_commit passes late rows delivered twice: {got:?}"
     );
 }
@@ -304,9 +349,22 @@ fn late_rows_exported_twice_fail_the_cursor_commit_body_on_its_row_count_alone()
 fn a_fixture_of_a_single_page_fails_every_body() {
     for &phase in UnitPhase::ALL {
         assert!(
-            !passes(phase, true, Some(100), Fault::None),
+            !passes(phase, ONE_PAGE, Fault::None),
             "{} accepts a fixture one page long",
             phase.hook()
         );
     }
+}
+
+#[test]
+fn a_manifest_before_the_first_write_fails_the_body_unless_the_stand_declares_a_failed_run() {
+    let declared = cfg(true, Some(3), 1, true);
+    let undeclared = cfg(true, Some(3), 1, false);
+    assert!(passes(UnitPhase::SourceRead, declared, Fault::None));
+    assert!(passes(UnitPhase::SourceRead, undeclared, Fault::None));
+    assert!(!passes(
+        UnitPhase::SourceRead,
+        undeclared,
+        Fault::ManifestBeforeTheFirstWrite
+    ));
 }
