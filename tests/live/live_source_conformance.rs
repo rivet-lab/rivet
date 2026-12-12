@@ -348,6 +348,7 @@ fn a_source_answers_every_method_mssql() {
 #[ignore = "live: requires the oracle service"]
 fn a_source_answers_every_method_oracle() {
     conforms(SqlEngine::Oracle);
+    super::live_keyset_parallel::assert_oracle_scalar_within_obeys_its_budget();
 }
 
 #[test]

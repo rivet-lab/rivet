@@ -1902,12 +1902,9 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
     let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
 }
 
-/// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable.
+/// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable; the caller holds the stand.
 #[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose up -d oracle"]
-fn a_bounded_scalar_read_is_cancelled_at_its_budget_oracle() {
-    require_alive(LiveService::Oracle);
+pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {
     let mut source =
         rivet::source::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
     assert_scalar_within_obeys_its_budget(
