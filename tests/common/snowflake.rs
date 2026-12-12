@@ -109,6 +109,7 @@ impl SfLive {
             "SELECT COUNT(*), COUNT(DISTINCT {key}) FROM {}.{}.{table}",
             self.database, self.schema
         ));
+        #[expect(clippy::wildcard_enum_match_arm)]
         let n = |v: &serde_json::Value| match v {
             serde_json::Value::String(s) => s.parse().expect("a count"),
             other => other.as_i64().expect("a count"),
@@ -118,6 +119,7 @@ impl SfLive {
 
     /// The `(id, v)` integer pairs of `table`, ordered by id, read through the second client.
     pub fn id_v_pairs(&self, table: &str) -> Vec<(i64, i64)> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let n = |v: &serde_json::Value| match v {
             serde_json::Value::String(s) => s.parse().expect("an integer"),
             other => other.as_i64().expect("an integer"),

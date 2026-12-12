@@ -163,6 +163,7 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for c in path.components() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match c {
             Component::CurDir => {}
             Component::ParentDir

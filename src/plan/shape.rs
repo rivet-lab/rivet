@@ -59,6 +59,7 @@ const KEYS: &[(&str, &str)] = &[
 
 /// `value` with every object's keys in sorted order, as one string.
 fn canonical(value: &Value) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match value {
         Value::Object(map) => {
             let sorted: BTreeSet<&String> = map.keys().collect();
@@ -85,6 +86,7 @@ fn digest(value: Option<&Value>) -> String {
 impl ResolvedRunPlan {
     /// What shapes the bytes this plan writes: a digest per field that is not listed as non-shaping, by the config key that sets it.
     pub(crate) fn run_shape(&self) -> RunShape {
+        #[expect(clippy::expect_used)]
         let Value::Object(mut fields) = serde_json::to_value(self)
             .expect("a plan serializes: sealed plans hold the same bytes")
         else {
@@ -141,6 +143,7 @@ mod tests {
         let fields = plan_fields();
         assert!(fields.len() > 20, "the declaration was read: {fields:?}");
         for field in &fields {
+            #[expect(clippy::as_conversions)]
             let listed = NOT_SHAPING.contains(&field.as_str()) as u8
                 + SHAPING.contains(&field.as_str()) as u8;
             assert_eq!(

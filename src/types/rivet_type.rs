@@ -200,6 +200,7 @@ impl RivetType {
     /// gate so callers don't have to `matches!()` everywhere.
     #[allow(dead_code)]
     pub fn is_unsupported(&self) -> bool {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             RivetType::Unsupported { .. } => true,
             // A list of an unsupported element is itself unsupported — the run

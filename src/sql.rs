@@ -574,6 +574,7 @@ fn outer_relation(query: &str) -> Option<(String, std::ops::Range<usize>)> {
         let first = *rest.as_bytes().first()?;
         let (part, tail) = match closer(first).filter(|_| first != b'\'') {
             Some(end) => {
+                #[expect(clippy::as_conversions)]
                 let close = rest[1..].find(end as char)? + 1;
                 (&rest[1..close], &rest[close + 1..])
             }

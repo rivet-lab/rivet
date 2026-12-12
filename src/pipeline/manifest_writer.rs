@@ -157,6 +157,7 @@ impl ManifestBuilder {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
+        #[expect(clippy::as_conversions)]
         let part_count = self
             .parts
             .iter()
@@ -742,6 +743,7 @@ mod tests {
     fn fingerprint_streams_files_larger_than_buffer() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("big.bin");
+        #[expect(clippy::as_conversions)]
         let payload: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
         {
             let mut f = std::fs::File::create(&p).unwrap();

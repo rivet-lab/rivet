@@ -18,6 +18,7 @@ const ENDPOINT: &str = "https://secretmanager.googleapis.com/v1";
 /// The value of the secret version `reference` names, fetched at most once per process.
 pub(crate) fn gcp_secret(reference: &str) -> Result<Secret> {
     let name = version_name(reference)?;
+    #[expect(clippy::expect_used)]
     let mut cache = cache().lock().expect("secret cache poisoned");
     if let Some(value) = cache.get(&name) {
         return Ok(value.clone());

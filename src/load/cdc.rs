@@ -457,6 +457,7 @@ pub fn day_windows(
 /// A `date` as a literal of the partition column's BigQuery type.
 pub fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String {
     let d = date.format("%Y-%m-%d");
+    #[expect(clippy::wildcard_enum_match_arm)]
     match target_type {
         TargetType::BigQuery(BqType::Date) => format!("DATE '{d}'"),
         TargetType::BigQuery(BqType::DateTime) => format!("DATETIME '{d}T00:00:00'"),
@@ -648,6 +649,7 @@ pub fn compact_merge_filtered_sql(
     let wh = Warehouse::BigQuery;
     let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
     let on_keys = key_join(pk);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let on_bound = match filter {
         MergeFilter::NullKeys(_) => String::new(),
         other => other.predicate("__rivet_t"),

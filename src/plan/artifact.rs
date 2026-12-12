@@ -393,6 +393,7 @@ impl PlanArtifact {
             (self.resolved_plan.format, &self.resolved_plan.parquet)
         {
             let strategy = pc.row_group_strategy.unwrap_or_default();
+            #[expect(clippy::wildcard_enum_match_arm)]
             match strategy {
                 crate::config::RowGroupStrategy::FixedRows => {
                     if let Some(rows) = pc.row_group_rows {
@@ -442,6 +443,7 @@ fn resolved_plan_integrity(plan: &ResolvedRunPlan) -> String {
 
 /// Recursively rewrite every JSON object in `value` into key-sorted order so the serialized byte stream is independent of map iteration order.
 fn canonicalize_value(value: &mut serde_json::Value) {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match value {
         serde_json::Value::Object(map) => {
             let mut entries: Vec<(String, serde_json::Value)> =
@@ -478,6 +480,7 @@ fn format_number(n: usize) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
+        #[expect(clippy::as_conversions)]
         out.push(b as char);
     }
     out
@@ -492,6 +495,7 @@ fn format_rows(n: i64) -> String {
         if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
+        #[expect(clippy::as_conversions)]
         out.push(b as char);
     }
     out

@@ -101,15 +101,19 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
     fn u16(&mut self) -> Result<u16> {
+        #[expect(clippy::expect_used)]
         Ok(u16::from_be_bytes(self.take(2)?.try_into().expect("2")))
     }
     fn u32(&mut self) -> Result<u32> {
+        #[expect(clippy::expect_used)]
         Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
     }
     fn i32(&mut self) -> Result<i32> {
+        #[expect(clippy::expect_used)]
         Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4")))
     }
     fn u64(&mut self) -> Result<u64> {
+        #[expect(clippy::expect_used)]
         Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
     }
     /// A NUL-terminated string.
@@ -129,6 +133,7 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
     fn tuple(&mut self) -> Result<Vec<Cell>> {
+        #[expect(clippy::as_conversions)]
         let n = self.u16()? as usize;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
@@ -143,6 +148,7 @@ impl<'a> Reader<'a> {
                             "pgoutput: negative value length {len}"
                         );
                     }
+                    #[expect(clippy::as_conversions)]
                     let raw = self.take(len as usize)?.to_vec();
                     if tag == b'b' {
                         Cell::Binary(raw)
@@ -150,6 +156,7 @@ impl<'a> Reader<'a> {
                         Cell::Text(raw)
                     }
                 }
+                #[expect(clippy::as_conversions)]
                 other => crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: unknown tuple cell tag {:?} — the protocol version \
@@ -188,6 +195,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let namespace = r.cstr()?;
             let name = r.cstr()?;
             let _replica_identity = r.u8()?;
+            #[expect(clippy::as_conversions)]
             let n = r.u16()? as usize;
             let mut columns = Vec::with_capacity(n);
             for _ in 0..n {
@@ -222,6 +230,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 before = Some(r.tuple()?);
                 tag = r.u8()?;
             }
+            #[expect(clippy::as_conversions)]
             if tag != b'N' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -238,6 +247,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
         b'D' => {
             let relation_id = r.u32()?;
             let tag = r.u8()?;
+            #[expect(clippy::as_conversions)]
             if tag != b'K' && tag != b'O' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -251,6 +261,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             }
         }
         b'T' => {
+            #[expect(clippy::as_conversions)]
             let n = r.u32()? as usize;
             let _flags = r.u8()?;
             let mut relation_ids = Vec::with_capacity(n);
@@ -263,6 +274,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let transactional = r.u8()? != 0;
             let _lsn = r.u64()?;
             let prefix = r.cstr()?;
+            #[expect(clippy::as_conversions)]
             let len = r.u32()? as usize;
             Message::Logical {
                 transactional,
@@ -270,12 +282,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 content: r.take(len)?.to_vec(),
             }
         }
+        #[expect(clippy::as_conversions)]
         other => Message::Other(other as char),
     })
 }
 
 fn expect_tag(r: &mut Reader<'_>, want: u8) -> Result<()> {
     let got = r.u8()?;
+    #[expect(clippy::as_conversions)]
     if got != want {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -312,14 +326,18 @@ pub(crate) fn value_from_binary(
     Ok(match oid {
         16 => V::Bool(de::<bool>(&ty, raw, "bool")?),
         20 => V::Int(de::<i64>(&ty, raw, "int8")?),
+        #[expect(clippy::as_conversions)]
         21 => V::Int(de::<i16>(&ty, raw, "int2")? as i64),
+        #[expect(clippy::as_conversions)]
         23 => V::Int(de::<i32>(&ty, raw, "int4")? as i64),
+        #[expect(clippy::as_conversions)]
         700 => V::Float(de::<f32>(&ty, raw, "float4")? as f64),
         701 => V::Float(de::<f64>(&ty, raw, "float8")?),
         1184 => {
             V::DateTime(de::<chrono::DateTime<chrono::Utc>>(&ty, raw, "timestamptz")?.naive_utc())
         }
         1114 => V::DateTime(de::<chrono::NaiveDateTime>(&ty, raw, "timestamp")?),
+        #[expect(clippy::expect_used)]
         1082 => V::DateTime(
             de::<chrono::NaiveDate>(&ty, raw, "date")?
                 .and_hms_opt(0, 0, 0)
@@ -334,6 +352,7 @@ pub(crate) fn value_from_binary(
                 .to_vec(),
         ),
         19 | 25 | 1042 | 1043 => V::Bytes(de::<String>(&ty, raw, "text")?.into_bytes()),
+        #[expect(clippy::as_conversions)]
         26 => V::Int(de::<u32>(&ty, raw, "oid")? as i64),
         1700 => V::Bytes(numeric_text(raw)?.into_bytes()),
         1083 => V::TimeMicros(time_micros(de::<i64>(&Type::INT8, raw, "time")?)?),
@@ -345,14 +364,17 @@ pub(crate) fn value_from_binary(
             )
         }
         1005 => array_of(de::<Vec<Option<i16>>>(&ty, raw, "int2[]")?, |v| {
+            #[expect(clippy::as_conversions)]
             V::Int(v as i64)
         }),
         1007 => array_of(de::<Vec<Option<i32>>>(&ty, raw, "int4[]")?, |v| {
+            #[expect(clippy::as_conversions)]
             V::Int(v as i64)
         }),
         1016 => array_of(de::<Vec<Option<i64>>>(&ty, raw, "int8[]")?, V::Int),
         1000 => array_of(de::<Vec<Option<bool>>>(&ty, raw, "bool[]")?, V::Bool),
         1021 => array_of(de::<Vec<Option<f32>>>(&ty, raw, "float4[]")?, |v| {
+            #[expect(clippy::as_conversions)]
             V::Float(v as f64)
         }),
         1022 => array_of(de::<Vec<Option<f64>>>(&ty, raw, "float8[]")?, V::Float),
@@ -764,6 +786,7 @@ mod tests {
     /// `Relation` carries the column TYPES and the replica-identity flags.
     #[test]
     fn relation_names_the_columns_their_type_oids_and_which_ones_are_the_key() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let rel = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
@@ -812,6 +835,7 @@ mod tests {
     fn a_null_and_an_unchanged_toast_are_their_own_tags_not_strings() {
         let msgs: Vec<Message> = fixture().iter().filter_map(|b| decode(b).ok()).collect();
 
+        #[expect(clippy::wildcard_enum_match_arm)]
         let nulls = msgs.iter().any(|m| match m {
             Message::Insert { after, .. } => {
                 after.iter().filter(|c| **c == Cell::Null).count() >= 7
@@ -825,6 +849,7 @@ mod tests {
              text column whose value is `null`"
         );
 
+        #[expect(clippy::wildcard_enum_match_arm)]
         let toast = msgs.iter().any(|m| match m {
             Message::Update { after, .. } => after.contains(&Cell::ToastUnchanged),
             _ => false,
@@ -838,6 +863,7 @@ mod tests {
         );
 
         for m in &msgs {
+            #[expect(clippy::wildcard_enum_match_arm)]
             let cells: Vec<&Cell> = match m {
                 Message::Insert { after, .. } => after.iter().collect(),
                 Message::Update { before, after, .. } => {
@@ -860,6 +886,7 @@ mod tests {
     /// An UPDATE's pre-image is OPTIONAL, and absent is not empty.
     #[test]
     fn an_update_reports_a_missing_pre_image_as_none_not_as_an_empty_tuple() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let updates: Vec<Option<Vec<Cell>>> = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
@@ -889,6 +916,7 @@ mod tests {
     /// A DELETE carries its values in the pre-image, and nothing after.
     #[test]
     fn a_delete_carries_only_a_before_image() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let del = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
@@ -908,6 +936,7 @@ mod tests {
     /// Truncation is its OWN message, not a DDL statement to be string-matched.
     #[test]
     fn truncate_is_a_typed_message_carrying_relation_ids() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let ids = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
@@ -939,6 +968,7 @@ mod tests {
             })
             .collect();
 
+        #[expect(clippy::wildcard_enum_match_arm)]
         let cols = msgs
             .iter()
             .find_map(|m| match m {
@@ -946,6 +976,7 @@ mod tests {
                 _ => None,
             })
             .expect("a Relation");
+        #[expect(clippy::wildcard_enum_match_arm)]
         let inserts: Vec<&Vec<Cell>> = msgs
             .iter()
             .filter_map(|m| match m {
@@ -959,6 +990,7 @@ mod tests {
             "three rows in one transaction — see the framing test for why"
         );
 
+        #[expect(clippy::wildcard_enum_match_arm)]
         let decoded: Vec<V> = inserts[0]
             .iter()
             .zip(&cols)
@@ -1047,6 +1079,7 @@ mod tests {
     #[test]
     fn binary_arms_decode_hand_built_wire_bytes_to_literal_values() {
         use crate::source::cdc::value::RivetValue as V;
+        #[expect(clippy::wildcard_enum_match_arm)]
         let bytes = |oid: u32, raw: &[u8]| match value_from_binary(oid, raw).unwrap() {
             V::Bytes(b) => String::from_utf8(b).unwrap(),
             other => panic!("oid {oid}: expected Bytes, got {other:?}"),

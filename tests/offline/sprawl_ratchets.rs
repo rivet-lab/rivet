@@ -297,11 +297,22 @@ fn long_functions(files: &[Product], min: usize) -> Vec<(String, usize)> {
     out
 }
 
+/// `text` without its one-line `#[expect(clippy::...)]` attribute lines, which are lint bookkeeping and not function size.
+fn without_clippy_expects(text: &str) -> String {
+    text.lines()
+        .filter(|l| {
+            let t = l.trim();
+            !(t.starts_with("#[expect(clippy::") && t.ends_with(")]"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The product files of src/.
 fn src_products() -> Vec<Product> {
     let raw: Vec<(String, String)> = src_files()
         .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), text))
+        .map(|(rel, text)| (format!("src/{rel}"), without_clippy_expects(&text)))
         .collect();
     product_files(&raw)
 }
@@ -531,4 +542,13 @@ fn a_body_differing_in_one_literal_is_not_a_duplicate() {
     };
     let files = product_files(&tree(&[("src/a.rs", &mk(1)), ("src/b.rs", &mk(9))]));
     assert!(duplicate_bodies(&files, 8).is_empty());
+}
+
+#[test]
+fn a_clippy_expect_line_is_not_function_size_and_another_attribute_is() {
+    let text = "fn f() {\n    #[expect(clippy::as_conversions)]\n    let a = 1 as u8;\n    #[allow(dead_code)]\n    let b = 2;\n}\n";
+    assert_eq!(
+        without_clippy_expects(text),
+        "fn f() {\n    let a = 1 as u8;\n    #[allow(dead_code)]\n    let b = 2;\n}"
+    );
 }

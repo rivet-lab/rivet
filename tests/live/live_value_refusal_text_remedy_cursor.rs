@@ -72,6 +72,7 @@ fn a_temporal_cursor_declared_text_is_refused_on_every_command_postgres() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_text_cursor_declared_text_and_a_temporal_cursor_declared_nothing_advance_once_postgres() {
+    #[expect(clippy::as_conversions)]
     for (label, ddl, literal) in [
         (
             "varchar",

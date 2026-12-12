@@ -35,6 +35,7 @@ const NON_ASCII: Spelling = Spelling {
 
 /// How `engine` opens a text literal that may hold any character (SQL Server needs its `N`): two bytes everywhere, so a shape's byte offsets are the same on every engine.
 fn open_quote(engine: SqlEngine) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match engine {
         SqlEngine::Mssql => "N'",
         _ => " '",
@@ -73,6 +74,7 @@ fn cte_first(s: Spelling, table: &str, quote: &str) -> String {
 
 /// A fresh `(id, name)` table of [`ROWS`] rows named `café <id>`, and its drop guard.
 fn names_table(engine: SqlEngine) -> (String, Box<dyn std::any::Any>) {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let text = match engine {
         SqlEngine::Mssql => "NVARCHAR(40)",
         _ => "VARCHAR(40)",
@@ -82,6 +84,7 @@ fn names_table(engine: SqlEngine) -> (String, Box<dyn std::any::Any>) {
         &format!("id {} PRIMARY KEY, name {text} NOT NULL", engine.int64()),
     );
     let quote = open_quote(engine);
+    #[expect(clippy::as_conversions)]
     insert_rows(engine, &table, "id, name", 1..=ROWS as i64, |g| {
         format!("{g},{quote}caf\u{e9} {g}'")
     });

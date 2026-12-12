@@ -115,6 +115,7 @@ pub trait FromCell: Sized {
 
 impl FromCell for String {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Text(s) => Ok(s.clone()),
             other => Err(format!("{other:?} is not text")),
@@ -124,6 +125,7 @@ impl FromCell for String {
 
 impl FromCell for i64 {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Int(n) => Ok(*n),
             other => Err(format!("{other:?} is not an integer")),
@@ -133,6 +135,7 @@ impl FromCell for i64 {
 
 impl FromCell for bool {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Bool(b) => Ok(*b),
             Cell::Int(0) => Ok(false),
@@ -144,6 +147,7 @@ impl FromCell for bool {
 
 impl<T: FromCell> FromCell for Option<T> {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Null => Ok(None),
             other => T::from_cell(other).map(Some),
@@ -192,6 +196,7 @@ fn for_sqlite(sql: &str) -> String {
 }
 
 fn sqlite_cell(v: ValueRef<'_>) -> Result<Cell, String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         ValueRef::Null => Ok(Cell::Null),
         ValueRef::Integer(n) => Ok(Cell::Int(n)),
@@ -288,6 +293,7 @@ impl StateDb {
                 Ok(out)
             }
             Conn::Postgres(c) => {
+                #[expect(clippy::as_conversions)]
                 let args: Vec<&(dyn postgres::types::ToSql + Sync)> = params
                     .iter()
                     .map(|p| p as &(dyn postgres::types::ToSql + Sync))
@@ -337,6 +343,7 @@ impl StateDb {
                 .map(|n| u64::try_from(n).expect("a row count"))
                 .unwrap_or_else(|e| refused(e.to_string())),
             Conn::Postgres(c) => {
+                #[expect(clippy::as_conversions)]
                 let args: Vec<&(dyn postgres::types::ToSql + Sync)> = params
                     .iter()
                     .map(|p| p as &(dyn postgres::types::ToSql + Sync))

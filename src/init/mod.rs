@@ -292,6 +292,7 @@ fn threshold_phrase(rows: i64) -> &'static str {
 
 /// Render a row estimate as a short human-readable string for inline YAML comments (`"1.0M"`, `"10K"`, `"950"`).
 fn fmt_row_estimate(rows: i64) -> String {
+    #[expect(clippy::as_conversions)]
     if rows >= 1_000_000 {
         format!("{:.1}M", rows as f64 / 1_000_000.0)
     } else if rows >= 1_000 {
@@ -1317,6 +1318,7 @@ fn snapshot_of(
     let keyset_form =
         source_type(source_url).is_ok_and(|st| yaml_scaffold::table_form_ok(info, st));
     let d = yaml_scaffold::decided_strategy(info, mode_override, keyset_form);
+    #[expect(clippy::as_conversions)]
     crate::state::StrategySnapshot {
         export_name: info.table.clone(),
         source_schema: (!info.schema.is_empty()).then(|| info.schema.clone()),

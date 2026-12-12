@@ -101,6 +101,7 @@ fn pg_checkpoints_req() -> Option<i64> {
 ///   - adaptive batch sizing was active (batch sizes vary)
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (content_items pre-seeded by seeds/fixture)"]
+#[expect(clippy::as_conversions)]
 fn pg_content_export_under_update_pressure() {
     require_alive(LiveService::Postgres);
 
@@ -375,6 +376,7 @@ fn pg_full_content_export_max_pressure() {
             .expect("count after")
             .get(0)
     };
+    #[expect(clippy::as_conversions)]
     let exported = sink.total_rows as i64;
     assert!(
         exported >= count,

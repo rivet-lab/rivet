@@ -173,6 +173,7 @@ fn lies(doc: &str, compose: &str, stand: &str, nightly: &str) -> Vec<String> {
             || manual.iter().any(|s| runs(&s.image, &r.engine, &r.version));
         let nightly_ok = r.engine == "MongoDB" && nightly_mongo.contains(&r.version);
         let name = format!("{} {}", r.engine, r.version);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match r.claim {
             Claim::ReleaseGate if !gate => out.push(format!(
                 "{name}: claims the release gate, but no compose service outside the `legacy` profile runs it"

@@ -80,6 +80,7 @@ fn apply_quality_gate(
     let Some(qc) = &plan.quality else {
         return Ok(());
     };
+    #[expect(clippy::as_conversions)]
     let issues = measured.issues_for(qc, summary.total_rows as usize);
     let mut fails = Vec::new();
     for issue in &issues {

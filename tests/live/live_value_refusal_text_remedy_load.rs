@@ -77,6 +77,7 @@ fn server_rows(table: &str) -> Grid {
 }
 
 pub(crate) fn json_text(v: &serde_json::Value) -> Option<String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         serde_json::Value::Null => None,
         serde_json::Value::String(s) => Some(s.clone()),

@@ -13,6 +13,7 @@
 //!   binary, Utf8 UUID + JSON/`attrs`.
 //!
 //! Live tests require `docker compose up -d` (Postgres + MySQL as applicable). Each test is `#[ignore]`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
@@ -154,6 +155,7 @@ exports:
     let (schema, batches) = read_parquet_batches(&files[0]);
     let fields: Vec<_> = schema.fields().iter().collect();
     assert_eq!(fields.len(), 3);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match fields[1].data_type() {
         DataType::Decimal128(p, s) => {
             assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
@@ -163,6 +165,7 @@ exports:
             other
         ),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match fields[2].data_type() {
         DataType::Decimal128(p, s) => {
             assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)")
@@ -269,10 +272,12 @@ exports:
     let files = files_with_extension(out_dir.path(), "parquet");
     assert_eq!(files.len(), 1);
     let (schema, batches) = read_parquet_batches(&files[0]);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, None) => {}
         dt => panic!("TIMESTAMP WITHOUT TIME ZONE must become tz=None Arrow timestamp, got {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at_tz").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
         dt => panic!("TIMESTAMPTZ must normalize to Timestamp(..., UTC), got {dt:?}"),
@@ -504,6 +509,7 @@ exports:
     let (schema, batches) = read_parquet_batches(&files[0]);
     let fields: Vec<_> = schema.fields().iter().collect();
     assert_eq!(fields.len(), 3);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match fields[1].data_type() {
         DataType::Decimal128(p, s) => {
             assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
@@ -513,6 +519,7 @@ exports:
             other
         ),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match fields[2].data_type() {
         DataType::Decimal128(p, s) => {
             assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)")
@@ -609,10 +616,12 @@ exports:
     let files = files_with_extension(out_dir.path(), "parquet");
     assert_eq!(files.len(), 1);
     let (schema, batches) = read_parquet_batches(&files[0]);
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, None) => {}
         dt => panic!("MySQL DATETIME must become tz=None Arrow timestamp, got {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at_tz").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
         dt => panic!("MySQL TIMESTAMP must normalize to Timestamp(..., UTC), got {dt:?}"),
@@ -930,26 +939,32 @@ exports:
     assert_eq!(files.len(), 1, "single parquet part");
     let (schema, batches) = read_parquet_batches(&files[0]);
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("amount").unwrap().data_type() {
         DataType::Decimal128(18, 2) => {}
         dt => panic!("amount Decimal128 mismatch: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("fee").unwrap().data_type() {
         DataType::Decimal128(18, 6) => {}
         dt => panic!("fee Decimal128 mismatch: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, None) => {}
         dt => panic!("created_at TIMESTAMP Arrow type: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at_tz").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
         dt => panic!("created_at_tz: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("raw_bytes").unwrap().data_type() {
         DataType::Binary => {}
         dt => panic!("raw_bytes BYTEA maps to Arrow Binary; got {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("attrs").unwrap().data_type() {
         DataType::Utf8 => {}
         dt => panic!("attrs: {dt:?}"),
@@ -1132,18 +1147,22 @@ exports:
     assert_eq!(files.len(), 1);
     let (schema, batches) = read_parquet_batches(&files[0]);
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("amount").unwrap().data_type() {
         DataType::Decimal128(18, 2) => {}
         dt => panic!("amount Decimal128 mismatch: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("fee").unwrap().data_type() {
         DataType::Decimal128(18, 6) => {}
         dt => panic!("fee Decimal128 mismatch: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, None) => {}
         dt => panic!("created_at: {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("created_at_tz").unwrap().data_type() {
         DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
         dt => panic!("created_at_tz: {dt:?}"),
@@ -1324,10 +1343,12 @@ exports:
         *schema.field_with_name("enum_col").unwrap().data_type(),
         DataType::Utf8
     );
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("tags").unwrap().data_type() {
         DataType::List(f) => assert_eq!(f.data_type(), &DataType::Utf8, "tags inner type"),
         dt => panic!("tags: expected List<Utf8>, got {dt:?}"),
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match schema.field_with_name("nums").unwrap().data_type() {
         DataType::List(f) => assert_eq!(f.data_type(), &DataType::Int32, "nums inner type"),
         dt => panic!("nums: expected List<Int32>, got {dt:?}"),

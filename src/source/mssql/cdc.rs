@@ -629,6 +629,7 @@ impl MssqlChangeStream {
         } else {
             None
         };
+        #[expect(clippy::as_conversions)]
         Ok(Self {
             rt,
             client,
@@ -975,12 +976,17 @@ fn map_op(code: i32) -> Option<ChangeOp> {
 
 /// Map a captured source cell to a typed [`RivetValue`].
 fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match data {
         ColumnData::Bit(Some(b)) => RivetValue::Bool(*b),
+        #[expect(clippy::as_conversions)]
         ColumnData::U8(Some(v)) => RivetValue::Int(*v as i64),
+        #[expect(clippy::as_conversions)]
         ColumnData::I16(Some(v)) => RivetValue::Int(*v as i64),
+        #[expect(clippy::as_conversions)]
         ColumnData::I32(Some(v)) => RivetValue::Int(*v as i64),
         ColumnData::I64(Some(v)) => RivetValue::Int(*v),
+        #[expect(clippy::as_conversions)]
         ColumnData::F32(Some(v)) => RivetValue::Float(*v as f64),
         ColumnData::F64(Some(v)) => RivetValue::Float(*v),
         ColumnData::String(Some(s)) => RivetValue::Bytes(s.as_bytes().to_vec()),
@@ -997,6 +1003,7 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
 
 /// Microseconds since midnight, truncating sub-microsecond nanos.
 /// Nanoseconds since midnight: a `time(7)` keeps its 100ns tick, and the column's builder decides the unit.
+#[expect(clippy::as_conversions)]
 fn naive_time_to_nanos(t: NaiveTime) -> i64 {
     t.num_seconds_from_midnight() as i64 * 1_000_000_000 + t.nanosecond() as i64
 }
@@ -1011,6 +1018,7 @@ fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetVa
             format!("mssql cdc: column {idx}: cannot read {data:?}: {e}"),
         ))
     };
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match data {
         ColumnData::DateTimeOffset(_) => row
             .try_get::<chrono::DateTime<chrono::FixedOffset>, _>(idx)
@@ -1632,6 +1640,7 @@ mod tests {
             RowImage::Whole
         ));
         for bad in ["t:3/2", "t:1/2"] {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match row_image_verdict(&[bad.into()], &[], true) {
                 RowImage::Partial { why } => assert!(
                     why.contains("do not carry exactly the columns this account may SELECT")
@@ -1662,10 +1671,12 @@ mod tests {
             row_image_verdict(&[], &[], false),
             RowImage::Whole
         ));
+        #[expect(clippy::wildcard_enum_match_arm)]
         match row_image_verdict(&["t:2/2".into()], &["dbo.t.v".into()], false) {
             RowImage::Partial { why } => assert!(why.contains("dbo.t.v") && why.contains('?')),
             other => panic!("a column in another codepage must refuse, got {other:?}"),
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         match row_image_verdict(&["orders_ci:3/5".into(), "items_ci:4/4".into()], &[], false) {
             RowImage::Partial { why } => {
                 assert!(why.contains("orders_ci (3 of 5 columns)"), "{why}");

@@ -25,12 +25,14 @@ pub(super) struct Chunk {
 }
 
 impl Length for Chunk {
+    #[expect(clippy::as_conversions)]
     fn len(&self) -> u64 {
         self.offset + self.bytes.len() as u64
     }
 }
 
 impl Chunk {
+    #[expect(clippy::as_conversions)]
     fn holds(&self, start: u64) -> bool {
         start >= self.offset && start - self.offset < self.bytes.len() as u64
     }
@@ -138,6 +140,7 @@ mod tests {
     use parquet::file::properties::WriterProperties;
 
     fn part(rows: &[Option<&str>], with_pos: bool) -> Vec<u8> {
+        #[expect(clippy::as_conversions)]
         let ids = arrow::array::Int64Array::from_iter_values(0..rows.len() as i64);
         let mut fields = vec![Field::new("id", DataType::Int64, false)];
         let mut columns: Vec<Arc<dyn Array>> = vec![Arc::new(ids)];

@@ -267,6 +267,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                                 Some(first)
                             };
                             crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
+                            #[expect(clippy::as_conversions)]
                             fan_r.fail_on_err(
                                 &format!("chunk {chunk_index} state"),
                                 st.complete_chunk_task(
@@ -363,6 +364,7 @@ fn record_durable_parts(
     parts: &[super::super::commit::PartRecord],
 ) {
     for rec in parts {
+        #[expect(clippy::as_conversions)]
         if let Err(e) = store.record_durable_part(crate::state::DurablePart {
             file_name: &rec.file_name,
             rows: rec.rows,

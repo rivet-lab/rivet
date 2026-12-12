@@ -200,6 +200,7 @@ fn pg_table_reads(c: &mut postgres::Client, table: &str) -> i64 {
 
 #[test]
 #[ignore = "live: requires docker compose mongo-rs + the rivet-duckdb oracle"]
+#[expect(clippy::as_conversions)]
 fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
     let rs_port = mongo_rs_port();
     let db = unique_name("harm_mongo");

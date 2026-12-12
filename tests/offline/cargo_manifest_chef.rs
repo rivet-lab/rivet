@@ -60,6 +60,7 @@ fn link_leaves_the_repo(link: &std::path::Path, target: &std::path::Path) -> boo
         .join(target);
     let mut depth: i64 = 0;
     for c in resolved.components() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match c {
             Component::ParentDir => depth -= 1,
             Component::Normal(_) => depth += 1,

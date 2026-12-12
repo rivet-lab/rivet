@@ -33,6 +33,7 @@ impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
 
 /// The verdict of the server's own number in `e`, `None` when it is not a database error or the number is not typed.
 fn server_verdict(e: &oracledb::Error) -> Option<crate::error::retry::RetryClass> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match e.kind() {
         oracledb::ErrorKind::DbError(db) => crate::error::retry::oracle_number_class(db.code()),
         _ => None,
@@ -297,6 +298,7 @@ fn native_type(meta: &Metadata) -> String {
 
 /// A column's declared type label from its kind, driver label, precision and scale.
 fn declared_type(kind: OraKind, base: String, precision: u8, scale: i8) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         OraKind::Number if precision > 0 && scale != -127 => format!("number({precision},{scale})"),
         OraKind::Timestamp | OraKind::TimestampTz | OraKind::TimestampLtz => {
@@ -434,6 +436,7 @@ impl OracleSource {
         for row in cursor {
             let row = row.ok()?;
             let name = cell_text(&row, 0).ok()??;
+            #[expect(clippy::as_conversions)]
             let value = cell_text(&row, 1).ok()??.parse::<f64>().ok()? as i64;
             out.push((name, value));
         }
@@ -566,6 +569,7 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
                 .ok()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
         })?;
+    #[expect(clippy::wildcard_enum_match_arm)]
     let year = match key {
         SeekKey::Dated if t.year() <= 0 => t.year() - 1,
         SeekKey::DatedAsText if t.year() < 0 => t.year(),
@@ -587,6 +591,7 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
     let Some(meta) = row.columns().get(idx) else {
         return Ok(None);
     };
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match OraKind::of(meta) {
         OraKind::Number => row
             .get::<Option<OracleNumber>>(idx)
@@ -976,6 +981,7 @@ impl Source for OracleSource {
 
 /// Whether a catalog column type is a timestamp finer than the microsecond, which the run refuses as a cursor.
 pub(crate) fn is_sub_microsecond_type(data_type: &str, scale: Option<i32>) -> bool {
+    #[expect(clippy::as_conversions)]
     arrow_convert::sub_microsecond(
         &data_type.to_lowercase(),
         scale.map_or(0, |s| s.clamp(0, i8::MAX as i32) as i8),

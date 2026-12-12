@@ -151,6 +151,7 @@ impl StateStore {
         max_chunk_attempts: u32,
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
+        #[expect(clippy::as_conversions)]
         self.execute(
             "INSERT INTO chunk_run (run_id, export_name, source, plan_hash, status, max_chunk_attempts, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, ?6, ?6)",
@@ -248,6 +249,7 @@ impl StateStore {
         let now = chrono::Utc::now().to_rfc3339();
         self.transaction(|| {
             for (i, (start, end)) in ranges.iter().enumerate() {
+                #[expect(clippy::as_conversions)]
                 self.execute(
                     "INSERT INTO chunk_task (run_id, chunk_index, start_key, end_key, status, attempts, updated_at)
                      VALUES (?1, ?2, ?3, ?4, 'pending', 0, ?5)",
@@ -418,6 +420,7 @@ impl StateStore {
                 |r| r.i64(0),
             )?
             .unwrap_or(0);
+        #[expect(clippy::as_conversions)]
         Ok(n as usize)
     }
 
@@ -471,6 +474,7 @@ impl StateStore {
             );
         }
         let pending = tasks.iter().filter(|t| t.status != "completed").count();
+        #[expect(clippy::as_conversions)]
         Ok((pending as i64, tasks))
     }
 

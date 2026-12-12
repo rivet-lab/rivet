@@ -66,6 +66,7 @@ pub(crate) fn run_chunked_sequential(
             end
         );
 
+        #[expect(clippy::as_conversions)]
         summary.journal.record(RunEvent::ChunkStarted {
             chunk_index: i as i64,
             start_key: start.to_string(),
@@ -89,6 +90,7 @@ pub(crate) fn run_chunked_sequential(
             super::super::manifest_writer::record_run_schema_fingerprint(summary, s);
         }
 
+        #[expect(clippy::as_conversions)]
         pb.inc(summary.total_rows + sink.total_rows as i64);
         log::info!(
             "export '{}': chunk {} -- {} rows",
@@ -112,6 +114,7 @@ pub(crate) fn run_chunked_sequential(
         };
         let shape = sink.take_shape();
         let checksums = wrote.map(|()| sink.take_checksums());
+        #[expect(clippy::as_conversions)]
         let chunk_index = i as i64;
         crate::pipeline::fan_in::commit_unit(
             plan,
@@ -215,6 +218,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             fan.spawn(s, format!("chunk {i}"), move || {
                 let _permit = crate::pipeline::governor::TaskPermit::adopt(semaphore);
                 {
+                    #[expect(clippy::as_conversions)]
                     crate::test_hook::maybe_error_at_index("chunk_export", i as i64)?;
 
                     let chunk_query = build_chunk_query_sql(
@@ -265,6 +269,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                             plan_for_worker.validate.then_some(plan_for_worker.format),
                             |idx, count| super::super::commit::part_indexed_name(&base, idx, count),
                         );
+                        #[expect(clippy::as_conversions)]
                         let unit = super::super::commit::UnitId::Chunk(i as i64);
                         for rec in recs {
                             fan_r.part(unit, rec);
@@ -292,6 +297,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         summary.schema_fingerprint = Some(fp);
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     let drained = fan.finish(
         plan,
         summary,
@@ -339,6 +345,7 @@ mod tests {
     struct EmptySource;
 
     impl crate::source::Source for EmptySource {
+        #[expect(clippy::unimplemented)]
         fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
             unimplemented!("not needed in chunked exec tests")
         }
@@ -414,6 +421,7 @@ mod tests {
     struct RowsThenEmpty(usize);
 
     impl crate::source::Source for RowsThenEmpty {
+        #[expect(clippy::unimplemented)]
         fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
             unimplemented!("not needed in chunked exec tests")
         }

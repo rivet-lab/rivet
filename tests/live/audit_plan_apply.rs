@@ -67,6 +67,7 @@ fn recoverable_export_names(dir: &std::path::Path) -> std::collections::BTreeSet
 /// Pull every `export_name` string out of a parsed plan JSON value, whether the
 /// top level is a single artifact object or an array of artifacts.
 fn collect_export_names(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         serde_json::Value::Array(items) => {
             for item in items {

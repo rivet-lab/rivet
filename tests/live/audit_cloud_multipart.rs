@@ -87,6 +87,7 @@ fn assert_rotated_keys(keys: &[String], ctx: &str) {
 
 #[test]
 #[ignore = "live: requires docker compose postgres + minio"]
+#[expect(clippy::as_conversions)]
 fn cloud_multipart_s3_rotation_distinct_keys_and_all_rows() {
     require_alive(LiveService::Postgres);
     require_alive(LiveService::Minio);
@@ -167,6 +168,7 @@ fn cloud_multipart_s3_rotation_distinct_keys_and_all_rows() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres + fake-gcs"]
+#[expect(clippy::as_conversions)]
 fn cloud_multipart_gcs_rotation_distinct_keys_and_all_rows() {
     require_alive(LiveService::Postgres);
     require_alive(LiveService::FakeGcs);

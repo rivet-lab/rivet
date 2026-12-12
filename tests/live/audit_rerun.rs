@@ -50,6 +50,7 @@ fn duckdb_total_parquet_rows(dir: &Path) -> i64 {
             std::fs::read(&path).unwrap_or_else(|e| panic!("read parquet {}: {e}", path.display()));
         let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
             .unwrap_or_else(|e| panic!("open parquet {}: {e}", path.display()));
+        #[expect(clippy::as_conversions)]
         for batch in builder.build().unwrap() {
             total += batch.unwrap().num_rows() as i64;
         }
@@ -118,6 +119,7 @@ fn audit_full_rerun_does_not_orphan_parts() {
     // Otherwise the run claimed clean success silently — the manifest must then
     // actually describe everything on disk: disk part count == manifest part_count.
     let parquet = files_with_extension(out.path(), "parquet");
+    #[expect(clippy::as_conversions)]
     let disk_parts = parquet.len() as i64;
     let declared = manifest_part_count(out.path())
         .expect("manifest.json with part_count must exist after a successful run");

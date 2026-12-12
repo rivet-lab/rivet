@@ -616,6 +616,7 @@ fn an_existing_tables_shape_conflicts_when_partitioning_or_clustering_differ() {
 
 /// A table a 0.23 load created unclustered meets a 0.26 config whose `cluster_by` defaults to `auto` (= the key).
 #[test]
+#[expect(clippy::as_conversions)]
 fn an_unwritten_cluster_by_follows_the_table_it_overwrites() {
     let unclustered = TableShape::default();
     let on_v = TableShape {
@@ -1721,7 +1722,10 @@ fn row_count_as(
         ("RIVET_BQ_ACCESS_TOKEN", static_token),
     ];
     for (k, v) in set {
-        unsafe { std::env::set_var(k, v) };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var(k, v)
+        };
     }
     let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
     plan.destination = crate::config::DestinationConfig {
@@ -1733,7 +1737,10 @@ fn row_count_as(
     let loader = crate::load::build_loader(&plan, "run", &Default::default());
     let counted = loader.row_count("orders");
     for (k, _) in set {
-        unsafe { std::env::remove_var(k) };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::remove_var(k)
+        };
     }
     counted
 }

@@ -82,6 +82,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                     load::plan::LoadMode::Cdc => {
                         let pk = require_pk(plan, "cdc")?;
                         refuse_mixed_mongo_ids(&cfg, plan, &args.config)?;
+                        #[expect(clippy::expect_used)]
                         match load_one_cdc(
                             plan,
                             &run_id,
@@ -379,6 +380,7 @@ pub(super) fn snapshot_over_full_table_refusal(
     fqtn: &str,
     warehouse: load::cdc::Warehouse,
 ) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let keep = match warehouse {
         load::cdc::Warehouse::ClickHouse => "",
         _ => {
@@ -574,6 +576,7 @@ pub(super) fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Resu
             }
             false => format!("is mode: {mode}"),
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         let why = match plan.load.pk {
             load::plan::KeyColumns::None => {
                 "its `load:` block sets `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
@@ -1071,6 +1074,7 @@ fn execute_load<R>(
     };
     let remaining = remaining_run_ids(&inputs.source_run_ids, &legs.consumed);
     if closing_record_applies(&remaining, &legs.consumed) {
+        #[expect(clippy::as_conversions)]
         ctx.record_success(&remaining, rows as i64);
     }
     job.journal
@@ -1335,6 +1339,7 @@ struct LegLedger<'a> {
 impl LegLedger<'_> {
     /// Record `run_ids` as loaded with `rows`, ahead of the load's closing record.
     fn landed(&mut self, run_ids: &[String], rows: u64) {
+        #[expect(clippy::as_conversions)]
         self.ctx.record_success(run_ids, rows as i64);
         self.consumed.extend(run_ids.iter().cloned());
     }
@@ -1566,6 +1571,7 @@ fn load_one_cdc(
             }
             if shape {
                 let ledger = LedgerSignal::classify(ledger_errored, state.is_some());
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let prior = match ledger {
                     LedgerSignal::AbsentByDesign => true,
                     _ => load::before_write(loader.changes_has_prior_changes(&plan.table))?,
@@ -1725,6 +1731,7 @@ fn whole_pass_into_buffer_note(fqtn: &str, run_id: &str) -> String {
 
 /// Why a whole-table run is appended to the change log instead of landing as `<table>`.
 fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         load::ObjectKind::View => format!(
             "  note: `{fqtn}` is already the current-state view over its change log — run \
@@ -2628,6 +2635,7 @@ mod load_ledger_tests {
         use crate::types::target::{BqType, TargetColumnSpec, TargetStatus};
         use arrow::array::{ArrayRef, Date32Array};
         let part = |days: i32| {
+            #[expect(clippy::as_conversions)]
             let col = std::sync::Arc::new(Date32Array::from(vec![days])) as ArrayRef;
             let batch = arrow::record_batch::RecordBatch::try_from_iter([("d", col)]).unwrap();
             let mut buf = Vec::new();
@@ -2700,6 +2708,7 @@ mod load_ledger_tests {
                     None => b.append(false),
                 }
             }
+            #[expect(clippy::as_conversions)]
             let mut cols = vec![("tags", std::sync::Arc::new(b.finish()) as ArrayRef)];
             if let Some(ops) = ops {
                 cols.push(("__op", std::sync::Arc::new(StringArray::from(ops.to_vec()))));
@@ -2893,6 +2902,7 @@ mod load_ledger_tests {
     }
 
     /// Stage CDC run `run` as a `Success` manifest holding exactly `parts`, the way each roll rewrites it.
+    #[expect(clippy::as_conversions)]
     fn stage_cdc_parts(dir: &tempfile::TempDir, run: &str, started_at: &str, parts: &[&str]) {
         let mut m = super::live_only_decisions::success_manifest(run, parts[0]);
         m.mode = "cdc".into();
@@ -2943,6 +2953,7 @@ mod load_ledger_tests {
                         .iter()
                         .map(|u| u.rsplit('/').next().unwrap().to_string()),
                 );
+                #[expect(clippy::as_conversions)]
                 Ok((inputs.uris.len() as u64, ()))
             },
             |_, _| {},

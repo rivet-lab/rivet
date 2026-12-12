@@ -190,6 +190,7 @@ mod tests {
         assert_eq!(got, vec![wire("past", Some(&[past]))]);
     }
 
+    #[expect(clippy::as_conversions)]
     fn lenenc(n: usize) -> Vec<u8> {
         assert!(n < 251);
         vec![n as u8]
@@ -240,6 +241,7 @@ mod tests {
         raw.extend(vec![0u8; types.len().div_ceil(8)]);
         raw.extend(optional);
         let fde = FormatDescriptionEvent::new(BinlogVersion::Version4);
+        #[expect(clippy::as_conversions)]
         let ctx = BinlogCtx::new(raw.len(), &fde, EventType::TABLE_MAP_EVENT as u8);
         TableMapEvent::deserialize(ctx, &mut ParseBuf(&raw))
             .expect("a table map")

@@ -433,6 +433,7 @@ pub(crate) fn statement_body(sql: &str, context: &Context) -> Value {
 }
 
 /// A random version-4 UUID, the `requestId` that makes a resent statement the same statement.
+#[expect(clippy::as_conversions)]
 pub(crate) fn new_request_id() -> String {
     use rand::RngExt;
     let mut n: u128 = rand::rng().random();
@@ -1212,6 +1213,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::as_conversions)]
     fn transient_failures_end_unavailable_after_the_retry_budget() {
         let stand = Stand::start(|_, _| (503, "upstream down".into()));
         let e = stand.api().run("SELECT 1").unwrap_err();

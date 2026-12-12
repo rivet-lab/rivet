@@ -237,6 +237,7 @@ pub(crate) fn completed_units_tile(
     if !latest.keys().copied().eq(0..n) {
         return false;
     }
+    #[expect(clippy::expect_used)]
     let windows: Vec<_> = latest
         .values()
         .map(|m| m.split_window.clone().expect("filtered Some"))
@@ -425,6 +426,7 @@ pub(crate) fn realize(
     config_dir: &Path,
     state: &StateStore,
 ) -> Result<Option<Realized>> {
+    #[expect(clippy::expect_used)]
     let base = effective
         .iter()
         .find(|e| e.name == giant)
@@ -473,6 +475,7 @@ pub(crate) fn realize(
                 .find(|(i, _)| i.name == giant)
                 .map(|(i, f)| (i.predicted_secs, Some(f.clone())))
                 .unwrap_or((0.0, None));
+            #[expect(clippy::as_conversions)]
             let share = giant_secs / realized.max(1) as f64;
             let unit_from = match &giant_from {
                 Some(f) => crate::pipeline::pool::split_unit_from(f, share),

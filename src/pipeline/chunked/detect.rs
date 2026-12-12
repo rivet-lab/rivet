@@ -72,6 +72,7 @@ fn read_key_span(
 /// Refuse to range/date-chunk on a column that has NULL values.
 fn holds_fractions(t: &crate::types::RivetType) -> bool {
     use crate::types::RivetType as T;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         T::Float32 | T::Float64 => true,
         T::Decimal { scale, .. } => *scale > 0,
@@ -226,10 +227,12 @@ fn sparse_chunk_action(
     let cs = chunk_size.max(1);
     match row_estimate.filter(|&r| r > 0) {
         Some(rows) => {
+            #[expect(clippy::as_conversions)]
             let row_windows = (rows as usize).div_ceil(cs).max(1);
             if chunk_count < row_windows.saturating_mul(4) {
                 return None;
             }
+            #[expect(clippy::as_conversions)]
             let avg = (rows as usize) / chunk_count.max(1);
             Some(SparseAction::Bail(format!(
                 "refusing to run a sparse range plan — {chunk_count} chunk windows for \
@@ -302,10 +305,12 @@ pub(crate) fn detect_and_generate_chunks(
             ))
         })?;
 
+        #[expect(clippy::expect_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
         let min_days = (min_date - epoch).num_days();
         let max_days = (max_date - epoch).num_days();
         let total_days = (max_days - min_days).max(0);
+        #[expect(clippy::as_conversions)]
         let chunks = generate_chunks(min_days, max_days, days_per_chunk as i64);
         log::info!(
             "export '{}': date chunk_column `{}` range {} .. {} ({} days, {} days/chunk → {} chunk(s))",
@@ -475,6 +480,7 @@ mod tests {
                 .pop_front()
                 .expect("ScriptedSource: queue exhausted")
         }
+        #[expect(clippy::unimplemented)]
         fn export(
             &mut self,
             _request: &crate::source::ExportRequest<'_>,
@@ -645,6 +651,7 @@ mod tests {
         assert_eq!(one, vec![(i64::MIN, i64::MAX)]);
         let two = detect_counted(&mut wide(), 100_000, Some(2)).unwrap();
         assert_eq!(two, vec![(i64::MIN, -1), (0, i64::MAX)]);
+        #[expect(clippy::as_conversions)]
         let size = detect_counted(&mut wide(), i64::MAX as usize, None).unwrap();
         assert_eq!(
             size,
@@ -654,6 +661,7 @@ mod tests {
 
     #[test]
     fn a_sealed_plan_with_a_count_past_i64_is_refused_at_run_by_code() {
+        #[expect(clippy::as_conversions)]
         let past = i64::MAX as usize + 1;
         for (size, count) in [(past, None), (0, None), (100, Some(past)), (100, Some(0))] {
             let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);

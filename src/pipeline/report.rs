@@ -216,6 +216,7 @@ fn engine_from_base_query(_q: &str) -> Option<String> {
 }
 
 fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .schema_changes()
@@ -236,6 +237,7 @@ fn collect_schema_changes(summary: &RunSummary) -> Vec<SchemaChangeEntry> {
 }
 
 fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     summary
         .journal
         .entries
@@ -263,6 +265,7 @@ pub fn render_markdown(r: &RunReport) -> String {
     if let Some(f) = &r.finished_at {
         out.push_str(&format!("- **Finished**: {}\n", f));
     }
+    #[expect(clippy::as_conversions)]
     out.push_str(&format!(
         "- **Duration**: {} ms ({:.2} s)\n\n",
         r.duration_ms,
@@ -298,6 +301,7 @@ pub fn render_markdown(r: &RunReport) -> String {
     if let Some(t) = r.pg_temp_bytes_delta
         && t > 0
     {
+        #[expect(clippy::as_conversions)]
         out.push_str(&format!(
             "- PG temp spill: {:.1} MB\n",
             t as f64 / (1024.0 * 1024.0)

@@ -582,6 +582,7 @@ pub(crate) fn refuse_unbuildable_override<T>(
     if crate::error::code_of(&e) != Some(crate::error::codes::INTERNAL_TYPE_BUILDER) {
         return Ok(());
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     let remedy = match declared {
         RivetType::Timestamp {
             unit: TimeUnit::Nanosecond,
@@ -656,6 +657,7 @@ pub(crate) fn value_within_ceiling(
     len: usize,
     max_value_bytes: Option<usize>,
 ) -> Result<()> {
+    #[expect(clippy::as_conversions)]
     if let Some(limit) = max_value_bytes
         && len > limit
     {
@@ -679,6 +681,7 @@ pub(crate) fn refuse_decimal_overflow(batch: &RecordBatch) -> Result<()> {
     use arrow::datatypes::DataType;
     let schema = batch.schema();
     for (field, col) in schema.fields().iter().zip(batch.columns()) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let (precision, scale, fits) = match field.data_type() {
             DataType::Decimal128(p, s) => (
                 *p,
@@ -720,6 +723,7 @@ pub(crate) fn refuse_non_json(batch: &RecordBatch, declared: impl Fn(&str) -> bo
         if field.extension_type_name() != Some("arrow.json") || !declared(field.name()) {
             continue;
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         let texts: Box<dyn Iterator<Item = Option<&str>>> = match field.data_type() {
             DataType::Utf8 => Box::new(col.as_string::<i32>().iter()),
             DataType::LargeUtf8 => Box::new(col.as_string::<i64>().iter()),
@@ -1386,6 +1390,7 @@ mod json_declared_tests {
         if json {
             field = field.with_extension_type(Json::default());
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         let col: ArrayRef = match ty {
             DataType::LargeUtf8 => Arc::new(LargeStringArray::from(values.to_vec())),
             _ => Arc::new(StringArray::from(values.to_vec())),

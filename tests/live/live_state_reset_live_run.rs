@@ -243,6 +243,7 @@ impl Scenario {
     }
 
     /// The source ids against the ids in the parts the Success manifests declare.
+    #[expect(clippy::as_conversions)]
     fn assert_every_row_delivered_once(&self, what: &str) {
         let source: Vec<i64> = self
             .engine
@@ -557,6 +558,7 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
             held = Some(c);
         }
         Vanish::RunRowOnly | Vanish::TasksOnly => {
+            #[expect(clippy::wildcard_enum_match_arm)]
             let table = match how {
                 Vanish::RunRowOnly => "chunk_run",
                 _ => "chunk_task",

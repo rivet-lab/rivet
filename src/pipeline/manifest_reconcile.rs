@@ -149,6 +149,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::as_conversions)]
     fn manifest(parts: Vec<ManifestPart>) -> RunManifest {
         RunManifest {
             split_window: None,

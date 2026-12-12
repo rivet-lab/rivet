@@ -39,6 +39,7 @@ const MYSQL_ENUM: &str =
     "ENUM('m09','m01','m10','m02','m11','m03','m12','m04','m05','m06','m07','m08')";
 
 /// The member of `ENUM_MEMBERS` that row `i` holds, quoted.
+#[expect(clippy::as_conversions)]
 fn enum_member(i: i64) -> String {
     format!("'{}'", ENUM_MEMBERS[(i - 1) as usize])
 }
@@ -373,6 +374,7 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("an id column");
         let column = batch.column(at);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match column.data_type() {
             DataType::Int32 => ids.extend(
                 column
@@ -382,6 +384,7 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
                     .map(i64::from),
             ),
             DataType::Int64 => ids.extend(column.as_primitive::<Int64Type>().iter().flatten()),
+            #[expect(clippy::as_conversions)]
             DataType::Decimal128(_, 0) => ids.extend(
                 column
                     .as_primitive::<Decimal128Type>()
@@ -405,6 +408,7 @@ struct AliasType {
 impl AliasType {
     /// Create `name` over `base`, replacing a leftover of the same name.
     fn create(engine: SqlEngine, name: &str, base: &str) -> Self {
+        #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
         let (drop_sql, create_sql) = match engine {
             SqlEngine::Mssql => (
                 format!("DROP TYPE IF EXISTS dbo.{name}"),
@@ -943,6 +947,7 @@ fn the_delivered_bc_keys_are_the_sources(table: &str, dir: &std::path::Path) {
         let ids = batch.column(at("id")).as_primitive::<Int64Type>();
         let keys = batch.column(at("k"));
         for row in 0..batch.num_rows() {
+            #[expect(clippy::wildcard_enum_match_arm)]
             let micros = match keys.data_type() {
                 DataType::Date32 => {
                     i64::from(

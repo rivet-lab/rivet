@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::sync::Arc;
 
 use arrow::array::*;
@@ -629,6 +630,7 @@ fn make_int_batch_n(n: usize) -> (Arc<Schema>, RecordBatch) {
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field};
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    #[expect(clippy::as_conversions)]
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![Arc::new(Int64Array::from_iter_values(0..n as i64))],
@@ -697,6 +699,7 @@ fn parquet_row_group_none_produces_single_group_for_small_dataset() {
 }
 
 #[test]
+#[expect(clippy::as_conversions)]
 fn parquet_row_group_total_row_count_matches_source() {
     // Row group metadata must account for all source rows — no rows lost.
     use parquet::file::reader::FileReader;

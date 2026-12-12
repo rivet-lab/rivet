@@ -89,6 +89,7 @@ fn run_soak_case(fault: &str) {
         missing.len(),
         &missing.iter().take(20).collect::<Vec<_>>()
     );
+    #[expect(clippy::as_conversions)]
     let physical = duckdb_total_parquet_rows(out.path()) as i64;
     assert!(
         physical >= N,

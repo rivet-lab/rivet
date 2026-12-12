@@ -7,6 +7,7 @@
 //!   `cargo test --test type_roundtrip`
 //!   `make test-types`        — offline contracts (PR-fast)
 //!   `make test-types-live`   — full matrix with docker
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 

@@ -87,6 +87,7 @@ fn read_id_set(path: &std::path::Path) -> std::collections::BTreeSet<i64> {
 
 #[test]
 #[ignore = "live: requires docker compose postgres + mysql"]
+#[expect(clippy::as_conversions)]
 fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
     require_alive(LiveService::Postgres);
     require_alive(LiveService::Mysql);
@@ -177,6 +178,7 @@ fn pg_and_mysql_empty_exports_behave_identically() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres + mysql"]
+#[expect(clippy::as_conversions)]
 fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
     // Chunked execution exercises a different SQL shaping path
     // (`build_chunk_query_sql` with the dialect-appropriate identifier

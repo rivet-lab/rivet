@@ -448,6 +448,7 @@ fn a_sealed_plan_carries_no_state_url_mongo() {
 
 const WIRE_ROWS: i64 = 4000;
 const WIRE_PAGE: i64 = 200;
+#[expect(clippy::as_conversions)]
 const WIRE_PAGES: u64 = (WIRE_ROWS / WIRE_PAGE) as u64;
 
 /// The bytes of each answer the source gave to one request, over every connection through a [`wire_to`] forwarder.
@@ -496,6 +497,7 @@ fn wire_to(port: u16) -> (u16, Answers, Asked) {
             };
             let open = Arc::new(AtomicUsize::new(0));
             let close = |all: &Answers, open: &AtomicUsize| {
+                #[expect(clippy::as_conversions)]
                 let answer = open.swap(0, Ordering::SeqCst) as u64;
                 if answer > 0 {
                     all.lock().unwrap().push(answer);
@@ -591,6 +593,7 @@ fn is_most_of_the_table(longest: u64, total: u64) -> bool {
 }
 
 /// Run `rig` with its source behind a forwarder to `port`: the size of each answer the source gave the rivet process and every byte the process sent, once the run delivered `WIRE_ROWS` rows.
+#[expect(clippy::as_conversions)]
 fn a_run_on_the_wire(rig: Rig, url: &str, port: u16) -> (Vec<u64>, Vec<u8>) {
     let (via, answers, asked) = wire_to(port);
     let rig = rig.source_url(&at_port(url, via));
@@ -614,6 +617,7 @@ fn a_run_on_the_wire(rig: Rig, url: &str, port: u16) -> (Vec<u64>, Vec<u8>) {
 }
 
 /// The longest answer the source gave a run of `rig` behind a forwarder to `port`, and the bytes of all of them.
+#[expect(clippy::as_conversions)]
 fn longest_answer_of_a_run(rig: Rig, url: &str, port: u16) -> (u64, u64) {
     let (longest, total) = longest_and_total(&a_run_on_the_wire(rig, url, port).0);
     eprintln!("longest answer {longest} of {total} bytes");
@@ -677,6 +681,7 @@ fn mode_full_documents_the_longest_statement_it_holds(engine: SqlEngine, holds: 
 /// sent: the transactions that declare its cursor, and the FETCH statements inside each.
 #[test]
 #[ignore = "live: requires docker compose postgres"]
+#[expect(clippy::as_conversions)]
 fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
     let engine = SqlEngine::Pg;
     let (table, _guard) = wire_table(engine);
@@ -692,6 +697,7 @@ fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
         per.len()
     );
     let size = format!("chunk_size: {WIRE_PAGE}");
+    #[expect(clippy::as_conversions)]
     for key in ["chunk_by_key: id", "chunk_column: id"] {
         let rig = engine.staged(engine.rig(&table), "chunked", &[key, &size]);
         let asked = a_run_on_the_wire(rig, engine.url(), engine.default_port()).1;
@@ -762,6 +768,7 @@ fn wire_collection(pad: usize) -> (String, MongoDbGuard) {
         port: MONGO_PORT,
         db: db.clone(),
     };
+    #[expect(clippy::as_conversions)]
     MongoTest::connect(MONGO_PORT, &db).append_padded("t", 1..=WIRE_ROWS as usize, pad);
     (MongoTest::url(MONGO_PORT, &db), guard)
 }

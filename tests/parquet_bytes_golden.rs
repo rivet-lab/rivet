@@ -1,4 +1,5 @@
 //! The Parquet bytes of ten writer shapes, pinned to the digests the v0.32.2 tag produced.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +31,7 @@ impl std::io::Write for Shared {
 }
 
 fn wide(lo: i64, n: usize, nullable: bool, nulls: bool) -> RecordBatch {
+    #[expect(clippy::as_conversions)]
     let ids = lo..lo + n as i64;
     let schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, nullable),
@@ -58,6 +60,7 @@ fn wide(lo: i64, n: usize, nullable: bool, nulls: bool) -> RecordBatch {
 }
 
 fn fixed(lo: i64, n: usize, nulls: bool) -> RecordBatch {
+    #[expect(clippy::as_conversions)]
     let ids = || (lo..lo + n as i64).map(i128::from);
     let schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
@@ -65,6 +68,7 @@ fn fixed(lo: i64, n: usize, nulls: bool) -> RecordBatch {
         Field::new("d38", DataType::Decimal128(38, 2), true),
         Field::new("u", DataType::FixedSizeBinary(16), true),
     ]));
+    #[expect(clippy::as_conversions)]
     RecordBatch::try_new(
         schema,
         vec![
@@ -94,6 +98,7 @@ fn fixed(lo: i64, n: usize, nulls: bool) -> RecordBatch {
 
 fn series(sizes: &[usize], make: &dyn Fn(i64, usize) -> RecordBatch) -> Vec<RecordBatch> {
     let mut lo = 1i64;
+    #[expect(clippy::as_conversions)]
     sizes
         .iter()
         .map(|&n| {

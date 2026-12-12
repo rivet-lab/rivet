@@ -41,6 +41,7 @@ use crate::common::*;
 /// against what the manifest claims (catching a nonce regression → same-second
 /// overwrite, or an additive-within-chunk commit, that the file_log assertions
 /// alone would wave through); `distinct` proves the de-duplicated logical total.
+#[expect(clippy::as_conversions)]
 fn parquet_physical_and_distinct_ids(dir: &std::path::Path) -> (i64, i64) {
     (
         duckdb_total_parquet_rows(dir) as i64,
@@ -396,6 +397,7 @@ fn chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce(
 
 // ─── C3: parallel checkpoint — panic during worker → clean resume ────────────
 
+#[expect(clippy::as_conversions)]
 fn parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates(
     state: &StateCell,
 ) {
@@ -755,6 +757,7 @@ fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail(s
 
 // ─── C4: parallel checkpoint — stuck-running recovery via at-least-once ──────
 
+#[expect(clippy::as_conversions)]
 fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(state: &StateCell) {
     // Parallel-checkpoint variant of C2: panic at `after_chunk_file:0` leaves
     // chunk 0 in 'running' status (the panic fires AFTER record_file but
@@ -1729,6 +1732,7 @@ fn a_failed_runs_durable_parts_are_counted(
 
     let failed = rig.run_args_env(&[], &[("RIVET_TEST_ERROR_AT", err_at)]);
     assert!(!failed.status.success(), "the run must fail at {err_at}");
+    #[expect(clippy::as_conversions)]
     let on_disk = std::fs::read_dir(rig.out_dir())
         .unwrap()
         .filter(|e| {
@@ -1942,6 +1946,7 @@ fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success(state
 }
 
 /// A chunk whose connection is cut is failed, re-claimed in the same run and completed: the run exits 0 and its manifest declares the source.
+#[expect(clippy::as_conversions)]
 fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32, state: &StateCell) {
     require_alive(LiveService::Postgres);
     let table = seed_pg_numeric_table(40);

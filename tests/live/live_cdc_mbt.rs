@@ -73,6 +73,7 @@ fn exec_serializable(c: &mut mysql::PooledConn, sql: &str) -> i64 {
     use mysql::prelude::Queryable;
     for attempt in 0..8 {
         match c.query_drop(sql) {
+            #[expect(clippy::as_conversions)]
             Ok(()) => return c.affected_rows() as i64,
             Err(mysql::Error::MySqlError(e)) if e.code == 1213 || e.code == 1205 => {
                 // 1213 deadlock, 1205 lock wait timeout — both mean "reissue".
@@ -119,6 +120,7 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
                 let mut counts = OpCounts::default();
                 for _ in 0..OPS {
                     let id = rng.below(KEYS) + 1;
+                    #[expect(clippy::as_conversions)]
                     let val = rng.below(1_000_000) as i64;
                     match rng.below(10) {
                         // 40%: upsert-style insert (fails silently on dup via
@@ -216,6 +218,7 @@ fn cdc_concurrent_writers_capture_converges_to_source_state() {
                 .unwrap()
                 .clone();
             for r in 0..b.num_rows() {
+                #[expect(clippy::as_conversions)]
                 let key = id.value(r) as i64;
                 match op.value(r) {
                     "insert" => {
@@ -522,6 +525,7 @@ fn manifest_driven_int_ids(out: &std::path::Path) -> std::collections::HashSet<i
                 .unwrap()
                 .clone();
             for r in 0..b.num_rows() {
+                #[expect(clippy::as_conversions)]
                 ids.insert(id.value(r) as i64);
             }
         }
@@ -551,6 +555,7 @@ fn distinct_int_ids(out: &std::path::Path) -> std::collections::HashSet<i64> {
                 .unwrap()
                 .clone();
             for r in 0..b.num_rows() {
+                #[expect(clippy::as_conversions)]
                 ids.insert(id.value(r) as i64);
             }
         }
@@ -1076,11 +1081,13 @@ fn mysql_cdc_enum_set_labels_match_the_snapshot() {
             k.max((k + 1) % set_labels.len()),
         );
         let s = format!("{},{}", set_labels[lo], set_labels[hi]);
+        #[expect(clippy::as_conversions)]
         c.exec_drop(
             format!("INSERT INTO {tbl} VALUES (?, ?, ?)"),
             (k as i64 + 1, *e, s.as_str()),
         )
         .unwrap();
+        #[expect(clippy::as_conversions)]
         want.push((k as i64 + 1, e.to_string(), s));
     }
     rig.run_ok();
@@ -1481,7 +1488,9 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
             .map(|i| {
                 let id = chunk * 1000 + i;
                 // Pseudo-random hex from a cheap LCG — incompressible enough.
+                #[expect(clippy::as_conversions)]
                 let mut x: u64 = 0x9E37 ^ (id as u64 * 2654435761);
+                #[expect(clippy::as_conversions)]
                 let hex: String = (0..30)
                     .map(|_| {
                         x = x.wrapping_mul(6364136223846793005).wrapping_add(1);

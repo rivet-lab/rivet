@@ -18,10 +18,6 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
-.PHONY: rust-rules
-rust-rules:  ## The Rust rules census (dev/pytools/rust_rules.py): clippy violations per lint and file against the shrink-only ledger. ARGS=bless lowers pins, ARGS=report prints the counts.
-	python3 dev/pytools/rust_rules.py $(or $(ARGS),check)
-
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 
 .PHONY: hunt hunt-dry

@@ -9,6 +9,7 @@ use serde::Deserialize;
 pub(crate) const MAX_TABLE_PARTITIONS: i64 = 10_000;
 
 /// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`].
+#[expect(clippy::as_conversions)]
 pub(crate) const HOURLY_LIFETIME_DAYS: u32 = (MAX_TABLE_PARTITIONS / 24) as u32;
 
 /// The top-level `load:` block: one warehouse for every export, plus the per-table defaults an export's own `load:` overrides.
@@ -795,6 +796,7 @@ impl RawPartition {
                 interval: r.interval,
             }
         } else {
+            #[expect(clippy::expect_used)]
             PartitionForm::Ingestion(self.ingestion.expect("one form is present"))
         };
         Ok(PartitionSpec {
@@ -810,6 +812,7 @@ fn partition_setting<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<PartitionSpec>, D::Error> {
     use serde::de::Error;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(w) if w == "none" => Ok(None),
         serde_json::Value::String(w) => Err(D::Error::custom(format!(

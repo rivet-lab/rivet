@@ -38,6 +38,7 @@ impl StateStore {
         self.transaction(|| {
             self.clear_keyset_ranges(export_name, source)?;
             for (idx, (lo, hi)) in ranges.iter().enumerate() {
+                #[expect(clippy::as_conversions)]
                 self.execute(
                     "INSERT INTO keyset_range \
                      (export_name, source, run_id, range_index, lo, hi, done, updated_at, key_column) \

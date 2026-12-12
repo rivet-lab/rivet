@@ -266,6 +266,7 @@ impl SqlEngine {
             };
         }
         let name = unique_name(tag);
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             SqlEngine::Mysql => mysql_root_connect()
                 .query_drop(format!(
@@ -668,6 +669,7 @@ impl Drop for SecondDatabase {
             }
             return;
         }
+        #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
         let drop = match self.engine {
             SqlEngine::Pg => format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
             SqlEngine::Mssql => format!(
@@ -676,6 +678,7 @@ impl Drop for SecondDatabase {
             ),
             _ => format!("DROP DATABASE IF EXISTS {}", self.name),
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         let run = || match self.engine {
             SqlEngine::Mysql => mysql_root_connect().query_drop(&drop).expect("mysql drop"),
             _ => self.engine.exec(&drop),

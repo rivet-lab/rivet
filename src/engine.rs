@@ -132,6 +132,7 @@ mod tests {
     }
 
     fn declared_variant_names(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             serde_json::Value::Object(m) => {
                 for (k, x) in m {

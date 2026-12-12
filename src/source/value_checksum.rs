@@ -35,6 +35,7 @@ enum CheckRule {
 }
 
 fn check_rule(dt: &DataType) -> CheckRule {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match dt {
         DataType::Int16
         | DataType::Int32
@@ -92,12 +93,14 @@ pub fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
     let mut out = Vec::with_capacity(elems.len() * 8);
     let mut put = |tag: u8, bytes: &[u8]| {
         out.push(tag);
+        #[expect(clippy::as_conversions)]
         out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(bytes);
     };
     for e in elems {
         match e {
             ListElem::Null => put(0, &[]),
+            #[expect(clippy::as_conversions)]
             ListElem::Bool(v) => put(1, &[*v as u8]),
             ListElem::I16(v) => put(2, &v.to_le_bytes()),
             ListElem::I32(v) => put(3, &v.to_le_bytes()),
@@ -113,6 +116,7 @@ pub fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
 /// Cell `r` of a `List` array as [`ListElem`]s.
 fn list_cell_elems(arr: &dyn Array, r: usize) -> Vec<ListElem> {
     use arrow::array::ListArray;
+    #[expect(clippy::expect_used)]
     let list = arr.as_any().downcast_ref::<ListArray>().expect("List");
     let v = list.value(r);
     let inner = v.as_ref();
@@ -121,6 +125,7 @@ fn list_cell_elems(arr: &dyn Array, r: usize) -> Vec<ListElem> {
             if inner.is_null(i) {
                 return ListElem::Null;
             }
+            #[expect(clippy::wildcard_enum_match_arm)]
             match inner.data_type() {
                 DataType::Boolean => ListElem::Bool(inner.as_boolean().value(i)),
                 DataType::Int16 => ListElem::I16(inner.as_primitive::<Int16Type>().value(i)),
@@ -207,6 +212,7 @@ fn null_key_width(k: &dyn Array, r: usize) -> Option<usize> {
     if !k.is_null(r) {
         return None;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match k.data_type() {
         DataType::Boolean => Some(1),
         DataType::FixedSizeBinary(n) => usize::try_from(*n).ok(),
@@ -248,6 +254,7 @@ fn with_cell_bytes<R>(arr: &dyn Array, r: usize, f: impl FnOnce(&[u8]) -> R) -> 
             f(&arr.as_primitive::<$t>().value(r).to_le_bytes())
         };
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     match arr.data_type() {
         DataType::Int16 => fp!(Int16Type),
         DataType::Int32 => fp!(Int32Type),
@@ -261,6 +268,7 @@ fn with_cell_bytes<R>(arr: &dyn Array, r: usize, f: impl FnOnce(&[u8]) -> R) -> 
         DataType::Timestamp(TimeUnit::Microsecond, _) => fp!(TimestampMicrosecondType),
         DataType::Time64(TimeUnit::Microsecond) => fp!(Time64MicrosecondType),
         DataType::FixedSizeBinary(_) => f(arr.as_fixed_size_binary().value(r)),
+        #[expect(clippy::as_conversions)]
         DataType::Boolean => f(&[arr.as_boolean().value(r) as u8]),
         DataType::Utf8 => f(arr.as_string::<i32>().value(r).as_bytes()),
         DataType::Binary => f(arr.as_binary::<i32>().value(r)),
@@ -314,6 +322,7 @@ pub fn source_checksums<S: CellSource>(schema: &SchemaRef, src: &S) -> Vec<u64> 
                         }
                     };
                 }
+                #[expect(clippy::wildcard_enum_match_arm)]
                 match dt {
                     DataType::Int16 => le!(src.int16(col, row)),
                     DataType::Int32 => le!(src.int32(col, row)),
@@ -324,7 +333,9 @@ pub fn source_checksums<S: CellSource>(schema: &SchemaRef, src: &S) -> Vec<u64> 
                     DataType::Decimal128(_, scale) => le!(src.decimal128(col, row, *scale)),
                     DataType::Date32 => le!(src.date32(col, row)),
                     DataType::Timestamp(TimeUnit::Microsecond, _) => le!(src.ts_micros(col, row)),
-                    DataType::Boolean => {
+                    DataType::Boolean =>
+                    {
+                        #[expect(clippy::as_conversions)]
                         if let Some(b) = src.boolean(col, row) {
                             acc = acc.wrapping_add(xxh3_64(&[b as u8]));
                         }
@@ -504,6 +515,7 @@ fn part_row_count_mismatch(
                     format!("part row count: read {}: {e}", part.path),
                 )
             })?;
+            #[expect(clippy::as_conversions)]
             let actual = records.saturating_sub(1) as i64;
             if actual != part.rows {
                 return Ok(Some(format!(
@@ -1248,6 +1260,7 @@ mod tests {
             lb.append(true);
             let mut ub = [7u8; 16];
             ub[15] = uuid_last;
+            #[expect(clippy::as_conversions)]
             RecordBatch::try_new(
                 schema.clone(),
                 vec![

@@ -163,6 +163,7 @@ mod tests {
     }
 
     fn batch(tags: ListArray, ops: Option<Vec<Option<&str>>>) -> RecordBatch {
+        #[expect(clippy::as_conversions)]
         let ids = Int32Array::from_iter_values(0..tags.len() as i32);
         let mut fields = vec![
             Field::new("id", DataType::Int32, false),

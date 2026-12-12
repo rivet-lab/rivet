@@ -164,6 +164,7 @@ pub(crate) fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData
 /// [`read_footer`] with the size of its first read given.
 fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<ParquetMetaData> {
     let size = store.stat_size(key)?;
+    #[expect(clippy::as_conversions)]
     let tail_len = FOOTER_SIZE as u64;
     if size < tail_len {
         crate::rivet_bail!(
@@ -178,6 +179,7 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         .unwrap_or_default()
         .try_into()
         .context("the Parquet footer tail is not 8 bytes")?;
+    #[expect(clippy::as_conversions)]
     let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
     if size < tail_len + len {
         crate::rivet_bail!(
@@ -234,6 +236,7 @@ fn column_span_at(meta: &ParquetMetaData, idx: usize) -> ColumnStats {
         };
         let null_count = stats.null_count_opt();
         nulls |= null_count.is_some_and(|n| n > 0);
+        #[expect(clippy::wildcard_enum_match_arm)]
         let bounds = match stats {
             Statistics::Int32(s) => s
                 .min_opt()
@@ -310,6 +313,7 @@ pub(crate) fn temporal_outside(
 
 /// A value past a range end: a date as `2300-01-01`, a timestamp as `2300-01-01 00:00`.
 fn render_end(v: i64, unit: Unit) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match unit {
         Unit::Days => DateTime::from_timestamp(to_seconds(v, unit), 0)
             .map_or_else(|| v.to_string(), |t| t.format("%Y-%m-%d").to_string()),
@@ -404,6 +408,7 @@ fn months_since_epoch(secs: i64) -> i64 {
 
 /// `2026-09-01 10:00` for a time value, the plain number for a range one.
 fn render(v: i64, unit: Unit) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match unit {
         Unit::Plain => v.to_string(),
         unit => DateTime::from_timestamp(to_seconds(v, unit), 0)
@@ -602,6 +607,7 @@ mod tests {
     #[test]
     fn a_date_past_either_end_of_a_range_is_named_by_its_day() {
         let (lo, hi) = (at(1900, 1, 1, 0), at(2299, 12, 31, 23));
+        #[expect(clippy::as_conversions)]
         let (first, last) = ((lo / DAY) as i32, (hi / DAY) as i32);
         assert_eq!(
             date_outside(&date_meta(&[first, 0, last], None, true), lo, hi),
@@ -660,6 +666,7 @@ mod tests {
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
         let size = store.stat_size("p.parquet").unwrap();
         let tail = store.read_range("p.parquet", size - 8, 8).unwrap();
+        #[expect(clippy::as_conversions)]
         let len = u32::from_le_bytes(tail[..4].try_into().unwrap()) as u64;
         let whole = read_footer(&store, "p.parquet").unwrap();
         assert_eq!(whole.file_metadata().num_rows(), 2);

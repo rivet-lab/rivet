@@ -48,6 +48,7 @@ fn issue(cn: &str, issuer: Option<&Cert>) -> Cert {
     b.set_issuer_name(issuer.map_or(&name, |i| i.x509.subject_name()))
         .unwrap();
     b.set_pubkey(&key).unwrap();
+    #[expect(clippy::as_conversions)]
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -131,6 +132,7 @@ impl Read for TdsWrapped {
         if self.passthrough {
             return self.inner.read(buf);
         }
+        #[expect(clippy::as_conversions)]
         if self.left == 0 {
             let mut head = [0u8; 8];
             self.inner.read_exact(&mut head)?;
@@ -149,6 +151,7 @@ impl Write for TdsWrapped {
             return self.inner.write(buf);
         }
         let chunk = &buf[..buf.len().min(4000)];
+        #[expect(clippy::as_conversions)]
         let total = (chunk.len() + 8) as u16;
         let mut out = vec![0x12, 0x01];
         out.extend_from_slice(&total.to_be_bytes());
@@ -177,6 +180,7 @@ fn mysql_greeting() -> Vec<u8> {
     p.extend_from_slice(&[0u8; 10]);
     p.extend_from_slice(b"ijklmnopqrst\0");
     p.extend_from_slice(b"mysql_native_password\0");
+    #[expect(clippy::as_conversions)]
     let mut out = (p.len() as u32).to_le_bytes()[..3].to_vec();
     out.push(0);
     out.extend_from_slice(&p);
@@ -187,6 +191,7 @@ fn tds_prelogin_reply() -> Vec<u8> {
     let payload: Vec<u8> = vec![
         0x00, 0, 11, 0, 6, 0x01, 0, 17, 0, 1, 0xff, 0, 0, 0, 0, 0, 0, 0x01,
     ];
+    #[expect(clippy::as_conversions)]
     let total = (payload.len() + 8) as u16;
     let mut out = vec![0x04, 0x01];
     out.extend_from_slice(&total.to_be_bytes());

@@ -187,6 +187,7 @@ impl Drop for StatementLog {
 }
 
 /// Run an export of `table` as the login of `url` with `lines` and return the statements the server received.
+#[expect(clippy::as_conversions)]
 fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &[&str]) -> Reads {
     let log = StatementLog::start(table.name());
     let tmp = tempfile::tempdir().expect("tmpdir");

@@ -250,6 +250,7 @@ fn permanent_sql_error_fails_fast_without_exhausting_retries() {
 
 const CUT_ROWS: i64 = 100;
 const CUT_PAD_BYTES: usize = 60_000;
+#[expect(clippy::as_conversions)]
 const CUT_AFTER_BYTES: u64 = 5 * CUT_PAD_BYTES as u64 + (CUT_PAD_BYTES / 2) as u64;
 
 /// A table of `rows` rows, each holding `pad_bytes` of text, so one result row is one large message.

@@ -170,6 +170,7 @@ fn counters_are_the_engines_own(source: &mut dyn Source, prefix: &str) {
     }
 }
 
+#[expect(clippy::as_conversions)]
 fn conforms(engine: SqlEngine) {
     engine.alive();
     let way = ways(engine);
@@ -333,6 +334,7 @@ fn a_source_answers_every_method_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
+#[expect(clippy::as_conversions)]
 fn a_source_answers_every_method_mongo() {
     require_alive(LiveService::Mongo);
     let db = unique_name("conf");

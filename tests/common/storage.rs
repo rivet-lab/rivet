@@ -414,7 +414,9 @@ pub fn gcs_pull_prefix(
 fn urlencoding_path(name: &str) -> String {
     name.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' =>
+            {
+                #[expect(clippy::as_conversions)]
                 (b as char).to_string()
             }
             _ => format!("%{b:02X}"),

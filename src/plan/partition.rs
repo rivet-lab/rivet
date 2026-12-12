@@ -154,6 +154,7 @@ fn day_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 }
 
 fn month_start(d: NaiveDate) -> NaiveDate {
+    #[expect(clippy::expect_used)]
     NaiveDate::from_ymd_opt(d.year(), d.month(), 1).expect("month-start is always valid")
 }
 
@@ -177,6 +178,7 @@ fn month_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 }
 
 fn year_start(d: NaiveDate) -> NaiveDate {
+    #[expect(clippy::expect_used)]
     NaiveDate::from_ymd_opt(d.year(), 1, 1).expect("year-start is always valid")
 }
 

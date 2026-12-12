@@ -96,6 +96,7 @@ fn assert_parallel_parity(rig: Rig, n: usize) {
         count, n,
         "row count must round-trip exactly across all workers (no boundary drop/dupe)"
     );
+    #[expect(clippy::as_conversions)]
     let expected: BTreeSet<i64> = (1..=n as i64).collect();
     assert_eq!(
         keys, expected,
@@ -194,6 +195,7 @@ fn parallel_keyset_parity_mssql() {
 /// run 1's and idempotent_overwrite silently replaced them. This is the N-worker ×
 /// 2-run collision the runner-coverage matrix warned keyset_PARALLEL could lack —
 /// it goes RED if the run_tag is dropped from the part base.
+#[expect(clippy::as_conversions)]
 fn assert_two_full_runs_no_clobber(rig: Rig, n: usize) {
     rig.run_ok();
     assert_eq!(
@@ -242,6 +244,7 @@ fn parallel_keyset_two_full_runs_into_same_prefix_no_clobber_postgres() {
 /// range's parts are REHYDRATED, not orphaned. Manifest-driven (not a parquet
 /// re-read): the committed parquet survives regardless, so a manifest-orphaned
 /// part is invisible to a data re-read. `parallel: 4` + `chunk_checkpoint: true`.
+#[expect(clippy::as_conversions)]
 fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
     // Run 1: HARD-EXIT after range 0's atomic commit (a worker panic would defer to
     // the scope join, by which point every worker has finished).
@@ -777,6 +780,7 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 /// distinct, id 501 duplicated.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
+#[expect(clippy::as_conversions)]
 fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("pk_wcnt");
@@ -838,6 +842,7 @@ fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
 /// `parallel: 4` = 1000-row ranges over `chunk_size: 500` = 2 pages each.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
+#[expect(clippy::as_conversions)]
 fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("pk_midr");
@@ -1244,6 +1249,7 @@ fn pg_shape_table(prefix: &str, n: usize) -> String {
 }
 
 /// Every row once in the manifest and in the parts it declares (orphans of the failed run excluded).
+#[expect(clippy::as_conversions)]
 fn assert_every_row_once(rig: &Rig, n: usize) {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(rig.out_dir().join("manifest.json")).unwrap())
@@ -1347,6 +1353,7 @@ fn pg_tuples_read(c: &mut postgres::Client, table: &str) -> i64 {
 /// Parallel keyset over a composite uuid + text key reads each row about once: the range sampler seeks, it never counts or skips through the table.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
+#[expect(clippy::as_conversions)]
 fn parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres() {
     require_alive(LiveService::Postgres);
     const ROWS: i64 = 100_000;
@@ -1666,6 +1673,7 @@ fn timeout_rig_by(rig: Rig, seconds: u64, key: &str) -> Rig {
 }
 
 /// Every generated id once, over at least four workers, from the delivered parts.
+#[expect(clippy::as_conversions)]
 fn assert_timeout_fixture_delivered(rig: &Rig, what: &str) {
     let (count, ids, workers) = id_set_and_fanout(&rig.out_dir());
     assert_eq!(
@@ -1888,6 +1896,7 @@ const SKEW_DENSE: i64 = 180_000;
 /// Sparse keys of a skew fixture, spread over the whole key axis above the dense block.
 const SKEW_SPARSE: i64 = 20_000;
 /// Rows of a skew fixture.
+#[expect(clippy::as_conversions)]
 const SKEW_ROWS: usize = (SKEW_DENSE + SKEW_SPARSE) as usize;
 
 /// The integer keys of the skew fixture.
@@ -1899,6 +1908,7 @@ fn skew_int_keys() -> BTreeSet<i64> {
 
 /// The uuid keys of the skew fixture as canonical lowercase text.
 fn skew_uuid_keys() -> BTreeSet<String> {
+    #[expect(clippy::as_conversions)]
     (0..SKEW_DENSE as u128)
         .chain((1..=SKEW_SPARSE as u128).map(|g| g << 96))
         .map(|v| uuid::Uuid::from_u128(v).hyphenated().to_string())
@@ -2046,6 +2056,7 @@ fn mysql_skew_uuid(c: &mut mysql::PooledConn, table: &str, options: &str) {
 /// A skewed integer key (a dense block and a sparse tail) on PostgreSQL is recut by density: every row once, balanced, and no COUNT(*) read.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
+#[expect(clippy::as_conversions)]
 fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("pk_skew_int");
@@ -2163,6 +2174,7 @@ fn v7_keys() -> BTreeSet<String> {
 }
 
 /// Every burst row lands once.
+#[expect(clippy::as_conversions)]
 fn assert_v7_delivered(dir: &std::path::Path) {
     let ids: Vec<String> = dir_parquet_display(dir, "id")
         .into_iter()
@@ -2246,6 +2258,7 @@ const HOT_FIRST: i64 = 18_000;
 const HOT_TAIL: i64 = 2_000;
 
 /// Every key pair of the hot-first-value fixture lands once, in more than one worker when `fanned_out`.
+#[expect(clippy::as_conversions)]
 fn assert_hot_first_delivered(dir: &std::path::Path, fanned_out: bool) {
     let want: BTreeSet<(String, String)> = (1..=HOT_FIRST)
         .map(|g| (1, g))
@@ -2382,6 +2395,7 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_oracle() {
 /// UUIDv7 bursts on SQL Server (uniqueidentifier) stay on the percentile path: every row once, balanced.
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
+#[expect(clippy::as_conversions)]
 fn uuid_v7_bursts_keep_row_percentiles_mssql() {
     require_alive(LiveService::Mssql);
     let table = unique_name("pk_v7_ms");

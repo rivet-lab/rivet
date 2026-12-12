@@ -124,9 +124,11 @@ fn replay(rows: Vec<(String, i32, Option<i32>)>) -> HashMap<u32, i32> {
     for (op, id, v) in rows {
         match op.as_str() {
             "insert" | "update" => {
+                #[expect(clippy::as_conversions)]
                 m.insert(id as u32, v.expect("insert/update carries v"));
             }
             "delete" => {
+                #[expect(clippy::as_conversions)]
                 m.remove(&(id as u32));
             }
             other => panic!("unexpected __op {other:?}"),

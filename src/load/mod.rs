@@ -507,6 +507,7 @@ fn probe_with(
         {
             continue;
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         let credential = match &section.target {
             plan::LoadTarget::Bigquery { .. } => crate::config::DestinationCredential::choose(
                 &export.destination,
@@ -1156,6 +1157,7 @@ fn adoptable(
         .filter(|c| !cdc::is_meta_column(c))
         .collect();
     let (total, matched) = loader.column_overlap(table, &names)?;
+    #[expect(clippy::as_conversions)]
     if total != matched || matched != names.len() as u64 {
         crate::rivet_bail!(
             crate::error::codes::LOAD_ADOPTION_COLUMN_MISMATCH,
@@ -1324,6 +1326,7 @@ pub(crate) fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
 
 /// The URI scheme the load layer writes for a destination's parts: `gs`, `s3` or `az`.
 pub(crate) fn uri_scheme(t: crate::config::DestinationType) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         crate::config::DestinationType::S3 => "s3",
         crate::config::DestinationType::Azure => "az",
@@ -1700,6 +1703,7 @@ pub(crate) mod tests {
         }
         fn column_overlap(&self, _table: &str, names: &[&str]) -> Result<(u64, u64)> {
             self.overlap_asked.borrow_mut().push(names.join(","));
+            #[expect(clippy::as_conversions)]
             let n = names.len() as u64;
             Ok(self.overlap.unwrap_or((n, n)))
         }
@@ -3937,7 +3941,10 @@ pub(crate) mod tests {
         answer: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (Result<()>, Vec<String>) {
         use bq_rest::stand::Stand;
-        unsafe { std::env::set_var("RIVET_CH_PROBE_TEST_PASSWORD", "x") };
+        #[expect(clippy::undocumented_unsafe_blocks)]
+        unsafe {
+            std::env::set_var("RIVET_CH_PROBE_TEST_PASSWORD", "x")
+        };
         let stand = Stand::start(move |r, _| answer(&r.text));
         let load = format!(
             "load:\n  target: clickhouse\n  url: \"{}\"\n  database: d\n  user: u\n  \

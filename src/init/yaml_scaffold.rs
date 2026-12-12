@@ -117,6 +117,7 @@ pub(super) fn scaffold_table(
     } else {
         format!("{}.{}", info.schema, info.table)
     };
+    #[expect(clippy::as_conversions)]
     let row_note = if info.row_estimate > 1_000_000 {
         format!("~{:.1}M rows", info.row_estimate as f64 / 1_000_000.0)
     } else if info.row_estimate > 1_000 {
@@ -609,9 +610,12 @@ fn yaml_double_quote(v: &str) -> String {
             '\n' => s.push_str("\\n"),
             '\r' => s.push_str("\\r"),
             '\t' => s.push_str("\\t"),
+            #[expect(clippy::as_conversions)]
             c if is_yaml_special(c) && (c as u32) <= 0xFF => {
+                #[expect(clippy::as_conversions)]
                 s.push_str(&format!("\\x{:02X}", c as u32));
             }
+            #[expect(clippy::as_conversions)]
             c if is_yaml_special(c) => s.push_str(&format!("\\u{:04X}", c as u32)),
             c => s.push(c),
         }
@@ -1071,6 +1075,7 @@ fn export_block_lines(
                         .to_string(),
                 );
             } else {
+                #[expect(clippy::expect_used)]
                 let chunk_col = info
                     .best_chunk_column()
                     .expect("no_chunk_key downgrades a keyless table to full");
@@ -1464,6 +1469,7 @@ fn unique_cdc_idents(names: &[&str]) -> Vec<String> {
         .zip(names)
         .map(|(b, raw)| {
             let key = b.to_lowercase();
+            #[expect(clippy::as_conversions)]
             if base.iter().filter(|o| o.to_lowercase() == key).count() > 1 {
                 format!(
                     "{b}_{:08x}",
@@ -1511,8 +1517,10 @@ fn slot_name(stem: Option<&str>, ident: &str) -> String {
 }
 
 /// The MySQL `server_id` of the `ordinal`-th CDC export.
+#[expect(clippy::as_conversions)]
 fn server_id(stem: Option<&str>, ordinal: usize) -> u32 {
     let first = match stem {
+        #[expect(clippy::as_conversions)]
         Some(s) => {
             SERVER_ID_BASE
                 + (xxhash_rust::xxh3::xxh3_64(s.as_bytes()) % u64::from(SERVER_ID_SPAN)) as u32
@@ -1666,6 +1674,7 @@ pub(crate) struct ParallelChoice {
 fn memory_capped_parallel(suggested: usize, avg_row_bytes: i64, budget_mb: u64) -> usize {
     const PROCESS_BASE_MB: u64 = 16;
     let per_worker = per_worker_rss_mb(avg_row_bytes).max(1);
+    #[expect(clippy::as_conversions)]
     let max_by_mem = (budget_mb.saturating_sub(PROCESS_BASE_MB) / per_worker).max(1) as usize;
     suggested.min(max_by_mem)
 }
@@ -2147,6 +2156,7 @@ mod tests {
             let on = scaffolds.iter().filter(|s| f(&s.decisions)).count();
             on > 0 && on < scaffolds.len()
         };
+        #[expect(clippy::as_conversions)]
         for (field, f) in [
             (
                 "has_baseline",
@@ -4548,6 +4558,7 @@ pub(crate) fn decided_strategy(
     };
     match mode.as_str() {
         "chunked" => {
+            #[expect(clippy::as_conversions)]
             let size = info.suggest_chunk_size() as i64;
             if let Some(pk) = info.keysettable_pk_column().filter(|_| keyset_form) {
                 DecidedStrategy {

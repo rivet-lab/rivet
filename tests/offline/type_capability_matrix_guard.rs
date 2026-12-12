@@ -325,6 +325,7 @@ fn rivet_type_of(forms: &BTreeSet<String>, d: &str) -> RivetType {
             inner: Box::new(rivet_type_of(forms, inner)),
         };
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     let t = match d
         .parse::<DataType>()
         .unwrap_or_else(|e| panic!("delivery `{d}`: {e}"))
@@ -574,6 +575,7 @@ fn edge_violations(at: &str, r: &Value) -> Vec<String> {
     };
     let mut seen = BTreeSet::new();
     for (i, e) in list.iter().enumerate() {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let lit = match e {
             Value::String(s) => Some(s.as_str()),
             Value::Mapping(m) => {

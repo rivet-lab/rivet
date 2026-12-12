@@ -17,6 +17,7 @@ fn retained_wal_bar() -> i64 {
         .unwrap_or(PG_RETAINED_WAL_FAIL_BYTES)
 }
 
+#[expect(clippy::as_conversions)]
 fn mib(bytes: i64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
@@ -427,6 +428,7 @@ fn mysql_ckpt_verdict(export: &str, ckpt: MysqlCkpt, logs: &[(String, u64)]) -> 
                     )),
                 );
             };
+            #[expect(clippy::as_conversions)]
             let lag: i64 = (logs[idx].1 as i64 - pos as i64).max(0)
                 + logs[idx + 1..].iter().map(|(_, s)| *s as i64).sum::<i64>();
             check(
@@ -1443,6 +1445,7 @@ mod slot_retention_warning_tests {
         );
 
         let many = |n: usize| -> String {
+            #[expect(clippy::as_conversions)]
             let slots: Vec<(String, i64, String)> = (0..n)
                 .map(|i| {
                     (

@@ -649,6 +649,7 @@ pub(crate) fn validate_table_shortcut_ident(
             );
         }
         let mut chars = part.chars();
+        #[expect(clippy::unwrap_used)]
         let first = chars.next().unwrap();
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
@@ -807,6 +808,7 @@ pub(crate) fn parse_settle_after(raw: &str) -> crate::error::Result<u64> {
             "settle.after `{raw}` is zero — a settle window needs a positive age"
         );
     }
+    #[expect(clippy::as_conversions)]
     if secs > i32::MAX as u64 {
         crate::config_bail!(
             crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
@@ -1006,6 +1008,7 @@ mod tests {
     /// A settle age is a whole number with one of four units, positive and at most `i32::MAX` seconds.
     #[test]
     fn a_settle_age_is_whole_seconds_minutes_hours_or_days() {
+        #[expect(clippy::as_conversions)]
         for (raw, seconds) in [
             ("90s", 90),
             ("30m", 1_800),

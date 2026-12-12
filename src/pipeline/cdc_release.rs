@@ -161,6 +161,7 @@ impl FirstRun {
                 SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo,
             ) => None,
         };
+        #[expect(clippy::as_conversions)]
         self.release(
             state,
             outcome,

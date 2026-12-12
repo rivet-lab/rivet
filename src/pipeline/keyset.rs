@@ -71,6 +71,7 @@ fn rehydrate_keyset_pages_probed(
 }
 
 fn keyset_plan(plan: &ResolvedRunPlan) -> &KeysetPlan {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Keyset(kp) => kp,
         _ => unreachable!("keyset runner called with non-keyset plan"),
@@ -159,6 +160,7 @@ fn fill_keyset_page(
         last_run_at: None,
         cursor_column: None,
     });
+    #[expect(clippy::wildcard_enum_match_arm)]
     let (key_rest, key_range) = match &plan.strategy {
         ExtractionStrategy::Keyset(k) => (k.key_rest.as_slice(), fans_out(k.parallel)),
         _ => (&[][..], false),
@@ -221,6 +223,7 @@ fn sampler_scalar(
 }
 
 /// The 0-indexed ROW offset of the i-th of `parts` percentile boundaries over `total` rows (i in 1..parts).
+#[expect(clippy::as_conversions)]
 fn percentile_offset(total: i64, i: usize, parts: usize) -> i64 {
     total * i as i64 / parts as i64
 }
@@ -321,6 +324,7 @@ struct Span {
 
 impl Span {
     /// Estimated rows in the range: its density times its key width.
+    #[expect(clippy::as_conversions)]
     fn rows(&self) -> f64 {
         self.density * (self.end - self.start).max(1) as f64
     }
@@ -336,6 +340,7 @@ fn refine_span(
     out: &mut Vec<Span>,
 ) -> Result<()> {
     let mid = span.start + (span.end - span.start) / 2;
+    #[expect(clippy::as_conversions)]
     if mid <= span.start || span.rows() < PROBE_ROWS as f64 {
         out.push(span);
         return Ok(());
@@ -614,7 +619,9 @@ fn probe_density(
 ) -> Result<f64> {
     let landed = probe_at(src, plan, key, fence, (start, end), PROBE_ROWS)?;
     Ok(match landed.and_then(|v| key.1.ord(&v)) {
+        #[expect(clippy::as_conversions)]
         Some(at) => PROBE_ROWS as f64 / (at - start).max(1) as f64,
+        #[expect(clippy::as_conversions)]
         None => {
             window_rows(src, plan, key, fence, (start, end))? as f64 / (end - start).max(1) as f64
         }
@@ -636,6 +643,7 @@ fn spans_from(lo: i128, hi: i128, cuts: &[i128]) -> Vec<Span> {
 
 /// The integer cuts that split the spans' estimated rows into `parts` equal shares, interpolated inside each span.
 fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
+    #[expect(clippy::as_conversions)]
     let share = spans.iter().map(Span::rows).sum::<f64>() / parts as f64;
     let mut cuts: Vec<i128> = Vec::with_capacity(parts.saturating_sub(1));
     let mut next = share;
@@ -643,6 +651,7 @@ fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
         let mut seen = 0.0;
         for s in spans {
             if next <= seen + s.rows() {
+                #[expect(clippy::as_conversions)]
                 let at = s.start + ((next - seen) / s.density).round() as i128;
                 if at > s.start && at < s.end && cuts.last().is_none_or(|c| *c < at) {
                     cuts.push(at);
@@ -796,6 +805,7 @@ fn balance_by_density(
                 }
             }
         }
+        #[expect(clippy::as_conversions)]
         let heavy = spans.iter().map(Span::rows).sum::<f64>() / m as f64 * BALANCE_FACTOR;
         let mut refined = Vec::with_capacity(spans.len());
         for s in spans.drain(..) {
@@ -806,6 +816,7 @@ fn balance_by_density(
             }
         }
         spans = refined;
+        #[expect(clippy::as_conversions)]
         let mean = spans.iter().map(Span::rows).sum::<f64>() / m as f64;
         let ratio = spans.iter().map(Span::rows).fold(0f64, f64::max) / mean;
         if ratio <= BALANCE_FACTOR {
@@ -823,6 +834,7 @@ fn balance_by_density(
             worse += 1;
         }
         if worse == seeded!("keyset-recut-quits-early", 2, 3) || rounds == RECUT_ROUNDS {
+            #[expect(clippy::unwrap_used)]
             let (ratio, cuts, rounds) = best.take().unwrap();
             return Ok((render(&cuts), Recut::Unbalanced { rounds, ratio }));
         }
@@ -1020,6 +1032,7 @@ fn plan_unread_tail(
     let last = ranges.len() - 1;
     match tail {
         UnreadTail::Past(top) => {
+            #[expect(clippy::as_conversions)]
             let range_index = ranges.len() as i64;
             st.append_keyset_range(export_name, scope, run_id, key, range_index, &top)?;
             ranges.push(crate::state::KeysetRangeRow {
@@ -1142,9 +1155,11 @@ fn run_keyset_parallel(
             summary.resumed = true;
             let mut stored = st.load_keyset_ranges(&plan.export_name, rid, &key)?;
             plan_unread_tail(st, &plan.export_name, &scope, rid, &key, &mut stored)?;
+            #[expect(clippy::as_conversions)]
             stored
                 .into_iter()
                 .map(|r| {
+                    #[expect(clippy::as_conversions)]
                     committed_max.push((r.range_index as usize, r.max_key));
                     (r.range_index as usize, r.lo, r.hi, r.done)
                 })
@@ -1234,6 +1249,7 @@ fn run_keyset_parallel(
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
             let (sref_r, rid_r, fmt_r, cmp_r) = (&state_ref, run_id.as_str(), fmt_label, cmp_label);
             let (sem_r, slots_r) = (&semaphore, &slots);
+            #[expect(clippy::as_conversions)]
             let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
@@ -1246,8 +1262,10 @@ fn run_keyset_parallel(
                 let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
+                    #[expect(clippy::as_conversions)]
                     crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
                     if pages > 0 {
+                        #[expect(clippy::as_conversions)]
                         crate::test_hook::maybe_error_at_index(
                             "keyset_parallel_worker_midrange",
                             ridx as i64,
@@ -1268,6 +1286,7 @@ fn run_keyset_parallel(
                         &base,
                     );
                     for p in parts {
+                        #[expect(clippy::as_conversions)]
                         range_parts.push(crate::state::KeysetRangePart {
                             file_name: p.file_name.clone(),
                             rows: p.rows,
@@ -1315,6 +1334,7 @@ fn run_keyset_parallel(
                             format!("checkpoint commit: {e:#}"),
                         )
                     })?;
+                    #[expect(clippy::as_conversions)]
                     st.commit_keyset_range(
                         rid_r,
                         &plan_r.export_name,
@@ -1343,6 +1363,7 @@ fn run_keyset_parallel(
                         );
                     }
                 }
+                #[expect(clippy::as_conversions)]
                 crate::test_hook::maybe_exit_at_index(
                     "keyset_parallel_range_committed",
                     ridx as i64,
@@ -1357,6 +1378,7 @@ fn run_keyset_parallel(
     });
 
     let file_log_state = if checkpoint { None } else { state };
+    #[expect(clippy::as_conversions)]
     fan.finish(
         plan,
         summary,
@@ -1639,10 +1661,12 @@ pub(crate) fn run_keyset(
             dest.as_ref(),
             &base,
         );
+        #[expect(clippy::as_conversions)]
         let unit = super::commit::UnitId::Page(pages as i64);
         let page = match page {
             Ok(page) => page,
             Err(e) => {
+                #[expect(clippy::as_conversions)]
                 return super::fan_in::commit_unit(
                     plan,
                     summary,
@@ -1670,6 +1694,7 @@ pub(crate) fn run_keyset(
 
         let n_parts = parts.len();
         let high_water = page.next_cursor.clone();
+        #[expect(clippy::as_conversions)]
         super::fan_in::commit_unit(
             plan,
             summary,
@@ -2434,6 +2459,7 @@ mod tests {
         ) -> Result<()> {
             unreachable!("sampling reads scalars only")
         }
+        #[expect(clippy::as_conversions)]
         fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
             self.sql.push(sql.to_string());
             if self.refuse.is_some_and(|r| sql.contains(r)) {
@@ -2444,6 +2470,7 @@ mod tests {
                 let head = inner
                     .strip_suffix(&format!(" {}", first_rows(self.st, PROBE_ROWS)))
                     .unwrap_or_else(|| panic!("not a bounded count: {sql}"));
+                #[expect(clippy::as_conversions)]
                 let n = self.hits(head).len().min(PROBE_ROWS as usize);
                 return Ok(Some(n.to_string()));
             }
@@ -2921,6 +2948,7 @@ mod tests {
     fn a_skewed_uuid_key_keeps_every_row_once_in_balanced_ranges() {
         let plan = crate::plan::test_support::test_plan();
         let uuid = |units: i64| {
+            #[expect(clippy::as_conversions)]
             uuid::Uuid::from_u128((units as u128) << 96)
                 .hyphenated()
                 .to_string()
@@ -2941,7 +2969,9 @@ mod tests {
         };
         let spread: Vec<usize> = ranges.iter().map(|(_, lo, hi, _)| held(lo, hi)).collect();
         assert_eq!(spread.iter().sum::<usize>(), all.len(), "{spread:?}");
+        #[expect(clippy::as_conversions)]
         let mean = all.len() as f64 / spread.len() as f64;
+        #[expect(clippy::as_conversions)]
         let heaviest = *spread.iter().max().unwrap() as f64;
         assert!(heaviest <= 2.0 * mean, "{spread:?}");
     }
@@ -2952,6 +2982,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         for low in [0u128, 1] {
             let uuid = |units: i64| {
+                #[expect(clippy::as_conversions)]
                 uuid::Uuid::from_u128(((units as u128) << 96) | low)
                     .hyphenated()
                     .to_string()
@@ -2984,9 +3015,11 @@ mod tests {
                     spread.len() >= parts,
                     "{parts} workers, low bit {low}: {spread:?}"
                 );
+                #[expect(clippy::as_conversions)]
                 let share = all.len() as f64 / parts as f64;
                 let thin = spread.iter().filter(|&&n| n < 3).count();
                 assert!(thin <= 1, "{parts} workers, low bit {low}: {spread:?}");
+                #[expect(clippy::as_conversions)]
                 let heaviest = *spread.iter().max().unwrap() as f64;
                 assert!(
                     heaviest <= share,
@@ -3026,7 +3059,9 @@ mod tests {
                 })
                 .collect();
             assert_eq!(spread.iter().sum::<usize>(), all.len(), "{spread:?}");
+            #[expect(clippy::as_conversions)]
             let mean = all.len() as f64 / spread.len() as f64;
+            #[expect(clippy::as_conversions)]
             let heaviest = *spread.iter().max().unwrap() as f64;
             assert!(
                 spread.len() >= parts && heaviest <= 2.0 * mean,
@@ -3041,6 +3076,7 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         plan.source.source_type = SourceType::Mssql;
         let uuid = |units: i64| {
+            #[expect(clippy::as_conversions)]
             uuid::Uuid::from_u128((units as u128) << 96)
                 .hyphenated()
                 .to_string()
@@ -3072,6 +3108,7 @@ mod tests {
         };
         let mut keys: Vec<i64> = (1..=9_500).collect();
         let mut at = 9_500i64;
+        #[expect(clippy::as_conversions)]
         for _ in 0..500 {
             at += 1 + (next() % 10_000) as i64;
             keys.push(at);
@@ -3093,7 +3130,9 @@ mod tests {
         };
         let spread: Vec<usize> = ranges.iter().map(|(_, lo, hi, _)| held(lo, hi)).collect();
         assert_eq!(spread.iter().sum::<usize>(), all.len(), "{spread:?}");
+        #[expect(clippy::as_conversions)]
         let mean = all.len() as f64 / spread.len() as f64;
+        #[expect(clippy::as_conversions)]
         let heaviest = *spread.iter().max().unwrap() as f64;
         assert!(heaviest <= 2.0 * mean, "{spread:?}");
     }

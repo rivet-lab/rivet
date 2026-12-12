@@ -562,6 +562,7 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
 }
 
 fn unsupported_reason(t: &RivetType) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Unsupported { reason, .. } => reason.clone(),
         _ => "no target mapping".into(),
@@ -1122,6 +1123,7 @@ pub(crate) const BIGQUERY_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
 
 /// The ClickHouse range of one temporal kind.
 pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
+    #[expect(clippy::expect_used)]
     CLICKHOUSE_TEMPORAL_RANGES
         .iter()
         .find(|(k, _)| *k == kind)
@@ -1936,6 +1938,7 @@ mod tests {
     #[test]
     fn decimals_below_the_snowflake_scale_ceiling_resolve_as_before() {
         for precision in 1..=38u8 {
+            #[expect(clippy::as_conversions)]
             for scale in 0..=precision.min(37) as i8 {
                 let rt = RivetType::Decimal { precision, scale };
                 let s = sf(&rt);

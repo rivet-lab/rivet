@@ -16,12 +16,14 @@ pub(crate) fn readback_only(rig: Rig) -> Rig {
 }
 
 fn floats(of: &[&str]) -> Vec<Option<f64>> {
+    #[expect(clippy::as_conversions)]
     of.iter()
         .map(|v| (*v != "NULL").then(|| v.parse::<i128>().unwrap() as f64))
         .collect()
 }
 
 fn id_floats(n: usize) -> Vec<Option<f64>> {
+    #[expect(clippy::as_conversions)]
     (1..=n).map(|i| Some(i as f64)).collect()
 }
 
@@ -284,6 +286,7 @@ impl Eng {
     }
 
     fn col(self, c: &str) -> String {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Eng::Oracle => c.to_uppercase(),
             _ => c.to_string(),
@@ -325,6 +328,7 @@ impl Eng {
         let table = unique_name("ovf_x");
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
         let dml = format!("INSERT INTO {table} (id, v) VALUES {rows}");
+        #[expect(clippy::wildcard_enum_match_arm)]
         let guard: Box<dyn std::any::Any> = match self {
             Eng::Mysql => {
                 use mysql::prelude::Queryable;

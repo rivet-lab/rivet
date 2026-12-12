@@ -261,6 +261,7 @@ pub(crate) mod wire_recorder {
     /// One backend message: its tag, its length and `body`.
     fn message(tag: u8, body: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
+        #[expect(clippy::as_conversions)]
         out.extend(((body.len() + 4) as u32).to_be_bytes());
         out.extend(body);
         out
@@ -276,6 +277,7 @@ pub(crate) mod wire_recorder {
 
     /// The RowDescription of `columns` text columns.
     fn text_columns(columns: usize) -> Vec<u8> {
+        #[expect(clippy::as_conversions)]
         let mut body = (columns as u16).to_be_bytes().to_vec();
         for i in 0..columns {
             body.extend(format!("c{i}\0").as_bytes());
@@ -290,10 +292,12 @@ pub(crate) mod wire_recorder {
 
     /// One DataRow of text cells.
     fn data_row(cells: &[Option<&str>]) -> Vec<u8> {
+        #[expect(clippy::as_conversions)]
         let mut body = (cells.len() as u16).to_be_bytes().to_vec();
         for cell in cells {
             match cell {
                 Some(text) => {
+                    #[expect(clippy::as_conversions)]
                     body.extend((text.len() as i32).to_be_bytes());
                     body.extend(text.as_bytes());
                 }
@@ -305,6 +309,7 @@ pub(crate) mod wire_recorder {
 
     /// The RowDescription of `columns` bigint columns.
     fn int8_columns(columns: usize) -> Vec<u8> {
+        #[expect(clippy::as_conversions)]
         let mut body = (columns as u16).to_be_bytes().to_vec();
         for i in 0..columns {
             body.extend(format!("c{i}\0").as_bytes());
@@ -319,6 +324,7 @@ pub(crate) mod wire_recorder {
 
     /// One DataRow of bigint cells in the binary format.
     fn int8_row(cells: &[i64]) -> Vec<u8> {
+        #[expect(clippy::as_conversions)]
         let mut body = (cells.len() as u16).to_be_bytes().to_vec();
         for cell in cells {
             body.extend(8i32.to_be_bytes());
@@ -342,6 +348,7 @@ pub(crate) mod wire_recorder {
             let read_body = |conn: &mut std::net::TcpStream| -> Option<Vec<u8>> {
                 let mut len = [0u8; 4];
                 conn.read_exact(&mut len).ok()?;
+                #[expect(clippy::as_conversions)]
                 let mut body = vec![0u8; u32::from_be_bytes(len) as usize - 4];
                 conn.read_exact(&mut body).ok()?;
                 Some(body)

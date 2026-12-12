@@ -409,6 +409,7 @@ mod tests {
         PartStatus,
     };
 
+    #[expect(clippy::as_conversions)]
     fn manifest(status: ManifestStatus, parts: &[(&str, u64)]) -> RunManifest {
         RunManifest {
             split_window: None,

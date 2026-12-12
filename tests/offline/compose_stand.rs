@@ -47,6 +47,7 @@ pub fn parse_short(service: &str, spec: &str) -> Publish {
 
 /// Read one entry of a service's `ports:` list, short string or long map form.
 pub fn parse_entry(service: &str, entry: &Value) -> Publish {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match entry {
         Value::String(s) => parse_short(service, s),
         Value::Number(n) => parse_short(service, &n.to_string()),
