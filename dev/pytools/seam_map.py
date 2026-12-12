@@ -1041,7 +1041,7 @@ def self_test_tree() -> None:
         (root / "crates/inner/src/a.rs").write_text("pub fn inner_a() {}\n")
         (root / "crates/inner/src/b.rs").write_text("pub fn inner_b() {}\n")
         (root / "tests").mkdir()
-        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n#[cfg_attr(test, path = "helpers/via_attr.rs")]\nmod via_attr;\n#[path = "../src/only_test.rs"]\nmod ot;\n')
+        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n#[cfg_attr(test, path = "helpers/via_attr.rs")]\nmod via_attr;\n#[path = "../src/only_test.rs"]\nmod mounted_test_file;\n')
         (root / "tests/helpers").mkdir()
         (root / "tests/helpers/lent.rs").write_text("pub fn lent() {}\n")
         (root / "tests/helpers/via_attr.rs").write_text("pub fn via_attr() {}\n")
