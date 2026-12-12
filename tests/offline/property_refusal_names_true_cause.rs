@@ -1803,14 +1803,12 @@ fn stand_on() -> bool {
     std::env::var("RIVET_PM_P4_STAND").is_ok_and(|v| v == "1")
 }
 
-/// The stand URL of an engine's batch source: the compose `dsn` label of the entry the stand holds for it.
+/// The stand URL of an engine's batch source: the dsn of the entry the stand marks `primary` for it.
 fn stand_url(e: SourceType) -> String {
-    use super::stand::{Role, Subject, stand};
-    let entry = stand()
-        .entries()
-        .iter()
-        .find(|s| s.subject == Subject::Engine(e) && s.role == Role::Batch)
-        .unwrap_or_else(|| panic!("the stand holds no batch entry for {e:?}"));
+    let entry = match super::stand::stand().primary_source(e) {
+        Ok(entry) => entry,
+        Err(err) => panic!("{err}"),
+    };
     let url = entry.url().expect("a batch entry carries a dsn");
     match e {
         SourceType::Mongo => format!("{url}/rivet"),

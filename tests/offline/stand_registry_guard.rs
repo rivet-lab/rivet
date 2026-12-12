@@ -1,4 +1,4 @@
-//! The stand registry is read from the compose labels; a hard-coded copy of a stand name must agree with it or not exist.
+//! The stand registry is read from the compose files (variables for addresses, `x-stand` for meaning); a hard-coded copy of a stand name must agree with it or not exist.
 
 #[path = "../common/env.rs"]
 pub(crate) mod env;
@@ -26,11 +26,32 @@ fn files(dir: &Path, exts: &[&str], out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The stand with every compose variable at its default, whatever the process environment holds.
+fn compose_defaults() -> &'static stand::Stand {
+    static DEFAULTS: std::sync::OnceLock<stand::Stand> = std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(|| {
+        let parsed = stand::Stand::parse(&[
+            (
+                "docker-compose.yaml",
+                include_str!("../../docker-compose.yaml"),
+            ),
+            (
+                "dev/stand/docker-compose.yaml",
+                include_str!("../../dev/stand/docker-compose.yaml"),
+            ),
+        ]);
+        match parsed {
+            Ok(stand) => stand,
+            Err(e) => panic!("{e}"),
+        }
+    })
+}
+
 fn compose_url(service: &str) -> String {
-    stand::stand()
+    compose_defaults()
         .entry(service)
         .ok()
-        .and_then(|e| e.default_url())
+        .and_then(|e| e.compose_url())
         .unwrap_or_else(|| panic!("`{service}` has no compose dsn"))
 }
 
@@ -52,19 +73,19 @@ fn env_rs_endpoints_are_the_compose_endpoints() {
         assert_eq!(
             compose_url(service),
             hard_coded,
-            "tests/common/env.rs disagrees with the compose labels for `{service}`"
+            "tests/common/env.rs disagrees with the compose file for `{service}`"
         );
     }
-    let tz = stand::stand().entry("clickhouse-tz").expect("tz entry");
+    let tz = compose_defaults().entry("clickhouse-tz").expect("tz entry");
     assert_eq!(
         tz.primary.as_ref().map(|p| p.host_port),
         Some(env::CLICKHOUSE_TZ_PORT),
-        "CLICKHOUSE_TZ_PORT disagrees with the compose labels"
+        "CLICKHOUSE_TZ_PORT disagrees with the compose file"
     );
 }
 
 #[test]
-fn every_live_service_is_labelled_once_and_every_live_label_names_a_service() {
+fn every_live_service_is_named_once_and_every_live_name_is_a_service() {
     let names: Vec<String> = env::LiveService::ALL
         .iter()
         .map(|v| format!("{v:?}"))
@@ -78,13 +99,13 @@ fn every_live_service_is_labelled_once_and_every_live_label_names_a_service() {
         let count = labelled.iter().filter(|l| **l == name).count();
         assert_eq!(
             count, 1,
-            "LiveService::{name} must carry exactly one `live.{name}` label, has {count}"
+            "LiveService::{name} must be named by exactly one `live:` key in `x-stand`, is named {count} times"
         );
     }
     for label in &labelled {
         assert!(
             names.iter().any(|n| n == label),
-            "the compose label `live.{label}` names no LiveService variant"
+            "the `x-stand` live key `{label}` names no LiveService variant"
         );
     }
 }
@@ -92,7 +113,7 @@ fn every_live_service_is_labelled_once_and_every_live_label_names_a_service() {
 #[test]
 fn the_stand_answers_for_every_engine_destination_and_warehouse() {
     use stand::{Coverage, Role, Subject};
-    let entries = stand::stand().entries();
+    let entries = compose_defaults().entries();
     let has = |subject: Subject, role: Role| {
         entries
             .iter()
@@ -103,7 +124,12 @@ fn the_stand_answers_for_every_engine_destination_and_warehouse() {
         assert_eq!(
             has(Subject::Engine(engine), Role::Batch),
             matches!(covered, Coverage::Stand),
-            "{engine:?}: coverage {covered:?} disagrees with the compose labels"
+            "{engine:?}: coverage {covered:?} disagrees with the compose file"
+        );
+        assert_eq!(
+            compose_defaults().primary_source(engine).is_ok(),
+            matches!(covered, Coverage::Stand),
+            "{engine:?}: coverage {covered:?} disagrees with the `primary: true` entries"
         );
     }
     for destination in stand::DESTINATIONS {
@@ -111,7 +137,7 @@ fn the_stand_answers_for_every_engine_destination_and_warehouse() {
         assert_eq!(
             has(Subject::Destination(destination), Role::Store),
             matches!(covered, Coverage::Stand),
-            "{destination:?}: coverage {covered:?} disagrees with the compose labels"
+            "{destination:?}: coverage {covered:?} disagrees with the compose file"
         );
     }
     for warehouse in stand::WarehouseKind::ALL.iter().copied() {
@@ -119,7 +145,7 @@ fn the_stand_answers_for_every_engine_destination_and_warehouse() {
         assert_eq!(
             has(Subject::Warehouse(warehouse), Role::Warehouse),
             matches!(covered, Coverage::Stand),
-            "{warehouse:?}: coverage {covered:?} disagrees with the compose labels"
+            "{warehouse:?}: coverage {covered:?} disagrees with the compose file"
         );
     }
 }
@@ -170,119 +196,35 @@ fn every_load_target_maps_to_its_warehouse_kind() {
 #[test]
 fn a_moved_compose_port_moves_every_url_derived_from_it() {
     let text = include_str!("../../docker-compose.yaml");
-    assert!(
-        text.contains("127.0.0.1:3307:3306"),
+    let source = |dotenv| stand::Source {
+        file: "docker-compose.yaml",
+        text,
+        dotenv,
+    };
+    let url = |dotenv, process: stand::Lookup| {
+        let parsed = stand::Stand::parse_with(&[source(dotenv)], process).expect("stand parses");
+        parsed
+            .entry("mysql-cdc")
+            .expect("mysql-cdc entry")
+            .compose_url()
+    };
+    let at = |port: &str| Some(format!("mysql://rivet:rivet@127.0.0.1:{port}/rivet"));
+    assert_eq!(
+        url("", &|_| None),
+        at("3307"),
         "mysql-cdc moved in compose: update this guard"
     );
-    let moved = text.replace("127.0.0.1:3307:3306", "127.0.0.1:3399:3306");
-    let stand =
-        stand::Stand::parse(&[("docker-compose.yaml", &moved)]).expect("moved stand parses");
-    let entry = stand.entry("mysql-cdc").expect("mysql-cdc entry");
-    assert_eq!(
-        entry.default_url().as_deref(),
-        Some("mysql://rivet:rivet@127.0.0.1:3399/rivet")
-    );
-    assert_ne!(entry.default_url().as_deref(), Some(env::mysql_cdc_url()));
-}
-
-fn labelled_compose(project: bool, labels: &str) -> String {
-    let head = if project {
-        "x-stand:\n  project: rivet\n"
-    } else {
-        ""
-    };
-    format!(
-        "{head}services:\n  pg:\n    image: x\n    ports: [\"127.0.0.1:5432:5432\"]\n    labels:\n{labels}"
-    )
-}
-
-const GOOD_LABELS: &str = "      io.rivet.stand.role: \"batch\"\n      io.rivet.stand.engine: \"postgres\"\n      io.rivet.stand.dsn: \"postgresql://rivet@{addr}/rivet\"\n";
-
-fn parse_one(text: &str) -> Result<stand::Stand, stand::StandError> {
-    stand::Stand::parse(&[("fixture.yaml", text)])
-}
-
-#[test]
-fn a_label_that_parses_is_read_and_one_that_does_not_is_refused() {
-    use stand::StandError as E;
-    let ok = parse_one(&labelled_compose(true, GOOD_LABELS)).expect("the good fixture parses");
-    assert_eq!(
-        ok.entry("pg").expect("entry").default_url().as_deref(),
-        Some("postgresql://rivet@127.0.0.1:5432/rivet")
-    );
-    let extra = |line: &str| format!("{GOOD_LABELS}      {line}\n");
-    let cases: Vec<(&str, Result<stand::Stand, E>)> = vec![
-        (
-            "unknown key",
-            parse_one(&labelled_compose(
-                true,
-                &extra("io.rivet.stand.colour: \"red\""),
-            )),
-        ),
-        (
-            "bad role",
-            parse_one(&labelled_compose(
-                true,
-                &GOOD_LABELS.replace("\"batch\"", "\"bogus\""),
-            )),
-        ),
-        (
-            "bad engine",
-            parse_one(&labelled_compose(
-                true,
-                &GOOD_LABELS.replace("\"postgres\"", "\"db2\""),
-            )),
-        ),
-        (
-            "scheme mismatch",
-            parse_one(&labelled_compose(
-                true,
-                &GOOD_LABELS.replace("postgresql://", "mysql://"),
-            )),
-        ),
-        (
-            "missing project",
-            parse_one(&labelled_compose(false, GOOD_LABELS)),
-        ),
-        (
-            "bad port",
-            parse_one(&labelled_compose(
-                true,
-                &extra("io.rivet.stand.port: \"http\""),
-            )),
-        ),
-        (
-            "missing role",
-            parse_one(&labelled_compose(
-                true,
-                &GOOD_LABELS.replace("      io.rivet.stand.role: \"batch\"\n", ""),
-            )),
-        ),
-        (
-            "two subjects",
-            parse_one(&labelled_compose(
-                true,
-                &extra("io.rivet.stand.warehouse: \"clickhouse\""),
-            )),
-        ),
-    ];
-    for (name, got) in cases {
-        assert!(
-            got.is_err(),
-            "{name}: a label that does not parse was accepted"
-        );
-    }
-    let twice = stand::Stand::parse(&[
-        ("a.yaml", &labelled_compose(true, GOOD_LABELS)),
-        ("b.yaml", &labelled_compose(true, GOOD_LABELS)),
-    ]);
-    assert!(matches!(twice, Err(E::Duplicate { .. })), "{twice:?}");
+    assert_eq!(url("RIVET_MYSQL_CDC_PORT=3398\n", &|_| None), at("3398"));
+    let process = |name: &str| (name == "RIVET_MYSQL_CDC_PORT").then(|| "3399".to_string());
+    assert_eq!(url("RIVET_MYSQL_CDC_PORT=3398\n", &process), at("3399"));
+    assert_ne!(at("3399").as_deref(), Some(env::mysql_cdc_url()));
 }
 
 #[test]
 fn the_json_view_is_the_committed_stand_json() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/stand/stand.json");
-    let mut want = serde_json::to_string_pretty(&stand::stand().view()).expect("view serialises");
+    let mut want =
+        serde_json::to_string_pretty(&compose_defaults().view()).expect("view serialises");
     want.push('\n');
     if std::env::var_os("RIVET_BLESS_STAND_JSON").is_some() {
         std::fs::write(&path, &want).expect("write dev/stand/stand.json");
@@ -290,12 +232,12 @@ fn the_json_view_is_the_committed_stand_json() {
     let have = std::fs::read_to_string(&path).unwrap_or_default();
     assert_eq!(
         have, want,
-        "dev/stand/stand.json drifted from the compose labels; regenerate with RIVET_BLESS_STAND_JSON=1"
+        "dev/stand/stand.json drifted from the compose files; regenerate with RIVET_BLESS_STAND_JSON=1"
     );
 }
 
 #[test]
-fn the_registry_yaml_rows_equal_the_compose_labels() {
+fn the_registry_yaml_rows_equal_the_compose_files() {
     let service_of = |key: &str| match key {
         "mongo_shard" => "mongos".to_string(),
         k => k.replace('_', "-"),
@@ -304,7 +246,7 @@ fn the_registry_yaml_rows_equal_the_compose_labels() {
     let sources = yaml["sources"].as_mapping().expect("sources map");
     for (key, row) in sources {
         let key = key.as_str().expect("source key");
-        let entry = stand::stand()
+        let entry = compose_defaults()
             .entry(&service_of(key))
             .expect("source entry");
         assert_eq!(
@@ -314,14 +256,14 @@ fn the_registry_yaml_rows_equal_the_compose_labels() {
         );
         assert_eq!(
             row["url"].as_str(),
-            entry.default_url().as_deref(),
+            entry.compose_url().as_deref(),
             "{key}: url"
         );
     }
     let profiles = yaml["gate_profiles"]
         .as_mapping()
         .expect("gate_profiles map");
-    let gates: std::collections::BTreeSet<&str> = stand::stand()
+    let gates: std::collections::BTreeSet<&str> = compose_defaults()
         .entries()
         .iter()
         .filter_map(|e| e.gate.as_deref())
@@ -330,18 +272,18 @@ fn the_registry_yaml_rows_equal_the_compose_labels() {
         profiles.keys().filter_map(|k| k.as_str()).collect();
     assert_eq!(
         gates, rows,
-        "gate labels and gate_profiles rows name different services"
+        "gate keys and gate_profiles rows name different services"
     );
     for (key, row) in profiles {
         let key = key.as_str().expect("profile key");
-        let entry = stand::stand()
+        let entry = compose_defaults()
             .entries()
             .iter()
             .find(|e| e.gate.as_deref() == Some(key))
             .expect("gate entry");
         assert_eq!(
             row["url"].as_str(),
-            entry.default_url().as_deref(),
+            entry.compose_url().as_deref(),
             "{key}: url"
         );
         assert_eq!(
@@ -356,36 +298,62 @@ fn the_registry_yaml_rows_equal_the_compose_labels() {
 }
 
 #[test]
-fn the_compose_port_parser_reads_every_spelling() {
-    let cases = [
-        ("5432:5432", None, Some(5432)),
-        ("127.0.0.1:5432:5432", Some("127.0.0.1"), Some(5432)),
-        ("0.0.0.0:80:80/tcp", Some("0.0.0.0"), Some(80)),
-        ("[::1]:80:80", Some("[::1]"), Some(80)),
-        ("${HOST_PORT:-27018}:27017", None, Some(27018)),
-        (
-            "127.0.0.1:${HOST_PORT:-27018}:27017",
-            Some("127.0.0.1"),
-            Some(27018),
-        ),
-        ("127.0.0.1:${HOST_PORT}:27017", Some("127.0.0.1"), None),
-        ("8080", None, None),
-    ];
-    for (spec, ip, port) in cases {
-        let p = stand::parse_short("svc", spec);
-        assert_eq!((p.host_ip.as_deref(), p.host_port), (ip, port), "{spec}");
+fn no_published_port_is_a_literal() {
+    let mut literal = Vec::new();
+    for file in ["docker-compose.yaml", "dev/stand/docker-compose.yaml"] {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
+            .expect("compose file reads");
+        for service in stand::read_services(&text, file) {
+            for publish in &service.publishes {
+                if publish.host_port_var.is_none() {
+                    literal.push(format!(
+                        "{file}: {} publishes {}",
+                        service.name, publish.spec
+                    ));
+                }
+            }
+        }
     }
-    let long: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str("{target: 80, published: 8080, host_ip: 127.0.0.1}").expect("yaml");
-    let p = stand::parse_entry("svc", &long).expect("long form parses");
     assert_eq!(
-        (p.host_ip.as_deref(), p.host_port, p.container_port),
-        (Some("127.0.0.1"), Some(8080), Some(80))
+        literal,
+        Vec::<String>::new(),
+        "write each published host port as ${{RIVET_<SERVICE>_PORT:-N}}"
     );
-    let defaulted: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str("{target: 80, published: '${P:-8081}'}").expect("yaml");
-    let p = stand::parse_entry("svc", &defaulted).expect("defaulted form parses");
-    assert_eq!(p.host_port, Some(8081));
+}
+
+#[test]
+fn no_dsn_password_is_a_literal() {
+    for file in ["docker-compose.yaml", "dev/stand/docker-compose.yaml"] {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
+            .expect("compose file reads");
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).expect("compose parses");
+        let services = doc["x-stand"]["services"]
+            .as_mapping()
+            .expect("x-stand services");
+        for (name, entry) in services {
+            let Some(dsn) = entry["dsn"].as_str() else {
+                continue;
+            };
+            let mut masked = String::new();
+            let mut rest = dsn;
+            while let Some(at) = rest.find("${") {
+                masked.push_str(&rest[..at]);
+                masked.push('\u{1}');
+                rest = rest[at..].split_once('}').map_or("", |(_, tail)| tail);
+            }
+            masked.push_str(rest);
+            let password = masked
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once("@{addr}"))
+                .and_then(|(userinfo, _)| userinfo.split_once(':'))
+                .map(|(_, password)| password);
+            assert!(
+                password.is_none_or(|p| p == "\u{1}"),
+                "{file}: `{}` writes its dsn password as a literal; use a ${{RIVET_<FAMILY>_PASSWORD:-default}} variable",
+                name.as_str().unwrap_or("?")
+            );
+        }
+    }
 }
 
 #[test]

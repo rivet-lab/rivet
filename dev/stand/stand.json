@@ -9,12 +9,18 @@
       "subject": {
         "engine": "postgres"
       },
+      "primary_source": true,
       "host_port": 5432,
+      "host_port_var": "RIVET_POSTGRES_PORT",
+      "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Postgres"
+      ]
     },
     "mysql": {
       "project": "rivet",
@@ -25,12 +31,18 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": true,
       "host_port": 3306,
+      "host_port_var": "RIVET_MYSQL_PORT",
+      "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Mysql"
+      ]
     },
     "mssql": {
       "project": "rivet",
@@ -41,12 +53,18 @@
       "subject": {
         "engine": "mssql"
       },
+      "primary_source": true,
       "host_port": 1433,
+      "host_port_var": "RIVET_MSSQL_PORT",
+      "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Mssql"
+      ]
     },
     "oracle": {
       "project": "rivet",
@@ -57,12 +75,18 @@
       "subject": {
         "engine": "oracle"
       },
+      "primary_source": true,
       "host_port": 1521,
+      "host_port_var": "RIVET_ORACLE_PORT",
+      "port_env": null,
       "url": "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Oracle"
+      ]
     },
     "postgres-cdc": {
       "project": "rivet",
@@ -73,12 +97,16 @@
       "subject": {
         "engine": "postgres"
       },
+      "primary_source": false,
       "host_port": 5434,
+      "host_port_var": "RIVET_POSTGRES_CDC_PORT",
+      "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": []
     },
     "mysql-cdc": {
       "project": "rivet",
@@ -89,12 +117,16 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": false,
       "host_port": 3307,
+      "host_port_var": "RIVET_MYSQL_CDC_PORT",
+      "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": []
     },
     "mysql-reset": {
       "project": "rivet",
@@ -105,12 +137,18 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": false,
       "host_port": 3317,
+      "host_port_var": "RIVET_MYSQL_RESET_PORT",
+      "port_env": null,
       "url": "mysql://root:rivet@127.0.0.1:3317",
       "gate": "mysql-reset",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "MysqlReset"
+      ]
     },
     "mssql-cdc": {
       "project": "rivet",
@@ -121,12 +159,16 @@
       "subject": {
         "engine": "mssql"
       },
+      "primary_source": false,
       "host_port": 1434,
+      "host_port_var": "RIVET_MSSQL_CDC_PORT",
+      "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": []
     },
     "mssql-governor": {
       "project": "rivet",
@@ -137,12 +179,18 @@
       "subject": {
         "engine": "mssql"
       },
+      "primary_source": false,
       "host_port": 1435,
+      "host_port_var": "RIVET_MSSQL_GOVERNOR_PORT",
+      "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1435/rivet",
       "gate": "governor",
       "stacks": [],
       "half": null,
-      "seed_sql": "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
+      "seed_sql": "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet",
+      "live": [
+        "MssqlGovernor"
+      ]
     },
     "minio": {
       "project": "rivet",
@@ -153,12 +201,18 @@
       "subject": {
         "destination": "s3"
       },
+      "primary_source": false,
       "host_port": 9000,
+      "host_port_var": "RIVET_MINIO_PORT_9000",
+      "port_env": null,
       "url": "http://127.0.0.1:9000",
       "gate": "minio",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Minio"
+      ]
     },
     "fake-gcs": {
       "project": "rivet",
@@ -169,12 +223,18 @@
       "subject": {
         "destination": "gcs"
       },
+      "primary_source": false,
       "host_port": 4443,
+      "host_port_var": "RIVET_FAKE_GCS_PORT",
+      "port_env": null,
       "url": "http://127.0.0.1:4443",
       "gate": "fake-gcs",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "FakeGcs"
+      ]
     },
     "azurite": {
       "project": "rivet",
@@ -185,12 +245,18 @@
       "subject": {
         "destination": "azure"
       },
+      "primary_source": false,
       "host_port": 10000,
+      "host_port_var": "RIVET_AZURITE_PORT",
+      "port_env": null,
       "url": "http://127.0.0.1:10000",
       "gate": "azurite",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Azurite"
+      ]
     },
     "pgbouncer": {
       "project": "rivet",
@@ -201,12 +267,18 @@
       "subject": {
         "engine": "postgres"
       },
+      "primary_source": false,
       "host_port": 6432,
+      "host_port_var": "RIVET_PGBOUNCER_PORT",
+      "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:6432/rivet",
       "gate": "pgbouncer",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "PgBouncer"
+      ]
     },
     "proxysql": {
       "project": "rivet",
@@ -217,12 +289,18 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": false,
       "host_port": 6033,
+      "host_port_var": "RIVET_PROXYSQL_PORT_6033",
+      "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:6033/rivet",
       "gate": "proxysql",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "ProxySql"
+      ]
     },
     "mysql-tz": {
       "project": "rivet",
@@ -233,12 +311,18 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": false,
       "host_port": 3397,
+      "host_port_var": "RIVET_MYSQL_TZ_PORT",
+      "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3397/rivet",
       "gate": "mysql-tz",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "MysqlTz"
+      ]
     },
     "proxysql-tz": {
       "project": "rivet",
@@ -249,12 +333,18 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": false,
       "host_port": 6097,
+      "host_port_var": "RIVET_PROXYSQL_TZ_PORT",
+      "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:6097/rivet",
       "gate": "proxysql-tz",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "ProxySqlTz"
+      ]
     },
     "toxiproxy": {
       "project": "rivet",
@@ -265,12 +355,21 @@
       "subject": {
         "infra": ""
       },
+      "primary_source": false,
       "host_port": 8474,
+      "host_port_var": "RIVET_TOXIPROXY_PORT_8474",
+      "port_env": null,
       "url": null,
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Toxiproxy",
+        "PostgresToxi",
+        "PostgresStateToxi",
+        "MysqlToxi"
+      ]
     },
     "duckdb": {
       "project": "rivet",
@@ -281,12 +380,18 @@
       "subject": {
         "infra": ""
       },
+      "primary_source": false,
       "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
       "url": null,
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "DuckDb"
+      ]
     },
     "clickhouse": {
       "project": "rivet",
@@ -297,12 +402,18 @@
       "subject": {
         "warehouse": "clickhouse"
       },
+      "primary_source": false,
       "host_port": 8123,
+      "host_port_var": "RIVET_CLICKHOUSE_PORT_8123",
+      "port_env": null,
       "url": "http://127.0.0.1:8123",
       "gate": "clickhouse",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "ClickHouse"
+      ]
     },
     "clickhouse-tz": {
       "project": "rivet",
@@ -313,12 +424,18 @@
       "subject": {
         "warehouse": "clickhouse"
       },
+      "primary_source": false,
       "host_port": 8125,
+      "host_port_var": "RIVET_CLICKHOUSE_TZ_PORT",
+      "port_env": null,
       "url": "http://127.0.0.1:8125",
       "gate": "tz",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "ClickHouseTz"
+      ]
     },
     "mongo": {
       "project": "rivet",
@@ -329,12 +446,18 @@
       "subject": {
         "engine": "mongo"
       },
+      "primary_source": true,
       "host_port": 27017,
+      "host_port_var": "RIVET_MONGO_PORT",
+      "port_env": null,
       "url": "mongodb://127.0.0.1:27017",
       "gate": null,
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "Mongo"
+      ]
     },
     "mongo-rs": {
       "project": "rivet",
@@ -345,7 +468,10 @@
       "subject": {
         "engine": "mongo"
       },
+      "primary_source": false,
       "host_port": 27018,
+      "host_port_var": "MONGO_RS_HOST_PORT",
+      "port_env": "RIVET_TEST_MONGO_RS_PORT",
       "url": "mongodb://127.0.0.1:27018/?directConnection=true",
       "gate": "mongo-rs",
       "stacks": [
@@ -354,7 +480,10 @@
         "mongo"
       ],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "MongoRs"
+      ]
     },
     "mongo-auth": {
       "project": "rivet",
@@ -365,7 +494,10 @@
       "subject": {
         "engine": "mongo"
       },
+      "primary_source": false,
       "host_port": 27020,
+      "host_port_var": "RIVET_MONGO_AUTH_PORT",
+      "port_env": null,
       "url": "mongodb://root:rootpass@127.0.0.1:27020/?authSource=admin",
       "gate": "mongo-auth",
       "stacks": [
@@ -374,7 +506,10 @@
         "mongo"
       ],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "MongoAuth"
+      ]
     },
     "mongo-auth-rs": {
       "project": "rivet",
@@ -385,7 +520,10 @@
       "subject": {
         "engine": "mongo"
       },
+      "primary_source": false,
       "host_port": 27021,
+      "host_port_var": "MONGO_AUTH_RS_HOST_PORT",
+      "port_env": null,
       "url": "mongodb://root:rootpass@127.0.0.1:27021/?authSource=admin&directConnection=true",
       "gate": "mongo-auth-rs",
       "stacks": [
@@ -394,7 +532,10 @@
         "mongo"
       ],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "MongoAuthRs"
+      ]
     },
     "mongos": {
       "project": "rivet",
@@ -405,7 +546,10 @@
       "subject": {
         "engine": "mongo"
       },
+      "primary_source": false,
       "host_port": 27991,
+      "host_port_var": "RIVET_MONGOS_PORT_27017",
+      "port_env": "RIVET_TEST_MONGO_SHARD_PORT",
       "url": "mongodb://127.0.0.1:27991/?directConnection=true",
       "gate": "shard",
       "stacks": [
@@ -413,7 +557,10 @@
         "full"
       ],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": [
+        "MongoShard"
+      ]
     },
     "mysql-stmt-84-lctn1": {
       "project": "rivet",
@@ -424,12 +571,16 @@
       "subject": {
         "engine": "mysql"
       },
+      "primary_source": false,
       "host_port": 3333,
+      "host_port_var": "RIVET_MYSQL_STMT_84_LCTN1_PORT",
+      "port_env": null,
       "url": "mysql://root@127.0.0.1:3333",
       "gate": "mysql-stmt",
       "stacks": [],
       "half": null,
-      "seed_sql": null
+      "seed_sql": null,
+      "live": []
     },
     "pg18-batch": {
       "project": "stand",
@@ -440,12 +591,16 @@
       "subject": {
         "engine": "postgres"
       },
+      "primary_source": false,
       "host_port": 5518,
+      "host_port_var": "RIVET_PG18_BATCH_PORT",
+      "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5518/rivet",
       "gate": "pg18-batch",
       "stacks": [],
       "half": "devbox",
-      "seed_sql": null
+      "seed_sql": null,
+      "live": []
     }
   }
 }

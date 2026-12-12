@@ -1,3 +1,13 @@
+x-stand:
+  project: stand
+  services:
+    pg18-batch:
+      role: batch
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      gate: pg18-batch
+      half: devbox
+
 # Version-matrix dev stand — SEPARATE compose project from the repo's
 # canonical docker-compose.yaml (which owns the ports the live-test Rig
 # expects). Run from this directory; the project name is `stand`.
@@ -23,9 +33,6 @@
 # Local object stores (MinIO 9000, fake-gcs 4443, azurite 10000) live in the
 # canonical rivet compose project — not duplicated here.
 
-x-stand:
-  project: stand
-
 x-images:
   postgres14: &img-postgres14 postgres:14.23@sha256:caf49e3b10d377aa2cfee478591d623808527beb27125d38797b418013f72d81
   postgres18: &img-postgres18 postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
@@ -38,19 +45,19 @@ x-images:
   mongo80: &img-mongo80 mongo:8.0.13-noble@sha256:cf340b1e5283843c63eb12999922f20c463ae31285f746d30f05dcc21cd1d47c
 
 x-pg-env: &pg-env
-  POSTGRES_USER: rivet
-  POSTGRES_PASSWORD: rivet
+  POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
+  POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}
   POSTGRES_DB: rivet
 
 x-mysql-env: &mysql-env
-  MYSQL_ROOT_PASSWORD: rivet
-  MYSQL_USER: rivet
-  MYSQL_PASSWORD: rivet
+  MYSQL_ROOT_PASSWORD: ${RIVET_MYSQL_ROOT_PASSWORD:-rivet}
+  MYSQL_USER: ${RIVET_MYSQL_USER:-rivet}
+  MYSQL_PASSWORD: ${RIVET_MYSQL_PASSWORD:-rivet}
   MYSQL_DATABASE: rivet
 
 x-mssql-env: &mssql-env
   ACCEPT_EULA: "Y"
-  MSSQL_SA_PASSWORD: "Rivet_Passw0rd!"
+  MSSQL_SA_PASSWORD: "${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}"
   MSSQL_PID: Developer
   MSSQL_MEMORY_LIMIT_MB: "2048"
 
@@ -111,7 +118,7 @@ services:
     profiles: ["batch"]
     restart: unless-stopped
     environment: *pg-env
-    ports: ["127.0.0.1:5514:5432"]
+    ports: ["127.0.0.1:${RIVET_PG14_BATCH_PORT:-5514}:5432"]
     volumes:
       - pg14_batch_data:/var/lib/postgresql/data
       - ./seeds/common/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
@@ -119,16 +126,10 @@ services:
 
   pg18-batch:
     image: *img-postgres18
-    labels:
-      io.rivet.stand.role: "batch"
-      io.rivet.stand.engine: "postgres"
-      io.rivet.stand.dsn: "postgresql://rivet:rivet@{addr}/rivet"
-      io.rivet.stand.gate: "pg18-batch"
-      io.rivet.stand.half: "devbox"
     profiles: ["batch"]
     restart: unless-stopped
     environment: *pg-env
-    ports: ["127.0.0.1:5518:5432"]
+    ports: ["127.0.0.1:${RIVET_PG18_BATCH_PORT:-5518}:5432"]
     volumes:
       # 18+ images moved the data volume up a level (PGDATA=/var/lib/postgresql/18/docker)
       - pg18_batch_data:/var/lib/postgresql
@@ -142,7 +143,7 @@ services:
     restart: unless-stopped
     command: ["--default-authentication-plugin=mysql_native_password", "--max-allowed-packet=67108864"]
     environment: *mysql-env
-    ports: ["127.0.0.1:3557:3306"]
+    ports: ["127.0.0.1:${RIVET_MYSQL57_BATCH_PORT:-3557}:3306"]
     volumes:
       - mysql57_batch_data:/var/lib/mysql
       - ./seeds/common/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
@@ -154,7 +155,7 @@ services:
     restart: unless-stopped
     command: ["--default-authentication-plugin=mysql_native_password"]
     environment: *mysql-env
-    ports: ["127.0.0.1:3580:3306"]
+    ports: ["127.0.0.1:${RIVET_MYSQL80_BATCH_PORT:-3580}:3306"]
     volumes:
       - mysql80_batch_data:/var/lib/mysql
       - ./seeds/common/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
@@ -166,7 +167,7 @@ services:
     restart: unless-stopped
     <<: *mssql-limits
     environment: *mssql-env
-    ports: ["127.0.0.1:1519:1433"]
+    ports: ["127.0.0.1:${RIVET_MSSQL2019_BATCH_PORT:-1519}:1433"]
     volumes:
       - mssql2019_batch_data:/var/opt/mssql
     healthcheck: *mssql-health
@@ -177,7 +178,7 @@ services:
     restart: unless-stopped
     <<: *mssql-limits
     environment: *mssql-env
-    ports: ["127.0.0.1:1522:1433"]
+    ports: ["127.0.0.1:${RIVET_MSSQL2022_BATCH_PORT:-1522}:1433"]
     volumes:
       - mssql2022_batch_data:/var/opt/mssql
     healthcheck: *mssql-health
@@ -190,7 +191,7 @@ services:
     image: *img-mongo44
     profiles: ["batch"]
     restart: unless-stopped
-    ports: ["127.0.0.1:27104:27017"]
+    ports: ["127.0.0.1:${RIVET_MONGO44_BATCH_PORT:-27104}:27017"]
     volumes:
       - mongo44_batch_data:/data/db
     healthcheck: *mongo-health
@@ -199,7 +200,7 @@ services:
     image: *img-mongo50
     profiles: ["batch"]
     restart: unless-stopped
-    ports: ["127.0.0.1:27105:27017"]
+    ports: ["127.0.0.1:${RIVET_MONGO50_BATCH_PORT:-27105}:27017"]
     volumes:
       - mongo50_batch_data:/data/db
     healthcheck: *mongo-health
@@ -208,7 +209,7 @@ services:
     image: *img-mongo80
     profiles: ["batch"]
     restart: unless-stopped
-    ports: ["127.0.0.1:27108:27017"]
+    ports: ["127.0.0.1:${RIVET_MONGO80_BATCH_PORT:-27108}:27017"]
     volumes:
       - mongo80_batch_data:/data/db
     healthcheck: *mongo-health
@@ -224,7 +225,7 @@ services:
     restart: unless-stopped
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32"]
     environment: *pg-env
-    ports: ["127.0.0.1:5614:5432"]
+    ports: ["127.0.0.1:${RIVET_PG14_CDC_PORT:-5614}:5432"]
     volumes:
       - pg14_cdc_data:/var/lib/postgresql/data
       - ./seeds/cdc/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
@@ -236,7 +237,7 @@ services:
     restart: unless-stopped
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32"]
     environment: *pg-env
-    ports: ["127.0.0.1:5618:5432"]
+    ports: ["127.0.0.1:${RIVET_PG18_CDC_PORT:-5618}:5432"]
     volumes:
       # 18+ images moved the data volume up a level (PGDATA=/var/lib/postgresql/18/docker)
       - pg18_cdc_data:/var/lib/postgresql
@@ -257,7 +258,7 @@ services:
       - "--log-bin=binlog"
       - "--binlog-format=ROW"
     environment: *mysql-env
-    ports: ["127.0.0.1:3657:3306"]
+    ports: ["127.0.0.1:${RIVET_MYSQL57_CDC_PORT:-3657}:3306"]
     volumes:
       - mysql57_cdc_data:/var/lib/mysql
       - ./seeds/cdc/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
@@ -274,7 +275,7 @@ services:
       - "--binlog-format=ROW"
       - "--binlog-row-metadata=FULL"
     environment: *mysql-env
-    ports: ["127.0.0.1:3680:3306"]
+    ports: ["127.0.0.1:${RIVET_MYSQL80_CDC_PORT:-3680}:3306"]
     volumes:
       - mysql80_cdc_data:/var/lib/mysql
       - ./seeds/cdc/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
@@ -288,7 +289,7 @@ services:
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"   # the Agent runs the CDC capture job
-    ports: ["127.0.0.1:1619:1433"]
+    ports: ["127.0.0.1:${RIVET_MSSQL2019_CDC_PORT:-1619}:1433"]
     volumes:
       - mssql2019_cdc_data:/var/opt/mssql
     healthcheck: *mssql-health
@@ -301,7 +302,7 @@ services:
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"
-    ports: ["127.0.0.1:1622:1433"]
+    ports: ["127.0.0.1:${RIVET_MSSQL2022_CDC_PORT:-1622}:1433"]
     volumes:
       - mssql2022_cdc_data:/var/opt/mssql
     healthcheck: *mssql-health
@@ -315,7 +316,7 @@ services:
     profiles: ["cdc"]
     restart: unless-stopped
     command: ["--replSet", "rs0", "--bind_ip_all"]
-    ports: ["127.0.0.1:27204:27017"]
+    ports: ["127.0.0.1:${RIVET_MONGO44_CDC_PORT:-27204}:27017"]
     volumes:
       - mongo44_cdc_data:/data/db
     healthcheck: *mongo-rs-health
@@ -325,7 +326,7 @@ services:
     profiles: ["cdc"]
     restart: unless-stopped
     command: ["--replSet", "rs0", "--bind_ip_all"]
-    ports: ["127.0.0.1:27205:27017"]
+    ports: ["127.0.0.1:${RIVET_MONGO50_CDC_PORT:-27205}:27017"]
     volumes:
       - mongo50_cdc_data:/data/db
     healthcheck: *mongo-rs-health
@@ -335,7 +336,7 @@ services:
     profiles: ["cdc"]
     restart: unless-stopped
     command: ["--replSet", "rs0", "--bind_ip_all"]
-    ports: ["127.0.0.1:27208:27017"]
+    ports: ["127.0.0.1:${RIVET_MONGO80_CDC_PORT:-27208}:27017"]
     volumes:
       - mongo80_cdc_data:/data/db
     healthcheck: *mongo-rs-health

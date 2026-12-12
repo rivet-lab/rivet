@@ -1,4 +1,4 @@
-//! The stand registry (ADR-0043 S1): one reader of the compose files, typed `io.rivet.stand.*` labels joined to the product enums.
+//! The stand registry (ADR-0043 S1): one reader of the compose files; addresses come from compose variables, meaning from the `x-stand` mapping, joined to the product enums.
 
 use rivet::config::load::LoadTarget;
 use rivet::config::{DestinationType, SourceType};
@@ -9,11 +9,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const LABEL_PREFIX: &str = "io.rivet.stand.";
-const LIVE_PREFIX: &str = "live.";
+const LIVE_HEALTH: &str = "health";
 const LOOPBACK: &str = "127.0.0.1";
 
-/// An exhaustive enum whose variants carry a compose label: `ALL`, `label` and `parse`.
+/// An exhaustive enum whose variants carry an `x-stand` word: `ALL`, `label` and `parse`.
 macro_rules! labelled_enum {
     ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +150,76 @@ pub enum Subject {
     Infra,
 }
 
-/// A typed refusal of a compose file or a label.
+/// The kind of subject a role serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubjectKind {
+    Engine,
+    Destination,
+    Warehouse,
+    Infra,
+}
+
+impl SubjectKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            SubjectKind::Engine => "engine",
+            SubjectKind::Destination => "destination",
+            SubjectKind::Warehouse => "warehouse",
+            SubjectKind::Infra => "infra",
+        }
+    }
+}
+
+impl Role {
+    /// The one kind of subject this role may serve.
+    pub const fn subject_kind(self) -> SubjectKind {
+        match self {
+            Role::Batch | Role::Cdc | Role::Router | Role::Pooler => SubjectKind::Engine,
+            Role::Store => SubjectKind::Destination,
+            Role::Warehouse => SubjectKind::Warehouse,
+            Role::Proxy | Role::Validator => SubjectKind::Infra,
+        }
+    }
+}
+
+impl Subject {
+    pub const fn kind(self) -> SubjectKind {
+        match self {
+            Subject::Engine(_) => SubjectKind::Engine,
+            Subject::Destination(_) => SubjectKind::Destination,
+            Subject::Warehouse(_) => SubjectKind::Warehouse,
+            Subject::Infra => SubjectKind::Infra,
+        }
+    }
+}
+
+/// Why a compose string was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateFault {
+    Unterminated,
+    BareDollar,
+    BadName(String),
+    BadOperator(String),
+    Nested(String),
+    Unset(String),
+}
+
+impl fmt::Display for TemplateFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TemplateFault::Unterminated => write!(f, "`${{` without its `}}`"),
+            TemplateFault::BareDollar => write!(f, "a `$` that does not open `${{NAME}}`"),
+            TemplateFault::BadName(n) => write!(f, "`{n}` is not a variable name"),
+            TemplateFault::BadOperator(o) => {
+                write!(f, "`{o}` is not `:-` or `-`, the only forms read here")
+            }
+            TemplateFault::Nested(d) => write!(f, "`{d}` holds a nested variable"),
+            TemplateFault::Unset(n) => write!(f, "`{n}` is unset and has no default"),
+        }
+    }
+}
+
+/// A typed refusal of a compose file or an `x-stand` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StandError {
     Yaml {
@@ -161,29 +229,58 @@ pub enum StandError {
     NoProject {
         file: String,
     },
-    UnknownLabel {
+    UnknownKey {
         service: String,
         key: String,
     },
-    BadLabel {
+    BadValue {
         service: String,
         key: String,
         value: String,
     },
-    MissingLabel {
+    MissingKey {
         service: String,
         key: String,
+    },
+    UnknownService {
+        file: String,
+        service: String,
+    },
+    RoleSubject {
+        service: String,
+        role: String,
+        subject: String,
     },
     Port {
         service: String,
         why: String,
     },
+    Addr {
+        service: String,
+        count: usize,
+    },
     Duplicate {
         service: String,
+    },
+    DuplicateLive {
+        variant: String,
     },
     SchemeMismatch {
         service: String,
         url: String,
+    },
+    Primary {
+        service: String,
+        why: String,
+    },
+    Template {
+        site: String,
+        spec: String,
+        fault: TemplateFault,
+    },
+    DotEnv {
+        file: String,
+        line: usize,
     },
     NotInStand {
         name: String,
@@ -197,33 +294,52 @@ impl fmt::Display for StandError {
                 write!(f, "{file}: unreadable compose file: {message}")
             }
             StandError::NoProject { file } => {
-                write!(
-                    f,
-                    "{file}: labelled services but no `x-stand: {{project: ...}}`"
-                )
+                write!(f, "{file}: `x-stand` names no `project`")
             }
-            StandError::UnknownLabel { service, key } => {
-                write!(f, "{service}: unknown stand label `{LABEL_PREFIX}{key}`")
+            StandError::UnknownKey { service, key } => {
+                write!(f, "{service}: unknown `x-stand` key {key}")
             }
-            StandError::BadLabel {
+            StandError::BadValue {
                 service,
                 key,
                 value,
-            } => {
+            } => write!(
+                f,
+                "{service}: `x-stand` key `{key}` does not parse: {value}"
+            ),
+            StandError::MissingKey { service, key } => {
+                write!(f, "{service}: `x-stand` key `{key}` is required here")
+            }
+            StandError::UnknownService { file, service } => {
+                write!(f, "{file}: `x-stand` names `{service}`, no service here")
+            }
+            StandError::RoleSubject {
+                service,
+                role,
+                subject,
+            } => write!(f, "{service}: role `{role}` does not serve a {subject}"),
+            StandError::Port { service, why } => write!(f, "{service}: {why}"),
+            StandError::Addr { service, count } => {
                 write!(
                     f,
-                    "{service}: label `{LABEL_PREFIX}{key}` does not parse: `{value}`"
+                    "{service}: dsn holds {count} `{{addr}}`, exactly one is required"
                 )
             }
-            StandError::MissingLabel { service, key } => {
-                write!(f, "{service}: label `{LABEL_PREFIX}{key}` is required here")
-            }
-            StandError::Port { service, why } => write!(f, "{service}: {why}"),
             StandError::Duplicate { service } => {
-                write!(f, "{service}: two compose services carry this name")
+                write!(f, "{service}: two stand entries carry this name")
+            }
+            StandError::DuplicateLive { variant } => {
+                write!(f, "live variant `{variant}` is named by two entries")
             }
             StandError::SchemeMismatch { service, url } => {
-                write!(f, "{service}: dsn `{url}` is not the engine's URL scheme")
+                write!(f, "{service}: dsn `{url}` is not the subject's URL scheme")
+            }
+            StandError::Primary { service, why } => write!(f, "{service}: {why}"),
+            StandError::Template { site, spec, fault } => {
+                write!(f, "{site}: `{spec}`: {fault}")
+            }
+            StandError::DotEnv { file, line } => {
+                write!(f, "{file}: line {line} is not `NAME=value`")
             }
             StandError::NotInStand { name } => write!(f, "`{name}` is not a stand entry"),
         }
@@ -232,67 +348,192 @@ impl fmt::Display for StandError {
 
 impl std::error::Error for StandError {}
 
-/// One compose port mapping: the service, the host IP it binds, the host and container ports and the original spelling.
+/// Where a compose variable's value comes from before the default written in the file is used.
+pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fallback {
+    text: String,
+    empty_is_unset: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Piece {
+    Text(String),
+    Var {
+        name: String,
+        fallback: Option<Fallback>,
+    },
+}
+
+/// A compose string read as text and `${NAME}`, `${NAME:-default}` and `${NAME-default}`; every other `$` is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Template {
+    pieces: Vec<Piece>,
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn piece_of(body: &str) -> Result<Piece, TemplateFault> {
+    let end = body.find(|c: char| !is_name_char(c)).unwrap_or(body.len());
+    let (name, op) = body.split_at(end);
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(TemplateFault::BadName(body.to_string()));
+    }
+    let fallback = if op.is_empty() {
+        None
+    } else if let Some(text) = op.strip_prefix(":-") {
+        Some(Fallback {
+            text: text.to_string(),
+            empty_is_unset: true,
+        })
+    } else if let Some(text) = op.strip_prefix('-') {
+        Some(Fallback {
+            text: text.to_string(),
+            empty_is_unset: false,
+        })
+    } else {
+        return Err(TemplateFault::BadOperator(op.to_string()));
+    };
+    if let Some(f) = &fallback
+        && f.text.contains('$')
+    {
+        return Err(TemplateFault::Nested(body.to_string()));
+    }
+    Ok(Piece::Var {
+        name: name.to_string(),
+        fallback,
+    })
+}
+
+impl Template {
+    /// Read a compose string; a `$` that does not open a plain `${NAME...}` refuses it.
+    pub fn parse(spec: &str) -> Result<Template, TemplateFault> {
+        let mut pieces = Vec::new();
+        let mut rest = spec;
+        while let Some(at) = rest.find('$') {
+            let (text, from_dollar) = rest.split_at(at);
+            if !text.is_empty() {
+                pieces.push(Piece::Text(text.to_string()));
+            }
+            let opened = from_dollar
+                .strip_prefix("${")
+                .ok_or(TemplateFault::BareDollar)?;
+            let (body, tail) = opened.split_once('}').ok_or(TemplateFault::Unterminated)?;
+            pieces.push(piece_of(body)?);
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            pieces.push(Piece::Text(rest.to_string()));
+        }
+        Ok(Template { pieces })
+    }
+
+    /// The text with each variable taken from `lookup`, then from its default; an unset one with no default refuses.
+    pub fn resolve(&self, lookup: Lookup) -> Result<String, TemplateFault> {
+        let mut out = String::new();
+        for piece in &self.pieces {
+            match piece {
+                Piece::Text(t) => out.push_str(t),
+                Piece::Var { name, fallback } => {
+                    let found = lookup(name);
+                    match (found, fallback) {
+                        (Some(v), Some(f)) if f.empty_is_unset && v.is_empty() => {
+                            out.push_str(&f.text)
+                        }
+                        (Some(v), _) => out.push_str(&v),
+                        (None, Some(f)) => out.push_str(&f.text),
+                        (None, None) => return Err(TemplateFault::Unset(name.clone())),
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The variable name when the template holds exactly one variable.
+    pub fn sole_var(&self) -> Option<&str> {
+        let mut vars = self.pieces.iter().filter_map(|p| match p {
+            Piece::Var { name, .. } => Some(name.as_str()),
+            Piece::Text(_) => None,
+        });
+        match (vars.next(), vars.next()) {
+            (Some(name), None) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// Read `spec` as a template and resolve it; `site` names the place in a refusal.
+fn expand(site: &str, spec: &str, lookup: Lookup) -> Result<String, StandError> {
+    let fault = |fault| StandError::Template {
+        site: site.to_string(),
+        spec: spec.to_string(),
+        fault,
+    };
+    Template::parse(spec)
+        .and_then(|t| t.resolve(lookup))
+        .map_err(fault)
+}
+
+/// The `NAME=value` lines of a compose `.env` file; `file` names it in a refusal.
+pub fn parse_dotenv(file: &str, text: &str) -> Result<BTreeMap<String, String>, StandError> {
+    let mut out = BTreeMap::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || !name.chars().all(is_name_char) {
+            return Err(StandError::DotEnv {
+                file: file.to_string(),
+                line: index + 1,
+            });
+        }
+        out.insert(name.to_string(), dotenv_value(value.trim()));
+    }
+    Ok(out)
+}
+
+fn dotenv_value(value: &str) -> String {
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|v| v.strip_suffix(quote))
+        {
+            return inner.to_string();
+        }
+    }
+    value.split(" #").next().unwrap_or(value).trim().to_string()
+}
+
+/// One compose port mapping: the service, the host IP it binds, the host and container ports, the host port's variable and the original spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Publish {
     pub service: String,
     pub host_ip: Option<String>,
     pub host_port: Option<u16>,
+    pub host_port_var: Option<String>,
     pub container_port: Option<u16>,
     pub spec: String,
 }
 
-/// One compose service: its name, container name, profiles, stand labels and the ports it publishes.
+/// One compose service: its name, container name, profiles, project and the ports it publishes.
 #[derive(Debug, Clone)]
 pub struct ComposeService {
     pub name: String,
     pub container_name: Option<String>,
     pub profiles: Vec<String>,
-    pub labels: BTreeMap<String, String>,
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
-}
-
-/// A spec with every `${VAR:-default}` read as its default and every other `${VAR}` as an opaque token.
-fn resolve_defaults(spec: &str) -> String {
-    let mut out = String::new();
-    let mut rest = spec;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            out.push_str(&rest[start..]);
-            rest = "";
-            break;
-        };
-        match after[..end].split_once(":-") {
-            Some((_, default)) => out.push_str(default),
-            None => out.push('X'),
-        }
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Parse a short-syntax mapping `[ip:]host:container[/proto]`; the host port of `${VAR:-x}` is `x`.
-pub fn parse_short(service: &str, spec: &str) -> Publish {
-    let flat = resolve_defaults(spec);
-    let body = flat.split('/').next().unwrap_or("");
-    let parts: Vec<&str> = body.split(':').collect();
-    let host_ip = (parts.len() >= 3).then(|| parts[..parts.len() - 2].join(":"));
-    let host_port = (parts.len() >= 2)
-        .then(|| parts[parts.len() - 2].parse::<u16>().ok())
-        .flatten();
-    let container_port = parts.last().and_then(|p| p.parse::<u16>().ok());
-    Publish {
-        service: service.to_string(),
-        host_ip,
-        host_port,
-        container_port,
-        spec: spec.to_string(),
-    }
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -303,96 +544,159 @@ fn scalar(value: &Value) -> Option<String> {
         .or_else(|| value.as_bool().map(|b| b.to_string()))
 }
 
-/// Read one entry of a service's `ports:` list, short string or long map form.
-pub fn parse_entry(service: &str, entry: &Value) -> Result<Publish, StandError> {
-    if let Some(map) = entry.as_mapping() {
-        let get = |k: &str| map.get(Value::String(k.to_string())).and_then(scalar);
-        return Ok(Publish {
-            service: service.to_string(),
-            host_ip: get("host_ip"),
-            host_port: get("published").and_then(|p| resolve_defaults(&p).parse().ok()),
-            container_port: get("target").and_then(|p| p.parse().ok()),
-            spec: format!("{entry:?}"),
-        });
-    }
-    match scalar(entry) {
-        Some(text) => Ok(parse_short(service, &text)),
-        None => Err(StandError::Port {
-            service: service.to_string(),
-            why: format!("unreadable ports entry {entry:?}"),
-        }),
-    }
-}
-
-fn labels_of(service: &str, svc: &Value) -> Result<BTreeMap<String, String>, StandError> {
-    let mut out = BTreeMap::new();
-    let Some(raw) = svc.get("labels") else {
-        return Ok(out);
-    };
-    let Some(map) = raw.as_mapping() else {
-        return Err(StandError::BadLabel {
-            service: service.to_string(),
-            key: "labels".to_string(),
-            value: "not a mapping".to_string(),
-        });
-    };
-    for (key, value) in map {
-        let (Some(key), Some(value)) = (key.as_str(), scalar(value)) else {
-            continue;
-        };
-        if let Some(short) = key.strip_prefix(LABEL_PREFIX) {
-            out.insert(short.to_string(), value);
+/// The parts of a short port spec split on the colons outside `${...}`.
+fn split_outside_braces(spec: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (at, c) in spec.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                parts.push(spec.get(start..at).unwrap_or(""));
+                start = at + 1;
+            }
+            _ => {}
         }
     }
-    Ok(out)
+    parts.push(spec.get(start..).unwrap_or(""));
+    parts
 }
 
-/// Every service of one compose text (all documents, merge keys applied); `file` names it in a refusal.
-pub fn read_compose(text: &str, file: &str) -> Result<Vec<ComposeService>, StandError> {
+/// Parse a short-syntax mapping `[ip:]host:container[/proto]` with its variables resolved.
+pub fn parse_short(service: &str, spec: &str, lookup: Lookup) -> Result<Publish, StandError> {
+    let body = spec.split('/').next().unwrap_or(spec);
+    let raw = split_outside_braces(body);
+    let mut parts = Vec::with_capacity(raw.len());
+    for part in &raw {
+        parts.push(expand(service, part, lookup)?);
+    }
+    let host_at = parts.len().checked_sub(2);
+    let host_raw = host_at.and_then(|i| raw.get(i)).copied();
+    let host_ip = host_at
+        .and_then(|k| parts.get(..k))
+        .filter(|ip| !ip.is_empty())
+        .map(|ip| ip.join(":"));
+    Ok(Publish {
+        service: service.to_string(),
+        host_ip,
+        host_port: host_at
+            .and_then(|i| parts.get(i))
+            .and_then(|p| p.parse().ok()),
+        host_port_var: host_raw
+            .and_then(|r| Template::parse(r).ok())
+            .and_then(|t| t.sole_var().map(str::to_string)),
+        container_port: parts.last().and_then(|p| p.parse().ok()),
+        spec: spec.to_string(),
+    })
+}
+
+/// Read one entry of a service's `ports:` list, short string or long map form.
+pub fn parse_entry(service: &str, entry: &Value, lookup: Lookup) -> Result<Publish, StandError> {
+    let Some(map) = entry.as_mapping() else {
+        return match scalar(entry) {
+            Some(text) => parse_short(service, &text, lookup),
+            None => Err(StandError::Port {
+                service: service.to_string(),
+                why: format!("unreadable ports entry {entry:?}"),
+            }),
+        };
+    };
+    let get = |k: &str| map.get(Value::String(k.to_string())).and_then(scalar);
+    let published = get("published");
+    let host_port = match &published {
+        Some(spec) => expand(service, spec, lookup)?.parse().ok(),
+        None => None,
+    };
+    Ok(Publish {
+        service: service.to_string(),
+        host_ip: get("host_ip"),
+        host_port,
+        host_port_var: published
+            .as_deref()
+            .and_then(|s| Template::parse(s).ok())
+            .and_then(|t| t.sole_var().map(str::to_string)),
+        container_port: get("target").and_then(|p| p.parse().ok()),
+        spec: format!("{entry:?}"),
+    })
+}
+
+fn read_service(
+    key: &Value,
+    svc: &Value,
+    file: &str,
+    project: Option<String>,
+    lookup: Lookup,
+) -> Result<ComposeService, StandError> {
+    let name = key.as_str().unwrap_or("?");
+    let publishes = match svc.get("ports").and_then(Value::as_sequence) {
+        Some(ports) => ports
+            .iter()
+            .map(|e| parse_entry(name, e, lookup))
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    Ok(ComposeService {
+        name: name.to_string(),
+        container_name: svc
+            .get("container_name")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        profiles: svc
+            .get("profiles")
+            .and_then(Value::as_sequence)
+            .map(|p| p.iter().filter_map(scalar).collect())
+            .unwrap_or_default(),
+        publishes,
+        project,
+        file: file.to_string(),
+    })
+}
+
+/// A compose file read: its services and its `x-stand` block, if it has one.
+pub struct ComposeFile {
+    pub services: Vec<ComposeService>,
+    stand: Option<Value>,
+}
+
+/// Every service of one compose text (all documents, merge keys applied) with its variables resolved through `lookup`.
+pub fn read_file(text: &str, file: &str, lookup: Lookup) -> Result<ComposeFile, StandError> {
     let yaml = |e: serde_yaml_ng::Error| StandError::Yaml {
         file: file.to_string(),
         message: e.to_string(),
     };
-    let mut out = Vec::new();
+    let mut services = Vec::new();
+    let mut stand: Option<Value> = None;
     for document in serde_yaml_ng::Deserializer::from_str(text) {
         let mut doc = Value::deserialize(document).map_err(yaml)?;
         doc.apply_merge().map_err(yaml)?;
-        let project = doc
-            .get("x-stand")
-            .and_then(|s| s.get("project"))
+        let block = doc.get("x-stand").cloned();
+        let project = block
+            .as_ref()
+            .and_then(|b| b.get("project"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let Some(services) = doc.get("services").and_then(Value::as_mapping) else {
-            continue;
-        };
-        for (name, svc) in services {
-            let name = name.as_str().unwrap_or("?");
-            let publishes = match svc.get("ports").and_then(Value::as_sequence) {
-                Some(ports) => ports
-                    .iter()
-                    .map(|e| parse_entry(name, e))
-                    .collect::<Result<Vec<_>, _>>()?,
-                None => Vec::new(),
-            };
-            out.push(ComposeService {
-                name: name.to_string(),
-                container_name: svc
-                    .get("container_name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                profiles: svc
-                    .get("profiles")
-                    .and_then(Value::as_sequence)
-                    .map(|p| p.iter().filter_map(scalar).collect())
-                    .unwrap_or_default(),
-                labels: labels_of(name, svc)?,
-                publishes,
-                project: project.clone(),
-                file: file.to_string(),
+        if let Some(block) = block
+            && stand.replace(block).is_some()
+        {
+            return Err(StandError::Duplicate {
+                service: "x-stand".to_string(),
             });
         }
+        let Some(map) = doc.get("services").and_then(Value::as_mapping) else {
+            continue;
+        };
+        for (key, svc) in map {
+            services.push(read_service(key, svc, file, project.clone(), lookup)?);
+        }
     }
-    Ok(out)
+    Ok(ComposeFile { services, stand })
+}
+
+/// Every service of one compose text with each variable at its default; a refused file is an error.
+pub fn read_compose(text: &str, file: &str) -> Result<Vec<ComposeService>, StandError> {
+    read_file(text, file, &|_| None).map(|f| f.services)
 }
 
 /// Every service of one compose text; a file that does not parse stops the test that asked.
@@ -403,11 +707,12 @@ pub fn read_services(text: &str, label: &str) -> Vec<ComposeService> {
     }
 }
 
-/// A published endpoint: the host address, the host port and the container port behind it.
+/// A published endpoint: the host address, the host port, the variable that sets it and the container port behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub host_ip: String,
     pub host_port: u16,
+    pub host_port_var: Option<String>,
     pub container_port: u16,
 }
 
@@ -418,7 +723,7 @@ pub enum Probe {
     Health,
 }
 
-/// One labelled compose service: where it runs, what it is for and how it is reached.
+/// One stand service: where it runs, what it is for and how it is reached.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub service: String,
@@ -428,6 +733,7 @@ pub struct Entry {
     pub profile: String,
     pub role: Role,
     pub subject: Subject,
+    pub primary_source: bool,
     pub primary: Option<Endpoint>,
     pub port_env: Option<String>,
     pub dsn: Option<String>,
@@ -439,7 +745,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The host port of the primary endpoint with the entry's env override applied.
+    /// The host port of the primary endpoint with the entry's `port_env` override applied.
     pub fn host_port(&self) -> Option<u16> {
         let default = self.primary.as_ref()?.host_port;
         let over = self.port_env.as_deref().and_then(|v| std::env::var(v).ok());
@@ -452,13 +758,13 @@ impl Entry {
         Some(self.dsn.as_ref()?.replace("{addr}", &addr))
     }
 
-    /// The DSN with the env override applied.
+    /// The DSN with the `port_env` override applied.
     pub fn url(&self) -> Option<String> {
         self.render(self.host_port())
     }
 
-    /// The DSN at the compose default port, the form the JSON view and the drift guards read.
-    pub fn default_url(&self) -> Option<String> {
+    /// The DSN at the port compose resolves, the form the JSON view and the drift guards read.
+    pub fn compose_url(&self) -> Option<String> {
         self.render(self.primary.as_ref().map(|p| p.host_port))
     }
 
@@ -476,43 +782,9 @@ impl Entry {
     }
 }
 
-fn bad(service: &str, key: &str, value: &str) -> StandError {
-    StandError::BadLabel {
-        service: service.to_string(),
-        key: key.to_string(),
-        value: value.to_string(),
-    }
-}
-
-fn subject_of(service: &str, labels: &BTreeMap<String, String>) -> Result<Subject, StandError> {
-    let engine = labels.get("engine");
-    let destination = labels.get("destination");
-    let warehouse = labels.get("warehouse");
-    match (engine, destination, warehouse) {
-        (Some(e), None, None) => SourceType::ALL
-            .into_iter()
-            .find(|s| s.label() == e)
-            .map(Subject::Engine)
-            .ok_or_else(|| bad(service, "engine", e)),
-        (None, Some(d), None) => DESTINATIONS
-            .into_iter()
-            .find(|t| t.label() == d)
-            .map(Subject::Destination)
-            .ok_or_else(|| bad(service, "destination", d)),
-        (None, None, Some(w)) => WarehouseKind::parse(w)
-            .map(Subject::Warehouse)
-            .ok_or_else(|| bad(service, "warehouse", w)),
-        (None, None, None) => Ok(Subject::Infra),
-        _ => Err(bad(
-            service,
-            "engine",
-            "more than one of engine, destination, warehouse",
-        )),
-    }
-}
-
-const KEYS: [&str; 11] = [
+const ENTRY_KEYS: [&str; 13] = [
     "role",
+    "primary",
     "engine",
     "destination",
     "warehouse",
@@ -523,7 +795,144 @@ const KEYS: [&str; 11] = [
     "stacks",
     "half",
     "seed_sql",
+    "live",
 ];
+
+fn bad(service: &str, key: &str, value: &dyn fmt::Debug) -> StandError {
+    StandError::BadValue {
+        service: service.to_string(),
+        key: key.to_string(),
+        value: format!("{value:?}"),
+    }
+}
+
+fn missing(service: &str, key: &str) -> StandError {
+    StandError::MissingKey {
+        service: service.to_string(),
+        key: key.to_string(),
+    }
+}
+
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn is_env_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn is_variant(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_uppercase())
+        && text.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn port_of(service: &str, key: &str, value: &Value) -> Result<u16, StandError> {
+    value
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|p| *p != 0)
+        .ok_or_else(|| bad(service, key, value))
+}
+
+/// The keys of one `x-stand` entry, every key checked against the known set.
+struct Fields<'a> {
+    service: &'a str,
+    map: BTreeMap<&'a str, &'a Value>,
+}
+
+impl<'a> Fields<'a> {
+    fn new(service: &'a str, value: &'a Value) -> Result<Fields<'a>, StandError> {
+        let Some(map) = value.as_mapping() else {
+            return Err(bad(service, "(entry)", value));
+        };
+        let mut out = BTreeMap::new();
+        for (key, val) in map {
+            match key.as_str() {
+                Some(k) if ENTRY_KEYS.contains(&k) => {
+                    out.insert(k, val);
+                }
+                _ => {
+                    return Err(StandError::UnknownKey {
+                        service: service.to_string(),
+                        key: format!("{key:?}"),
+                    });
+                }
+            }
+        }
+        Ok(Fields { service, map: out })
+    }
+
+    fn get(&self, key: &str) -> Option<&'a Value> {
+        self.map.get(key).copied()
+    }
+
+    fn text(&self, key: &str) -> Result<Option<&'a str>, StandError> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(Some)
+                .ok_or_else(|| bad(self.service, key, v)),
+        }
+    }
+
+    fn word(&self, key: &str, valid: fn(&str) -> bool) -> Result<Option<&'a str>, StandError> {
+        match self.text(key)? {
+            Some(s) if !valid(s) => Err(bad(self.service, key, &s)),
+            other => Ok(other),
+        }
+    }
+
+    fn port(&self, key: &str) -> Result<Option<u16>, StandError> {
+        self.get(key)
+            .map(|v| port_of(self.service, key, v))
+            .transpose()
+    }
+
+    fn flag(&self, key: &str) -> Result<bool, StandError> {
+        match self.get(key) {
+            None => Ok(false),
+            Some(Value::Bool(true)) => Ok(true),
+            Some(v) => Err(bad(self.service, key, v)),
+        }
+    }
+}
+
+fn subject_of(f: &Fields) -> Result<Subject, StandError> {
+    let name = f.service;
+    match (
+        f.text("engine")?,
+        f.text("destination")?,
+        f.text("warehouse")?,
+    ) {
+        (Some(e), None, None) => SourceType::ALL
+            .into_iter()
+            .find(|s| s.label() == e)
+            .map(Subject::Engine)
+            .ok_or_else(|| bad(name, "engine", &e)),
+        (None, Some(d), None) => DESTINATIONS
+            .into_iter()
+            .find(|t| t.label() == d)
+            .map(Subject::Destination)
+            .ok_or_else(|| bad(name, "destination", &d)),
+        (None, None, Some(w)) => WarehouseKind::parse(w)
+            .map(Subject::Warehouse)
+            .ok_or_else(|| bad(name, "warehouse", &w)),
+        (None, None, None) => Ok(Subject::Infra),
+        _ => Err(bad(
+            name,
+            "engine",
+            &"more than one of engine, destination, warehouse",
+        )),
+    }
+}
 
 fn endpoint_of(service: &ComposeService, container_port: u16) -> Result<Endpoint, StandError> {
     let port_err = |why: String| StandError::Port {
@@ -547,106 +956,139 @@ fn endpoint_of(service: &ComposeService, container_port: u16) -> Result<Endpoint
             .clone()
             .unwrap_or_else(|| LOOPBACK.to_string()),
         host_port,
+        host_port_var: publish.host_port_var.clone(),
         container_port,
     })
 }
 
-fn port_label(service: &str, key: &str, value: &str) -> Result<u16, StandError> {
-    value.parse().map_err(|_| bad(service, key, value))
+fn primary_endpoint(service: &ComposeService, f: &Fields) -> Result<Option<Endpoint>, StandError> {
+    let container = match (f.port("port")?, service.publishes.as_slice()) {
+        (Some(p), _) => Some(p),
+        (None, [only]) => only.container_port,
+        (None, []) => None,
+        (None, _) => {
+            return Err(StandError::Port {
+                service: service.name.clone(),
+                why: "publishes several ports; the `port` key names the primary".to_string(),
+            });
+        }
+    };
+    container.map(|p| endpoint_of(service, p)).transpose()
 }
 
-fn check_dsn(name: &str, subject: Subject, dsn: &str, has_port: bool) -> Result<(), StandError> {
+fn dsn_of(
+    f: &Fields,
+    subject: Subject,
+    has_port: bool,
+    lookup: Lookup,
+) -> Result<Option<String>, StandError> {
+    let name = f.service;
+    let Some(template) = f.text("dsn")? else {
+        return Ok(None);
+    };
+    let dsn = expand(name, template, lookup)?;
     if !has_port {
         return Err(StandError::Port {
             service: name.to_string(),
             why: "has a dsn and publishes no port".to_string(),
         });
     }
-    if let Subject::Engine(engine) = subject
-        && SourceType::from_url_scheme(dsn) != Some(engine)
-    {
-        return Err(StandError::SchemeMismatch {
+    let count = dsn.matches("{addr}").count();
+    if count != 1 {
+        return Err(StandError::Addr {
             service: name.to_string(),
-            url: dsn.to_string(),
+            count,
         });
     }
-    let stripped = dsn.replace("{addr}", "");
-    if stripped.contains('{') || stripped.contains('}') {
-        return Err(bad(name, "dsn", dsn));
-    }
-    Ok(())
-}
-
-fn primary_port(service: &ComposeService) -> Result<Option<u16>, StandError> {
-    let name = service.name.as_str();
-    if let Some(p) = service.labels.get("port") {
-        return port_label(name, "port", p).map(Some);
-    }
-    match service.publishes.as_slice() {
-        [only] => Ok(only.container_port),
-        [] => Ok(None),
-        _ => Err(StandError::Port {
-            service: name.to_string(),
-            why: "publishes several ports; the `port` label names the primary".to_string(),
-        }),
-    }
-}
-
-fn entry_of(service: &ComposeService) -> Result<Option<Entry>, StandError> {
-    let labels = &service.labels;
-    if labels.is_empty() {
-        return Ok(None);
-    }
-    let name = service.name.as_str();
-    for key in labels.keys() {
-        if !KEYS.contains(&key.as_str()) && !key.starts_with(LIVE_PREFIX) {
-            return Err(StandError::UnknownLabel {
-                service: name.to_string(),
-                key: key.clone(),
-            });
-        }
-    }
-    let role_text = labels.get("role").ok_or_else(|| StandError::MissingLabel {
-        service: name.to_string(),
-        key: "role".to_string(),
-    })?;
-    let role = Role::parse(role_text).ok_or_else(|| bad(name, "role", role_text))?;
-    let subject = subject_of(name, labels)?;
-    let project = service
-        .project
-        .clone()
-        .ok_or_else(|| StandError::NoProject {
-            file: service.file.clone(),
-        })?;
-    let primary = primary_port(service)?
-        .map(|p| endpoint_of(service, p))
-        .transpose()?;
-    let dsn = labels.get("dsn").cloned();
-    if let Some(dsn) = &dsn {
-        check_dsn(name, subject, dsn, primary.is_some())?;
-    }
-    let stacks = match labels.get("stacks") {
-        Some(list) => list
-            .split(',')
-            .map(|s| Stack::parse(s.trim()).ok_or_else(|| bad(name, "stacks", s)))
-            .collect::<Result<Vec<_>, _>>()?,
-        None => Vec::new(),
+    let scheme_ok = match subject {
+        Subject::Engine(engine) => SourceType::from_url_scheme(&dsn) == Some(engine),
+        Subject::Destination(_) | Subject::Warehouse(_) => dsn.starts_with("http://"),
+        Subject::Infra => false,
     };
-    let mut live = Vec::new();
-    for (key, value) in labels {
-        let Some(variant) = key.strip_prefix(LIVE_PREFIX) else {
-            continue;
-        };
-        let probe = if value == "health" {
+    if !scheme_ok {
+        return Err(StandError::SchemeMismatch {
+            service: name.to_string(),
+            url: dsn,
+        });
+    }
+    if dsn.replace("{addr}", "").contains(['{', '}']) {
+        return Err(bad(name, "dsn", &dsn));
+    }
+    Ok(Some(dsn))
+}
+
+fn stacks_of(f: &Fields) -> Result<Vec<Stack>, StandError> {
+    let Some(value) = f.get("stacks") else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_sequence()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad(f.service, "stacks", value))?;
+    let mut out: Vec<Stack> = Vec::new();
+    for item in items {
+        let stack = item
+            .as_str()
+            .and_then(Stack::parse)
+            .filter(|s| !out.contains(s))
+            .ok_or_else(|| bad(f.service, "stacks", item))?;
+        out.push(stack);
+    }
+    Ok(out)
+}
+
+fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>, StandError> {
+    let name = service.name.as_str();
+    let Some(value) = f.get("live") else {
+        return Ok(Vec::new());
+    };
+    let map = value.as_mapping().ok_or_else(|| bad(name, "live", value))?;
+    let mut out = Vec::new();
+    for (key, probe) in map {
+        let variant = key
+            .as_str()
+            .filter(|v| is_variant(v))
+            .ok_or_else(|| bad(name, "live", key))?;
+        let probe = if probe.as_str() == Some(LIVE_HEALTH) {
             Probe::Health
         } else {
-            Probe::Tcp(endpoint_of(service, port_label(name, key, value)?)?)
+            Probe::Tcp(endpoint_of(service, port_of(name, variant, probe)?)?)
         };
-        live.push((variant.to_string(), probe));
+        out.push((variant.to_string(), probe));
     }
-    Ok(Some(Entry {
+    Ok(out)
+}
+
+fn entry_of(
+    service: &ComposeService,
+    project: &str,
+    value: &Value,
+    lookup: Lookup,
+) -> Result<Entry, StandError> {
+    let name = service.name.as_str();
+    let f = Fields::new(name, value)?;
+    let role_text = f.text("role")?.ok_or_else(|| missing(name, "role"))?;
+    let role = Role::parse(role_text).ok_or_else(|| bad(name, "role", &role_text))?;
+    let subject = subject_of(&f)?;
+    if role.subject_kind() != subject.kind() {
+        return Err(StandError::RoleSubject {
+            service: name.to_string(),
+            role: role.label().to_string(),
+            subject: subject.kind().label().to_string(),
+        });
+    }
+    let primary_source = f.flag("primary")?;
+    if primary_source && (role != Role::Batch || !matches!(subject, Subject::Engine(_))) {
+        return Err(StandError::Primary {
+            service: name.to_string(),
+            why: "only a batch engine entry can be the primary source".to_string(),
+        });
+    }
+    let primary = primary_endpoint(service, &f)?;
+    let dsn = dsn_of(&f, subject, primary.is_some(), lookup)?;
+    Ok(Entry {
         service: name.to_string(),
-        project: project.clone(),
+        project: project.to_string(),
         file: service.file.clone(),
         container: service
             .container_name
@@ -655,39 +1097,136 @@ fn entry_of(service: &ComposeService) -> Result<Option<Entry>, StandError> {
         profile: service.profiles.first().cloned().unwrap_or_default(),
         role,
         subject,
+        primary_source,
         primary,
-        port_env: labels.get("port_env").cloned(),
+        port_env: f.word("port_env", is_env_name)?.map(str::to_string),
         dsn,
-        gate: labels.get("gate").cloned(),
-        stacks,
-        half: labels.get("half").cloned(),
-        seed_sql: labels.get("seed_sql").cloned(),
-        live,
-    }))
+        gate: f.word("gate", is_token)?.map(str::to_string),
+        stacks: stacks_of(&f)?,
+        half: f.word("half", is_token)?.map(str::to_string),
+        seed_sql: f.text("seed_sql")?.map(str::to_string),
+        live: live_of(service, &f)?,
+    })
 }
 
-/// The stand: every labelled compose service of the given files, keyed by compose service name.
+/// The entries of one compose file's `x-stand` block; every key names a service of the file.
+fn entries_of(file: &str, compose: &ComposeFile, lookup: Lookup) -> Result<Vec<Entry>, StandError> {
+    let Some(block) = &compose.stand else {
+        return Ok(Vec::new());
+    };
+    let top = |key: &str| StandError::UnknownKey {
+        service: "x-stand".to_string(),
+        key: key.to_string(),
+    };
+    let Some(map) = block.as_mapping() else {
+        return Err(bad("x-stand", "(block)", block));
+    };
+    for key in map.keys() {
+        match key.as_str() {
+            Some("project" | "services") => {}
+            other => return Err(top(other.unwrap_or("(non-string)"))),
+        }
+    }
+    let project = block
+        .get("project")
+        .and_then(Value::as_str)
+        .filter(|p| is_token(p))
+        .ok_or_else(|| StandError::NoProject {
+            file: file.to_string(),
+        })?;
+    let services = block
+        .get("services")
+        .ok_or_else(|| missing("x-stand", "services"))?
+        .as_mapping()
+        .ok_or_else(|| bad("x-stand", "services", block))?;
+    let mut out = Vec::new();
+    for (key, value) in services {
+        let name = key
+            .as_str()
+            .ok_or_else(|| bad("x-stand", "services", key))?;
+        let service = compose
+            .services
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| StandError::UnknownService {
+                file: file.to_string(),
+                service: name.to_string(),
+            })?;
+        out.push(entry_of(service, project, value, lookup)?);
+    }
+    Ok(out)
+}
+
+/// One compose file of the stand: its repo path, its text and the text of the `.env` beside it.
+#[derive(Debug, Clone, Copy)]
+pub struct Source<'a> {
+    pub file: &'a str,
+    pub text: &'a str,
+    pub dotenv: &'a str,
+}
+
+fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
+    for (at, entry) in entries.iter().enumerate() {
+        let before = entries.get(..at).unwrap_or(&[]);
+        if before.iter().any(|e| e.service == entry.service) {
+            return Err(StandError::Duplicate {
+                service: entry.service.clone(),
+            });
+        }
+        for (variant, _) in &entry.live {
+            if before
+                .iter()
+                .any(|e| e.live.iter().any(|(v, _)| v == variant))
+            {
+                return Err(StandError::DuplicateLive {
+                    variant: variant.clone(),
+                });
+            }
+        }
+        if entry.primary_source
+            && before
+                .iter()
+                .any(|e| e.primary_source && e.subject == entry.subject)
+        {
+            return Err(StandError::Primary {
+                service: entry.service.clone(),
+                why: "a second primary source for the same engine".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The stand: every `x-stand` service of the given files, keyed by compose service name.
 #[derive(Debug, Clone)]
 pub struct Stand {
     entries: Vec<Entry>,
 }
 
 impl Stand {
-    /// Parse `(repo-relative path, text)` compose files; any label that does not parse refuses the whole stand.
+    /// Parse `(repo-relative path, text)` compose files with every variable at its default.
     pub fn parse(files: &[(&str, &str)]) -> Result<Stand, StandError> {
+        let sources: Vec<Source> = files
+            .iter()
+            .map(|(file, text)| Source {
+                file,
+                text,
+                dotenv: "",
+            })
+            .collect();
+        Stand::parse_with(&sources, &|_| None)
+    }
+
+    /// Parse compose files with each variable taken from `process`, then the file's `.env`, then its default; anything refused refuses the whole stand.
+    pub fn parse_with(sources: &[Source], process: Lookup) -> Result<Stand, StandError> {
         let mut entries: Vec<Entry> = Vec::new();
-        for (file, text) in files {
-            for service in read_compose(text, file)? {
-                if let Some(entry) = entry_of(&service)? {
-                    if entries.iter().any(|e| e.service == entry.service) {
-                        return Err(StandError::Duplicate {
-                            service: entry.service,
-                        });
-                    }
-                    entries.push(entry);
-                }
-            }
+        for source in sources {
+            let dotenv = parse_dotenv(source.file, source.dotenv)?;
+            let lookup = |name: &str| process(name).or_else(|| dotenv.get(name).cloned());
+            let compose = read_file(source.text, source.file, &lookup)?;
+            entries.extend(entries_of(source.file, &compose, &lookup)?);
         }
+        check_entries(&entries)?;
         Ok(Stand { entries })
     }
 
@@ -705,6 +1244,16 @@ impl Stand {
             })
     }
 
+    /// The entry marked as the primary batch source of an engine.
+    pub fn primary_source(&self, engine: SourceType) -> Result<&Entry, StandError> {
+        self.entries
+            .iter()
+            .find(|e| e.primary_source && e.subject == Subject::Engine(engine))
+            .ok_or_else(|| StandError::NotInStand {
+                name: format!("primary source of {}", engine.label()),
+            })
+    }
+
     /// The entry and the probe a `LiveService` variant names, by the variant's name.
     pub fn live(&self, variant: &str) -> Result<(&Entry, &Probe), StandError> {
         self.entries
@@ -717,7 +1266,7 @@ impl Stand {
             })
     }
 
-    /// The host and port a live cell connects to, with the entry's env override on its primary port; `None` for a health probe.
+    /// The host and port a live cell connects to, with the entry's `port_env` override on its primary port; `None` for a health probe.
     pub fn live_addr(&self, variant: &str) -> Result<Option<(String, u16)>, StandError> {
         let (entry, probe) = self.live(variant)?;
         Ok(match probe {
@@ -737,7 +1286,7 @@ impl Stand {
         })
     }
 
-    /// The JSON view Python reads: every entry at its compose defaults.
+    /// The JSON view Python reads: every entry at the ports and credentials this stand resolved.
     pub fn view(&self) -> serde_json::Value {
         let entries: serde_json::Map<String, serde_json::Value> = self
             .entries
@@ -749,6 +1298,7 @@ impl Stand {
                     Subject::Warehouse(w) => ("warehouse", w.label()),
                     Subject::Infra => ("infra", ""),
                 };
+                let endpoint = e.primary.as_ref();
                 (
                     e.service.clone(),
                     serde_json::json!({
@@ -758,12 +1308,16 @@ impl Stand {
                         "profile": e.profile,
                         "role": e.role.label(),
                         "subject": {kind: name},
-                        "host_port": e.primary.as_ref().map(|p| p.host_port),
-                        "url": e.default_url(),
+                        "primary_source": e.primary_source,
+                        "host_port": endpoint.map(|p| p.host_port),
+                        "host_port_var": endpoint.and_then(|p| p.host_port_var.clone()),
+                        "port_env": e.port_env,
+                        "url": e.compose_url(),
                         "gate": e.gate,
                         "stacks": e.stacks.iter().map(|s| s.label()).collect::<Vec<_>>(),
                         "half": e.half,
                         "seed_sql": e.seed_sql,
+                        "live": e.live.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(),
                     }),
                 )
             })
@@ -772,27 +1326,40 @@ impl Stand {
     }
 }
 
-/// The repo's stand: both compose files, read once.
+/// The text of the `.env` beside a compose file, empty when there is none.
+fn dotenv_beside(file: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(file)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    std::fs::read_to_string(dir.join(".env")).unwrap_or_default()
+}
+
+/// The repo's stand: both compose files read once, variables from the process environment, the `.env` beside each file, then the file's defaults.
 pub fn stand() -> &'static Stand {
     static STAND: OnceLock<Stand> = OnceLock::new();
     STAND.get_or_init(|| {
-        let parsed = Stand::parse(&[
-            (
-                "docker-compose.yaml",
-                include_str!("../../docker-compose.yaml"),
-            ),
-            (
-                "dev/stand/docker-compose.yaml",
-                include_str!("../../dev/stand/docker-compose.yaml"),
-            ),
-        ]);
-        match parsed {
+        let root = dotenv_beside("docker-compose.yaml");
+        let dev = dotenv_beside("dev/stand/docker-compose.yaml");
+        let sources = [
+            Source {
+                file: "docker-compose.yaml",
+                text: include_str!("../../docker-compose.yaml"),
+                dotenv: &root,
+            },
+            Source {
+                file: "dev/stand/docker-compose.yaml",
+                text: include_str!("../../dev/stand/docker-compose.yaml"),
+                dotenv: &dev,
+            },
+        ];
+        match Stand::parse_with(&sources, &|name| std::env::var(name).ok()) {
             Ok(stand) => stand,
-            Err(e) => panic!("the stand's compose labels are refused: {e}"),
+            Err(e) => panic!("the stand registry is refused: {e}"),
         }
     })
 }
-
 /// Whether a file name is a compose file.
 pub fn is_compose_name(name: &str) -> bool {
     (name.starts_with("docker-compose") || name.starts_with("compose."))
